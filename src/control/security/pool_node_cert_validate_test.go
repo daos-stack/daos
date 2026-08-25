@@ -41,7 +41,7 @@ func TestSecurity_NodeCertPresentation_Validate(t *testing.T) {
 		},
 		"nil root": {
 			setup: func(t *testing.T, v *NodeCertPresentation) {
-				v.Root = nil
+				v.Roots = nil
 			},
 			expErr: ErrInvalidInput,
 		},
@@ -148,6 +148,12 @@ func TestSecurity_NodeCertPresentation_Validate(t *testing.T) {
 			},
 			expErr: ErrPoPInvalid,
 		},
+		"other handle": {
+			setup: func(t *testing.T, v *NodeCertPresentation) {
+				v.HandleUUID = uuid.MustParse("99999999-9999-9999-9999-999999999999")
+			},
+			expErr: ErrPoPInvalid,
+		},
 		"stale timestamp": {
 			setup: func(t *testing.T, v *NodeCertPresentation) {
 				v.Now = now.Add(DefaultCertMaxClockSkew + time.Minute)
@@ -181,14 +187,7 @@ func TestSecurity_NodeCertPresentation_Validate(t *testing.T) {
 				tc.setup(t, v)
 			}
 
-			payload, err := v.Validate()
-			test.CmpErr(t, tc.expErr, err)
-			if tc.expErr != nil {
-				return
-			}
-
-			test.AssertEqual(t, f.poolUUID, payload.PoolID(), "pool UUID")
-			test.AssertEqual(t, f.handle, payload.HandleID(), "handle UUID")
+			test.CmpErr(t, tc.expErr, v.Validate())
 		})
 	}
 }
@@ -242,7 +241,7 @@ func TestSecurity_VerifyNodeCertChain(t *testing.T) {
 		"malformed cert bundle": {leaf: leaf, root: f.root, bundle: append(notACert, f.poolCA.CertPEM...), expErr: ErrCertInvalid},
 	} {
 		t.Run(name, func(t *testing.T) {
-			test.CmpErr(t, tc.expErr, VerifyNodeCertChain(tc.leaf, tc.root, tc.bundle, now))
+			test.CmpErr(t, tc.expErr, VerifyNodeCertChain(tc.leaf, certPool(tc.root), tc.bundle, now))
 		})
 	}
 }

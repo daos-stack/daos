@@ -169,7 +169,7 @@ func TestSecurity_IssueClientCerts(t *testing.T) {
 				if err := VerifyCertKey(c.Key, c.Cert); err != nil {
 					t.Fatal(err)
 				}
-				if err := VerifyNodeCertChain(c.Cert, f.root, f.poolCA.CertPEM, c.Cert.NotBefore); err != nil {
+				if err := VerifyNodeCertChain(c.Cert, certPool(f.root), f.poolCA.CertPEM, c.Cert.NotBefore); err != nil {
 					t.Fatal(err)
 				}
 				test.CmpAny(t, "NotBefore", tc.expNotBefore, c.Cert.NotBefore, cmpopts.EquateApproxTime(2*time.Second))

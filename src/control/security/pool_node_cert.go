@@ -288,17 +288,16 @@ func checkCertValidity(cert *x509.Certificate, now time.Time, skew time.Duration
 	return nil
 }
 
-// VerifyNodeCertChain verifies cert to root through one of the pool's CAs.
-func VerifyNodeCertChain(cert, root *x509.Certificate, bundle []byte, now time.Time) error {
-	if root == nil {
+// VerifyNodeCertChain verifies cert to one of roots through one of the pool's CAs.
+func VerifyNodeCertChain(cert *x509.Certificate, roots *x509.CertPool, bundle []byte, now time.Time) error {
+	// Nil roots would mean the host's trust store to crypto/x509.
+	if roots == nil {
 		return errors.Wrap(ErrInvalidInput, "no trust anchor")
 	}
 	poolCAs, err := parsePoolCABundle(bundle)
 	if err != nil {
 		return err
 	}
-	roots := x509.NewCertPool()
-	roots.AddCert(root)
 	intermediates := x509.NewCertPool()
 	for _, ca := range poolCAs {
 		intermediates.AddCert(ca)
@@ -356,23 +355,24 @@ func (l *NodeCertLoader) CertAndPoP(log logging.Logger, poolUUID, handleUUID uui
 
 // NodeCertPresentation is what the server holds when a node cert is presented at pool connect.
 type NodeCertPresentation struct {
-	Root        *x509.Certificate // the DAOS CA
-	PoolCA      []byte            // ca_cert property
-	Cert        []byte            // PEM
+	Roots       *x509.CertPool // the DAOS CA
+	PoolCA      []byte         // ca_cert property
+	Cert        []byte         // PEM
 	PoPSig      []byte
 	PoPPayload  []byte // marshaled PoPPayload
 	PoolUUID    uuid.UUID
+	HandleUUID  uuid.UUID
 	MachineName string // AUTH_SYS machine name
 	Watermarks  []byte // cert_watermarks property, may be empty
 	MaxSkew     time.Duration
 	Now         time.Time
 }
 
-// Validate checks the cert and proof-of-possession and returns the parsed payload.
-func (p *NodeCertPresentation) Validate() (*PoPPayload, error) {
+// Validate checks the cert and proof-of-possession.
+func (p *NodeCertPresentation) Validate() error {
 	cert, err := p.verifyCert()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	return p.verifyProof(cert)
 }
@@ -404,7 +404,7 @@ func (p *NodeCertPresentation) verifyCert() (*x509.Certificate, error) {
 	if err := checkCertValidity(cert, p.Now, p.MaxSkew); err != nil {
 		return nil, err
 	}
-	if err := VerifyNodeCertChain(cert, p.Root, p.PoolCA, p.Now.Add(p.MaxSkew)); err != nil {
+	if err := VerifyNodeCertChain(cert, p.Roots, p.PoolCA, p.Now.Add(p.MaxSkew)); err != nil {
 		return nil, err
 	}
 
@@ -430,19 +430,23 @@ func (p *NodeCertPresentation) verifyCert() (*x509.Certificate, error) {
 	return cert, nil
 }
 
-func (p *NodeCertPresentation) verifyProof(cert *x509.Certificate) (*PoPPayload, error) {
+func (p *NodeCertPresentation) verifyProof(cert *x509.Certificate) error {
 	if err := verifyPoP(cert.PublicKey, p.PoPPayload, p.PoPSig); err != nil {
-		return nil, errors.Wrapf(ErrPoPInvalid, "signature: %s", err)
+		return errors.Wrapf(ErrPoPInvalid, "signature: %s", err)
 	}
 
 	payload, err := parsePoPPayload(p.PoPPayload)
 	if err != nil {
-		return nil, errors.Wrapf(ErrInvalidInput, "PoP payload: %s", err)
+		return errors.Wrapf(ErrInvalidInput, "PoP payload: %s", err)
 	}
 
 	if payload.PoolID() != p.PoolUUID {
-		return nil, errors.Wrap(ErrPoPInvalid,
+		return errors.Wrap(ErrPoPInvalid,
 			"payload pool UUID does not match request pool ID")
+	}
+	if payload.HandleID() != p.HandleUUID {
+		return errors.Wrap(ErrPoPInvalid,
+			"payload handle UUID does not match request handle ID")
 	}
 
 	skew := p.Now.Sub(payload.Time())
@@ -450,9 +454,9 @@ func (p *NodeCertPresentation) verifyProof(cert *x509.Certificate) (*PoPPayload,
 		skew = -skew
 	}
 	if skew > p.MaxSkew {
-		return nil, errors.Wrapf(ErrPoPStale,
+		return errors.Wrapf(ErrPoPStale,
 			"timestamp skew too large: %s (max %s)", skew, p.MaxSkew)
 	}
 
-	return payload, nil
+	return nil
 }

@@ -226,10 +226,14 @@ struct  _Auth__ValidateNodeCertReq
    * cert_watermarks property, opaque to the engine
    */
   ProtobufCBinaryData cert_watermarks;
+  /*
+   * 16 bytes, the handle being connected
+   */
+  ProtobufCBinaryData handle_uuid;
 };
 #define AUTH__VALIDATE_NODE_CERT_REQ__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&auth__validate_node_cert_req__descriptor) \
-    , {0,NULL}, {0,NULL}, {0,NULL}, {0,NULL}, {0,NULL}, (char *)protobuf_c_empty_string, {0,NULL} }
+    , {0,NULL}, {0,NULL}, {0,NULL}, {0,NULL}, {0,NULL}, (char *)protobuf_c_empty_string, {0,NULL}, {0,NULL} }
 
 
 struct  _Auth__ValidateNodeCertResp

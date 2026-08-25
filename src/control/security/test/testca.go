@@ -14,6 +14,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"os"
@@ -128,6 +129,20 @@ func WriteCertFiles(t *testing.T, certPath, keyPath string, certPEM, keyPEM []by
 	}
 }
 
+// WriteTransportCerts writes caPEM to dir with a certificate and key it signed, as a transport config loads them.
+func WriteTransportCerts(t *testing.T, dir string, caPEM []byte, caKey crypto.Signer) (caPath, certPath, keyPath string) {
+	t.Helper()
+
+	certPEM, keyPEM := NewLeaf(t, "test", ParseCert(t, caPEM), caKey, time.Now().Add(-time.Minute), time.Now().Add(time.Hour))
+	caPath = filepath.Join(dir, "daosCA.crt")
+	if err := os.WriteFile(caPath, caPEM, 0644); err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath = filepath.Join(dir, "test.crt"), filepath.Join(dir, "test.key")
+	WriteCertFiles(t, certPath, keyPath, certPEM, keyPEM)
+	return caPath, certPath, keyPath
+}
+
 // WriteCAFiles writes a self-signed CA as test_ca.{crt,key} in dir.
 func WriteCAFiles(t *testing.T, dir string) (certPath, keyPath string) {
 	t.Helper()
@@ -138,4 +153,19 @@ func WriteCAFiles(t *testing.T, dir string) (certPath, keyPath string) {
 	keyPath = filepath.Join(dir, "test_ca.key")
 	WriteCertFiles(t, certPath, keyPath, certPEM, keyPEM)
 	return certPath, keyPath
+}
+
+// WatermarksJSON encodes watermarks as the pool property stores them.
+func WatermarksJSON(t *testing.T, watermarks map[string]time.Time) []byte {
+	t.Helper()
+
+	raw := make(map[string]string, len(watermarks))
+	for cn, ts := range watermarks {
+		raw[cn] = ts.UTC().Format(time.RFC3339)
+	}
+	out, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
