@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"time"
 
@@ -158,6 +159,10 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	if dir := c.CredentialConfig.NodeCertDir; !filepath.IsAbs(dir) {
+		return errors.Errorf("credential_config.node_cert_dir must be an absolute path (got %q)", dir)
+	}
+
 	return nil
 }
 
@@ -227,6 +232,6 @@ func DefaultConfig() *Config {
 		RuntimeDir:       defaultRuntimeDir,
 		LogLevel:         common.DefaultControlLogLevel,
 		TransportConfig:  security.DefaultAgentTransportConfig(),
-		CredentialConfig: &security.CredentialConfig{},
+		CredentialConfig: &security.CredentialConfig{NodeCertDir: security.DefaultNodeCertDir},
 	}
 }

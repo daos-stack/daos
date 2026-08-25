@@ -33,6 +33,9 @@ const (
 	defaultClientCertDir = certDir + "clients"
 	defaultServer        = "server"
 	defaultInsecure      = false
+
+	// DefaultNodeCertDir is where the agent looks for per-pool node certificates.
+	DefaultNodeCertDir = certDir + "node_certs"
 )
 
 // MappedClientUser represents a client user that is mapped to a uid.
@@ -98,6 +101,7 @@ func (cm ClientUserMap) Lookup(uid uint32) *MappedClientUser {
 type CredentialConfig struct {
 	CacheExpiration time.Duration `yaml:"cache_expiration,omitempty"`
 	ClientUserMap   ClientUserMap `yaml:"client_user_map,omitempty"`
+	NodeCertDir     string        `yaml:"node_cert_dir,omitempty"`
 }
 
 // TransportConfig contains all the information on whether or not to use
