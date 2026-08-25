@@ -11,11 +11,11 @@ import socket
 from agent_utils_params import DaosAgentTransportCredentials, DaosAgentYamlParameters
 from ClusterShell.NodeSet import NodeSet
 from command_utils import CommandWithSubCommand, SubprocessManager, YamlCommand
-from command_utils_base import (CommandWithParameters, CommonConfig, EnvironmentVariables,
-                                FormattedParameter)
+from command_utils_base import (BasicParameter, CommandWithParameters, CommonConfig,
+                                EnvironmentVariables, FormattedParameter)
 from exception_utils import CommandFailure
 from general_utils import get_default_config_file, get_log_file
-from run_utils import run_remote
+from run_utils import command_as_user, run_remote
 
 
 def include_local_host(hosts):
@@ -117,6 +117,8 @@ class DaosAgentCommand(YamlCommand):
         """Get the daos_agent sub command object based on the sub-command."""
         if self.sub_command.value == "dump-attachinfo":
             self.sub_command_class = self.DumpAttachInfoSubCommand()
+        elif self.sub_command.value == "node-cert":
+            self.sub_command_class = self.NodeCertSubCommand()
         elif self.sub_command.value == "support":
             self.sub_command_class = self.SupportSubCommand()
         else:
@@ -131,6 +133,39 @@ class DaosAgentCommand(YamlCommand):
                 "/run/daos_agent/dump-attachinfo/*", "dump-attachinfo")
 
             self.output = FormattedParameter("--output {}", None)
+
+    class NodeCertSubCommand(CommandWithSubCommand):
+        """Defines an object for the daos_agent node-cert sub command."""
+
+        def __init__(self):
+            """Create a daos_agent node-cert subcommand object."""
+            super().__init__("/run/daos_agent/node-cert/*", "node-cert")
+
+        def get_sub_command_class(self):
+            """Get the daos_agent node-cert sub command object."""
+            if self.sub_command.value == "check":
+                self.sub_command_class = self.CheckSubCommand()
+            elif self.sub_command.value == "install":
+                self.sub_command_class = self.InstallSubCommand()
+            else:
+                self.sub_command_class = None
+
+        class CheckSubCommand(CommandWithParameters):
+            """Defines an object for the daos_agent node-cert check command."""
+
+            def __init__(self):
+                """Create a daos_agent node-cert check command object."""
+                super().__init__("/run/daos_agent/node-cert/check/*", "check")
+                self.pool = BasicParameter(None, position=1)
+
+        class InstallSubCommand(CommandWithParameters):
+            """Defines an object for the daos_agent node-cert install command."""
+
+            def __init__(self):
+                """Create a daos_agent node-cert install command object."""
+                super().__init__("/run/daos_agent/node-cert/install/*", "install")
+                self.cert = BasicParameter(None, position=1)
+                self.key = BasicParameter(None, position=2)
 
     class SupportSubCommand(CommandWithSubCommand):
         """Defines an object for the daos_agent support sub command."""
@@ -305,6 +340,39 @@ class DaosAgentManager(SubprocessManager):
         cmd = self.manager.job.copy()
         cmd.set_sub_command("dump-attachinfo")
         return run_remote(self.log, self.hosts, cmd.with_exports)
+
+    def check_node_cert(self, pool, hosts=None):
+        """Run node-cert check on the daos_agent for the given pool.
+
+        Args:
+            pool (str): pool UUID or label
+            hosts (NodeSet, optional): hosts to run on. Defaults to all agent hosts.
+
+        Returns:
+            CommandResult: groups of command results from the same hosts with the same return status
+        """
+        cmd = self.manager.job.copy()
+        cmd.logfile.update("/dev/null")
+        cmd.set_command(("node-cert", "check"), pool=pool)
+        return run_remote(self.log, hosts or self.hosts, cmd.with_exports, timeout=30, stderr=True)
+
+    def install_node_cert(self, cert, key, hosts=None):
+        """Run node-cert install on the daos_agent as root for the given certificate and key files.
+
+        Args:
+            cert (str): path on the hosts of the certificate
+            key (str): path on the hosts of its key
+            hosts (NodeSet, optional): hosts to run on. Defaults to all agent hosts.
+
+        Returns:
+            CommandResult: groups of command results from the same hosts with the same return status
+        """
+        cmd = self.manager.job.copy()
+        cmd.logfile.update("/dev/null")
+        cmd.set_command(("node-cert", "install"), cert=cert, key=key)
+        return run_remote(
+            self.log, hosts or self.hosts, command_as_user(cmd.with_bind, "root", cmd.env),
+            timeout=30, stderr=True)
 
     def server_version(self):
         """Run server-version on the daos_agent.
