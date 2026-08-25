@@ -209,15 +209,12 @@ func (insp *NodeCertInspection) filesErr() error {
 	return nil
 }
 
-func statNodeCertFile(path string, wantDir bool) NodeCertFile {
+func statNodeCertFile(path string) NodeCertFile {
 	f := NodeCertFile{Path: path}
 	fi, err := os.Stat(path)
 	if err != nil {
 		f.Err = err
 		return f
-	}
-	if wantDir && !fi.IsDir() {
-		f.Err = errors.Errorf("%s is not a directory", path)
 	}
 	f.Mode = fi.Mode().Perm()
 	f.Owner = "unknown"
@@ -234,14 +231,17 @@ func inspectNodeCertFiles(dir string, poolUUID uuid.UUID) *NodeCertInspection {
 	insp := &NodeCertInspection{}
 	certPath, keyPath := NodeCertPaths(dir, poolUUID)
 
-	insp.Dir = statNodeCertFile(dir, true)
+	insp.Dir = statNodeCertFile(dir)
+	if insp.Dir.Err == nil {
+		insp.Dir.Err = ValidateCertDirectory(dir)
+	}
 	if insp.Dir.Err != nil {
 		insp.Dir.Err = errors.Wrap(insp.Dir.Err, "node cert directory")
 		insp.Cert, insp.Key = NodeCertFile{Path: certPath}, NodeCertFile{Path: keyPath}
 		return insp
 	}
 
-	insp.Cert = statNodeCertFile(certPath, false)
+	insp.Cert = statNodeCertFile(certPath)
 	if insp.Cert.Err == nil {
 		insp.PEM, insp.Cert.Err = LoadPEMData(certPath, MaxCertPerm)
 	}
@@ -257,7 +257,7 @@ func inspectNodeCertFiles(dir string, poolUUID uuid.UUID) *NodeCertInspection {
 		return insp
 	}
 
-	insp.Key = statNodeCertFile(keyPath, false)
+	insp.Key = statNodeCertFile(keyPath)
 	if insp.Key.Err == nil {
 		insp.PrivateKey, insp.Key.Err = LoadPrivateKey(keyPath)
 	}
@@ -283,7 +283,7 @@ func checkCertValidity(cert *x509.Certificate, now time.Time, skew time.Duration
 	}
 	if now.Add(skew).Before(cert.NotBefore) {
 		return errors.Wrapf(ErrCertNotYetValid, "notBefore=%s, now=%s",
-			cert.NotBefore.Format(time.RFC3339), now.Format(time.RFC3339))
+			cert.NotBefore.Format(time.RFC3339), now.UTC().Format(time.RFC3339))
 	}
 	return nil
 }

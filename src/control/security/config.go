@@ -31,6 +31,7 @@ const (
 	defaultAgentCert     = certDir + "agent.crt"
 	defaultAgentKey      = certDir + "agent.key"
 	defaultClientCertDir = certDir + "clients"
+	defaultNodeCertDir   = certDir + "node_certs"
 	defaultServer        = "server"
 	defaultInsecure      = false
 )
@@ -98,6 +99,13 @@ func (cm ClientUserMap) Lookup(uid uint32) *MappedClientUser {
 type CredentialConfig struct {
 	CacheExpiration time.Duration `yaml:"cache_expiration,omitempty"`
 	ClientUserMap   ClientUserMap `yaml:"client_user_map,omitempty"`
+	NodeCertDir     string        `yaml:"node_cert_dir,omitempty"`
+}
+
+// DefaultCredentialConfig provides a default credential config with node
+// certificates located under /etc/daos/certs.
+func DefaultCredentialConfig() *CredentialConfig {
+	return &CredentialConfig{NodeCertDir: defaultNodeCertDir}
 }
 
 // TransportConfig contains all the information on whether or not to use

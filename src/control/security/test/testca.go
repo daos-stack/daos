@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
 
-// Package test mints the certificates production code cannot: roots, CAs with arbitrary names, and leaves over foreign keys.
+// Package test mints the certificates production code cannot: roots, CAs with arbitrary names, dated leaves, and leaves over foreign keys.
 package test
 
 import (
@@ -44,18 +44,32 @@ func NewCA(t *testing.T, cn string, parent *x509.Certificate, parentKey *ecdsa.P
 	return mint(t, tmpl, key, parent, parentKey), key
 }
 
+// NewLeaf issues a client cert and a fresh key (both PEM) valid from notBefore to notAfter.
+func NewLeaf(t *testing.T, cn string, parent *x509.Certificate, parentKey crypto.Signer, notBefore, notAfter time.Time) (certPEM, keyPEM []byte) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mint(t, leafTemplate(cn, notBefore, notAfter), key, parent, parentKey), KeyPEM(t, key)
+}
+
 // NewLeafForKey issues a client cert (PEM) over key, self-signed when parent is nil.
 func NewLeafForKey(t *testing.T, cn string, key crypto.Signer, parent *x509.Certificate, parentKey crypto.Signer) []byte {
 	t.Helper()
 
-	tmpl := &x509.Certificate{
+	return mint(t, leafTemplate(cn, time.Now().Add(-time.Minute), time.Now().Add(time.Hour)), key, parent, parentKey)
+}
+
+func leafTemplate(cn string, notBefore, notAfter time.Time) *x509.Certificate {
+	return &x509.Certificate{
 		Subject:     pkix.Name{CommonName: cn},
-		NotBefore:   time.Now().Add(-time.Minute),
-		NotAfter:    time.Now().Add(time.Hour),
+		NotBefore:   notBefore,
+		NotAfter:    notAfter,
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
-	return mint(t, tmpl, key, parent, parentKey)
 }
 
 func mint(t *testing.T, tmpl *x509.Certificate, key crypto.Signer, parent *x509.Certificate, parentKey crypto.Signer) []byte {
