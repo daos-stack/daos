@@ -29,7 +29,7 @@ func TestSecurity_GeneratePoolCA(t *testing.T) {
 		expErr      error
 	}{
 		"root's term":   {expNotAfter: f.root.NotAfter},
-		"outlasts root": {validity: 48 * time.Hour, expErr: errors.New("pool CA: lifetime ends")},
+		"outlasts root": {validity: time.Until(f.root.NotAfter) + time.Hour, expErr: errors.New("pool CA: lifetime ends")},
 		"shorter":       {validity: time.Hour, expNotAfter: time.Now().Add(time.Hour)},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -106,7 +106,7 @@ func TestSecurity_IssueClientCerts(t *testing.T) {
 			expErr: errors.New("short host name"),
 		},
 		"outlasts CA": {
-			req:    &IssueClientCertsReq{CACert: f.poolCA.Cert, CAKey: f.poolCA.Key, Nodes: []string{"m"}, Validity: 48 * time.Hour},
+			req:    &IssueClientCertsReq{CACert: f.poolCA.Cert, CAKey: f.poolCA.Key, Nodes: []string{"m"}, Validity: time.Until(f.poolCA.Cert.NotAfter) + time.Hour},
 			expErr: errors.New(`client cert "node:m": lifetime ends`),
 		},
 		"nodes": {

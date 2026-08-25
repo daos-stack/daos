@@ -9,14 +9,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"gopkg.in/yaml.v2"
@@ -91,6 +94,29 @@ func runCmd(t *testing.T, cmd string, log *logging.LeveledLogger, ctlClient cont
 	return parseOpts(args, &opts, ctlClient, log)
 }
 
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&out, r)
+		close(done)
+	}()
+	stdout := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = stdout }()
+
+	fn()
+	w.Close()
+	<-done
+	return out.String()
+}
+
 // printRequest generates a stable string representation of the
 // supplied UnaryRequest. It only includes exported fields in
 // the output.
@@ -107,8 +133,9 @@ func printRequest(t *testing.T, req control.UnaryRequest) string {
 // to the new control API without requiring a complete rewrite of all tests.
 type bridgeConnInvoker struct {
 	control.MockInvoker
-	t    *testing.T
-	conn *testConn
+	t        *testing.T
+	conn     *testConn
+	caBundle []byte // what PoolGetCA reports
 }
 
 func (bci *bridgeConnInvoker) InvokeUnaryRPC(ctx context.Context, uReq control.UnaryRequest) (*control.UnaryResponse, error) {
@@ -193,6 +220,19 @@ func (bci *bridgeConnInvoker) InvokeUnaryRPC(ctx context.Context, uReq control.U
 	case *control.PoolGetACLReq, *control.PoolOverwriteACLReq,
 		*control.PoolUpdateACLReq, *control.PoolDeleteACLReq:
 		resp = control.MockMSResponse("", nil, &mgmtpb.ACLResp{})
+	case *control.PoolGetCAReq:
+		resp = control.MockMSResponse("", nil, &mgmtpb.PoolGetCAResp{PoolUuid: test.MockUUID(), CaBundle: bci.caBundle})
+	case *control.PoolAddCAReq:
+		resp = control.MockMSResponse("", nil, &mgmtpb.PoolAddCAResp{PoolUuid: test.MockUUID()})
+	case *control.PoolRemoveCAReq:
+		resp = control.MockMSResponse("", nil, &mgmtpb.PoolRemoveCAResp{PoolUuid: test.MockUUID()})
+	case *control.PoolGetCertWatermarksReq:
+		resp = control.MockMSResponse("", nil, &mgmtpb.PoolGetCertWatermarksResp{PoolUuid: test.MockUUID()})
+	case *control.PoolRevokeClientReq:
+		resp = control.MockMSResponse("", nil, &mgmtpb.PoolRevokeClientResp{
+			PoolUuid:         test.MockUUID(),
+			WatermarkRfc3339: time.Now().UTC().Format(time.RFC3339),
+		})
 	case *control.PoolRanksReq:
 		resp = control.MockMSResponse("", nil, &mgmtpb.PoolRanksResp{})
 	case *control.PoolExtendReq:

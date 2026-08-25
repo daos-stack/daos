@@ -36,3 +36,11 @@
 #  cert: /etc/daos/certs/admin.crt
 #  # Key portion of Admin Certificate
 #  key: /etc/daos/certs/admin.key
+
+## DAOS CA directory, as written by gen_certificates.sh. For per-pool node
+## authentication, dmg signs pool CAs with the DAOS CA key in its private/
+## directory and keeps pool CA keys and issued node certificates in its
+## pools/ directory.
+#
+# default: /etc/daos/daosCA
+#ca_dir: /etc/daos/daosCA
