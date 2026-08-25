@@ -13,30 +13,79 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 )
 
-// PoolCAPaths returns the paths of a pool's CA certificate and key in dir.
-func PoolCAPaths(dir string, poolUUID uuid.UUID) (certPath, keyPath string) {
-	return filepath.Join(dir, poolUUID.String()+"_ca.crt"), filepath.Join(dir, poolUUID.String()+"_ca.key")
+// PoolCAPaths returns the paths of a pool CA's certificate and key in dir.
+func PoolCAPaths(dir string, poolUUID uuid.UUID, fingerprint string) (certPath, keyPath string) {
+	base := filepath.Join(dir, fmt.Sprintf("%s_ca.%.8s", poolUUID, fingerprint))
+	return base + ".crt", base + ".key"
 }
 
-// DefaultPoolCADir returns the default pool CA directory.
-func DefaultPoolCADir(adminKeyPath string) string {
-	return filepath.Join(filepath.Dir(adminKeyPath), "pools")
+// PoolCAKeyPaths returns the paths of the keys of the pool's CAs in dir.
+func PoolCAKeyPaths(dir string, poolUUID uuid.UUID) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), poolUUID.String()+"_ca.") && strings.HasSuffix(e.Name(), ".key") {
+			keys = append(keys, filepath.Join(dir, e.Name()))
+		}
+	}
+	return keys, nil
 }
 
-// DefaultDAOSCAKeyPath returns the default DAOS CA key path for a DAOS CA certificate.
-func DefaultDAOSCAKeyPath(caCertPath string) string {
-	return filepath.Join(filepath.Dir(caCertPath), "daosCA.key")
+// DefaultCADir is the default DAOS CA directory.
+const DefaultCADir = "/etc/daos/daosCA"
+
+// DAOSCAPaths returns the paths of the DAOS CA certificate and key in a DAOS CA directory.
+func DAOSCAPaths(caDir string) (certPath, keyPath string) {
+	return filepath.Join(caDir, "certs", "daosCA.crt"), filepath.Join(caDir, "private", "daosCA.key")
+}
+
+// PoolCADir returns the directory of a DAOS CA directory that holds the pool CAs and what they issue.
+func PoolCADir(caDir string) string {
+	return filepath.Join(caDir, "pools")
 }
 
 // CertWatermarks maps a pool cert CN to the NotBefore at or below which its certs are revoked.
 type CertWatermarks map[string]time.Time
+
+// watermarkCutoff returns the earliest time a cert could have been issued under bundle.
+func watermarkCutoff(bundle []byte) (time.Time, error) {
+	entries, err := ParseCABundle(bundle)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var cutoff time.Time
+	for _, e := range entries {
+		if cutoff.IsZero() || e.Cert.NotBefore.Before(cutoff) {
+			cutoff = e.Cert.NotBefore
+		}
+	}
+	return cutoff, nil
+}
+
+func pruneCertWatermarks(wm CertWatermarks, cutoff time.Time) CertWatermarks {
+	out := make(CertWatermarks, len(wm))
+	for cn, t := range wm {
+		if !t.Before(cutoff) {
+			out[cn] = t
+		}
+	}
+	return out
+}
 
 // encodeCertWatermarks serializes watermarks as JSON.
 func encodeCertWatermarks(wm CertWatermarks) ([]byte, error) {
@@ -71,6 +120,28 @@ func advanceCertWatermark(existing CertWatermarks, cn string, now time.Time) tim
 		return prev.Add(time.Second)
 	}
 	return now
+}
+
+// RevokeCertWatermark revokes cn's certs issued up to now; it returns the updated blob and the recorded watermark.
+func RevokeCertWatermark(watermarks, bundle []byte, cn string, now time.Time) ([]byte, time.Time, error) {
+	wm := CertWatermarks{}
+	if len(watermarks) > 0 {
+		var err error
+		if wm, err = DecodeCertWatermarks(watermarks); err != nil {
+			return nil, time.Time{}, errors.Wrap(err, "current watermarks")
+		}
+	}
+	committed := advanceCertWatermark(wm, cn, now)
+	wm[cn] = committed
+	cutoff, err := watermarkCutoff(bundle)
+	if err != nil {
+		return nil, time.Time{}, errors.Wrap(err, "pool CA bundle")
+	}
+	encoded, err := encodeCertWatermarks(pruneCertWatermarks(wm, cutoff))
+	if err != nil {
+		return nil, time.Time{}, errors.Wrap(err, "updated watermarks")
+	}
+	return encoded, committed, nil
 }
 
 // RemoveCertByFingerprint drops the certificate with the SHA-256 hex fingerprint from a PEM bundle.
@@ -142,6 +213,9 @@ func VerifyPoolCAChain(cert *x509.Certificate, roots *x509.CertPool) error {
 	}
 	return nil
 }
+
+// PoolCABundleMaxCerts is the most CAs a pool's bundle may hold.
+const PoolCABundleMaxCerts = 3
 
 // CABundleEntry is one certificate of a pool CA bundle.
 type CABundleEntry struct {

@@ -84,7 +84,8 @@
 #  key: /etc/daos/certs/server.key
 #
 #  # Clock skew tolerated when validating a node certificate's NotBefore and
-#  # proof-of-possession timestamp. Requires a unit suffix.
+#  # proof-of-possession timestamp. Revocations are dated this far ahead.
+#  # Requires a unit suffix.
 #  cert_max_clock_skew: 5m
 #
 ## Fault domain path
