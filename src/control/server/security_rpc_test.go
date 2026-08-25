@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2019-2022 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	"google.golang.org/protobuf/proto"
 
@@ -29,7 +30,10 @@ import (
 	"github.com/daos-stack/daos/src/control/logging"
 	"github.com/daos-stack/daos/src/control/security"
 	"github.com/daos-stack/daos/src/control/security/auth"
+	sectest "github.com/daos-stack/daos/src/control/security/test"
 )
+
+const testMachineName = "testnode"
 
 func TestSrvSecurityModule_ID(t *testing.T) {
 	log, buf := logging.NewTestLogger(t.Name())
@@ -362,4 +366,195 @@ func TestSrvSecurityModule_ValidateCred_Secure_BadVerifier(t *testing.T) {
 	expectValidateResp(t, resp, &auth.ValidateCredResp{
 		Status: int32(daos.NoPermission),
 	})
+}
+
+type nodeCertFixture struct {
+	poolUUID  uuid.UUID
+	handle    uuid.UUID
+	poolCA    []byte
+	transport security.TransportConfig
+	certDir   string
+}
+
+// testRootedCAs returns an unloaded transport config for a new DAOS CA, and a pool CA it signed for each pool.
+func testRootedCAs(t *testing.T, poolUUIDs ...uuid.UUID) (transport security.TransportConfig, poolCAs []*security.IssuedCert) {
+	t.Helper()
+
+	dir, cleanup := test.CreateTestDir(t)
+	t.Cleanup(cleanup)
+	rootPEM, rootKey := sectest.NewCA(t, "Test DAOS CA", nil, nil)
+	transport = *security.DefaultServerTransportConfig()
+	transport.ClientCertDir = dir
+	transport.CARootPath, transport.CertificatePath, transport.PrivateKeyPath =
+		sectest.WriteTransportCerts(t, dir, rootPEM, rootKey)
+	for _, id := range poolUUIDs {
+		ca, err := security.GeneratePoolCA(id, sectest.ParseCert(t, rootPEM), rootKey, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		poolCAs = append(poolCAs, ca)
+	}
+	return transport, poolCAs
+}
+
+func newNodeCertFixture(t *testing.T) *nodeCertFixture {
+	t.Helper()
+
+	dir, cleanup := test.CreateTestDir(t)
+	t.Cleanup(cleanup)
+
+	f := &nodeCertFixture{
+		poolUUID: uuid.MustParse("12345678-1234-1234-1234-123456789abc"),
+		handle:   uuid.MustParse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+		certDir:  dir,
+	}
+	var poolCAs []*security.IssuedCert
+	f.transport, poolCAs = testRootedCAs(t, f.poolUUID)
+	f.poolCA = poolCAs[0].CertPEM
+	leafPEM, leafKeyPEM := sectest.NewLeaf(t, security.PoolCertCNPrefixNode+testMachineName,
+		poolCAs[0].Cert, poolCAs[0].Key, time.Now().Add(-time.Minute), time.Now().Add(time.Hour))
+	certPath, keyPath := security.NodeCertPaths(dir, f.poolUUID)
+	sectest.WriteCertFiles(t, certPath, keyPath, leafPEM, leafKeyPEM)
+	return f
+}
+
+func (f *nodeCertFixture) request(t *testing.T, log logging.Logger) *auth.ValidateNodeCertReq {
+	t.Helper()
+
+	cert, pop, payload, err := security.NewNodeCertLoader(f.certDir).CertAndPoP(log, f.poolUUID, f.handle, testMachineName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &auth.ValidateNodeCertReq{
+		PoolCa:      f.poolCA,
+		NodeCert:    cert.PEM,
+		PopSig:      pop,
+		PopPayload:  payload,
+		PoolUuid:    f.poolUUID[:],
+		HandleUuid:  f.handle[:],
+		MachineName: testMachineName,
+	}
+}
+
+func TestSrvSecurityModule_ValidateNodeCert(t *testing.T) {
+	f := newNodeCertFixture(t)
+	nodeCN := security.PoolCertCNPrefixNode + testMachineName
+
+	for name, tc := range map[string]struct {
+		setup      func(t *testing.T, req *auth.ValidateNodeCertReq)
+		body       []byte
+		caRootPath string
+		insecure   bool
+		maxSkew    time.Duration
+		expStatus  daos.Status
+		expErr     error
+	}{
+		"valid": {},
+		"garbage cert": {
+			setup: func(t *testing.T, req *auth.ValidateNodeCertReq) {
+				req.NodeCert = []byte("not a PEM")
+			},
+			expStatus: daos.BadCert,
+		},
+		"wrong machine": {
+			setup: func(t *testing.T, req *auth.ValidateNodeCertReq) {
+				req.MachineName = "someone-else"
+			},
+			expStatus: daos.BadCert,
+		},
+		"tampered payload": {
+			setup: func(t *testing.T, req *auth.ValidateNodeCertReq) {
+				req.PopPayload = req.PopPayload[:8]
+			},
+			expStatus: daos.NoPermission,
+		},
+		"other pool": {
+			setup: func(t *testing.T, req *auth.ValidateNodeCertReq) {
+				other := uuid.MustParse("99999999-9999-9999-9999-999999999999")
+				req.PoolUuid = other[:]
+			},
+			expStatus: daos.NoPermission,
+		},
+		"other handle": {
+			setup: func(t *testing.T, req *auth.ValidateNodeCertReq) {
+				other := uuid.MustParse("99999999-9999-9999-9999-999999999999")
+				req.HandleUuid = other[:]
+			},
+			expStatus: daos.NoPermission,
+		},
+		"no pool": {
+			setup: func(t *testing.T, req *auth.ValidateNodeCertReq) {
+				req.PoolUuid = nil
+			},
+			expStatus: daos.InvalidInput,
+		},
+		"no handle": {
+			setup: func(t *testing.T, req *auth.ValidateNodeCertReq) {
+				req.HandleUuid = nil
+			},
+			expStatus: daos.InvalidInput,
+		},
+		"unreadable watermarks": {
+			setup: func(t *testing.T, req *auth.ValidateNodeCertReq) {
+				req.CertWatermarks = []byte("{not json")
+			},
+			expStatus: daos.IOError,
+		},
+		"revoked": {
+			setup: func(t *testing.T, req *auth.ValidateNodeCertReq) {
+				req.CertWatermarks = sectest.WatermarksJSON(t, security.CertWatermarks{nodeCN: time.Now().Add(time.Minute)})
+			},
+			expStatus: daos.BadCert,
+		},
+		"stale PoP": {
+			maxSkew:   time.Nanosecond,
+			expStatus: daos.NoPermission,
+		},
+		"missing DAOS CA": {
+			caRootPath: "/nonexistent/daosCA.crt",
+			expStatus:  daos.NoCert,
+		},
+		"insecure transport": {
+			insecure:  true,
+			expStatus: daos.NoCert,
+		},
+		"bad body": {
+			body:   []byte("junk that is not a proto"),
+			expErr: drpc.UnmarshalingPayloadFailure(),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			req := f.request(t, log)
+			if tc.setup != nil {
+				tc.setup(t, req)
+			}
+			body := tc.body
+			if body == nil {
+				body = marshal(t, req)
+			}
+			cfg := f.transport
+			if tc.caRootPath != "" {
+				cfg.CARootPath = tc.caRootPath
+			}
+			cfg.AllowInsecure = tc.insecure
+			if tc.maxSkew != 0 {
+				cfg.CertMaxClockSkew = tc.maxSkew
+			}
+
+			respBytes, err := NewSecurityModule(log, &cfg).processValidateNodeCert(body)
+			test.CmpErr(t, tc.expErr, err)
+			if tc.expErr != nil {
+				return
+			}
+
+			resp := &auth.ValidateNodeCertResp{}
+			if err := proto.Unmarshal(respBytes, resp); err != nil {
+				t.Fatal(err)
+			}
+			test.AssertEqual(t, int32(tc.expStatus), resp.Status, "status")
+		})
+	}
 }
