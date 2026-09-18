@@ -68,9 +68,16 @@ class ConfigGenerateRun(TestWithServers):
             "net_class": net_class,
             "net_provider": net_provider,
             "use_tmpfs_scm": use_tmpfs_scm,
-            "control_metadata_path": control_metadata,
-            "allow_numa_imbalance": self.allow_numa_imbalance
+            "control_metadata_path": control_metadata
         }
+        if self.allow_numa_imbalance and num_engines > 1:
+            # The --num-engines and --allow-numa-imbalance flags are mutually exclusive.
+            config_gen_args["allow_numa_imbalance"] = True
+        else:
+            # The --allow-numa-imbalance flag is not needed with single engines
+            config_gen_args["allow_numa_imbalance"] = False
+            config_gen_args["num_engines"] = num_engines
+
         if not self.allow_numa_imbalance:
             # The --num-engines and --allow-numa-imbalance flags are mutually exclusive, so only use
             # --num-engines when not using --allow-numa-imbalance.
