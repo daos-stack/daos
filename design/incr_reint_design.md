@@ -598,11 +598,15 @@ discarded punch had an epoch greater than `S`, which is exactly the condition `w
 Updating an existing entry is a maximum on the watermark and a bitwise or on the flags, so an
 object never occupies more than one entry, however many times it is punched and aggregated.
 
-The object-level flag is a hint only. It tells the scan which entries may refer to objects that
-no longer exist in the object index, so that the lookup described in the fallback below can be
-skipped for the others. It does not by itself say that the object is absent: an object punched
-and re-created keeps its index entry while its flag is set. No correctness argument depends on
-the flag.
+The object-level flag narrows the work of the scan. It tells the scan which entries may refer
+to objects that no longer exist in the object index, so that the lookup described in the fallback
+below can be skipped for the others. It does not by itself say that the object is absent: an
+object punched and re-created keeps its index entry while its flag is set, and the object index
+remains the authority on whether an object exists. The skip relies on one invariant, that an
+entry with the flag clear always refers to an object still present in the index. The invariant
+holds because an object index entry is removed only when the object's own ilog becomes empty,
+which requires an object-level punch, and discarding such a punch sets the flag in the same
+transaction.
 
 Alongside the tree, the extension record keeps the **tree high watermark**: the highest
 watermark ever inserted into the current tree. It is maintained in the same transaction as the
@@ -654,6 +658,17 @@ Two paths must consult the punch tree; both are required.
   set, it looks the object up in the object index; if the object is absent, it pushes the object
   to the puller as an explicit discard-and-rebuild instruction. Objects still present in the
   index are left to the regular scan and the enumeration check above.
+
+Aggregation runs concurrently with the scan and may remove an object from the object index
+between the two walks. Two ordering rules close the resulting window. First, the scan walks the
+punch tree *after* it has walked the object index: an object removed before the index walk
+reached it is found absent by the tree walk, and an object removed afterwards was already
+reported by the index walk. Second, the enumeration handler consults the punch tree *before* it
+looks the object up in the index: an object reported by the index walk and removed before the
+puller's first request for it is answered with `-DER_NEED_FULL_REBUILD` rather than with "object
+not found", so that the puller discards its local shard instead of treating the object as one it
+never held. With these two rules, every object whose watermark exceeds `S` is reported by at
+least one of the paths, whichever order its removal and the walks take.
 
 The two cases the punch tree records, an object some of whose keys were punched and an object
 that was punched itself, require no distinction on the puller. Both result in the same action:
