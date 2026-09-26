@@ -93,6 +93,26 @@ dfuse_fuse_init(void *arg, struct fuse_conn_info *conn)
 #ifdef FUSE_CAP_CACHE_SYMLINKS
 	conn->want |= FUSE_CAP_CACHE_SYMLINKS;
 #endif
+
+	if (dfuse_info->di_allow_idmap) {
+#ifdef FUSE_CAP_ALLOW_IDMAP
+		/* The flag is above bit 31, so use the extended capability API. */
+		if (!fuse_set_feature_flag(conn, FUSE_CAP_ALLOW_IDMAP)) {
+			DFUSE_TRA_ERROR(dfuse_info, "Kernel does not support idmapped mounts");
+		} else if (dfuse_info->di_fd_mount) {
+			/* Only the process that mounted /dev/fuse can set this option. */
+			DFUSE_TRA_WARNING(
+			    dfuse_info,
+			    "Idmapped mounts requested on %s: the mounting "
+			    "process must set default_permissions; dfuse cannot verify it",
+			    dfuse_info->di_mountpoint);
+		} else {
+			DFUSE_TRA_INFO(dfuse_info, "Requesting idmapped mount support");
+		}
+#else
+		DFUSE_TRA_ERROR(dfuse_info, "Fuse library does not support idmapped mounts");
+#endif
+	}
 	dfuse_show_flags(dfuse_info, conn->capable, conn->want);
 
 	conn->time_gran            = 1;
