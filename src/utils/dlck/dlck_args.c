@@ -71,10 +71,12 @@ dlck_env(struct dlck_control *ctrl)
 	ctrl->scope.pools      = true;
 	ctrl->scope.containers = true;
 	ctrl->scope.objects    = true;
+	ctrl->scope.dkeys      = true;
 
 	d_getenv_bool("DLCK_CHECK_POOLS", &ctrl->scope.pools);
 	d_getenv_bool("DLCK_CHECK_CONTAINERS", &ctrl->scope.containers);
 	d_getenv_bool("DLCK_CHECK_OBJECTS", &ctrl->scope.objects);
+	d_getenv_bool("DLCK_CHECK_DKEYS", &ctrl->scope.dkeys);
 }
 
 void

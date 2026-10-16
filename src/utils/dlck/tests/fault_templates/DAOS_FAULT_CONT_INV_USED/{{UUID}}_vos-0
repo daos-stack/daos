@@ -41,3 +41,5 @@ Check container:
 - Active DTX blob list: ok.
 Check container: ok.
 Check oid(s): skipped.
+Check dkey(s): skipped.
+Check dkey(s): skipped.
