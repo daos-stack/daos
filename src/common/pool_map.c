@@ -2408,7 +2408,9 @@ pool_map_node_status_match(struct pool_domain *dom, unsigned int status)
  *   status                             failed            reverted
  *   UPIN                               DOWN, new fseq    -
  *   DRAIN                              DOWN, new fseq    - (the caller sets UPIN)
- *   UP, extending (co_fseq < co_ver)   DOWN, new fseq    NEW
+ *   UP, never placed (co_fseq < co_ver, see pool_comp_is_unplaced()):
+ *     extending                        DOWN              NEW
+ *     excluded, then reintegrated      DOWN              DOWN (DOWN2UP) or DOWNOUT (DOWN2OUT)
  *   UP, reintegrating (co_fseq >= co_ver):
  *     from DOWN (DOWN2UP)              DOWN, new fseq    DOWN
  *     from DOWNOUT                     DOWNOUT           DOWNOUT
@@ -2418,6 +2420,7 @@ pool_map_node_status_match(struct pool_domain *dom, unsigned int status)
  * "-": nothing changes.
  *
  * - DRAIN: it still holds live data, so its failure needs a rebuild.
+ * - Never placed: it holds no data and is in no layout. Keeping co_fseq keeps it out.
  * - From DOWN: its failure was never rebuilt. Failing again is a new failure, a revert only
  *   takes it back.
  * - From DOWNOUT (also a creation-time one): its data is already on the spares, so only the
@@ -2442,12 +2445,16 @@ pool_comp_fallback(struct pool_component *comp, bool failed, bool *new_fseq)
 		*new_fseq = true;
 		return PO_COMP_ST_DOWN;
 	case PO_COMP_ST_UP:
-		/* extending */
-		if (comp->co_fseq < comp->co_ver) {
-			if (!failed)
-				return PO_COMP_ST_NEW;
-			*new_fseq = true;
-			return PO_COMP_ST_DOWN;
+		/* never placed: co_fseq is always kept */
+		if (pool_comp_is_unplaced(comp)) {
+			if (failed)
+				return PO_COMP_ST_DOWN;
+			/* reverted: back to what it was before it went UP */
+			if (comp->co_flags & PO_COMPF_DOWN2UP)
+				return PO_COMP_ST_DOWN;
+			if (comp->co_flags & PO_COMPF_DOWN2OUT)
+				return PO_COMP_ST_DOWNOUT;
+			return PO_COMP_ST_NEW;
 		}
 		/* reintegrating from DOWN */
 		if (comp->co_fseq > comp->co_ver && (comp->co_flags & PO_COMPF_DOWN2UP)) {
@@ -2529,8 +2536,8 @@ pool_map_tgts_changed_after(struct pool_map *map, struct pool_target_id_list *tg
  * Check whether any target left or joined the layouts after pool map version \a ver with no
  * rebuild of its own. A rebuild computed at \a ver is stale then. Such a target is now:
  *
- * - DOWNOUT: it was excluded with its co_fseq kept, so no rebuild follows, and the data a
- *   running rebuild moved to it would be lost.
+ * - DOWNOUT, or DOWN and never placed: it was excluded with its co_fseq kept, so no rebuild
+ *   follows, and the data a running rebuild moved to it would be lost.
  * - DRAIN or UP: it changes where a shard being rebuilt is written.
  *
  * A placed DOWN target has its own rebuild, so it is not checked. A rebuild which completes
@@ -2551,7 +2558,8 @@ pool_map_tgts_dropped_after(struct pool_map *map, uint32_t ver)
 		struct pool_component *comp = &targets[i].ta_comp;
 		uint32_t               comp_ver;
 
-		if (!(comp->co_status & (PO_COMP_ST_DOWNOUT | PO_COMP_ST_DRAIN | PO_COMP_ST_UP)))
+		if (!(comp->co_status & (PO_COMP_ST_DOWNOUT | PO_COMP_ST_DRAIN | PO_COMP_ST_UP)) &&
+		    !(comp->co_status == PO_COMP_ST_DOWN && pool_comp_is_unplaced(comp)))
 			continue;
 
 		comp_ver = pool_comp_change_ver(comp);
@@ -2734,7 +2742,9 @@ update_failed_cnt_helper(struct pool_domain *dom,
 
 	if (dom->do_children == NULL) {
 		for (i = 0; i < dom->do_target_nr; ++i) {
-			if (pool_target_is_down(&dom->do_targets[i]))
+			/* an unplaced target never held data, see pool_comp_is_unplaced() */
+			if (pool_target_is_down(&dom->do_targets[i]) &&
+			    !pool_comp_is_unplaced(&dom->do_targets[i].ta_comp))
 				num_failed++;
 		}
 	} else {
@@ -2899,7 +2909,9 @@ pmap_fail_stat_fini(struct pmap_fail_stat *stat)
 static bool
 pmap_comp_failed(struct pool_component *comp)
 {
-	return (comp->co_status == PO_COMP_ST_DOWN) || pool_comp_is_failed_downout(comp);
+	/* an unplaced target never held data, see pool_comp_is_unplaced() */
+	return (comp->co_status == PO_COMP_ST_DOWN && !pool_comp_is_unplaced(comp)) ||
+	       pool_comp_is_failed_downout(comp);
 }
 
 static bool

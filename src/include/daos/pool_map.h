@@ -154,17 +154,30 @@ pool_comp_is_creation_downout(struct pool_component *comp)
 }
 
 /**
+ * True if the component was added by MAP_EXTEND and has never been UPIN, so it is in no layout
+ * and holds no data: NEW, UP (extending), or DOWN/DOWNOUT (excluded while extending).
+ * An UPIN component may still have co_fseq < co_ver, hence the status check.
+ */
+static inline bool
+pool_comp_is_unplaced(struct pool_component *comp)
+{
+	return comp->co_status != PO_COMP_ST_UPIN && comp->co_fseq < comp->co_ver;
+}
+
+/**
  * True if the component is a DOWNOUT that resulted from a real failure and rebuild.
  *
  * PO_COMPF_DOWN2OUT is set only by update_tgt_down_drain_to_downout(), which requires the
- * comp to have gone through UPIN -> DOWN, i.e. through MAP_EXCLUDE which bumps co_fseq
- * strictly above co_ver. So a DOWN2OUT comp always has co_fseq > co_ver and is by
- * construction not a creation-time DOWNOUT. DOWN2OUT alone suffices.
+ * comp to have gone through DOWN. A placed comp gets DOWN through MAP_EXCLUDE of UPIN, which
+ * bumps co_fseq strictly above co_ver, so it is not a creation-time DOWNOUT. An unplaced comp
+ * excluded while being extended keeps co_fseq < co_ver, it never held data, so it is not a
+ * failure.
  */
 static inline bool
 pool_comp_is_failed_downout(struct pool_component *comp)
 {
-	return comp->co_status == PO_COMP_ST_DOWNOUT && (comp->co_flags & PO_COMPF_DOWN2OUT);
+	return comp->co_status == PO_COMP_ST_DOWNOUT && (comp->co_flags & PO_COMPF_DOWN2OUT) &&
+	       !pool_comp_is_unplaced(comp);
 }
 
 /**
@@ -176,7 +189,7 @@ static inline bool
 pool_comp_is_drain_downout(struct pool_component *comp)
 {
 	return comp->co_status == PO_COMP_ST_DOWNOUT && !(comp->co_flags & PO_COMPF_DOWN2OUT) &&
-	       !pool_comp_is_creation_downout(comp);
+	       !pool_comp_is_creation_downout(comp) && !pool_comp_is_unplaced(comp);
 }
 
 /**

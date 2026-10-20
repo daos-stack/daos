@@ -109,14 +109,6 @@ update_one_tgt(uuid_t pool_uuid, struct pool_map *map, struct pool_target *targe
 
 	switch (opc) {
 	case MAP_EXCLUDE:
-		/*
-		 * TODO: Add some handling for what happens when
-		 * addition fails. Probably need to remove these
-		 * targets from the pool map, rather than setting them
-		 * to a different state
-		 */
-		if (target->ta_comp.co_status == PO_COMP_ST_NEW)
-			return -DER_NOSYS;
 		rc = update_tgt_fallback(pool_uuid, map, target, true /* failed */, print_changes,
 					 version);
 		break;

@@ -3056,6 +3056,156 @@ exclude_draining_target(void **state)
 	jtc_fini(&ctx);
 }
 
+/* extend the pool by one rank of @target_nr targets, return the id of its first target */
+static uint32_t
+jtc_extend_rank(struct jm_test_ctx *ctx, uint32_t target_nr)
+{
+	uint32_t first = ctx->domain_nr * target_nr;
+	uint32_t i;
+
+	assert_success(jtc_pool_map_extend(ctx, 1, 1, target_nr));
+	for (i = first; i < first + target_nr; i++)
+		jtc_set_status_on_target(ctx, EXTEND, i);
+	return first;
+}
+
+#define JTC_EXCL_OBJ_NR 300
+
+/*
+ * Count the shards of the objects on targets [@first, @first + @nr), in the write (@on[0]) and
+ * the read only (@on[1]) layouts. Return the number of shards to rebuild.
+ */
+static uint32_t
+jtc_objs_on(struct jm_test_ctx *ctx, uint32_t layout_ver, daos_oclass_id_t oc, uint32_t first,
+	    uint32_t nr, uint32_t *on)
+{
+	uint32_t tgt_ids[32], shard_ids[32];
+	uint32_t rebuild = 0;
+	uint32_t o;
+	int      mode, i, rc;
+
+	on[0] = on[1] = 0;
+	for (o = 0; o < JTC_EXCL_OBJ_NR; o++) {
+		struct daos_obj_md md = {0};
+
+		jtc_wb_gen_oid(&md.omd_id, o, oc);
+		md.omd_ver = ctx->ver;
+		for (mode = 0; mode < 2; mode++) {
+			struct pl_obj_layout *layout = NULL;
+
+			assert_success(pl_obj_place(ctx->pl_map, layout_ver, &md,
+						    mode ? DAOS_OO_RO : 0, NULL, &layout));
+			for (i = 0; i < layout->ol_nr; i++)
+				if (layout->ol_shards[i].po_target - first < nr)
+					on[mode]++;
+			pl_obj_layout_free(layout);
+		}
+
+		rc = pl_obj_find_rebuild(ctx->pl_map, layout_ver, &md, NULL, ctx->ver, tgt_ids,
+					 shard_ids, ARRAY_SIZE(tgt_ids));
+		assert_true(rc >= 0);
+		rebuild += rc;
+	}
+	return rebuild;
+}
+
+/*
+ * Exclude an extending rank: it was never in any layout, so it goes DOWN with its co_fseq and
+ * stays skipped. No layout changes, nothing is rebuilt, the RF check does not count it, and
+ * the other rebuilds are stale. Reintegrating it is a new extension.
+ */
+static void
+exclude_extending_rank(void **state)
+{
+	const daos_oclass_id_t oc = OC_RP_3G2;
+	struct jm_test_ctx     ctx;
+	struct pool_domain    *dom;
+	struct pool_target    *tgt;
+	uint32_t               on[2];
+	uint32_t               first, ext_ver;
+
+	jtc_init(&ctx, 8, 1, 4, oc, g_verbose);
+	first   = jtc_extend_rank(&ctx, 4);
+	ext_ver = ctx.ver;
+	tgt     = jtc_find_target(&ctx, first);
+	dom     = pool_map_find_dom_by_rank(ctx.po_map, 8);
+	assert_non_null(dom);
+	assert_true(pool_comp_is_unplaced(&tgt->ta_comp));
+
+	/* the extending rank is excluded by SWIM */
+	jtc_update_targets(&ctx, MAP_EXCLUDE, first, 4, true);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_DOWN);
+	assert_int_equal(tgt->ta_comp.co_status, PO_COMP_ST_DOWN);
+	assert_true(pool_comp_is_unplaced(&tgt->ta_comp));
+	assert_true(pool_map_tgts_dropped_after(ctx.po_map, ext_ver) > ext_ver);
+	assert_int_equal(pool_map_tgts_dropped_after(ctx.po_map, ctx.ver), 0);
+	assert_int_equal(pool_map_get_failed_cnt(ctx.po_map, PO_COMP_TP_RANK), 0);
+	assert_success(pool_map_rf_verify(ctx.po_map, 1, DAOS_PROP_CO_REDUN_RANK, 0));
+	assert_int_equal(jtc_objs_on(&ctx, PLT_LAYOUT_VERSION, oc, first, 4, on), 0);
+	assert_int_equal(on[0] + on[1], 0);
+
+	/* the rebuild of the exclusion finishes */
+	jtc_update_targets(&ctx, MAP_FINISH_REBUILD, first, 4, true);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(tgt->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_true(pool_comp_is_unplaced(&tgt->ta_comp));
+
+	/* reintegrated: a new extension, written to but not read from until it is UPIN */
+	jtc_update_targets(&ctx, MAP_REINT, first, 4, true);
+	assert_int_equal(tgt->ta_comp.co_status, PO_COMP_ST_UP);
+	assert_true(pool_comp_is_unplaced(&tgt->ta_comp));
+	assert_true(jtc_objs_on(&ctx, PLT_LAYOUT_VERSION, oc, first, 4, on) > 0);
+	assert_true(on[0] > 0);
+	assert_int_equal(on[1], 0);
+	jtc_fini(&ctx);
+}
+
+/*
+ * Exclude one target of an extending rank while the others join. It sits in the middle of the
+ * rank, so it is not trimmed with the tail: the placement has to step over it, see
+ * tgt_is_stepped_over(). Otherwise it is remapped behind targets rebuilt since, and asserts.
+ */
+static void
+_exclude_extending_single_target(uint32_t layout_ver)
+{
+	const daos_oclass_id_t oc = OC_RP_3G2;
+	struct jm_test_ctx     ctx;
+	uint32_t               on[2];
+	uint32_t               first;
+
+	jtc_init(&ctx, 8, 1, 4, oc, g_verbose);
+	/* a target failed and rebuilt before the extension: DOWNOUT, with a co_fseq above 1 */
+	jtc_update_targets(&ctx, MAP_EXCLUDE, 5, 1, false);
+	jtc_update_targets(&ctx, MAP_FINISH_REBUILD, 5, 1, false);
+
+	first = jtc_extend_rank(&ctx, 4);
+	jtc_objs_on(&ctx, layout_ver, oc, first + 1, 1, on);
+	assert_true(on[0] > 0);
+
+	/* T is excluded, the rank is not changed by a target exclusion */
+	jtc_update_targets(&ctx, MAP_EXCLUDE, first + 1, 1, false);
+	assert_int_equal(pool_map_find_dom_by_rank(ctx.po_map, 8)->do_comp.co_status,
+			 PO_COMP_ST_UP);
+	jtc_objs_on(&ctx, layout_ver, oc, first + 1, 1, on);
+	assert_int_equal(on[0] + on[1], 0);
+
+	/* the extension of the others completes: they joined, T is not a member */
+	jtc_update_targets(&ctx, MAP_FINISH_REBUILD, first, 1, false);
+	jtc_update_targets(&ctx, MAP_FINISH_REBUILD, first + 2, 2, false);
+	assert_int_equal(jtc_objs_on(&ctx, layout_ver, oc, first + 1, 1, on), 0);
+	assert_int_equal(on[0] + on[1], 0);
+	jtc_objs_on(&ctx, layout_ver, oc, first, 4, on);
+	assert_true(on[1] > 0);
+	jtc_fini(&ctx);
+}
+
+static void
+exclude_extending_single_target(void **state)
+{
+	_exclude_extending_single_target(PLT_LAYOUT_VERSION);
+	_exclude_extending_single_target(1);
+}
+
 /*
  * Extend ranks into existing nodes. The CURRENT layout skips the new targets, so the old
  * targets of these nodes must still be reusable once they are all used, otherwise placing
@@ -5043,6 +5193,111 @@ rebuild_end_domains(void **state)
 	free_pool_and_placement_map(po_map, pl_map);
 }
 
+/*
+ * A pool with as many fault domains as the group size: one is DOWNOUT, and the rank extended
+ * to replace it is excluded. No spare is left: the placement must reuse the other domains
+ * instead of trying the excluded rank forever.
+ */
+static void
+exclude_extending_rank_small_pool(void **state)
+{
+	struct jm_test_ctx ctx;
+	uint32_t           on[2];
+	uint32_t           first;
+
+	jtc_init(&ctx, 3, 1, 4, OC_RP_3G1, g_verbose);
+	jtc_update_targets(&ctx, MAP_EXCLUDE, 8, 4, true);
+	jtc_update_targets(&ctx, MAP_FINISH_REBUILD, 8, 4, true);
+
+	first = jtc_extend_rank(&ctx, 4);
+	jtc_update_targets(&ctx, MAP_EXCLUDE, first, 4, true);
+	assert_int_equal(jtc_find_target(&ctx, first)->ta_comp.co_status, PO_COMP_ST_DOWN);
+
+	assert_int_equal(jtc_objs_on(&ctx, PLT_LAYOUT_VERSION, OC_RP_3G1, first, 4, on), 0);
+	assert_int_equal(on[0] + on[1], 0);
+	jtc_fini(&ctx);
+}
+
+/*
+ * A DOWNOUT rank with its initial co_fseq, but with targets which were placed, as an existing
+ * pool may have: it is not skipped, the layouts are the same as with any other DOWNOUT rank.
+ */
+static void
+downout_rank_of_placed_targets_is_not_skipped(void **state)
+{
+	struct jm_test_ctx  ctx[2];
+	struct pool_domain *dom;
+	daos_oclass_id_t    oc    = OC_RP_3G2;
+	uint32_t            first = 0, o, i, k;
+	int                 mode;
+
+	for (k = 0; k < 2; k++) {
+		struct pool_domain *root;
+		struct pool_domain *node;
+		uint32_t            ver;
+
+		jtc_init(&ctx[k], 6, 1, 4, oc, g_verbose);
+		first = jtc_extend_rank(&ctx[k], 4);
+		ver   = ctx[k].ver;
+		for (i = 0; i < 4; i++) {
+			struct pool_target *tgt = jtc_find_target(&ctx[k], first + i);
+
+			tgt->ta_comp.co_status  = PO_COMP_ST_DOWNOUT;
+			tgt->ta_comp.co_fseq    = ++ver;
+			tgt->ta_comp.co_flags   = PO_COMPF_DOWN2OUT;
+			tgt->ta_comp.co_out_ver = ver + 4;
+		}
+		dom = pool_map_find_dom_by_rank(ctx[k].po_map, 6);
+		assert_non_null(dom);
+		assert_int_equal(
+		    pool_map_find_domain(ctx[k].po_map, PO_COMP_TP_ROOT, PO_COMP_ID_ALL, &root), 1);
+		/* so did the node added for the rank */
+		node = jtc_scope_parent(root, dom);
+		assert_non_null(node);
+		dom->do_comp.co_status  = PO_COMP_ST_DOWNOUT;
+		node->do_comp.co_status = PO_COMP_ST_DOWNOUT;
+		if (k == 0) {
+			/* their initial co_fseq, as they were left */
+			assert_true(pool_comp_is_unplaced(&dom->do_comp));
+			assert_true(pool_comp_is_unplaced(&node->do_comp));
+		} else {
+			/* the reference: failed with the first of the targets */
+			dom->do_comp.co_fseq  = ctx[k].ver + 1;
+			node->do_comp.co_fseq = ctx[k].ver + 1;
+		}
+		ctx[k].ver = ver + 4;
+		assert_success(pool_map_set_version(ctx[k].po_map, ctx[k].ver));
+		jtc_pl_refresh(&ctx[k]);
+	}
+
+	for (o = 0; o < JTC_EXCL_OBJ_NR * 2; o++) {
+		struct pl_obj_layout *layout[2];
+		daos_obj_id_t         oid;
+
+		jtc_wb_gen_oid(&oid, o / 2, oc);
+		mode = (o & 1) ? DAOS_OO_RO : 0;
+		assert_success(jtc_place_mode(&ctx[0], oid, mode, &layout[0]));
+		assert_success(jtc_place_mode(&ctx[1], oid, mode, &layout[1]));
+		assert_int_equal(layout[0]->ol_nr, layout[1]->ol_nr);
+		for (i = 0; i < layout[0]->ol_nr; i++)
+			assert_int_equal(layout[0]->ol_shards[i].po_target,
+					 layout[1]->ol_shards[i].po_target);
+		pl_obj_layout_free(layout[0]);
+		pl_obj_layout_free(layout[1]);
+	}
+
+	/* reintegrate one of its targets and exclude it again: both go back to DOWNOUT */
+	dom = pool_map_find_dom_by_rank(ctx[0].po_map, 6);
+	jtc_update_targets(&ctx[0], MAP_REINT, first, 1, false);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UP);
+	jtc_update_targets(&ctx[0], MAP_EXCLUDE, first, 1, false);
+	assert_int_equal(jtc_find_target(&ctx[0], first)->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+
+	jtc_fini(&ctx[0]);
+	jtc_fini(&ctx[1]);
+}
+
 #define WIP(dsc, test) { "WIP PLACEMENT "STR(__COUNTER__)" ("#test"): " dsc, \
 			  test, placement_test_setup, placement_test_teardown }
 #define T(dsc, test) { "PLACEMENT "STR(__COUNTER__)" ("#test"): " dsc, test, \
@@ -5152,6 +5407,11 @@ static const struct CMUnitTest tests[] = {
     T("targets a rebuild may complete by its version", rebuild_done_tgts_by_version),
     T("exclude reintegrating target", exclude_reintegrating_target),
     T("exclude draining target", exclude_draining_target),
+    T("exclude extending rank", exclude_extending_rank),
+    T("exclude a single target of an extending rank", exclude_extending_single_target),
+    T("exclude an extending rank of a small pool", exclude_extending_rank_small_pool),
+    T("DOWNOUT rank of placed targets is not skipped",
+      downout_rank_of_placed_targets_is_not_skipped),
 };
 
 int
