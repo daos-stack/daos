@@ -3207,6 +3207,63 @@ exclude_extending_single_target(void **state)
 }
 
 /*
+ * The checker marks a lost target as MAP_EXCLUDE does: a DOWNOUT->UP one goes back to DOWNOUT
+ * and an extending one goes DOWN, both with co_fseq kept; the others go DOWN with a new
+ * co_fseq. A NEW one stays NEW.
+ */
+static void
+chk_mark_lost_same_as_exclude(void **state)
+{
+	struct jm_test_ctx    ex, chk;
+	struct pool_component new_comp = {.co_status = PO_COMP_ST_NEW};
+	/* DOWNOUT->UP, DRAIN, UPIN, DOWN->UP and extending targets */
+	const uint32_t        tgts[]   = {0, 1, 2, 3, 16};
+	const uint32_t        status[] = {PO_COMP_ST_DOWNOUT, PO_COMP_ST_DOWN, PO_COMP_ST_DOWN,
+					  PO_COMP_ST_DOWN, PO_COMP_ST_DOWN};
+	int                   i;
+
+	for (i = 0; i < 2; i++) {
+		struct jm_test_ctx *ctx = i == 0 ? &ex : &chk;
+
+		jtc_init(ctx, 4, 1, 4, OC_RP_2G1, g_verbose);
+		assert_int_equal(jtc_extend_rank(ctx, 4), tgts[4]);
+		jtc_update_targets(ctx, MAP_EXCLUDE, tgts[0], 1, false);
+		jtc_update_targets(ctx, MAP_FINISH_REBUILD, tgts[0], 1, false);
+		jtc_update_targets(ctx, MAP_REINT, tgts[0], 1, false);
+		jtc_update_targets(ctx, MAP_DRAIN, tgts[1], 1, false);
+		jtc_update_targets(ctx, MAP_EXCLUDE, tgts[3], 1, false);
+		jtc_update_targets(ctx, MAP_REINT, tgts[3], 1, false);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(tgts); i++) {
+		struct pool_component *ex_comp  = &jtc_find_target(&ex, tgts[i])->ta_comp;
+		struct pool_component *chk_comp = &jtc_find_target(&chk, tgts[i])->ta_comp;
+		uint32_t               ver;
+
+		jtc_update_targets(&ex, MAP_EXCLUDE, tgts[i], 1, false);
+		pool_map_comp_mark_lost(chk.po_map, chk_comp,
+					pool_comp_fallback(chk_comp, true, NULL));
+		ver = pool_map_get_version(chk.po_map);
+
+		assert_int_equal(ex_comp->co_status, status[i]);
+		assert_int_equal(chk_comp->co_status, status[i]);
+		assert_int_equal(chk_comp->co_flags, ex_comp->co_flags);
+		/* the map versions differ, so a new co_fseq is the version of the change */
+		if (ex_comp->co_fseq == ex.ver) {
+			assert_int_equal(chk_comp->co_fseq, ver);
+		} else {
+			assert_int_equal(chk_comp->co_fseq, ex_comp->co_fseq);
+			assert_int_equal(chk_comp->co_out_ver, ver);
+		}
+	}
+
+	assert_int_equal(pool_comp_fallback(&new_comp, true, NULL), PO_COMP_ST_NEW);
+
+	jtc_fini(&ex);
+	jtc_fini(&chk);
+}
+
+/*
  * Extend ranks into existing nodes. The CURRENT layout skips the new targets, so the old
  * targets of these nodes must still be reusable once they are all used, otherwise placing
  * a wide object with node fault domain loops forever.
@@ -5409,6 +5466,7 @@ static const struct CMUnitTest tests[] = {
     T("exclude draining target", exclude_draining_target),
     T("exclude extending rank", exclude_extending_rank),
     T("exclude a single target of an extending rank", exclude_extending_single_target),
+    T("checker marks lost targets the same as exclude", chk_mark_lost_same_as_exclude),
     T("exclude an extending rank of a small pool", exclude_extending_rank_small_pool),
     T("DOWNOUT rank of placed targets is not skipped",
       downout_rank_of_placed_targets_is_not_skipped),

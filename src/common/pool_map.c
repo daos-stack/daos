@@ -2586,6 +2586,67 @@ pool_map_rebuild_stale_ver(struct pool_map *map, struct pool_target_id_list *tgt
 	return max(changed_ver, dropped_ver);
 }
 
+/*
+ * Mark a lost component as \a status at \a ver by the rules of pool_comp_fallback(): co_fseq
+ * is kept if it was never placed, or if it goes back to DOWNOUT from a reintegration.
+ */
+static void
+comp_mark_lost(struct pool_component *comp, uint32_t status, uint32_t ver)
+{
+	bool keep_fseq;
+
+	keep_fseq = pool_comp_is_unplaced(comp) ||
+		    (pool_comp_is_downout2up(comp) && status == PO_COMP_ST_DOWNOUT);
+	pool_comp_set_fallback(comp, status, !keep_fseq, ver);
+}
+
+/*
+ * Mark the ancestors of \a comp whose children are all DOWN/DOWNOUT as \a status, as
+ * MAP_EXCLUDE does. Return true if \a comp is under \a domain.
+ */
+static bool
+dom_mark_lost_ancestors(struct pool_domain *domain, struct pool_component *comp, uint32_t status,
+			uint32_t ver)
+{
+	int i;
+
+	if (&domain->do_comp == comp)
+		return true;
+
+	for (i = 0; domain->do_children != NULL && i < domain->do_child_nr; i++) {
+		struct pool_domain *child = &domain->do_children[i];
+
+		if (!dom_mark_lost_ancestors(child, comp, status, ver))
+			continue;
+
+		if (&child->do_comp != comp && child->do_comp.co_status != status &&
+		    child_status_check(child, PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT))
+			comp_mark_lost(&child->do_comp, status, ver);
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Mark a target or rank whose storage is lost as \a status (DOWN or DOWNOUT), and bump the
+ * pool map version. The domains above a rank follow once all their children are down.
+ */
+void
+pool_map_comp_mark_lost(struct pool_map *map, struct pool_component *comp, uint32_t status)
+{
+	uint32_t ver;
+
+	D_ASSERTF(status == PO_COMP_ST_DOWN || status == PO_COMP_ST_DOWNOUT, "%u\n", status);
+	if (comp->co_status == status)
+		return;
+
+	ver = pool_map_bump_version(map);
+	comp_mark_lost(comp, status, ver);
+	/* otherwise e.g. the node added with an extending rank would stay UP */
+	if (comp->co_type != PO_COMP_TP_TARGET && map->po_tree != NULL)
+		dom_mark_lost_ancestors(map->po_tree, comp, status, ver);
+}
+
 static void
 fseq_sort_op_swap(void *array, int a, int b)
 {

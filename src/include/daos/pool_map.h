@@ -456,6 +456,8 @@ uint32_t
 pool_comp_fallback(struct pool_component *comp, bool failed, bool *new_fseq);
 void
 pool_comp_set_fallback(struct pool_component *comp, uint32_t status, bool new_fseq, uint32_t ver);
+void
+pool_map_comp_mark_lost(struct pool_map *map, struct pool_component *comp, uint32_t status);
 
 struct pool_domain *
 pool_map_find_dom_by_rank(struct pool_map *map, uint32_t rank);
