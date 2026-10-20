@@ -2529,6 +2529,7 @@ pool_map_tgts_changed_after(struct pool_map *map, struct pool_target_id_list *tg
  *
  * - DOWNOUT: it was excluded with its co_fseq kept, so no rebuild follows, and the data a
  *   running rebuild moved to it would be lost.
+ * - DRAIN or UP: it changes where a shard being rebuilt is written.
  *
  * A placed DOWN target has its own rebuild, so it is not checked. A rebuild which completes
  * also makes its targets DOWNOUT, but only a queued task sees that, and it just starts with
@@ -2548,7 +2549,7 @@ pool_map_tgts_dropped_after(struct pool_map *map, uint32_t ver)
 		struct pool_component *comp = &targets[i].ta_comp;
 		uint32_t               comp_ver;
 
-		if (comp->co_status != PO_COMP_ST_DOWNOUT)
+		if (!(comp->co_status & (PO_COMP_ST_DOWNOUT | PO_COMP_ST_DRAIN | PO_COMP_ST_UP)))
 			continue;
 
 		comp_ver = pool_comp_change_ver(comp);

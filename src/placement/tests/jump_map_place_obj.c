@@ -3011,6 +3011,15 @@ exclude_reintegrating_target(void **state)
 	assert_int_equal(jtc_stale_ver(&ctx, 1, reint_ver), ctx.ver);
 	assert_int_equal(pool_map_tgts_dropped_after(ctx.po_map, reint_ver), 0);
 
+	/*
+	 * A target drained or reintegrated after the rebuild version may drop the spare the
+	 * rebuild is migrating data to from the write layouts: the rebuild is stale too.
+	 */
+	reint_ver = ctx.ver;
+	jtc_update_targets(&ctx, MAP_DRAIN, 2, 1, false);
+	assert_int_equal(pool_map_tgts_dropped_after(ctx.po_map, reint_ver), ctx.ver);
+	assert_int_equal(pool_map_tgts_dropped_after(ctx.po_map, ctx.ver), 0);
+
 	jtc_fini(&ctx);
 }
 
