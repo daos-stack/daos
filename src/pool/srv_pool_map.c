@@ -461,6 +461,9 @@ dom_derive_one(struct pool_domain *dom, struct dom_derive_arg *arg)
 
 	D_DEBUG(DB_MD, "rank %u id %u status %u --> %u\n", comp->co_rank, comp->co_id,
 		comp->co_status, status);
+	/* same as a target, see update_tgt_up_to_upin() */
+	if (status == PO_COMP_ST_UPIN)
+		comp->co_flags &= ~(PO_COMPF_DOWN2UP | PO_COMPF_DOWN2OUT);
 	comp->co_status  = status;
 	arg->dda_updated = true;
 }

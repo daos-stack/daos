@@ -3024,6 +3024,39 @@ exclude_reintegrating_target(void **state)
 }
 
 /*
+ * Exclude a draining target: DOWN with a new co_fseq, like an UPIN one. The drain is stale,
+ * and the target only counts as a failure for the RF check once it is excluded.
+ */
+static void
+exclude_draining_target(void **state)
+{
+	struct jm_test_ctx  ctx;
+	struct pool_target *tgt;
+	uint32_t            drain_ver;
+
+	jtc_init(&ctx, 4, 1, 4, OC_RP_2G1, g_verbose);
+	jtc_update_targets(&ctx, MAP_DRAIN, 1, 1, false);
+	drain_ver = ctx.ver;
+	assert_success(pool_map_rf_verify(ctx.po_map, drain_ver, DAOS_PROP_CO_REDUN_RANK, 0));
+
+	jtc_update_targets(&ctx, MAP_EXCLUDE, 1, 1, false);
+	tgt = jtc_find_target(&ctx, 1);
+	assert_int_equal(tgt->ta_comp.co_status, PO_COMP_ST_DOWN);
+	assert_int_equal(tgt->ta_comp.co_fseq, ctx.ver);
+	assert_int_equal(jtc_stale_ver(&ctx, 1, drain_ver), ctx.ver);
+	assert_int_equal(jtc_stale_ver(&ctx, 1, ctx.ver), 0);
+	/* a new failure for a container which has only seen the drain */
+	assert_int_equal(pool_map_rf_verify(ctx.po_map, drain_ver, DAOS_PROP_CO_REDUN_RANK, 0),
+			 -DER_RF);
+	assert_success(pool_map_rf_verify(ctx.po_map, ctx.ver, DAOS_PROP_CO_REDUN_RANK, 0));
+
+	/* a failed drain can not revert the DOWN target to UPIN */
+	jtc_update_targets(&ctx, MAP_REVERT_REBUILD, 1, 1, false);
+	assert_int_equal(tgt->ta_comp.co_status, PO_COMP_ST_DOWN);
+	jtc_fini(&ctx);
+}
+
+/*
  * Extend ranks into existing nodes. The CURRENT layout skips the new targets, so the old
  * targets of these nodes must still be reusable once they are all used, otherwise placing
  * a wide object with node fault domain loops forever.
@@ -5118,6 +5151,7 @@ static const struct CMUnitTest tests[] = {
     T("targets a revert leaves DOWN, for the retry", revert_rebuild_down_tgts),
     T("targets a rebuild may complete by its version", rebuild_done_tgts_by_version),
     T("exclude reintegrating target", exclude_reintegrating_target),
+    T("exclude draining target", exclude_draining_target),
 };
 
 int

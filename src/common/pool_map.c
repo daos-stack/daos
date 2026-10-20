@@ -2043,7 +2043,7 @@ update_dom_status(struct pool_domain *domain, uint32_t id, uint32_t status, uint
 			if (child->do_comp.co_status &
 			    (PO_COMP_ST_NEW | PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT)) {
 				if (child->do_comp.co_status == PO_COMP_ST_DOWN)
-					child->do_comp.co_flags = PO_COMPF_DOWN2UP;
+					child->do_comp.co_flags |= PO_COMPF_DOWN2UP;
 				D_DEBUG(DB_MD, "rank %u id %u status %u --> %u\n",
 					child->do_comp.co_rank, child->do_comp.co_id,
 					child->do_comp.co_status, status);
@@ -2407,7 +2407,7 @@ pool_map_node_status_match(struct pool_domain *dom, unsigned int status)
  *
  *   status                             failed            reverted
  *   UPIN                               DOWN, new fseq    -
- *   DRAIN                              -                 - (the caller sets UPIN)
+ *   DRAIN                              DOWN, new fseq    - (the caller sets UPIN)
  *   UP, extending (co_fseq < co_ver)   DOWN, new fseq    NEW
  *   UP, reintegrating (co_fseq >= co_ver):
  *     from DOWN (DOWN2UP)              DOWN, new fseq    DOWN
@@ -2417,6 +2417,7 @@ pool_map_node_status_match(struct pool_domain *dom, unsigned int status)
  * "new fseq": co_fseq is set to the current pool map version; otherwise it is kept.
  * "-": nothing changes.
  *
+ * - DRAIN: it still holds live data, so its failure needs a rebuild.
  * - From DOWN: its failure was never rebuilt. Failing again is a new failure, a revert only
  *   takes it back.
  * - From DOWNOUT (also a creation-time one): its data is already on the spares, so only the
@@ -2435,6 +2436,7 @@ pool_comp_fallback(struct pool_component *comp, bool failed, bool *new_fseq)
 
 	switch (comp->co_status) {
 	case PO_COMP_ST_UPIN:
+	case PO_COMP_ST_DRAIN:
 		if (!failed)
 			return comp->co_status;
 		*new_fseq = true;
