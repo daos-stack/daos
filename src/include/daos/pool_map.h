@@ -143,7 +143,7 @@ pool_dtx_leader_candidate_status(uint32_t status)
  * (normally 1), so co_fseq == co_ver is a unique baseline mark.
  *
  * Neither co_fseq nor co_ver is touched by MAP_REINT, MAP_EXTEND, MAP_ADD_IN, or
- * MAP_REVERT_REBUILD (baseline branch also restores co_in_ver = co_ver), so this
+ * MAP_REVERT_REBUILD, so this
  * invariant survives a baseline reint -> revert-failure round trip: a baseline that
  * failed to reintegrate is still classified as baseline.
  */
@@ -177,6 +177,17 @@ pool_comp_is_drain_downout(struct pool_component *comp)
 {
 	return comp->co_status == PO_COMP_ST_DOWNOUT && !(comp->co_flags & PO_COMPF_DOWN2OUT) &&
 	       !pool_comp_is_creation_downout(comp);
+}
+
+/**
+ * True if the component is being reintegrated (UP) from DOWNOUT, including a creation-time
+ * DOWNOUT: not from DOWN (DOWN2UP), and not being extended.
+ */
+static inline bool
+pool_comp_is_downout2up(struct pool_component *comp)
+{
+	return comp->co_status == PO_COMP_ST_UP && !(comp->co_flags & PO_COMPF_DOWN2UP) &&
+	       comp->co_fseq >= comp->co_ver;
 }
 
 /** a leaf of pool map */
@@ -422,6 +433,16 @@ update_dom_status_by_tgt_id(struct pool_map *map, uint32_t tgt_id, uint32_t stat
 			    uint32_t version, bool *updated, bool for_revert);
 bool
 pool_map_node_status_match(struct pool_domain *dom, unsigned int status);
+uint32_t
+pool_map_tgts_changed_after(struct pool_map *map, struct pool_target_id_list *tgts, uint32_t ver);
+uint32_t
+pool_map_tgts_dropped_after(struct pool_map *map, uint32_t ver);
+uint32_t
+pool_map_rebuild_stale_ver(struct pool_map *map, struct pool_target_id_list *tgts, uint32_t ver);
+uint32_t
+pool_comp_fallback(struct pool_component *comp, bool failed, bool *new_fseq);
+void
+pool_comp_set_fallback(struct pool_component *comp, uint32_t status, bool new_fseq, uint32_t ver);
 
 struct pool_domain *
 pool_map_find_dom_by_rank(struct pool_map *map, uint32_t rank);

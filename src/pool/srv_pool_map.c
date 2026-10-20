@@ -52,6 +52,40 @@ update_tgt_down_drain_to_downout(uuid_t pool_uuid, struct pool_map *map, struct 
 }
 
 /*
+ * Apply pool_comp_fallback() to a target which failed (MAP_EXCLUDE) or whose rebuild is
+ * reverted (MAP_REVERT_REBUILD). Return 1 if the target is changed, 0 if not.
+ */
+static int
+update_tgt_fallback(uuid_t pool_uuid, struct pool_map *map, struct pool_target *target, bool failed,
+		    bool print_changes, uint32_t *version)
+{
+	struct pool_component *comp = &target->ta_comp;
+	uint32_t               old  = comp->co_status;
+	const char            *what;
+	bool                   new_fseq;
+	uint32_t               status;
+
+	status = pool_comp_fallback(comp, failed, &new_fseq);
+	if (status == old) {
+		D_INFO(DF_MAP ": Skip %s %s " DF_TARGET "\n", DP_MAP(pool_uuid, map),
+		       failed ? "exclude" : "REVERT_REBUILD", pool_comp_state2str(old),
+		       DP_TARGET(target));
+		return 0;
+	}
+
+	pool_comp_set_fallback(comp, status, new_fseq, ++(*version));
+	/* "is down" is what the operators and control/log_entry.py look for in the journal */
+	what = (failed && status == PO_COMP_ST_DOWN) ? "down" : "reverted";
+	if (print_changes)
+		D_PRINT(DF_MAP ": " DF_TARGET " is %s.\n", DP_MAP(pool_uuid, map),
+			DP_TARGET(target), what);
+	D_INFO(DF_MAP ": " DF_TARGET " is %s, %s -> %s, fseq %u%s\n", DP_MAP(pool_uuid, map),
+	       DP_TARGET(target), what, pool_comp_state2str(old), pool_comp_state2str(status),
+	       comp->co_fseq, new_fseq ? " (new)" : "");
+	return 1;
+}
+
+/*
  * Updates a single target by the operation given in opc
  * If something changed, *version is incremented
  *
@@ -75,36 +109,16 @@ update_one_tgt(uuid_t pool_uuid, struct pool_map *map, struct pool_target *targe
 
 	switch (opc) {
 	case MAP_EXCLUDE:
-		switch (target->ta_comp.co_status) {
-		case PO_COMP_ST_DOWN:
-		case PO_COMP_ST_DOWNOUT:
-		case PO_COMP_ST_DRAIN:
-			/* Nothing to do, already excluded */
-			D_INFO(DF_MAP ": Skip exclude down " DF_TARGET "\n", DP_MAP(pool_uuid, map),
-			       DP_TARGET(target));
-			break;
-		case PO_COMP_ST_UP:
-		case PO_COMP_ST_UPIN:
-			D_DEBUG(DB_MD, DF_MAP ": change " DF_TARGET " to DOWN\n",
-				DP_MAP(pool_uuid, map), DP_TARGET(target));
-			target->ta_comp.co_status = PO_COMP_ST_DOWN;
-			target->ta_comp.co_fseq = ++(*version);
-			if (print_changes)
-				D_PRINT(DF_MAP ": " DF_TARGET " is down.\n", DP_MAP(pool_uuid, map),
-					DP_TARGET(target));
-			D_INFO(DF_MAP ": " DF_TARGET " is down.\n", DP_MAP(pool_uuid, map),
-			       DP_TARGET(target));
-			rc = 1;
-			break;
-		case PO_COMP_ST_NEW:
-			/*
-			 * TODO: Add some handling for what happens when
-			 * addition fails. Probably need to remove these
-			 * targets from the pool map, rather than setting them
-			 * to a different state
-			 */
+		/*
+		 * TODO: Add some handling for what happens when
+		 * addition fails. Probably need to remove these
+		 * targets from the pool map, rather than setting them
+		 * to a different state
+		 */
+		if (target->ta_comp.co_status == PO_COMP_ST_NEW)
 			return -DER_NOSYS;
-		}
+		rc = update_tgt_fallback(pool_uuid, map, target, true /* failed */, print_changes,
+					 version);
 		break;
 	case MAP_DRAIN:
 		switch (target->ta_comp.co_status) {
@@ -271,69 +285,8 @@ update_one_tgt(uuid_t pool_uuid, struct pool_map *map, struct pool_target *targe
 			rc = 1;
 			break;
 		case PO_COMP_ST_UP:
-			/*
-			 * A UP target can come from three prior states, distinguished by the
-			 * relationship between co_fseq and co_ver (never touched by MAP_REINT
-			 * or MAP_EXTEND, so this is stable):
-			 *
-			 *   co_fseq <  co_ver : fresh MAP_EXTEND (NEW->UP). fseq was
-			 *                       initialized to 1 in gen_pool_buf() and co_ver
-			 *                       is the extend map version, which is > 1.
-			 *                       Revert to NEW.
-			 *   co_fseq == co_ver : baseline creation-DOWNOUT reintegration
-			 *                       (see pool_comp_is_creation_downout()).
-			 *                       Revert to DOWNOUT, preserving the invariant
-			 *                       (do not touch co_out_ver).
-			 *   co_fseq >  co_ver : real UPIN->DOWN/DRAIN->DOWNOUT->UP or
-			 *                       UPIN->DOWN->UP (DOWN2UP). MAP_EXCLUDE bumped
-			 *                       co_fseq strictly above co_ver. Revert to
-			 *                       DOWN if DOWN2UP flag is set, otherwise
-			 *                       DOWNOUT.
-			 *
-			 * Do NOT rely on co_in_ver here: both MAP_EXTEND and MAP_REINT bump
-			 * it on the UP transition, so it cannot distinguish these cases.
-			 */
-			if (target->ta_comp.co_fseq < target->ta_comp.co_ver) {
-				D_DEBUG(DB_MD, DF_MAP ": change " DF_TARGET " to NEW\n",
-					DP_MAP(pool_uuid, map), DP_TARGET(target));
-				target->ta_comp.co_status = PO_COMP_ST_NEW;
-				target->ta_comp.co_in_ver = 0;
-				++(*version);
-			} else if (target->ta_comp.co_fseq == target->ta_comp.co_ver) {
-				D_DEBUG(DB_MD,
-					DF_MAP ": revert baseline reint " DF_TARGET " to DOWNOUT\n",
-					DP_MAP(pool_uuid, map), DP_TARGET(target));
-				target->ta_comp.co_status = PO_COMP_ST_DOWNOUT;
-				/*
-				 * Restore co_in_ver == co_ver == co_fseq to keep every baseline
-				 * invariant intact so subsequent reint attempts behave the same
-				 * as the very first attempt.
-				 */
-				target->ta_comp.co_in_ver = target->ta_comp.co_ver;
-				++(*version);
-			} else {
-				if (target->ta_comp.co_flags & PO_COMPF_DOWN2UP) {
-					D_DEBUG(DB_MD,
-						DF_MAP ": change " DF_TARGET " to DOWN fseq %u\n",
-						DP_MAP(pool_uuid, map), DP_TARGET(target),
-						target->ta_comp.co_fseq);
-					target->ta_comp.co_status = PO_COMP_ST_DOWN;
-				} else {
-					D_DEBUG(DB_MD,
-						DF_MAP ": change " DF_TARGET
-						" to DOWNOUT fseq %u\n",
-						DP_MAP(pool_uuid, map), DP_TARGET(target),
-						target->ta_comp.co_fseq);
-					target->ta_comp.co_status = PO_COMP_ST_DOWNOUT;
-				}
-				target->ta_comp.co_out_ver = ++(*version);
-			}
-			if (print_changes)
-				D_PRINT(DF_MAP ": " DF_TARGET " is reverted.\n",
-					DP_MAP(pool_uuid, map), DP_TARGET(target));
-			D_INFO(DF_MAP ": " DF_TARGET " is reverted.\n", DP_MAP(pool_uuid, map),
-			       DP_TARGET(target));
-			rc = 1;
+			rc = update_tgt_fallback(pool_uuid, map, target, false /* failed */,
+						 print_changes, version);
 			break;
 		}
 		break;
@@ -346,11 +299,45 @@ update_one_tgt(uuid_t pool_uuid, struct pool_map *map, struct pool_target *targe
 	return rc;
 }
 
+/*
+ * Status a domain takes when its targets are excluded, or the current one if nothing changes.
+ * Same rules as for a target, see pool_comp_fallback(), but a domain only follows its targets.
+ */
+static uint32_t
+dom_excluded_status(struct pool_domain *dom, bool exclude_rank, bool *new_fseq)
+{
+	uint32_t status = pool_comp_fallback(&dom->do_comp, true /* failed */, new_fseq);
+
+	if (status == dom->do_comp.co_status)
+		return status;
+
+	/*
+	 * All its targets are DOWNOUT again, so the reintegration is over: take the domain back
+	 * too, SWIM or not. Nothing else would, the finish and revert skip DOWNOUT targets.
+	 */
+	if (dom->do_comp.co_status == PO_COMP_ST_UP &&
+	    pool_map_node_status_match(dom, PO_COMP_ST_DOWNOUT)) {
+		*new_fseq = false;
+		return PO_COMP_ST_DOWNOUT;
+	}
+
+	/* Otherwise only change the dom status if it is from SWIM eviction */
+	if (!exclude_rank || !pool_map_node_status_match(dom, PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT))
+		return dom->do_comp.co_status;
+
+	/* a DOWN target of a domain reintegrated from DOWNOUT is a new failure */
+	if (status == PO_COMP_ST_DOWNOUT)
+		*new_fseq = true;
+	return PO_COMP_ST_DOWN;
+}
+
 static void
 update_one_dom(struct pool_map *map, struct pool_domain *dom, struct pool_target *tgt,
 	       int opc, bool exclude_rank, uint32_t *version)
 {
-	bool updated = false;
+	uint32_t status;
+	bool     new_fseq;
+	bool     updated = false;
 
 	switch(opc) {
 	case MAP_REINT:
@@ -365,12 +352,10 @@ update_one_dom(struct pool_map *map, struct pool_domain *dom, struct pool_target
 						    *version, &updated, false);
 		break;
 	case MAP_EXCLUDE:
-		/* Only change the dom status if it is from SWIM eviction */
-		if (exclude_rank &&
-		    !(dom->do_comp.co_status & (PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT)) &&
-		    pool_map_node_status_match(dom, PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT))
-			update_dom_status_by_tgt_id(map, tgt->ta_comp.co_id, PO_COMP_ST_DOWN,
-						    *version, &updated, false);
+		status = dom_excluded_status(dom, exclude_rank, &new_fseq);
+		if (status != dom->do_comp.co_status)
+			update_dom_status_by_tgt_id(map, tgt->ta_comp.co_id, status, *version,
+						    &updated, !new_fseq);
 		break;
 	default:
 		break;
@@ -453,17 +438,15 @@ dom_derive_one(struct pool_domain *dom, struct dom_derive_arg *arg)
 				status          = PO_COMP_ST_UPIN;
 				comp->co_in_ver = arg->dda_version;
 			}
-		} else if (comp->co_fseq < comp->co_ver) {
-			status          = PO_COMP_ST_NEW;
-			comp->co_in_ver = 0;
 		} else {
-			if (comp->co_fseq > comp->co_ver && comp->co_flags == PO_COMPF_DOWN2UP)
-				status = PO_COMP_ST_DOWN;
-			else
-				status = PO_COMP_ST_DOWNOUT;
-			/* Only change to DOWNOUT/DOWN if all of children are DOWNOUT/DOWN */
-			if (!dom_child_match(dom, down, true /* all */))
+			/* back to what it comes from, as a target: see pool_comp_fallback() */
+			status = pool_comp_fallback(comp, false /* failed */, NULL);
+			if (status == PO_COMP_ST_NEW) {
+				comp->co_in_ver = 0;
+			} else if (!dom_child_match(dom, down, true /* all */)) {
+				/* only if all the children are DOWNOUT/DOWN */
 				return;
+			}
 		}
 	} else if (comp->co_status == PO_COMP_ST_DOWN && arg->dda_opc == MAP_FINISH_REBUILD &&
 		   arg->dda_exclude_rank) {

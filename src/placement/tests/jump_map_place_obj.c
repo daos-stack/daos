@@ -2922,6 +2922,98 @@ no_hidden_peer_source(void **state)
 	assert_true(st.peered > st.relocated);
 }
 
+static struct pool_target *
+jtc_find_target(struct jm_test_ctx *ctx, uint32_t id)
+{
+	struct pool_target *tgt = NULL;
+
+	assert_int_equal(1, pool_map_find_target(ctx->po_map, id, &tgt));
+	return tgt;
+}
+
+/* apply @opc to targets [@start, @start + @nr) in a single update, as a rank exclusion does */
+static void
+jtc_update_targets(struct jm_test_ctx *ctx, int opc, uint32_t start, uint32_t nr, bool exclude_rank)
+{
+	struct pool_target_id_list tgts;
+	uint32_t                   i;
+
+	D_ALLOC_ARRAY(tgts.pti_ids, nr);
+	assert_non_null(tgts.pti_ids);
+	tgts.pti_number = nr;
+	for (i = 0; i < nr; i++)
+		tgts.pti_ids[i].pti_id = start + i;
+
+	assert_success(ds_pool_map_tgts_update(NULL, ctx->po_map, &tgts, opc, exclude_rank, NULL,
+					       ctx->enable_print_debug_msgs));
+	D_FREE(tgts.pti_ids);
+
+	ctx->ver = pool_map_get_version(ctx->po_map);
+	pool_map_update_failed_cnt(ctx->po_map);
+	assert_success(pool_map_set_version(ctx->po_map, ctx->ver));
+	pl_map_update(ctx->pl_uuid, ctx->po_map, false, PL_TYPE_JUMP_MAP);
+}
+
+/* whether a rebuild of @ver, of target @id only, is stale */
+static uint32_t
+jtc_stale_ver(struct jm_test_ctx *ctx, uint32_t id, uint32_t ver)
+{
+	struct pool_target_id      tgt_id = {.pti_id = id};
+	struct pool_target_id_list tgts   = {.pti_number = 1, .pti_ids = &tgt_id};
+
+	return pool_map_tgts_changed_after(ctx->po_map, &tgts, ver);
+}
+
+/*
+ * Exclude a target being reintegrated from DOWNOUT: its data is still on the spares, so it
+ * goes back to DOWNOUT with its co_fseq, and the rebuilds older than that are stale.
+ * A target reintegrated from DOWN gets a new co_fseq instead, and has its own rebuild.
+ */
+static void
+exclude_reintegrating_target(void **state)
+{
+	struct jm_test_ctx  ctx;
+	struct pool_target *tgt;
+	uint32_t            fseq, reint_ver;
+
+	jtc_init(&ctx, 4, 1, 4, OC_RP_2G1, g_verbose);
+
+	/* DOWNOUT -> UP -> excluded: back to DOWNOUT with the same fseq */
+	tgt = jtc_find_target(&ctx, 0);
+	jtc_update_targets(&ctx, MAP_EXCLUDE, 0, 1, false);
+	jtc_update_targets(&ctx, MAP_FINISH_REBUILD, 0, 1, false);
+	fseq = tgt->ta_comp.co_fseq;
+	jtc_update_targets(&ctx, MAP_REINT, 0, 1, false);
+	reint_ver = ctx.ver;
+	assert_int_equal(jtc_stale_ver(&ctx, 0, reint_ver), 0);
+	assert_int_equal(pool_map_tgts_dropped_after(ctx.po_map, reint_ver), 0);
+
+	jtc_update_targets(&ctx, MAP_EXCLUDE, 0, 1, false);
+	assert_int_equal(tgt->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(tgt->ta_comp.co_fseq, fseq);
+	assert_int_equal(tgt->ta_comp.co_flags, PO_COMPF_DOWN2OUT);
+	assert_int_equal(tgt->ta_comp.co_out_ver, ctx.ver);
+	/* the rebuilds of the older versions are stale, but not one of the new version */
+	assert_int_equal(jtc_stale_ver(&ctx, 0, reint_ver), ctx.ver);
+	assert_int_equal(pool_map_tgts_dropped_after(ctx.po_map, reint_ver), ctx.ver);
+	assert_int_equal(jtc_stale_ver(&ctx, 0, ctx.ver), 0);
+	assert_int_equal(pool_map_tgts_dropped_after(ctx.po_map, ctx.ver), 0);
+
+	/* DOWN -> UP (DOWN2UP) -> excluded: DOWN with a new fseq */
+	tgt = jtc_find_target(&ctx, 1);
+	jtc_update_targets(&ctx, MAP_EXCLUDE, 1, 1, false);
+	jtc_update_targets(&ctx, MAP_REINT, 1, 1, false);
+	reint_ver = ctx.ver;
+	jtc_update_targets(&ctx, MAP_EXCLUDE, 1, 1, false);
+	assert_int_equal(tgt->ta_comp.co_status, PO_COMP_ST_DOWN);
+	assert_int_equal(tgt->ta_comp.co_fseq, ctx.ver);
+	/* its reintegration is stale, the other rebuilds are not */
+	assert_int_equal(jtc_stale_ver(&ctx, 1, reint_ver), ctx.ver);
+	assert_int_equal(pool_map_tgts_dropped_after(ctx.po_map, reint_ver), 0);
+
+	jtc_fini(&ctx);
+}
+
 /*
  * Extend ranks into existing nodes. The CURRENT layout skips the new targets, so the old
  * targets of these nodes must still be reusable once they are all used, otherwise placing
@@ -3065,8 +3157,8 @@ creation_downout_classifier(void **state)
 
 	/*
 	 * Baseline reint failure round-trip: MAP_REVERT_REBUILD's baseline
-	 * branch restores co_in_ver = co_ver and leaves co_fseq alone, so the
-	 * baseline classifier is still true after a failed reint attempt.
+	 * branch leaves co_fseq alone, so the baseline classifier is still true
+	 * after a failed reint attempt.
 	 */
 	memset(&comp, 0, sizeof(comp));
 	comp.co_status = PO_COMP_ST_DOWNOUT;
@@ -3154,12 +3246,12 @@ revert_rebuild_three_way(void **state)
 	assert_int_equal(tgt0->ta_comp.co_in_ver, 0);
 
 	/*
-	 * tgt1: baseline reint revert -> DOWNOUT, co_in_ver restored to
-	 * co_ver so the (fseq == co_ver == co_in_ver) baseline invariant is
-	 * intact. co_fseq must be untouched to preserve the classifier.
+	 * tgt1: baseline reint revert -> DOWNOUT, co_out_ver records the
+	 * revert version, see pool_map_tgts_dropped_after(). co_fseq must be
+	 * untouched to preserve the classifier.
 	 */
 	assert_int_equal(tgt1->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
-	assert_int_equal(tgt1->ta_comp.co_in_ver, tgt1->ta_comp.co_ver);
+	assert_true(tgt1->ta_comp.co_out_ver > tgt1->ta_comp.co_ver);
 	assert_int_equal(tgt1->ta_comp.co_fseq, tgt1->ta_comp.co_ver);
 	assert_true(pool_comp_is_creation_downout(&tgt1->ta_comp));
 	assert_false(pool_comp_is_failed_downout(&tgt1->ta_comp));
@@ -4228,7 +4320,8 @@ reclaim_old_version_after_newer_rebuild(void **state)
  * Shard 0 sits on A. A fails and is rebuilt onto C (A is DOWNOUT). A is reintegrated (UP), and
  * is excluded again (DOWN) before the reintegration moved the shard back: the data is on C.
  *
- * A cleanup run at this point does not keep the copy on C.
+ * The exclusion only aborts the reintegration: A goes back to DOWNOUT with its co_fseq, so a
+ * cleanup run at any of these points keeps the copy on C.
  */
 static void
 reclaim_after_interrupted_reint(void **state)
@@ -4265,8 +4358,10 @@ reclaim_after_interrupted_reint(void **state)
 			hidden_up++;
 		pl_obj_layout_free(layout);
 
-		/* A is excluded again */
+		/* A is excluded again: reverted to DOWNOUT, see update_one_tgt() */
 		jtc_set_status_on_target(&ctx, DOWN, tgt_a);
+		assert_int_equal(jtc_find_target(&ctx, tgt_a)->ta_comp.co_status,
+				 PO_COMP_ST_DOWNOUT);
 		jtc_pl_refresh(&ctx);
 		jtc_place_reclaim(&ctx, pool_map_get_version(ctx.po_map), &layout);
 		if (!jtc_reclaim_keeps(&ctx, layout, tgt_c, 0)) {
@@ -4278,10 +4373,7 @@ reclaim_after_interrupted_reint(void **state)
 		}
 		pl_obj_layout_free(layout);
 
-		/*
-		 * A is DOWNOUT again, which is what the completion of the interrupted
-		 * reintegration by its target list makes of it today.
-		 */
+		/* the completion of the interrupted reintegration has nothing left to do */
 		jtc_set_status_on_target(&ctx, DOWNOUT, tgt_a);
 		jtc_pl_refresh(&ctx);
 		jtc_place_reclaim(&ctx, pool_map_get_version(ctx.po_map), &layout);
@@ -4296,12 +4388,8 @@ reclaim_after_interrupted_reint(void **state)
 		      hidden_up, hidden_down, hidden_downout, JTC_SCOPE_OBJ_NR);
 	/* while A is UP the layout still goes to C */
 	assert_int_equal(hidden_up, 0);
-	/*
-	 * Baseline, not a requirement: a DOWN target is taken as coming from UPIN and stays in
-	 * the read only layout, so C is not kept. A cleanup must not run in this state.
-	 */
-	assert_int_equal(hidden_down, JTC_SCOPE_OBJ_NR);
-	/* once A is DOWNOUT the layout goes to C again */
+	/* A is DOWNOUT with its co_fseq again as soon as it is excluded: the layout goes to C */
+	assert_int_equal(hidden_down, 0);
 	assert_int_equal(hidden_downout, 0);
 }
 
@@ -4514,6 +4602,7 @@ finish_rebuild_by_version(void **state)
 	uint32_t            in_ver;
 	uint32_t            dom_in_ver;
 	uint32_t            map_ver;
+	uint32_t            fseq;
 
 	/* 4 ranks, 2 targets each */
 	gen_maps(1, 4, 1, 2, &po_map, &pl_map);
@@ -4572,11 +4661,10 @@ finish_rebuild_by_version(void **state)
 
 	/*
 	 * (c) the rank of targets 4 and 5 is DOWNOUT. Target 5 is reintegrated, and is excluded
-	 * again before that completes. It is the only target of the task of the reintegration,
-	 * and no target at all is left of the rebuild version, but the completion still makes
-	 * it DOWNOUT, as it always did: its shards are on the spares of the first rebuild, and
-	 * the reclaim which follows only keeps them once the target is DOWNOUT, see
-	 * reclaim_after_interrupted_reint().
+	 * again before that completes. The exclusion only aborts the reintegration: the target
+	 * goes back to DOWNOUT with its co_fseq, as its shards are still on the spares of the
+	 * first rebuild, see reclaim_after_interrupted_reint(), and the rank with it. Nothing
+	 * is left for the completion of the reintegration.
 	 */
 	ids[0] = 4;
 	ids[1] = 5;
@@ -4591,18 +4679,16 @@ finish_rebuild_by_version(void **state)
 	jtc_scope_update(po_map, &ids[1], 1, MAP_REINT, false);
 	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UP);
 	ver = pool_map_get_version(po_map);
+	fseq = tgt[1]->ta_comp.co_fseq;
 	jtc_scope_update(po_map, &ids[1], 1, MAP_EXCLUDE, false);
-	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_DOWN);
-	assert_true(tgt[1]->ta_comp.co_fseq > ver);
-	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UP);
-	map_ver = pool_map_get_version(po_map);
-	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver, &ids[1], 1) > map_ver);
 	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(tgt[1]->ta_comp.co_fseq, fseq);
+	assert_true(tgt[1]->ta_comp.co_out_ver > ver);
 	/* No child of the rank is UP any more, it does not stay UP; and none is in the pool, it
 	 * is not UPIN: DOWNOUT, as before the reintegration.
 	 */
 	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_DOWNOUT);
-	/* once more: nothing left, the map does not change */
+	/* nothing left, the map does not change */
 	map_ver = pool_map_get_version(po_map);
 	assert_int_equal(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver, &ids[1], 1), 0);
 	assert_int_equal(pool_map_get_version(po_map), map_ver);
@@ -5022,6 +5108,7 @@ static const struct CMUnitTest tests[] = {
     T("domains after the completion and the revert of a rebuild", rebuild_end_domains),
     T("targets a revert leaves DOWN, for the retry", revert_rebuild_down_tgts),
     T("targets a rebuild may complete by its version", rebuild_done_tgts_by_version),
+    T("exclude reintegrating target", exclude_reintegrating_target),
 };
 
 int

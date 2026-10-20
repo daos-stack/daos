@@ -7586,6 +7586,8 @@ struct pool_rebuild_end {
  *				selected by rebuild version from the pool map of this
  *				transaction, see ds_pool_map_rebuild_end(), and \a tgts
  *				must be empty
+ *				A MAP_FINISH_REBUILD of a stale rebuild is rejected with
+ *				-DER_STALE, see pool_map_rebuild_stale_ver()
  */
 static int
 pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclude_rank,
@@ -7601,6 +7603,7 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 	struct pool_map	       *map;
 	uint32_t		map_version_before;
 	uint32_t		map_version;
+	uint32_t                stale_ver = 0;
 	struct pool_buf	       *map_buf = NULL;
 	struct pool_domain     *node;
 	bool			updated = false;
@@ -7711,6 +7714,18 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 	 * before and after. If the version hasn't changed, we are done.
 	 */
 	map_version_before = pool_map_get_version(map);
+	if (rbe != NULL && opc == MAP_FINISH_REBUILD) {
+		/*
+		 * Check within this TX, before the map is modified: the map may have changed since
+		 * the rebuild leader saw the rebuild done.
+		 */
+		stale_ver = pool_map_rebuild_stale_ver(map, rbe->pre_tgts, rbe->pre_ver);
+	} else if (opc == MAP_REINT) {
+		/* Do not reintegrate a target until its stale rebuild task has been aborted. */
+		rc = ds_rebuild_reint_check(svc->ps_uuid, map, tgts);
+		if (rc != 0)
+			D_GOTO(out_map, rc);
+	}
 	if (rbe != NULL)
 		rc = ds_pool_map_rebuild_end(svc->ps_uuid, map, opc, rbe->pre_ver, rbe->pre_tgts,
 					     tgt_map_ver, true /* print_changes */,
@@ -7725,6 +7740,17 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 		DP_UUID(svc->ps_uuid), map_version_before, map_version);
 	if (map_version == map_version_before)
 		D_GOTO(out_map, rc = 0);
+
+	/*
+	 * Reject only if this completion changed the map: a retry of a completion which was
+	 * already committed changes nothing and must succeed, see rebuild_finish_wait().
+	 */
+	if (stale_ver != 0) {
+		D_INFO(DF_UUID
+		       ": reject finishing stale rebuild ver %u, target changed at ver %u\n",
+		       DP_UUID(svc->ps_uuid), rbe->pre_ver, stale_ver);
+		D_GOTO(out_map, rc = -DER_STALE);
+	}
 
 	/*
 	 * If the map modification affects myself, leave it to a new PS leader
