@@ -866,6 +866,14 @@ crt_context_destroy(crt_context_t crt_ctx, int force)
 
 	provider = ctx->cc_hg_ctx.chc_provider;
 
+	/*
+	 * Registered memory regions hold bulk handles of this context. Drop them only now that
+	 * the context is going away, and before its Mercury class does. If crt_hg_ctx_fini()
+	 * fails and the context stays, the regions are registered again by their next
+	 * crt_mem_bind() on it.
+	 */
+	crt_mem_ctx_fini(crt_ctx);
+
 	if (ctx->cc_hg_ctx.chc_hgcla != NULL && !ctx->cc_hg_ctx.chc_shared_hg_class) {
 		struct crt_prov_gdata *prov_data;
 
