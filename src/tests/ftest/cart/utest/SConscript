@@ -1,11 +1,12 @@
 # (C) Copyright 2016-2023 Intel Corporation.
+# (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 #
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 #
 """Unit tests"""
 
 TEST_SRC = ['test_linkage.cpp', 'utest_hlc.c', 'utest_swim.c',
-            'utest_portnumber.c', 'utest_protocol.c']
+            'utest_portnumber.c', 'utest_protocol.c', 'utest_mem.c']
 LIBPATH = [Dir('../../'), Dir('../../../gurt')]
 
 
