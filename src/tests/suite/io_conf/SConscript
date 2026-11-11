@@ -6,7 +6,7 @@ def scons():
     Import(['denv', 'daos_test_tgt', 'daos_epoch_io', 'daos_test_rebuild', 'daos_test_obj'])
 
     libraries = ['daos_common', 'daos', 'dfs', 'daos_tests', 'gurt', 'cart', 'uuid']
-    libraries += ['cmocka', 'json-c', 'dpar']
+    libraries += ['cmocka', 'json-c', 'dpar', 'dl']
 
     iogen = denv.SharedObject('daos_generate_io_conf.c')
     daos_gen_io_conf = denv.d_test_program('daos_gen_io_conf',
