@@ -191,6 +191,7 @@
     - cmd: ["src/tests/ftest/cart/utest/utest_hlc"]
     - cmd: ["src/tests/ftest/cart/utest/utest_protocol"]
     - cmd: ["src/tests/ftest/cart/utest/utest_swim"]
+    - cmd: ["src/tests/ftest/cart/utest/utest_mem"]
 - name: storage_estimator
   base: "DAOS_BASE"
   memcheck: False
