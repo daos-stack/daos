@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2016-2023 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -176,6 +177,50 @@ daos_array_read(daos_handle_t oh, daos_handle_t th, daos_array_iod_t *iod,
 	args->th	= th;
 	args->iod	= iod;
 	args->sgl	= sgl;
+
+	return dc_task_schedule(task, true);
+}
+
+int
+daos_array_read_ma(daos_handle_t oh, daos_handle_t th, daos_array_iod_t *iod, d_sg_list_t *sgl,
+		   const daos_mem_attr_t *mem_attr, daos_event_t *ev)
+{
+	daos_array_io_t *args;
+	tse_task_t      *task;
+	int              rc;
+
+	rc = dc_task_create(dc_array_read, NULL, ev, &task);
+	if (rc)
+		return rc;
+
+	args           = dc_task_get_args(task);
+	args->oh       = oh;
+	args->th       = th;
+	args->iod      = iod;
+	args->sgl      = sgl;
+	args->mem_attr = mem_attr;
+
+	return dc_task_schedule(task, true);
+}
+
+int
+daos_array_write_ma(daos_handle_t oh, daos_handle_t th, daos_array_iod_t *iod, d_sg_list_t *sgl,
+		    const daos_mem_attr_t *mem_attr, daos_event_t *ev)
+{
+	daos_array_io_t *args;
+	tse_task_t      *task;
+	int              rc;
+
+	rc = dc_task_create(dc_array_write, NULL, ev, &task);
+	if (rc)
+		return rc;
+
+	args           = dc_task_get_args(task);
+	args->oh       = oh;
+	args->th       = th;
+	args->iod      = iod;
+	args->sgl      = sgl;
+	args->mem_attr = mem_attr;
 
 	return dc_task_schedule(task, true);
 }

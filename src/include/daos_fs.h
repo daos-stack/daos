@@ -689,6 +689,60 @@ dfs_writex(dfs_t *dfs, dfs_obj_t *obj, dfs_iod_t *iod, d_sg_list_t *sgl,
 	   daos_event_t *ev);
 
 /**
+ * Memory attributes variant of dfs_read(), for GPU and other device memory buffers and for
+ * buffers inside a region registered with daos_mem_register().
+ *
+ * \param[in]	dfs	Pointer to the mounted file system.
+ * \param[in]	obj	Opened file object.
+ * \param[in]	sgl	Scatter/Gather list for data buffer.
+ * \param[in]	mem_attr
+ *			Optional memory attributes of \a sgl (one for the whole call). NULL for
+ *			host memory, which makes the call the same as dfs_read(). It is copied.
+ * \param[in]	off	Offset into the file to read from.
+ * \param[out]	read_size
+ *			How much data is actually read.
+ * \param[in]	ev	Completion event, it is optional and can be NULL.
+ *			Function will run in blocking mode if \a ev is NULL.
+ *
+ * For device memory (see daos_array_read_ma() and daos_obj_fetch_ma()):
+ * - ENOTSUP for a file with an erasure-coded object class, which is the default class of a
+ *   file in a container with a redundancy factor; create such files with a replicated class;
+ * - ENOTSUP for a read over a hole inside the file size, which the CPU cannot zero. The
+ *   buffer content is then undefined, and the caller reads the range with a host buffer;
+ * - a read past the end of the file is short and leaves the rest of the buffer untouched;
+ * - data read from a container with checksums is not verified.
+ *
+ * There is no memory attributes variant of dfs_readx() and dfs_writex() yet; they may be added
+ * later as dfs_readx_ma() and dfs_writex_ma().
+ *
+ * \return		0 on success, errno code on failure.
+ */
+int
+dfs_read_ma(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, const daos_mem_attr_t *mem_attr,
+	    daos_off_t off, daos_size_t *read_size, daos_event_t *ev);
+
+/**
+ * Memory attributes variant of dfs_write(), see dfs_read_ma() for \a mem_attr.
+ *
+ * \param[in]	dfs	Pointer to the mounted file system.
+ * \param[in]	obj	Opened file object.
+ * \param[in]	sgl	Scatter/Gather list for data buffer.
+ * \param[in]	mem_attr
+ *			Optional memory attributes of \a sgl. NULL for host memory.
+ * \param[in]	off	Offset into the file to write to.
+ * \param[in]	ev	Completion event, it is optional and can be NULL.
+ *			Function will run in blocking mode if \a ev is NULL.
+ *
+ * For device memory the write fails with ENOTSUP on a file with an erasure-coded object class
+ * and in a container with checksums or dedup (see daos_obj_update_ma()).
+ *
+ * \return		0 on success, errno code on failure.
+ */
+int
+dfs_write_ma(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, const daos_mem_attr_t *mem_attr,
+	     daos_off_t off, daos_event_t *ev);
+
+/**
  * Query size of file data.
  *
  * \param[in]	dfs	Pointer to the mounted file system.

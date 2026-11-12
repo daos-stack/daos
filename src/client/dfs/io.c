@@ -59,7 +59,8 @@ out:
 
 static int
 dfs_read_int(dfs_t *dfs, dfs_obj_t *obj, daos_off_t off, dfs_iod_t *iod, d_sg_list_t *sgl,
-	     daos_size_t buf_size, daos_size_t *read_size, daos_event_t *ev)
+	     const daos_mem_attr_t *mem_attr, daos_size_t buf_size, daos_size_t *read_size,
+	     daos_event_t *ev)
 {
 	tse_task_t             *task = NULL;
 	daos_array_io_t        *args;
@@ -96,6 +97,8 @@ dfs_read_int(dfs_t *dfs, dfs_obj_t *obj, daos_off_t off, dfs_iod_t *iod, d_sg_li
 	args->th  = dfs->th;
 	args->sgl = sgl;
 	args->iod = &params->arr_iod;
+	/* dc_array_read() copies the attributes when the task is scheduled below */
+	args->mem_attr = mem_attr;
 
 	daos_task_set_priv(task, params);
 	rc = tse_task_register_cbs(task, NULL, NULL, 0, read_cb, NULL, 0);
@@ -118,9 +121,9 @@ err_task:
 	return 0;
 }
 
-int
-dfs_read(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, daos_off_t off, daos_size_t *read_size,
-	 daos_event_t *ev)
+static int
+dfs_read_ma_int(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, const daos_mem_attr_t *mem_attr,
+		daos_off_t off, daos_size_t *read_size, daos_event_t *ev)
 {
 	daos_size_t buf_size;
 	int         i, rc;
@@ -161,7 +164,7 @@ dfs_read(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, daos_off_t off, daos_size
 		rg.rg_idx   = off;
 		iod.arr_rgs = &rg;
 
-		rc = daos_array_read(obj->oh, dfs->th, &iod, sgl, NULL);
+		rc = daos_array_read_ma(obj->oh, dfs->th, &iod, sgl, mem_attr, NULL);
 		if (rc) {
 			D_ERROR("daos_array_read() failed, " DF_RC "\n", DP_RC(rc));
 			return daos_der2errno(rc);
@@ -173,7 +176,21 @@ dfs_read(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, daos_off_t off, daos_size
 		return 0;
 	}
 
-	return dfs_read_int(dfs, obj, off, NULL, sgl, buf_size, read_size, ev);
+	return dfs_read_int(dfs, obj, off, NULL, sgl, mem_attr, buf_size, read_size, ev);
+}
+
+int
+dfs_read(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, daos_off_t off, daos_size_t *read_size,
+	 daos_event_t *ev)
+{
+	return dfs_read_ma_int(dfs, obj, sgl, NULL, off, read_size, ev);
+}
+
+int
+dfs_read_ma(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, const daos_mem_attr_t *mem_attr,
+	    daos_off_t off, daos_size_t *read_size, daos_event_t *ev)
+{
+	return dfs_read_ma_int(dfs, obj, sgl, mem_attr, off, read_size, ev);
 }
 
 int
@@ -224,11 +241,12 @@ dfs_readx(dfs_t *dfs, dfs_obj_t *obj, dfs_iod_t *iod, d_sg_list_t *sgl, daos_siz
 		return 0;
 	}
 
-	return dfs_read_int(dfs, obj, 0, iod, sgl, 0, read_size, ev);
+	return dfs_read_int(dfs, obj, 0, iod, sgl, NULL, 0, read_size, ev);
 }
 
-int
-dfs_write(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, daos_off_t off, daos_event_t *ev)
+static int
+dfs_write_ma_int(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, const daos_mem_attr_t *mem_attr,
+		 daos_off_t off, daos_event_t *ev)
 {
 	daos_array_iod_t iod;
 	daos_range_t     rg;
@@ -269,7 +287,8 @@ dfs_write(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, daos_off_t off, daos_eve
 	if (ev)
 		daos_event_errno_rc(ev);
 
-	rc = daos_array_write(obj->oh, DAOS_TX_NONE, &iod, sgl, ev);
+	/* DAOS_TX_NONE as dfs_write(): a device memory update in a transaction is rejected */
+	rc = daos_array_write_ma(obj->oh, DAOS_TX_NONE, &iod, sgl, mem_attr, ev);
 	if (rc == 0) {
 		DFS_OP_STAT_INCR(dfs, DOS_WRITE);
 		dfs_update_file_metrics(dfs, 0, buf_size);
@@ -278,6 +297,19 @@ dfs_write(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, daos_off_t off, daos_eve
 	}
 
 	return daos_der2errno(rc);
+}
+
+int
+dfs_write(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, daos_off_t off, daos_event_t *ev)
+{
+	return dfs_write_ma_int(dfs, obj, sgl, NULL, off, ev);
+}
+
+int
+dfs_write_ma(dfs_t *dfs, dfs_obj_t *obj, d_sg_list_t *sgl, const daos_mem_attr_t *mem_attr,
+	     daos_off_t off, daos_event_t *ev)
+{
+	return dfs_write_ma_int(dfs, obj, sgl, mem_attr, off, ev);
 }
 
 int

@@ -1127,6 +1127,8 @@ struct hole_params {
 	daos_size_t		records_req;
 	daos_size_t		array_size;
 	daos_handle_t		oh;
+	/** the read buffers are device memory, which the CPU cannot zero */
+	bool                     dev_mem;
 };
 
 static int
@@ -1143,10 +1145,28 @@ noop_cb(uint8_t *buf, size_t len, void *args)
 	return 0;
 }
 
+/** A hole in a read into device memory: the CPU cannot zero it, and DAOS does not link CUDA. */
 static int
-process_iod(daos_off_t start_off, daos_size_t array_size,
-	    d_sg_list_t *sgl, struct daos_sgl_idx *sg_idx,
-	    daos_recx_t *iod_recx, daos_iom_t *iom, unsigned int *iom_idx)
+hole_dev_mem_cb(uint8_t *buf, size_t len, void *args)
+{
+	D_ERROR("hole of %zu bytes in a read into device memory, read it with a host buffer\n",
+		len);
+	return -DER_NOTSUPPORTED;
+}
+
+static int
+free_mem_attr_cb(tse_task_t *task, void *data)
+{
+	daos_mem_attr_t *mem_attr = *((daos_mem_attr_t **)data);
+
+	dc_obj_mem_attrs_free(mem_attr, 1);
+	return 0;
+}
+
+static int
+process_iod(daos_off_t start_off, daos_size_t array_size, d_sg_list_t *sgl,
+	    struct daos_sgl_idx *sg_idx, daos_recx_t *iod_recx, daos_iom_t *iom,
+	    unsigned int *iom_idx, daos_sgl_process_cb hole_cb)
 {
 	daos_off_t	idx = iod_recx->rx_idx;
 	daos_size_t	nr = iod_recx->rx_nr;
@@ -1168,18 +1188,18 @@ process_iod(daos_off_t start_off, daos_size_t array_size,
 							NULL);
 			} else if (array_size > start_off + end) {
 				/** all 0s if within array size */
-				rc = daos_sgl_processor(sgl, true, sg_idx, bytes_proc, zero_out_cb,
+				rc = daos_sgl_processor(sgl, true, sg_idx, bytes_proc, hole_cb,
 							NULL);
 			} else {
 				daos_size_t temp;
 
-				/** partial fetch in regards to EOF */
+				/** a hole up to EOF, then don't touch buf beyond EOF */
 				temp = array_size - (start_off + idx);
-				rc = daos_sgl_processor(sgl, true, sg_idx, temp, noop_cb, NULL);
+				rc   = daos_sgl_processor(sgl, true, sg_idx, temp, hole_cb, NULL);
 				if (rc)
 					return rc;
 				rc = daos_sgl_processor(sgl, true, sg_idx, bytes_proc - temp,
-							zero_out_cb, NULL);
+							noop_cb, NULL);
 			}
 			if (rc) {
 				D_ERROR("daos_sgl_processor() failed: "DF_RC"\n", DP_RC(rc));
@@ -1195,7 +1215,7 @@ process_iod(daos_off_t start_off, daos_size_t array_size,
 				" end "DF_U64" iom idx "DF_U64" idx "DF_U64"\n",
 				sg_idx->iov_idx, sg_idx->iov_offset,
 				end, iom->iom_recxs[i].rx_idx, idx);
-			rc = daos_sgl_processor(sgl, true, sg_idx, bytes_proc, zero_out_cb, NULL);
+			rc = daos_sgl_processor(sgl, true, sg_idx, bytes_proc, hole_cb, NULL);
 			if (rc) {
 				D_ERROR("daos_sgl_processor() failed: "DF_RC"\n", DP_RC(rc));
 				return rc;
@@ -1213,7 +1233,7 @@ process_iod(daos_off_t start_off, daos_size_t array_size,
 			bytes_proc = iom->iom_recxs[i].rx_idx - idx;
 			D_DEBUG(DB_IO, "zero out sg_idx %u/"DF_U64"/"DF_U64"\n",
 				sg_idx->iov_idx, sg_idx->iov_offset, bytes_proc);
-			rc = daos_sgl_processor(sgl, true, sg_idx, bytes_proc, zero_out_cb, NULL);
+			rc = daos_sgl_processor(sgl, true, sg_idx, bytes_proc, hole_cb, NULL);
 		}
 
 		if (rc) {
@@ -1258,7 +1278,8 @@ process_iomap(struct hole_params *params, daos_array_io_t *args)
 		iom_nr = 0;
 		for (i = 0; i < current->iod.iod_nr; i++) {
 			rc = process_iod(start_off, params->array_size, sgl, &idx,
-					 &current->iod.iod_recxs[i], &current->iom, &iom_nr);
+					 &current->iod.iod_recxs[i], &current->iom, &iom_nr,
+					 params->dev_mem ? hole_dev_mem_cb : zero_out_cb);
 			if (rc)
 				return rc;
 		}
@@ -1420,7 +1441,8 @@ next:
 
 	size_args	= daos_task_get_args(task);
 	size_args->oh	= args->oh;
-	size_args->th	= DAOS_TX_NONE;
+	/* the size as the fetches saw it, e.g. at the epoch of a snapshot */
+	size_args->th   = args->th;
 	size_args->size	= &params->array_size;
 
 	rc = tse_task_register_comp_cb(task, set_short_read_cb, NULL, 0);
@@ -1436,11 +1458,12 @@ out:
 }
 
 static int
-dc_array_io(daos_handle_t array_oh, daos_handle_t th,
-	    daos_array_iod_t *rg_iod, d_sg_list_t *user_sgl,
-	    daos_opc_t op_type, tse_task_t *task)
+dc_array_io(daos_handle_t array_oh, daos_handle_t th, daos_array_iod_t *rg_iod,
+	    d_sg_list_t *user_sgl, const daos_mem_attr_t *mem_attr, daos_opc_t op_type,
+	    tse_task_t *task)
 {
 	struct dc_array *array = NULL;
+	daos_mem_attr_t  *ma_dup = NULL;
 	daos_handle_t	oh;
 	daos_off_t	cur_off; /* offset into user buf to track current pos */
 	daos_size_t	cur_i; /* index into user sgl to track current pos */
@@ -1480,6 +1503,29 @@ dc_array_io(daos_handle_t array_oh, daos_handle_t th,
 		rc = -DER_INVAL;
 		D_ERROR("Unequal extents of memory and array descriptors: " DF_RC "\n", DP_RC(rc));
 		D_GOTO(err_task, rc);
+	}
+
+	if (mem_attr != NULL && op_type != DAOS_OPC_ARRAY_PUNCH) {
+		rc = dc_obj_mem_attrs_valid(mem_attr, user_sgl, 1);
+		if (rc != 0)
+			D_GOTO(err_task, rc);
+		/* plain host memory is the same as no attribute */
+		if (mem_attr->ma_mem_type == DAOS_MEM_TYPE_HOST && mem_attr->ma_handle == NULL)
+			mem_attr = NULL;
+	}
+	if (mem_attr != NULL && op_type != DAOS_OPC_ARRAY_PUNCH) {
+		/*
+		 * The per-dkey I/Os may run after the caller returned, so they use a copy, which
+		 * also holds the registered region until this task completes.
+		 */
+		rc = dc_obj_mem_attrs_dup(mem_attr, 1, &ma_dup);
+		if (rc != 0)
+			D_GOTO(err_task, rc);
+		rc = tse_task_register_comp_cb(task, free_mem_attr_cb, &ma_dup, sizeof(ma_dup));
+		if (rc != 0) {
+			dc_obj_mem_attrs_free(ma_dup, 1);
+			D_GOTO(err_task, rc);
+		}
 	}
 
 	oh = array->daos_oh;
@@ -1759,6 +1805,7 @@ dc_array_io(daos_handle_t array_oh, daos_handle_t th,
 			io_arg->nr	= 1;
 			io_arg->iods	= iod;
 			io_arg->sgls	= sgl;
+			io_arg->mem_attrs = ma_dup;
 
 			/** if this is a byte array, add ioms for hole mgmt */
 			if (array->byte_array) {
@@ -1796,6 +1843,7 @@ dc_array_io(daos_handle_t array_oh, daos_handle_t th,
 			io_arg->nr	= 1;
 			io_arg->iods	= iod;
 			io_arg->sgls	= sgl;
+			io_arg->mem_attrs = ma_dup;
 			rc = tse_task_register_deps(task, 1, &io_task);
 			if (rc) {
 				tse_task_complete(io_task, rc);
@@ -1856,6 +1904,8 @@ dc_array_io(daos_handle_t array_oh, daos_handle_t th,
 			sparams->records_req    = tot_num_records;
 			sparams->ptask		= task;
 			sparams->oh		= oh;
+			sparams->dev_mem =
+			    ma_dup != NULL && ma_dup->ma_mem_type != DAOS_MEM_TYPE_HOST;
 
 			rc = tse_task_register_deps(task, 1, &stask);
 			if (rc != 0) {
@@ -1905,7 +1955,7 @@ dc_array_read(tse_task_t *task)
 {
 	daos_array_io_t *args = daos_task_get_args(task);
 
-	return dc_array_io(args->oh, args->th, args->iod, args->sgl,
+	return dc_array_io(args->oh, args->th, args->iod, args->sgl, args->mem_attr,
 			   DAOS_OPC_ARRAY_READ, task);
 }
 
@@ -1914,7 +1964,7 @@ dc_array_write(tse_task_t *task)
 {
 	daos_array_io_t *args = daos_task_get_args(task);
 
-	return dc_array_io(args->oh, args->th, args->iod, args->sgl,
+	return dc_array_io(args->oh, args->th, args->iod, args->sgl, args->mem_attr,
 			   DAOS_OPC_ARRAY_WRITE, task);
 }
 
@@ -1923,8 +1973,7 @@ dc_array_punch(tse_task_t *task)
 {
 	daos_array_io_t *args = daos_task_get_args(task);
 
-	return dc_array_io(args->oh, args->th, args->iod, NULL,
-			   DAOS_OPC_ARRAY_PUNCH, task);
+	return dc_array_io(args->oh, args->th, args->iod, NULL, NULL, DAOS_OPC_ARRAY_PUNCH, task);
 }
 
 #define ENUM_DESC_BUF    512
