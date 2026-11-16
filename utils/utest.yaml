@@ -239,6 +239,7 @@
     - cmd: ["src/utils/dlck/tests/dlck_checker_main_ut"]
     - cmd: ["src/utils/dlck/tests/dlck_checker_worker_ut"]
     - cmd: ["src/utils/dlck/tests/dlck_engine_exec_all_ut"]
+    - cmd: ["src/utils/dlck/tests/dlck_engine_macros_ut"]
     - cmd: ["src/utils/dlck/tests/dlck_engine_ut"]
     - cmd: ["src/utils/dlck/tests/dlck_xstream_ut"]
 - name: dlck_fault_injection
