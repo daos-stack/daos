@@ -19,15 +19,12 @@ import (
 	"github.com/daos-stack/daos/src/control/logging"
 )
 
-func checkCiphersuite(log logging.Logger, cs uint16, peerName string, tc *TransportConfig) error {
+func checkCiphersuite(log logging.Logger, cs uint16) error {
 	switch cs {
+	case tls.TLS_AES_256_GCM_SHA384, tls.TLS_AES_128_GCM_SHA256:
+		// Accepted TLS 1.3 ciphersuites
 	case tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:
-		// Valid ciphersuites
-	case tls.TLS_RSA_WITH_AES_256_GCM_SHA384:
-		if !tc.notifiedDeprecatedPeer(peerName) {
-			log.Noticef("%s is using deprecated ciphersuite %s", peerName, tls.CipherSuiteName(cs))
-			tc.markDeprecatedPeer(peerName)
-		}
+		// Valid TLS 1.2 ciphersuites
 	default:
 		return errors.Errorf("unsupported ciphersuite %s", tls.CipherSuiteName(cs))
 	}
@@ -36,6 +33,15 @@ func checkCiphersuite(log logging.Logger, cs uint16, peerName string, tc *Transp
 
 func componentName(cs tls.ConnectionState) string {
 	return cs.PeerCertificates[0].Subject.CommonName
+}
+
+func forceTLS12(tlsCfg *tls.Config) {
+	tlsCfg.MinVersion = tls.VersionTLS12
+	tlsCfg.MaxVersion = tls.VersionTLS12
+	tlsCfg.CipherSuites = []uint16{
+		tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+	}
 }
 
 // As of Go 1.15 default certificate validation does not allow certificates
@@ -51,17 +57,12 @@ func componentName(cs tls.ConnectionState) string {
 // validate the certificate chain.
 
 func serverTLSConfig(log logging.Logger, cfg *TransportConfig) *tls.Config {
-	return &tls.Config{
+	tlsCfg := &tls.Config{
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		Certificates: []tls.Certificate{*cfg.tlsKeypair},
 		ClientCAs:    cfg.caPool,
-		MinVersion:   tls.VersionTLS12,
-		MaxVersion:   tls.VersionTLS12,
-		CipherSuites: []uint16{
-			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_RSA_WITH_AES_256_GCM_SHA384, // deprecated
-		},
+		MinVersion:   tls.VersionTLS13,
+		MaxVersion:   tls.VersionTLS13,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			opts := x509.VerifyOptions{
 				Roots:         cfg.caPool,
@@ -76,24 +77,25 @@ func serverTLSConfig(log logging.Logger, cfg *TransportConfig) *tls.Config {
 				return err
 			}
 
-			return checkCiphersuite(log, cs.CipherSuite, componentName(cs), cfg)
+			return checkCiphersuite(log, cs.CipherSuite)
 		},
 	}
+
+	if cfg.ForceTLS12 {
+		forceTLS12(tlsCfg)
+	}
+
+	return tlsCfg
 }
 
 const ServerCommonName = "server"
 
 func clientTLSConfig(log logging.Logger, cfg *TransportConfig) *tls.Config {
-	return &tls.Config{
+	tlsCfg := &tls.Config{
 		Certificates: []tls.Certificate{*cfg.tlsKeypair},
 		RootCAs:      cfg.caPool,
-		MinVersion:   tls.VersionTLS12,
-		MaxVersion:   tls.VersionTLS12,
-		CipherSuites: []uint16{
-			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_RSA_WITH_AES_256_GCM_SHA384, // deprecated
-		},
+		MinVersion:   tls.VersionTLS13,
+		MaxVersion:   tls.VersionTLS13,
 		// InsecureSkipVerify disables the default verifier and instead
 		// uses our customer verifier which effectively does the same thing.
 		InsecureSkipVerify: true,
@@ -122,7 +124,13 @@ func clientTLSConfig(log logging.Logger, cfg *TransportConfig) *tls.Config {
 				return errors.New("Server certificate does not identify as Server")
 			}
 
-			return checkCiphersuite(log, cs.CipherSuite, componentName(cs), cfg)
+			return checkCiphersuite(log, cs.CipherSuite)
 		},
 	}
+
+	if cfg.ForceTLS12 {
+		forceTLS12(tlsCfg)
+	}
+
+	return tlsCfg
 }
