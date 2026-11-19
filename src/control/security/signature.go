@@ -11,6 +11,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha512"
@@ -77,6 +78,8 @@ func (s *TokenSigner) Sign(key crypto.PrivateKey, data []byte) ([]byte, error) {
 		return ecdsa.SignASN1(s.randPool, signingKey, digest)
 	case *ed25519.PrivateKey:
 		return ed25519.Sign(*signingKey, digest), nil
+	case *mldsa.PrivateKey:
+		return signingKey.Sign(s.randPool, digest, nil)
 	default:
 		return nil, unsupportedKeyErr(key)
 	}
@@ -103,6 +106,8 @@ func (s *TokenSigner) Verify(key crypto.PublicKey, data []byte, sig []byte) erro
 			return errors.New("invalid ed25519 signature")
 		}
 		return nil
+	case *mldsa.PublicKey:
+		return errors.Wrap(mldsa.Verify(signingKey, digest, sig, nil), "invalid ML-DSA signature")
 	default:
 		return unsupportedKeyErr(key)
 	}

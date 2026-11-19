@@ -12,6 +12,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -33,6 +34,7 @@ import (
 	"github.com/daos-stack/daos/src/control/fault"
 	"github.com/daos-stack/daos/src/control/logging"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/pkg/errors"
 )
 
 type genKeypairFn func() (crypto.PublicKey, crypto.PrivateKey, error)
@@ -112,63 +114,132 @@ func writePrivateKey(t *testing.T, priv crypto.PrivateKey, path string) {
 	}
 }
 
-func customTransportCred(log logging.Logger, cfg *TransportConfig, genTLSCfg func(logging.Logger, *TransportConfig) *tls.Config, ciphersuites []uint16) (credentials.TransportCredentials, error) {
+type tlsCfgOverride struct {
+	ciphersuites []uint16
+	curvePrefs   []tls.CurveID
+}
+
+func customTransportCred(log logging.Logger, cfg *TransportConfig, genTLSCfg func(logging.Logger, *TransportConfig) *tls.Config, overrideCfg *tlsCfgOverride) (credentials.TransportCredentials, error) {
 	err := cfg.PreLoadCertData()
 	if err != nil {
 		return nil, err
 	}
 
 	tlsCfg := genTLSCfg(log, cfg)
-	tlsCfg.CipherSuites = ciphersuites
+	tlsCfg.CipherSuites = overrideCfg.ciphersuites
+	tlsCfg.CurvePreferences = overrideCfg.curvePrefs
 	creds := credentials.NewTLS(tlsCfg)
 	return creds, nil
 }
 
 func genRSAKeys() (crypto.PublicKey, crypto.PrivateKey, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 1024) // small key for test purposes
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, nil, err
 	}
 	return &key.PublicKey, key, nil
 }
 
+func genECDSAKeys() (crypto.PublicKey, crypto.PrivateKey, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &key.PublicKey, key, nil
+}
+
+func genED25519Keys() (crypto.PublicKey, crypto.PrivateKey, error) {
+	return ed25519.GenerateKey(rand.Reader)
+}
+
+func genMLDSAKeys() (crypto.PublicKey, crypto.PrivateKey, error) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return nil, nil, err
+	}
+	return key.PublicKey(), key, nil
+}
+
 // basic handshake to verify communications between server and client TLS configs in grpc
 func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 	for name, tc := range map[string]struct {
-		genKey                     genKeypairFn
-		overrideClientCiphersuites []uint16
-		overrideServerCiphersuites []uint16
-		expSuite                   uint16
+		genKey           genKeypairFn
+		clientForceTLS12 bool
+		serverForceTLS12 bool
+		clientOverride   *tlsCfgOverride
+		serverOverride   *tlsCfgOverride
+		expErr           error
+		expSuite         uint16
+		expCurveID       tls.CurveID
 	}{
-		"RSA cert": {
-			genKey:   genRSAKeys,
-			expSuite: tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+		"TLS 1.3 RSA": {
+			genKey:     genRSAKeys,
+			expSuite:   tls.TLS_AES_128_GCM_SHA256, //tls.TLS_AES_256_GCM_SHA384,
+			expCurveID: tls.X25519MLKEM768,
 		},
-		"ECDSA cert": {
-			genKey: func() (crypto.PublicKey, crypto.PrivateKey, error) {
-				key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
-				if err != nil {
-					return nil, nil, err
-				}
-				return &key.PublicKey, key, nil
+		"TLS 1.3 ECDSA": {
+			genKey:     genECDSAKeys,
+			expSuite:   tls.TLS_AES_128_GCM_SHA256, //tls.TLS_AES_256_GCM_SHA384,
+			expCurveID: tls.X25519MLKEM768,
+		},
+		"TLS 1.3 ED25519": {
+			genKey:     genED25519Keys,
+			expSuite:   tls.TLS_AES_128_GCM_SHA256, //tls.TLS_AES_256_GCM_SHA384,
+			expCurveID: tls.X25519MLKEM768,
+		},
+		"TLS 1.3 ML-DSA": {
+			genKey:     genMLDSAKeys,
+			expSuite:   tls.TLS_AES_128_GCM_SHA256, //tls.TLS_AES_256_GCM_SHA384,
+			expCurveID: tls.X25519MLKEM768,
+		},
+		"TLS 1.2 server no interop": {
+			genKey:           genRSAKeys,
+			serverForceTLS12: true,
+			expErr:           errors.New("protocol version"),
+		},
+		"TLS 1.2 client no interop": {
+			genKey:           genRSAKeys,
+			clientForceTLS12: true,
+			expErr:           errors.New("protocol version"),
+		},
+		"force TLS 1.2 RSA": {
+			genKey:           genRSAKeys,
+			clientForceTLS12: true,
+			serverForceTLS12: true,
+			expSuite:         tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			expCurveID:       tls.X25519,
+		},
+		"force TLS 1.2 ECDSA": {
+			genKey:           genECDSAKeys,
+			clientForceTLS12: true,
+			serverForceTLS12: true,
+			expSuite:         tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			expCurveID:       tls.X25519,
+		},
+		"force TLS 1.2 ed25519": {
+			genKey:           genED25519Keys,
+			clientForceTLS12: true,
+			serverForceTLS12: true,
+			expSuite:         tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			expCurveID:       tls.X25519,
+		},
+		"TLS 1.2 client deprecated ciphersuite": { // pre-2.8.2
+			genKey:           genRSAKeys,
+			clientForceTLS12: true,
+			serverForceTLS12: true,
+			clientOverride: &tlsCfgOverride{
+				ciphersuites: []uint16{tls.TLS_RSA_WITH_AES_256_GCM_SHA384},
 			},
-			expSuite: tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			expErr: errors.New("handshake failure"),
 		},
-		"ed25519 cert": {
-			genKey: func() (crypto.PublicKey, crypto.PrivateKey, error) {
-				return ed25519.GenerateKey(rand.Reader)
+		"TLS 1.2 server deprecated ciphersuite": { // pre-2.8.2
+			genKey:           genRSAKeys,
+			clientForceTLS12: true,
+			serverForceTLS12: true,
+			serverOverride: &tlsCfgOverride{
+				ciphersuites: []uint16{tls.TLS_RSA_WITH_AES_256_GCM_SHA384},
 			},
-			expSuite: tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-		},
-		"client deprecated only": {
-			genKey:                     genRSAKeys,
-			overrideClientCiphersuites: []uint16{tls.TLS_RSA_WITH_AES_256_GCM_SHA384},
-			expSuite:                   tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
-		},
-		"server deprecated only": {
-			genKey:                     genRSAKeys,
-			overrideServerCiphersuites: []uint16{tls.TLS_RSA_WITH_AES_256_GCM_SHA384},
-			expSuite:                   tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
+			expErr: errors.New("handshake failure"),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -205,16 +276,18 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 			srvCfg.CertificateConfig.CertificatePath = srvCertPath
 			srvCfg.CertificateConfig.PrivateKeyPath = srvKeyPath
 			srvCfg.CertificateConfig.ClientCertDir = testDir
+			srvCfg.ForceTLS12 = tc.serverForceTLS12
 
 			cliCfg := DefaultAgentTransportConfig()
 			cliCfg.CertificateConfig.CARootPath = rootCAPath
 			cliCfg.CertificateConfig.CertificatePath = cliCertPath
 			cliCfg.CertificateConfig.PrivateKeyPath = cliKeyPath
 			cliCfg.CertificateConfig.ClientCertDir = testDir
+			cliCfg.ForceTLS12 = tc.clientForceTLS12
 
 			srvCred, err := GetServerTransportCredentials(log, srvCfg)
-			if len(tc.overrideServerCiphersuites) > 0 {
-				srvCred, err = customTransportCred(log, srvCfg, serverTLSConfig, tc.overrideServerCiphersuites)
+			if tc.serverOverride != nil {
+				srvCred, err = customTransportCred(log, srvCfg, serverTLSConfig, tc.serverOverride)
 			}
 			if err != nil {
 				if faultErr, ok := err.(*fault.Fault); ok {
@@ -224,8 +297,11 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 			}
 
 			cliCred, err := GetClientTransportCredentials(log, cliCfg)
-			if len(tc.overrideClientCiphersuites) > 0 {
-				cliCred, err = customTransportCred(log, cliCfg, clientTLSConfig, tc.overrideClientCiphersuites)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.clientOverride != nil {
+				cliCred, err = customTransportCred(log, cliCfg, clientTLSConfig, tc.clientOverride)
 			}
 			if err != nil {
 				if faultErr, ok := err.(*fault.Fault); ok {
@@ -262,8 +338,10 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 			var peerInfo peer.Peer
 			err = cli.Invoke(context.Background(), "/Dont/Care", &timestamppb.Timestamp{}, &resp, grpc.Peer(&peerInfo))
 			t.Logf("client state after invoke: %s", cli.GetState())
-			if err != nil {
-				t.Fatal(err)
+
+			test.CmpErr(t, tc.expErr, err)
+			if tc.expErr != nil {
+				return
 			}
 
 			t.Logf("response: %s", resp.AsTime().String())
@@ -275,6 +353,9 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 			}
 			t.Logf("ciphersuite: %s", tls.CipherSuiteName(tlsInfo.State.CipherSuite))
 			test.CmpAny(t, "unexpected ciphersuite", tls.CipherSuiteName(tc.expSuite), tls.CipherSuiteName(tlsInfo.State.CipherSuite))
+
+			t.Logf("key exchange mechanism: %s", tlsInfo.State.CurveID)
+			test.CmpAny(t, "unexpected curve ID", tc.expCurveID, tlsInfo.State.CurveID)
 		})
 	}
 }
