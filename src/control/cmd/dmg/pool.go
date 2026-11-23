@@ -764,10 +764,11 @@ func (cmd *poolReintegrateCmd) Execute(args []string) error {
 // before their reintegration: the massive unmaps and the in-device NVMe
 // garbage collection they trigger are waited out (quiesce) before the ranks
 // are brought back, so that the reintegration itself stays I/O-smooth.
+// Early reintegration skips the remaining (quiesce) wait, not the cleanup.
 // The discard always covers all targets of each selected rank.
 type poolDiscardCmd struct {
 	poolRanksCmd
-	QuiesceSec uint32 `long:"quiesce-sec" default:"180" description:"Seconds each rank waits after its discard for the NVMe garbage collection to settle (0 disables)"`
+	QuiesceSec uint32 `long:"quiesce-sec" default:"180" description:"Seconds each rank waits after its discard for NVMe garbage collection (0 disables, maximum 1800; early reintegration skips the remaining wait)"`
 }
 
 // Execute is run when poolDiscardCmd subcommand is activated

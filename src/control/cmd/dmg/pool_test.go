@@ -889,6 +889,24 @@ func TestDmg_PoolCommands(t *testing.T) {
 			nil,
 		},
 		{
+			"Discard ranks with maximum quiesce",
+			"pool discard 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 1 --quiesce-sec 1800",
+			strings.Join([]string{
+				printRequest(t, &control.PoolDiscardReq{
+					ID:         "031bcaf8-f0f5-42ef-b3c5-ee048676dceb",
+					Ranks:      []ranklist.Rank{1},
+					QuiesceSec: daos.PoolDiscardMaxQuiesceSec,
+				}),
+			}, " "),
+			nil,
+		},
+		{
+			"Discard rejects excessive quiesce",
+			"pool discard 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 1 --quiesce-sec 1801",
+			"",
+			errors.New("quiesce-sec must not exceed 1800"),
+		},
+		{
 			"Discard rejects target idx",
 			"pool discard 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 1 --target-idx 1,2",
 			"",
