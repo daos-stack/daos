@@ -1456,11 +1456,11 @@ Requirements:
 - Use an administrator certificate when security is enabled.
 - The pool must use `reintegration:data_sync`; `no_data_sync` and `incremental` are rejected.
 - Engines must be running and reachable, with the pool started locally.
-- All targets on each selected rank must be `DOWN` or `DOWNOUT`, even when selecting a subset
-  with `--target-idx`. Partially excluded ranks can be rejected with `DER_NO_PERM`.
+- All targets on each selected rank must be `DOWN` or `DOWNOUT`. Partially excluded ranks can be
+  rejected with `DER_NO_PERM`.
 
-Both commands require a pool label or UUID and `--ranks` (for example, `1,3-4`). Discard also accepts
-`--target-idx`, a comma-separated list applied to every selected rank; omitting it selects all targets.
+Both commands require a pool label or UUID and `--ranks` (for example, `1,3-4`). Discard always
+applies to all targets of each selected rank; it does not accept `--target-idx`.
 `--quiesce-sec` sets the wait time for NVMe GC after cleanup on each rank: the default is `180`, and
 `0` disables it.
 

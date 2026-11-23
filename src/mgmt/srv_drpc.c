@@ -1040,19 +1040,15 @@ out:
 void
 ds_mgmt_drpc_pool_discard(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
 {
-	struct drpc_alloc            alloc     = PROTO_ALLOCATOR_INIT(alloc);
-	Mgmt__PoolDiscardReq        *req       = NULL;
-	Mgmt__PoolDiscardResp        resp      = MGMT__POOL_DISCARD_RESP__INIT;
-	struct pool_target_addr_list addr_list = {0};
-	d_rank_list_t               *svc_ranks = NULL;
-	uuid_t                       uuid;
-	uint8_t                     *body;
-	size_t                       len;
-	size_t                       naddrs;
-	size_t                       i;
-	size_t                       j;
-	size_t                       n = 0;
-	int                          rc;
+	struct drpc_alloc     alloc     = PROTO_ALLOCATOR_INIT(alloc);
+	Mgmt__PoolDiscardReq *req       = NULL;
+	Mgmt__PoolDiscardResp resp      = MGMT__POOL_DISCARD_RESP__INIT;
+	d_rank_list_t        *svc_ranks = NULL;
+	d_rank_list_t         ranks;
+	uuid_t                uuid;
+	uint8_t              *body;
+	size_t                len;
+	int                   rc;
 
 	req = mgmt__pool_discard_req__unpack(&alloc.alloc, drpc_req->body.len, drpc_req->body.data);
 	if (alloc.oom || req == NULL) {
@@ -1072,30 +1068,14 @@ ds_mgmt_drpc_pool_discard(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
 	if (req->n_ranks == 0)
 		D_GOTO(out, rc = -DER_INVAL);
 
-	/* Every rank gets either all requested target indexes or -1 (all). */
-	naddrs = req->n_ranks * (req->n_target_idx > 0 ? req->n_target_idx : 1);
-	rc     = pool_target_addr_list_alloc(naddrs, &addr_list);
-	if (rc != 0)
-		goto out;
-	for (i = 0; i < req->n_ranks; i++) {
-		if (req->n_target_idx > 0) {
-			for (j = 0; j < req->n_target_idx; j++) {
-				addr_list.pta_addrs[n].pta_rank   = req->ranks[i];
-				addr_list.pta_addrs[n].pta_target = req->target_idx[j];
-				n++;
-			}
-		} else {
-			addr_list.pta_addrs[n].pta_rank   = req->ranks[i];
-			addr_list.pta_addrs[n].pta_target = -1;
-			n++;
-		}
-	}
+	ranks.rl_nr    = req->n_ranks;
+	ranks.rl_ranks = req->ranks;
 
 	svc_ranks = uint32_array_to_rank_list(req->svc_ranks, req->n_svc_ranks);
 	if (svc_ranks == NULL)
-		D_GOTO(out_addrs, rc = -DER_NOMEM);
+		D_GOTO(out, rc = -DER_NOMEM);
 
-	rc = ds_mgmt_pool_discard(uuid, svc_ranks, &addr_list, req->quiesce_sec);
+	rc = ds_mgmt_pool_discard(uuid, svc_ranks, &ranks, req->quiesce_sec);
 
 	DL_CDEBUG(rc == 0, DLOG_INFO, DLOG_ERR, rc,
 		  DF_UUID ": manual discard: nranks=%zu quiesce=%u", DP_UUID(uuid), req->n_ranks,
@@ -1103,8 +1083,6 @@ ds_mgmt_drpc_pool_discard(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
 
 	d_rank_list_free(svc_ranks);
 
-out_addrs:
-	pool_target_addr_list_free(&addr_list);
 out:
 	resp.status = rc;
 	len         = mgmt__pool_discard_resp__get_packed_size(&resp);

@@ -657,8 +657,9 @@ struct  _Mgmt__PoolReintResp
 
 /*
  * PoolDiscardReq starts an admin-initiated discard of DOWN/DOWNOUT ranks, a
- * preparation step before their data-sync reintegration. Asynchronous on the
- * involved ranks; poll the progress with PoolDiscardQuery.
+ * preparation step before their data-sync reintegration. Always covers all
+ * targets of each rank. Asynchronous on the involved ranks; poll the progress
+ * with PoolDiscardQuery.
  */
 struct  _Mgmt__PoolDiscardReq
 {
@@ -677,11 +678,6 @@ struct  _Mgmt__PoolDiscardReq
   size_t n_ranks;
   uint32_t *ranks;
   /*
-   * target indexes within each rank; empty = all
-   */
-  size_t n_target_idx;
-  uint32_t *target_idx;
-  /*
    * List of pool service ranks
    */
   size_t n_svc_ranks;
@@ -693,7 +689,7 @@ struct  _Mgmt__PoolDiscardReq
 };
 #define MGMT__POOL_DISCARD_REQ__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_discard_req__descriptor) \
-    , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string, 0,NULL, 0,NULL, 0,NULL, 0 }
+    , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string, 0,NULL, 0,NULL, 0 }
 
 
 /*

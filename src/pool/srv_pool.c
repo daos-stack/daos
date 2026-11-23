@@ -8303,36 +8303,36 @@ out:
  * Strict validation of an admin-initiated discard against the authoritative
  * pool map. Unlike pool_discard_filter_tgts() (which silently skips
  * unqualified targets for the reintegration flow), a manual discard is
- * all-or-nothing: any requested target not in DOWN/DOWNOUT fails the whole
- * request, so that a typo in the rank list can never turn into a partial
- * destructive operation. (DOWN is as legitimate as DOWNOUT here: e.g. ranks
- * excluded without rebuild across a server upgrade; either way the data-sync
- * reintegration would discard their data anyway.)
+ * all-or-nothing: any target of a requested rank not in DOWN/DOWNOUT fails
+ * the whole request, so that a typo in the rank list can never turn into a
+ * partial destructive operation. (DOWN is as legitimate as DOWNOUT here: e.g.
+ * ranks excluded without rebuild across a server upgrade; either way the
+ * data-sync reintegration would discard their data anyway.)
+ *
+ * A manual discard always covers all targets of a rank:
+ * it holds the rank-wide sp_discarding guard, so a discard of only some
+ * targets would make the reintegration's own discard of the others fail
+ * with -DER_BUSY and leave them uncleaned.
  */
 static int
-pool_discard_leader_validate(struct pool_svc *svc, struct pool_target_addr_list *list)
+pool_discard_leader_validate(struct pool_svc *svc, d_rank_list_t *ranks)
 {
 	uint32_t allowed = PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT;
-	int      i;
+	uint32_t i;
 	int      rc = 0;
 
 	ABT_rwlock_rdlock(svc->ps_pool->sp_lock);
-	for (i = 0; i < list->pta_number; i++) {
-		struct pool_target_addr *addr = &list->pta_addrs[i];
-		struct pool_target      *tgts = NULL;
-		int                      tgt_nr;
-		int                      j;
+	for (i = 0; i < ranks->rl_nr; i++) {
+		d_rank_t            rank = ranks->rl_ranks[i];
+		struct pool_target *tgts = NULL;
+		int                 tgt_nr;
+		int                 j;
 
-		tgt_nr = pool_map_find_target_by_rank_idx(svc->ps_pool->sp_map, addr->pta_rank,
-							  addr->pta_target, &tgts);
+		tgt_nr = pool_map_find_target_by_rank_idx(svc->ps_pool->sp_map, rank, -1 /* all */,
+							  &tgts);
 		if (tgt_nr <= 0) {
-			if (addr->pta_target == (uint32_t)-1)
-				D_ERROR(DF_UUID ": discard rank %u target all: not in pool map\n",
-					DP_UUID(svc->ps_pool->sp_uuid), addr->pta_rank);
-			else
-				D_ERROR(DF_UUID ": discard rank %u target %u: not in pool map\n",
-					DP_UUID(svc->ps_pool->sp_uuid), addr->pta_rank,
-					addr->pta_target);
+			D_ERROR(DF_UUID ": discard rank %u: not in pool map\n",
+				DP_UUID(svc->ps_pool->sp_uuid), rank);
 			rc = -DER_NONEXIST;
 			break;
 		}
@@ -8340,7 +8340,7 @@ pool_discard_leader_validate(struct pool_svc *svc, struct pool_target_addr_list 
 			if (!(tgts[j].ta_comp.co_status & allowed)) {
 				D_ERROR(DF_UUID ": discard rank %u target %u: status %u is not "
 						"DOWN/DOWNOUT, rejecting the whole request\n",
-					DP_UUID(svc->ps_pool->sp_uuid), addr->pta_rank,
+					DP_UUID(svc->ps_pool->sp_uuid), rank,
 					tgts[j].ta_comp.co_index, tgts[j].ta_comp.co_status);
 				rc = -DER_INVAL;
 				break;
@@ -8356,7 +8356,7 @@ pool_discard_leader_validate(struct pool_svc *svc, struct pool_target_addr_list 
 /* Send one POOL_TGT_DISCARD_MANUAL unicast to \a rank; returns the real rc. */
 static int
 pool_tgt_discard_manual_send(crt_context_t ctx, struct pool_svc *svc, d_rank_t rank,
-			     struct pool_target_addr_list *sub, uint32_t quiesce_sec)
+			     uint32_t quiesce_sec)
 {
 	struct pool_tgt_discard_manual_in  *in;
 	struct pool_tgt_discard_manual_out *out;
@@ -8377,9 +8377,8 @@ pool_tgt_discard_manual_send(crt_context_t ctx, struct pool_svc *svc, d_rank_t r
 		return rc;
 	in = crt_req_get(rpc);
 	uuid_copy(in->ptdmi_uuid, svc->ps_uuid);
-	in->ptdmi_addrs.ca_arrays = sub->pta_addrs;
-	in->ptdmi_addrs.ca_count  = sub->pta_number;
-	in->ptdmi_quiesce_sec     = quiesce_sec;
+	in->ptdmi_rank        = rank;
+	in->ptdmi_quiesce_sec = quiesce_sec;
 
 	rc = dss_rpc_send(rpc);
 	if (rc == 0) {
@@ -8399,25 +8398,24 @@ pool_tgt_discard_manual_send(crt_context_t ctx, struct pool_svc *svc, d_rank_t r
 void
 ds_pool_discard_handler(crt_rpc_t *rpc)
 {
-	struct pool_discard_in      *in  = crt_req_get(rpc);
-	struct pool_discard_out     *out = crt_reply_get(rpc);
-	struct pool_svc             *svc;
-	struct pool_target_addr_list list;
-	struct pool_target_addr     *sub = NULL;
-	int                          i;
-	int                          rc;
+	struct pool_discard_in  *in  = crt_req_get(rpc);
+	struct pool_discard_out *out = crt_reply_get(rpc);
+	struct pool_svc         *svc;
+	d_rank_list_t            ranks;
+	uint32_t                 i;
+	int                      rc;
 
-	list.pta_number = in->pdci_addrs.ca_count;
-	list.pta_addrs  = in->pdci_addrs.ca_arrays;
-	if (list.pta_addrs == NULL || list.pta_number <= 0)
+	ranks.rl_nr    = in->pdci_ranks.ca_count;
+	ranks.rl_ranks = in->pdci_ranks.ca_arrays;
+	if (ranks.rl_ranks == NULL || ranks.rl_nr == 0)
 		D_GOTO(out, rc = -DER_INVAL);
 
 	rc = pool_svc_lookup_leader(in->pdci_op.pi_uuid, &svc, &out->pdco_op.po_hint);
 	if (rc != 0)
 		goto out;
 
-	D_INFO(DF_UUID ": manual discard request: ntargets %d quiesce %u sec\n",
-	       DP_UUID(svc->ps_uuid), list.pta_number, in->pdci_quiesce_sec);
+	D_INFO(DF_UUID ": manual discard request: nranks %u quiesce %u sec\n",
+	       DP_UUID(svc->ps_uuid), ranks.rl_nr, in->pdci_quiesce_sec);
 
 	/*
 	 * A manual discard only makes sense for the data-sync reintegration
@@ -8432,48 +8430,23 @@ ds_pool_discard_handler(crt_rpc_t *rpc)
 		D_GOTO(out_svc, rc = -DER_INVAL);
 	}
 
-	rc = pool_discard_leader_validate(svc, &list);
+	rc = pool_discard_leader_validate(svc, &ranks);
 	if (rc != 0)
 		goto out_svc;
 
-	D_ALLOC_ARRAY(sub, list.pta_number);
-	if (sub == NULL)
-		D_GOTO(out_svc, rc = -DER_NOMEM);
+	/* Sort the request ranks so duplicates need no additional RPC or allocation. */
+	d_rank_list_sort(&ranks);
+	for (i = 0; i < ranks.rl_nr; i++) {
+		d_rank_t rank = ranks.rl_ranks[i];
 
-	/* One unicast per rank, carrying all its requested targets. */
-	for (i = 0; i < list.pta_number; i++) {
-		struct pool_target_addr_list sub_list;
-		d_rank_t                     rank = list.pta_addrs[i].pta_rank;
-		int                          n    = 0;
-		int                          j;
-
-		/* Ranks are handled at their first occurrence. */
-		for (j = 0; j < i; j++) {
-			if (list.pta_addrs[j].pta_rank == rank)
-				break;
-		}
-
-		/*
-		 * A previous entry (j) has the same rank, i.e. this rank was
-		 * already handled when it first occurred, so skip entry i.
-		 */
-		if (j < i)
+		if (i > 0 && rank == ranks.rl_ranks[i - 1])
 			continue;
 
-		for (j = 0; j < list.pta_number; j++) {
-			if (list.pta_addrs[j].pta_rank == rank)
-				sub[n++] = list.pta_addrs[j];
-		}
-		sub_list.pta_addrs  = sub;
-		sub_list.pta_number = n;
-
-		rc = pool_tgt_discard_manual_send(rpc->cr_ctx, svc, rank, &sub_list,
-						  in->pdci_quiesce_sec);
-		DS_POOL_LOG_PRINT(NOTE,
-				  DF_UUID ": manual discard %s on rank %u: ntargets %d "
-					  "quiesce %u sec: " DF_RC "\n",
-				  DP_UUID(svc->ps_uuid), rc == 0 ? "accepted" : "refused", rank, n,
-				  in->pdci_quiesce_sec, DP_RC(rc));
+		rc = pool_tgt_discard_manual_send(rpc->cr_ctx, svc, rank, in->pdci_quiesce_sec);
+		DS_POOL_LOG_PRINT(
+		    NOTE, DF_UUID ": manual discard %s on rank %u: quiesce %u sec: " DF_RC "\n",
+		    DP_UUID(svc->ps_uuid), rc == 0 ? "accepted" : "refused", rank,
+		    in->pdci_quiesce_sec, DP_RC(rc));
 		if (rc != 0) {
 			/*
 			 * Already accepted ranks keep discarding (harmless and
@@ -8483,7 +8456,6 @@ ds_pool_discard_handler(crt_rpc_t *rpc)
 			break;
 		}
 	}
-	D_FREE(sub);
 
 out_svc:
 	pool_svc_put_leader(svc);

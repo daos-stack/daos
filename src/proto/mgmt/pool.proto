@@ -148,15 +148,15 @@ message PoolReintResp {
 }
 
 // PoolDiscardReq starts an admin-initiated discard of DOWN/DOWNOUT ranks, a
-// preparation step before their data-sync reintegration. Asynchronous on the
-// involved ranks; poll the progress with PoolDiscardQuery.
+// preparation step before their data-sync reintegration. Always covers all
+// targets of each rank. Asynchronous on the involved ranks; poll the progress
+// with PoolDiscardQuery.
 message PoolDiscardReq {
 	string sys = 1; // DAOS system identifier
 	string id = 2; // uuid or label of the pool
 	repeated uint32 ranks = 3; // ranks to discard
-	repeated uint32 target_idx = 4; // target indexes within each rank; empty = all
-	repeated uint32 svc_ranks = 5; // List of pool service ranks
-	uint32 quiesce_sec = 6; // seconds to quiesce after the discard (NVMe GC settling)
+	repeated uint32 svc_ranks = 4; // List of pool service ranks
+	uint32 quiesce_sec = 5; // seconds to quiesce after the discard (NVMe GC settling)
 }
 
 // PoolDiscardResp returns the acceptance state of the discard request.

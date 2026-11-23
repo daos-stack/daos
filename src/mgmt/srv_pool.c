@@ -487,13 +487,13 @@ ds_mgmt_pool_target_update_state(uuid_t pool_uuid, d_rank_list_t *svc_ranks,
  * polled with ds_mgmt_pool_discard_query().
  */
 int
-ds_mgmt_pool_discard(uuid_t pool_uuid, d_rank_list_t *svc_ranks,
-		     struct pool_target_addr_list *target_addrs, uint32_t quiesce_sec)
+ds_mgmt_pool_discard(uuid_t pool_uuid, d_rank_list_t *svc_ranks, d_rank_list_t *ranks,
+		     uint32_t quiesce_sec)
 {
-	D_DEBUG(DB_MGMT, "Discarding pool " DF_UUID ": ntargets %d quiesce %u\n",
-		DP_UUID(pool_uuid), target_addrs->pta_number, quiesce_sec);
+	D_DEBUG(DB_MGMT, "Discarding pool " DF_UUID ": nranks %u quiesce %u\n", DP_UUID(pool_uuid),
+		ranks->rl_nr, quiesce_sec);
 
-	return dsc_pool_svc_discard(pool_uuid, svc_ranks, mgmt_ps_call_deadline(), target_addrs,
+	return dsc_pool_svc_discard(pool_uuid, svc_ranks, mgmt_ps_call_deadline(), ranks,
 				    quiesce_sec);
 }
 

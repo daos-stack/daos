@@ -330,7 +330,7 @@ int
 
 int
 dsc_pool_svc_discard(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t deadline,
-		     struct pool_target_addr_list *addrs, uint32_t quiesce_sec);
+		     d_rank_list_t *ranks, uint32_t quiesce_sec);
 int
 	 dsc_pool_svc_discard_query(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t deadline,
 				    d_rank_list_t *ranks, struct pool_discard_rank_state *states);

@@ -3451,7 +3451,7 @@ const ProtobufCMessageDescriptor mgmt__pool_reint_resp__descriptor =
   (ProtobufCMessageInit) mgmt__pool_reint_resp__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor mgmt__pool_discard_req__field_descriptors[6] =
+static const ProtobufCFieldDescriptor mgmt__pool_discard_req__field_descriptors[5] =
 {
   {
     "sys",
@@ -3490,20 +3490,8 @@ static const ProtobufCFieldDescriptor mgmt__pool_discard_req__field_descriptors[
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
   {
-    "target_idx",
-    4,
-    PROTOBUF_C_LABEL_REPEATED,
-    PROTOBUF_C_TYPE_UINT32,
-    offsetof(Mgmt__PoolDiscardReq, n_target_idx),
-    offsetof(Mgmt__PoolDiscardReq, target_idx),
-    NULL,
-    NULL,
-    0 | PROTOBUF_C_FIELD_FLAG_PACKED,             /* flags */
-    0,NULL,NULL    /* reserved1,reserved2, etc */
-  },
-  {
     "svc_ranks",
-    5,
+    4,
     PROTOBUF_C_LABEL_REPEATED,
     PROTOBUF_C_TYPE_UINT32,
     offsetof(Mgmt__PoolDiscardReq, n_svc_ranks),
@@ -3515,7 +3503,7 @@ static const ProtobufCFieldDescriptor mgmt__pool_discard_req__field_descriptors[
   },
   {
     "quiesce_sec",
-    6,
+    5,
     PROTOBUF_C_LABEL_NONE,
     PROTOBUF_C_TYPE_UINT32,
     0,   /* quantifier_offset */
@@ -3528,16 +3516,15 @@ static const ProtobufCFieldDescriptor mgmt__pool_discard_req__field_descriptors[
 };
 static const unsigned mgmt__pool_discard_req__field_indices_by_name[] = {
   1,   /* field[1] = id */
-  5,   /* field[5] = quiesce_sec */
+  4,   /* field[4] = quiesce_sec */
   2,   /* field[2] = ranks */
-  4,   /* field[4] = svc_ranks */
+  3,   /* field[3] = svc_ranks */
   0,   /* field[0] = sys */
-  3,   /* field[3] = target_idx */
 };
 static const ProtobufCIntRange mgmt__pool_discard_req__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 6 }
+  { 0, 5 }
 };
 const ProtobufCMessageDescriptor mgmt__pool_discard_req__descriptor =
 {
@@ -3547,7 +3534,7 @@ const ProtobufCMessageDescriptor mgmt__pool_discard_req__descriptor =
   "Mgmt__PoolDiscardReq",
   "mgmt",
   sizeof(Mgmt__PoolDiscardReq),
-  6,
+  5,
   mgmt__pool_discard_req__field_descriptors,
   mgmt__pool_discard_req__field_indices_by_name,
   1,  mgmt__pool_discard_req__number_ranges,

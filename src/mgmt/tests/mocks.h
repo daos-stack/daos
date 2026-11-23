@@ -98,12 +98,12 @@ void mock_ds_mgmt_pool_get_prop_teardown(void);
 /*
  * Mock ds_mgmt_pool_discard
  */
-#define MOCK_DISCARD_ADDRS_MAX 16
-extern int                     ds_mgmt_pool_discard_return;
-extern uuid_t                  ds_mgmt_pool_discard_uuid;
-extern uint32_t                ds_mgmt_pool_discard_ntargets;
-extern uint32_t                ds_mgmt_pool_discard_quiesce_sec;
-extern struct pool_target_addr ds_mgmt_pool_discard_addrs[MOCK_DISCARD_ADDRS_MAX];
+#define MOCK_DISCARD_RANKS_MAX 16
+extern int      ds_mgmt_pool_discard_return;
+extern uuid_t   ds_mgmt_pool_discard_uuid;
+extern uint32_t ds_mgmt_pool_discard_nranks;
+extern uint32_t ds_mgmt_pool_discard_quiesce_sec;
+extern d_rank_t ds_mgmt_pool_discard_ranks[MOCK_DISCARD_RANKS_MAX];
 void
 				       mock_ds_mgmt_pool_discard_setup(void);
 
