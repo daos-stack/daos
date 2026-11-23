@@ -52,7 +52,7 @@ enum ds_pool_discard_phase {
 	DS_POOL_DISCARD_NEVER = 0,  /* no discard since the engine started */
 	DS_POOL_DISCARD_DISCARDING, /* VOS discard in progress */
 	DS_POOL_DISCARD_QUIESCING,  /* discard done, waiting for NVMe GC to settle */
-	DS_POOL_DISCARD_DONE,       /* last discard (incl. quiesce) succeeded */
+	DS_POOL_DISCARD_DONE,       /* cleanup succeeded; quiesce ended or was skipped */
 	DS_POOL_DISCARD_FAILED,     /* last discard failed (see sp_discard_status) */
 };
 
@@ -117,13 +117,17 @@ struct ds_pool {
 	int			sp_discard_status;
 	/*
 	 * Phase of the local discard flow (values: enum ds_pool_discard_phase),
-	 * and the local time (daos_getmtime_coarse()) when the last discard,
-	 * including the NVMe GC quiesce of a manual discard, completed
-	 * successfully; 0 = never since the engine started. Both are only
-	 * mutated by the discard handlers/ULT in srv_target.c.
+	 * and the local time (daos_getmtime_coarse()) when the last discard
+	 * completed successfully after quiesce ended or was skipped;
+	 * 0 = never since the engine started. These fields and the flags below
+	 * are protected by sp_mutex and mutated by the discard handlers/ULT.
 	 */
 	uint32_t                 sp_discard_phase;
 	uint64_t                 sp_discard_done_time;
+	/* The active discard covers all targets and may be reused by reintegration. */
+	bool                     sp_discard_manual;
+	/* Reintegration requested during cleanup or quiesce; only skip the optional wait. */
+	bool                     sp_discard_skip_quiesce;
 	/** path to ephemeral metrics */
 	char			sp_path[D_TM_MAX_NAME_LEN];
 

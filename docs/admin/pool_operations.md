@@ -1440,10 +1440,11 @@ and thus eliminates this impact on user I/O during reintegration.
 but does not detect or guarantee its completion. This step does not enable targets or replace
 reintegration.
 
-Reintegration's automatic discard step remains unchanged. Discard is idempotent, and reintegration
-can proceed whether or not a previously submitted manual discard has completed. **You can safely skip
-manual discard or start reintegration without waiting for it to complete**; reintegration will continue
-to work as before. However, doing so does not avoid the associated performance degradation.
+Reintegration's automatic discard step remains in place. Discard is idempotent, thus reintegration
+can proceed whether or not a manual discard is submitted, or if it is completed. Which means **you
+can safely skip manual discard or start reintegration without waiting for it to complete**. Early
+reintegration skips any remaining quiesce (but ongoing cleanup must finish). However, doing so does
+not avoid the associated performance degradation.
 
 !!! warning
     Discard is irreversible. Verify the selected pool and ranks, and ensure surviving replicas
@@ -1461,8 +1462,8 @@ Requirements:
 
 Both commands require a pool label or UUID and `--ranks` (for example, `1,3-4`). Discard always
 applies to all targets of each selected rank; it does not accept `--target-idx`.
-`--quiesce-sec` sets the wait time for NVMe GC after cleanup on each rank: the default is `180`, and
-`0` disables it.
+`--quiesce-sec` sets the wait time for NVMe GC after cleanup on each rank: the default is `180`,
+`0` disables it, and the maximum is `1800` seconds. Larger values are rejected.
 
 The following example assumes ranks `2` and `3` are already excluded from pool `tank`. Substitute your
 own pool and ranks; see [Manual Exclusion](#manual-exclusion) if exclusion is needed.
@@ -1517,7 +1518,7 @@ Use a polling timeout.
 | `0` | `NEVER` | No discard recorded for this local pool instance; not complete. |
 | `1` | `DISCARDING` | Local data cleanup is running. |
 | `2` | `QUIESCING` | Cleanup finished; the quiesce period is still running. |
-| `3` | `DONE` | Cleanup and quiesce succeeded; `done_age_sec` is seconds since completion. |
+| `3` | `DONE` | Cleanup succeeded; quiesce finished, was disabled, or was skipped by early reintegration. `done_age_sec` is seconds since completion. |
 | `4` | `FAILED` | Cleanup or the rank query failed; inspect the entry's `status`. |
 
 #### System Reintegrate

@@ -2367,6 +2367,23 @@ test_drpc_pool_discard_no_ranks(void **state)
 }
 
 static void
+test_drpc_pool_discard_excessive_quiesce(void **state)
+{
+	Drpc__Call     call = DRPC__CALL__INIT;
+	Drpc__Response resp = DRPC__RESPONSE__INIT;
+
+	setup_discard_drpc_call(&call, TEST_UUID, 2, DAOS_POOL_DISCARD_QUIESCE_MAX_SEC + 1);
+
+	ds_mgmt_drpc_pool_discard(&call, &resp);
+
+	expect_drpc_discard_resp_with_status(&resp, -DER_INVAL);
+	assert_int_equal(ds_mgmt_pool_discard_nranks, 0);
+
+	D_FREE(call.body.data);
+	D_FREE(resp.body.data);
+}
+
+static void
 test_drpc_pool_discard_mgmt_svc_fails(void **state)
 {
 	Drpc__Call     call = DRPC__CALL__INIT;
@@ -2391,7 +2408,7 @@ test_drpc_pool_discard_success(void **state)
 	uuid_t         exp_uuid;
 	size_t         i;
 
-	setup_discard_drpc_call(&call, TEST_UUID, 2, 180);
+	setup_discard_drpc_call(&call, TEST_UUID, 2, DAOS_POOL_DISCARD_QUIESCE_MAX_SEC);
 
 	ds_mgmt_drpc_pool_discard(&call, &resp);
 
@@ -2399,7 +2416,7 @@ test_drpc_pool_discard_success(void **state)
 
 	assert_int_equal(uuid_parse(TEST_UUID, exp_uuid), 0);
 	assert_int_equal(uuid_compare(exp_uuid, ds_mgmt_pool_discard_uuid), 0);
-	assert_int_equal(ds_mgmt_pool_discard_quiesce_sec, 180);
+	assert_int_equal(ds_mgmt_pool_discard_quiesce_sec, DAOS_POOL_DISCARD_QUIESCE_MAX_SEC);
 
 	assert_int_equal(ds_mgmt_pool_discard_nranks, 2);
 	for (i = 0; i < 2; i++)
@@ -3927,6 +3944,7 @@ main(void)
 	    REINT_TEST(test_drpc_reint_bad_uuid),
 	    POOL_DISCARD_TEST(test_drpc_pool_discard_bad_uuid),
 	    POOL_DISCARD_TEST(test_drpc_pool_discard_no_ranks),
+	    POOL_DISCARD_TEST(test_drpc_pool_discard_excessive_quiesce),
 	    POOL_DISCARD_TEST(test_drpc_pool_discard_mgmt_svc_fails),
 	    POOL_DISCARD_TEST(test_drpc_pool_discard_success),
 	    POOL_DISCARD_QUERY_TEST(test_drpc_pool_discard_query_bad_uuid),

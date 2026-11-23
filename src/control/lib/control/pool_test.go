@@ -967,6 +967,24 @@ func TestControl_PoolDiscard(t *testing.T) {
 			},
 			expErr: errors.New("no ranks in request"),
 		},
+		"excessive quiesce": {
+			req: &PoolDiscardReq{
+				ID:         test.MockUUID(),
+				Ranks:      []ranklist.Rank{2},
+				QuiesceSec: daos.PoolDiscardMaxQuiesceSec + 1,
+			},
+			expErr: errors.New("quiesce-sec must not exceed 1800"),
+		},
+		"maximum quiesce": {
+			req: &PoolDiscardReq{
+				ID:         test.MockUUID(),
+				Ranks:      []ranklist.Rank{2},
+				QuiesceSec: daos.PoolDiscardMaxQuiesceSec,
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardResp{}),
+			},
+		},
 		"local failure": {
 			req: &PoolDiscardReq{
 				ID:    test.MockUUID(),

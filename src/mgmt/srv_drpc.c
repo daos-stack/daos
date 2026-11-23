@@ -1065,7 +1065,7 @@ ds_mgmt_drpc_pool_discard(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
 		goto out;
 	}
 
-	if (req->n_ranks == 0)
+	if (req->n_ranks == 0 || req->quiesce_sec > DAOS_POOL_DISCARD_QUIESCE_MAX_SEC)
 		D_GOTO(out, rc = -DER_INVAL);
 
 	ranks.rl_nr    = req->n_ranks;

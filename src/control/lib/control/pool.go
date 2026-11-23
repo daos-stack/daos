@@ -1117,9 +1117,9 @@ func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanks
 }
 
 // PoolDiscardReq contains the inputs for a pool discard request: emptying
-// DOWN/DOWNOUT ranks and waiting out the NVMe garbage collection, as a
+// DOWN/DOWNOUT ranks and optionally waiting for NVMe garbage collection, as a
 // preparation step before their reintegration. The discard always covers all
-// targets of each rank.
+// targets of each rank; early reintegration skips the remaining quiesce.
 type PoolDiscardReq struct {
 	poolRequest
 	ID         string          `json:"id"`
@@ -1139,6 +1139,9 @@ func PoolDiscard(ctx context.Context, rpcClient UnaryInvoker, req *PoolDiscardRe
 	}
 	if len(req.Ranks) == 0 {
 		return errors.New("no ranks in request")
+	}
+	if req.QuiesceSec > daos.PoolDiscardMaxQuiesceSec {
+		return errors.Errorf("quiesce-sec must not exceed %d", daos.PoolDiscardMaxQuiesceSec)
 	}
 
 	pbReq := &mgmtpb.PoolDiscardReq{
@@ -1181,7 +1184,7 @@ const (
 	// PoolDiscardQuiescing indicates the discard is done and the rank is
 	// waiting for the NVMe garbage collection to settle.
 	PoolDiscardQuiescing = uint32(mgmtpb.PoolDiscardQueryResp_RankState_QUIESCING)
-	// PoolDiscardDone indicates the last discard (incl. quiesce) succeeded.
+	// PoolDiscardDone indicates cleanup succeeded and quiesce ended or was skipped.
 	PoolDiscardDone = uint32(mgmtpb.PoolDiscardQueryResp_RankState_DONE)
 	// PoolDiscardFailed indicates the last discard failed (see Status).
 	PoolDiscardFailed = uint32(mgmtpb.PoolDiscardQueryResp_RankState_FAILED)

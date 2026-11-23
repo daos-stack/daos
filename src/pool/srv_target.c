@@ -2848,28 +2848,36 @@ ds_pool_tgt_discard_ult(void *data)
 	 * been acknowledged; reintegrating right away would contend with the
 	 * in-device GC and collapse I/O latency. Hold sp_discarding through
 	 * the wait so that a premature reintegration keeps being fenced.
+	 * Reintegration may skip this optional wait.
 	 */
-	if (rc == 0 && arg->quiesce_sec > 0) {
+	ABT_mutex_lock(pool->sp_mutex);
+	if (rc == 0 && arg->quiesce_sec > 0 && !pool->sp_discard_skip_quiesce) {
 		uint64_t quiesce_end = daos_getmtime_coarse() + (uint64_t)arg->quiesce_sec * 1000;
 
 		pool->sp_discard_phase = DS_POOL_DISCARD_QUIESCING;
 		D_INFO(DF_UUID ": discard done, quiesce %u sec for NVMe GC\n",
 		       DP_UUID(arg->pool_uuid), arg->quiesce_sec);
-		while (daos_getmtime_coarse() < quiesce_end) {
+		while (daos_getmtime_coarse() < quiesce_end && !pool->sp_discard_skip_quiesce) {
 			if (pool->sp_stopping) {
 				rc = -DER_SHUTDOWN;
 				break;
 			}
+			ABT_mutex_unlock(pool->sp_mutex);
 			dss_sleep(1000);
+			ABT_mutex_lock(pool->sp_mutex);
 		}
 	}
 
-	ABT_mutex_lock(pool->sp_mutex);
+	if (rc == 0 && arg->quiesce_sec > 0 && pool->sp_discard_skip_quiesce)
+		D_INFO(DF_UUID ": reintegration requested, skipping remaining NVMe GC quiesce\n",
+		       DP_UUID(arg->pool_uuid));
 	pool->sp_discard_status = rc;
 	pool->sp_discard_phase  = rc == 0 ? DS_POOL_DISCARD_DONE : DS_POOL_DISCARD_FAILED;
 	if (rc == 0)
 		pool->sp_discard_done_time = daos_getmtime_coarse();
-	discarding              = atomic_fetch_sub(&pool->sp_discarding, 1);
+	pool->sp_discard_manual       = false;
+	pool->sp_discard_skip_quiesce = false;
+	discarding                    = atomic_fetch_sub(&pool->sp_discarding, 1);
 	D_ASSERT(discarding == 1);
 	ABT_mutex_unlock(pool->sp_mutex);
 
@@ -2935,13 +2943,28 @@ ds_pool_tgt_discard_handler(crt_rpc_t *rpc)
 
 	ABT_mutex_lock(pool->sp_mutex);
 	if (!atomic_compare_exchange(&pool->sp_discarding, discarding, 1)) {
+		if (pool->sp_discard_manual) {
+			/*
+			 * Manual discard covers every local target. Reuse its cleanup,
+			 * but do not let its optional quiesce delay reintegration.
+			 * Keep the guard held until the original ULT finishes cleanup.
+			 */
+			pool->sp_discard_skip_quiesce = true;
+			ABT_mutex_unlock(pool->sp_mutex);
+			D_INFO(DF_UUID ": reintegration reuses active manual discard\n",
+			       DP_UUID(arg->pool_uuid));
+			rc = ds_iv_ns_reint_prep(pool->sp_iv_ns);
+			goto out_put;
+		}
 		D_INFO(DF_UUID " XXX: discard(%d) is already in progress\n",
 		       DP_UUID(arg->pool_uuid), discarding);
 		ABT_mutex_unlock(pool->sp_mutex);
 		D_GOTO(out_put, rc = -DER_BUSY);
 	}
-	pool->sp_discard_status = 0;
-	pool->sp_discard_phase  = DS_POOL_DISCARD_DISCARDING;
+	pool->sp_discard_status       = 0;
+	pool->sp_discard_phase        = DS_POOL_DISCARD_DISCARDING;
+	pool->sp_discard_manual       = false;
+	pool->sp_discard_skip_quiesce = false;
 	ABT_mutex_unlock(pool->sp_mutex);
 
 	D_INFO(DF_UUID " discard is scheduled\n", DP_UUID(arg->pool_uuid));
@@ -2952,8 +2975,10 @@ ds_pool_tgt_discard_handler(crt_rpc_t *rpc)
 		rc  = ds_iv_ns_reint_prep(pool->sp_iv_ns); /* cleanup IV cache */
 	} else {
 		ABT_mutex_lock(pool->sp_mutex);
-		pool->sp_discard_status = rc;
-		pool->sp_discard_phase  = DS_POOL_DISCARD_FAILED;
+		pool->sp_discard_status       = rc;
+		pool->sp_discard_phase        = DS_POOL_DISCARD_FAILED;
+		pool->sp_discard_manual       = false;
+		pool->sp_discard_skip_quiesce = false;
 		atomic_fetch_sub(&pool->sp_discarding, 1);
 		ABT_mutex_unlock(pool->sp_mutex);
 	}
@@ -3091,7 +3116,7 @@ out_lock:
  * - always covers all targets of this rank, since it holds the rank-wide
  *   sp_discarding (see pool_discard_leader_validate());
  * - quiesces for in->ptdmi_quiesce_sec after the discard (NVMe GC settling),
- *   with sp_discarding held through the wait;
+ *   with sp_discarding held through the wait unless reintegration skips it;
  * - being a unicast reply, the returned rc is reliable (the CoRPC of the
  *   reintegration path aggregates no reply without co_ops);
  * - no ds_iv_ns_reint_prep(): purging the stale container IV cache is a
@@ -3117,6 +3142,9 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 			DP_UUID(in->ptdmi_uuid), in->ptdmi_rank, dss_self_rank());
 		D_GOTO(out, rc = -DER_INVAL);
 	}
+
+	if (in->ptdmi_quiesce_sec > DAOS_POOL_DISCARD_QUIESCE_MAX_SEC)
+		D_GOTO(out, rc = -DER_INVAL);
 
 	/* Build the local wildcard list to reuse the reintegration discard ULT. */
 	arg = tgt_discard_arg_alloc(&pta_list);
@@ -3156,9 +3184,10 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 		ABT_mutex_unlock(pool->sp_mutex);
 		D_GOTO(out_put, rc = -DER_BUSY);
 	}
-	pool->sp_discard_status = 0;
-	pool->sp_discard_phase  = DS_POOL_DISCARD_DISCARDING;
-	ABT_mutex_unlock(pool->sp_mutex);
+	pool->sp_discard_status       = 0;
+	pool->sp_discard_phase        = DS_POOL_DISCARD_DISCARDING;
+	pool->sp_discard_manual       = true;
+	pool->sp_discard_skip_quiesce = false;
 
 	D_INFO(DF_UUID " manual discard is scheduled: rank %u all targets quiesce %u sec\n",
 	       DP_UUID(arg->pool_uuid), in->ptdmi_rank, arg->quiesce_sec);
@@ -3167,12 +3196,13 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 	if (rc == 0) {
 		arg = NULL; /* taken over by ds_pool_tgt_discard_ult */
 	} else {
-		ABT_mutex_lock(pool->sp_mutex);
-		pool->sp_discard_status = rc;
-		pool->sp_discard_phase  = DS_POOL_DISCARD_FAILED;
+		pool->sp_discard_status       = rc;
+		pool->sp_discard_phase        = DS_POOL_DISCARD_FAILED;
+		pool->sp_discard_manual       = false;
+		pool->sp_discard_skip_quiesce = false;
 		atomic_fetch_sub(&pool->sp_discarding, 1);
-		ABT_mutex_unlock(pool->sp_mutex);
 	}
+	ABT_mutex_unlock(pool->sp_mutex);
 out_put:
 	ds_pool_put(pool);
 out:

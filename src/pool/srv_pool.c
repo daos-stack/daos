@@ -8409,6 +8409,8 @@ ds_pool_discard_handler(crt_rpc_t *rpc)
 	ranks.rl_ranks = in->pdci_ranks.ca_arrays;
 	if (ranks.rl_ranks == NULL || ranks.rl_nr == 0)
 		D_GOTO(out, rc = -DER_INVAL);
+	if (in->pdci_quiesce_sec > DAOS_POOL_DISCARD_QUIESCE_MAX_SEC)
+		D_GOTO(out, rc = -DER_INVAL);
 
 	rc = pool_svc_lookup_leader(in->pdci_op.pi_uuid, &svc, &out->pdco_op.po_hint);
 	if (rc != 0)

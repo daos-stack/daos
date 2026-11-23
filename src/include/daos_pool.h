@@ -21,6 +21,9 @@ extern "C" {
 
 #include <daos_prop.h>
 
+/** Maximum optional NVMe GC quiesce period for manual pool discard, in seconds. */
+#define DAOS_POOL_DISCARD_QUIESCE_MAX_SEC 1800
+
 /** Current state of the storage target */
 typedef enum {
 	DAOS_TS_UNKNOWN,
