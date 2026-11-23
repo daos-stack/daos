@@ -1423,16 +1423,16 @@ func (x *PoolReintResp) GetStatus() int32 {
 }
 
 // PoolDiscardReq starts an admin-initiated discard of DOWN/DOWNOUT ranks, a
-// preparation step before their data-sync reintegration. Asynchronous on the
-// involved ranks; poll the progress with PoolDiscardQuery.
+// preparation step before their data-sync reintegration. Always covers all
+// targets of each rank. Asynchronous on the involved ranks; poll the progress
+// with PoolDiscardQuery.
 type PoolDiscardReq struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Sys           string                 `protobuf:"bytes,1,opt,name=sys,proto3" json:"sys,omitempty"`                                      // DAOS system identifier
-	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`                                        // uuid or label of the pool
-	Ranks         []uint32               `protobuf:"varint,3,rep,packed,name=ranks,proto3" json:"ranks,omitempty"`                          // ranks to discard
-	TargetIdx     []uint32               `protobuf:"varint,4,rep,packed,name=target_idx,json=targetIdx,proto3" json:"target_idx,omitempty"` // target indexes within each rank; empty = all
-	SvcRanks      []uint32               `protobuf:"varint,5,rep,packed,name=svc_ranks,json=svcRanks,proto3" json:"svc_ranks,omitempty"`    // List of pool service ranks
-	QuiesceSec    uint32                 `protobuf:"varint,6,opt,name=quiesce_sec,json=quiesceSec,proto3" json:"quiesce_sec,omitempty"`     // seconds to quiesce after the discard (NVMe GC settling)
+	Sys           string                 `protobuf:"bytes,1,opt,name=sys,proto3" json:"sys,omitempty"`                                   // DAOS system identifier
+	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`                                     // uuid or label of the pool
+	Ranks         []uint32               `protobuf:"varint,3,rep,packed,name=ranks,proto3" json:"ranks,omitempty"`                       // ranks to discard
+	SvcRanks      []uint32               `protobuf:"varint,4,rep,packed,name=svc_ranks,json=svcRanks,proto3" json:"svc_ranks,omitempty"` // List of pool service ranks
+	QuiesceSec    uint32                 `protobuf:"varint,5,opt,name=quiesce_sec,json=quiesceSec,proto3" json:"quiesce_sec,omitempty"`  // seconds to quiesce after the discard (NVMe GC settling)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1484,13 +1484,6 @@ func (x *PoolDiscardReq) GetId() string {
 func (x *PoolDiscardReq) GetRanks() []uint32 {
 	if x != nil {
 		return x.Ranks
-	}
-	return nil
-}
-
-func (x *PoolDiscardReq) GetTargetIdx() []uint32 {
-	if x != nil {
-		return x.TargetIdx
 	}
 	return nil
 }
@@ -4192,15 +4185,13 @@ const file_mgmt_pool_proto_rawDesc = "" +
 	"tier_bytes\x18\x06 \x03(\x04R\ttierBytes\x12\x1b\n" +
 	"\tmem_ratio\x18\a \x01(\x02R\bmemRatio\"'\n" +
 	"\rPoolReintResp\x12\x16\n" +
-	"\x06status\x18\x01 \x01(\x05R\x06status\"\xa5\x01\n" +
+	"\x06status\x18\x01 \x01(\x05R\x06status\"\x86\x01\n" +
 	"\x0ePoolDiscardReq\x12\x10\n" +
 	"\x03sys\x18\x01 \x01(\tR\x03sys\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x14\n" +
-	"\x05ranks\x18\x03 \x03(\rR\x05ranks\x12\x1d\n" +
-	"\n" +
-	"target_idx\x18\x04 \x03(\rR\ttargetIdx\x12\x1b\n" +
-	"\tsvc_ranks\x18\x05 \x03(\rR\bsvcRanks\x12\x1f\n" +
-	"\vquiesce_sec\x18\x06 \x01(\rR\n" +
+	"\x05ranks\x18\x03 \x03(\rR\x05ranks\x12\x1b\n" +
+	"\tsvc_ranks\x18\x04 \x03(\rR\bsvcRanks\x12\x1f\n" +
+	"\vquiesce_sec\x18\x05 \x01(\rR\n" +
 	"quiesceSec\")\n" +
 	"\x0fPoolDiscardResp\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\x05R\x06status\"j\n" +

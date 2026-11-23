@@ -1843,7 +1843,6 @@ func TestServer_MgmtSvc_PoolDiscard(t *testing.T) {
 				SvcRanks:   mockSvcRanks,
 				Id:         mockUUID,
 				Ranks:      []uint32{1, 2},
-				TargetIdx:  []uint32{1, 2},
 				QuiesceSec: 180,
 			},
 		},
@@ -1856,7 +1855,6 @@ func TestServer_MgmtSvc_PoolDiscard(t *testing.T) {
 				tc.reqIn = &mgmtpb.PoolDiscardReq{
 					Id:         mockUUID,
 					Ranks:      []uint32{1, 2},
-					TargetIdx:  []uint32{1, 2},
 					QuiesceSec: 180,
 				}
 			}

@@ -3088,6 +3088,8 @@ out_lock:
  * PS leader; see "dmg pool discard". Differences from the reintegration path
  * (ds_pool_tgt_discard_handler()):
  * - double checks the local pool map view before destroying any data;
+ * - always covers all targets of this rank, since it holds the rank-wide
+ *   sp_discarding (see pool_discard_leader_validate());
  * - quiesces for in->ptdmi_quiesce_sec after the discard (NVMe GC settling),
  *   with sp_discarding held through the wait;
  * - being a unicast reply, the returned rc is reliable (the CoRPC of the
@@ -3103,16 +3105,20 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 {
 	struct pool_tgt_discard_manual_in  *in  = crt_req_get(rpc);
 	struct pool_tgt_discard_manual_out *out = crt_reply_get(rpc);
-	struct pool_target_addr_list        pta_list;
+	struct pool_target_addr             addr = {.pta_rank = dss_self_rank(), .pta_target = -1};
+	struct pool_target_addr_list        pta_list = {.pta_number = 1, .pta_addrs = &addr};
 	struct tgt_discard_arg             *arg = NULL;
 	struct ds_pool                     *pool;
 	int                                 discarding = 0;
-	int                                 i;
 	int                                 rc;
 
-	pta_list.pta_number = in->ptdmi_addrs.ca_count;
-	pta_list.pta_addrs  = in->ptdmi_addrs.ca_arrays;
+	if (in->ptdmi_rank != dss_self_rank()) {
+		D_ERROR(DF_UUID ": misdispatched: request rank %u != self rank %u\n",
+			DP_UUID(in->ptdmi_uuid), in->ptdmi_rank, dss_self_rank());
+		D_GOTO(out, rc = -DER_INVAL);
+	}
 
+	/* Build the local wildcard list to reuse the reintegration discard ULT. */
 	arg = tgt_discard_arg_alloc(&pta_list);
 	if (arg == NULL)
 		D_GOTO(out, rc = -DER_NOMEM);
@@ -3121,22 +3127,8 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 	arg->epoch       = DAOS_EPOCH_MAX;
 	arg->quiesce_sec = in->ptdmi_quiesce_sec;
 
-	D_INFO(DF_UUID ": manual discard request: ntargets %d quiesce %u sec\n",
-	       DP_UUID(arg->pool_uuid), pta_list.pta_number, arg->quiesce_sec);
-
-	/*
-	 * The unicast must only carry this rank's own targets; a mismatch
-	 * (e.g. a misrouted RPC) would otherwise turn into a vacuous discard
-	 * (pool_child_discard() matches by rank) reported as success.
-	 */
-	for (i = 0; i < pta_list.pta_number; i++) {
-		if (pta_list.pta_addrs[i].pta_rank != dss_self_rank()) {
-			D_ERROR(DF_UUID ": misdispatched: addr rank %u != self rank %u\n",
-				DP_UUID(arg->pool_uuid), pta_list.pta_addrs[i].pta_rank,
-				dss_self_rank());
-			D_GOTO(out, rc = -DER_INVAL);
-		}
-	}
+	D_INFO(DF_UUID ": manual discard request: rank %u all targets quiesce %u sec\n",
+	       DP_UUID(arg->pool_uuid), in->ptdmi_rank, arg->quiesce_sec);
 
 	/* Unlike the reintegration path, report a not-started pool as an
 	 * error instead of a silent no-op success.
@@ -3168,8 +3160,8 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 	pool->sp_discard_phase  = DS_POOL_DISCARD_DISCARDING;
 	ABT_mutex_unlock(pool->sp_mutex);
 
-	D_INFO(DF_UUID " manual discard is scheduled: ntargets %d quiesce %u sec\n",
-	       DP_UUID(arg->pool_uuid), pta_list.pta_number, arg->quiesce_sec);
+	D_INFO(DF_UUID " manual discard is scheduled: rank %u all targets quiesce %u sec\n",
+	       DP_UUID(arg->pool_uuid), in->ptdmi_rank, arg->quiesce_sec);
 
 	rc = dss_ult_create(ds_pool_tgt_discard_ult, arg, DSS_XS_SYS, 0, 0, NULL);
 	if (rc == 0) {

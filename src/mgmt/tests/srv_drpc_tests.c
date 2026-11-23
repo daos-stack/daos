@@ -2308,17 +2308,14 @@ pack_pool_discard_req(Drpc__Call *call, Mgmt__PoolDiscardReq *req)
 }
 
 static void
-setup_discard_drpc_call(Drpc__Call *call, char *uuid, size_t n_ranks, size_t n_target_idx,
-			uint32_t quiesce_sec)
+setup_discard_drpc_call(Drpc__Call *call, char *uuid, size_t n_ranks, uint32_t quiesce_sec)
 {
 	Mgmt__PoolDiscardReq req = MGMT__POOL_DISCARD_REQ__INIT;
 
-	req.id           = uuid;
-	req.n_ranks      = n_ranks;
-	req.ranks        = TEST_RANKS;
-	req.n_target_idx = n_target_idx;
-	req.target_idx   = TEST_IDXS;
-	req.quiesce_sec  = quiesce_sec;
+	req.id          = uuid;
+	req.n_ranks     = n_ranks;
+	req.ranks       = TEST_RANKS;
+	req.quiesce_sec = quiesce_sec;
 	pack_pool_discard_req(call, &req);
 }
 
@@ -2343,7 +2340,7 @@ test_drpc_pool_discard_bad_uuid(void **state)
 	Drpc__Call     call = DRPC__CALL__INIT;
 	Drpc__Response resp = DRPC__RESPONSE__INIT;
 
-	setup_discard_drpc_call(&call, "BAD", 2, 3, 180);
+	setup_discard_drpc_call(&call, "BAD", 2, 180);
 
 	ds_mgmt_drpc_pool_discard(&call, &resp);
 
@@ -2359,7 +2356,7 @@ test_drpc_pool_discard_no_ranks(void **state)
 	Drpc__Call     call = DRPC__CALL__INIT;
 	Drpc__Response resp = DRPC__RESPONSE__INIT;
 
-	setup_discard_drpc_call(&call, TEST_UUID, 0, 0, 180);
+	setup_discard_drpc_call(&call, TEST_UUID, 0, 180);
 
 	ds_mgmt_drpc_pool_discard(&call, &resp);
 
@@ -2375,7 +2372,7 @@ test_drpc_pool_discard_mgmt_svc_fails(void **state)
 	Drpc__Call     call = DRPC__CALL__INIT;
 	Drpc__Response resp = DRPC__RESPONSE__INIT;
 
-	setup_discard_drpc_call(&call, TEST_UUID, 2, 3, 180);
+	setup_discard_drpc_call(&call, TEST_UUID, 2, 180);
 	ds_mgmt_pool_discard_return = -DER_MISC;
 
 	ds_mgmt_drpc_pool_discard(&call, &resp);
@@ -2394,7 +2391,7 @@ test_drpc_pool_discard_success(void **state)
 	uuid_t         exp_uuid;
 	size_t         i;
 
-	setup_discard_drpc_call(&call, TEST_UUID, 2, 3, 180);
+	setup_discard_drpc_call(&call, TEST_UUID, 2, 180);
 
 	ds_mgmt_drpc_pool_discard(&call, &resp);
 
@@ -2404,37 +2401,9 @@ test_drpc_pool_discard_success(void **state)
 	assert_int_equal(uuid_compare(exp_uuid, ds_mgmt_pool_discard_uuid), 0);
 	assert_int_equal(ds_mgmt_pool_discard_quiesce_sec, 180);
 
-	/* Every requested rank gets every requested target index. */
-	assert_int_equal(ds_mgmt_pool_discard_ntargets, 2 * 3);
-	for (i = 0; i < 2 * 3; i++) {
-		assert_int_equal(ds_mgmt_pool_discard_addrs[i].pta_rank, TEST_RANKS[i / 3]);
-		assert_int_equal(ds_mgmt_pool_discard_addrs[i].pta_target, TEST_IDXS[i % 3]);
-	}
-
-	D_FREE(call.body.data);
-	D_FREE(resp.body.data);
-}
-
-static void
-test_drpc_pool_discard_all_targets(void **state)
-{
-	Drpc__Call     call = DRPC__CALL__INIT;
-	Drpc__Response resp = DRPC__RESPONSE__INIT;
-	size_t         i;
-
-	/* No target indexes given: every rank gets one wildcard address. */
-	setup_discard_drpc_call(&call, TEST_UUID, 2, 0, 0);
-
-	ds_mgmt_drpc_pool_discard(&call, &resp);
-
-	expect_drpc_discard_resp_with_status(&resp, 0);
-
-	assert_int_equal(ds_mgmt_pool_discard_quiesce_sec, 0);
-	assert_int_equal(ds_mgmt_pool_discard_ntargets, 2);
-	for (i = 0; i < 2; i++) {
-		assert_int_equal(ds_mgmt_pool_discard_addrs[i].pta_rank, TEST_RANKS[i]);
-		assert_int_equal(ds_mgmt_pool_discard_addrs[i].pta_target, (uint32_t)-1);
-	}
+	assert_int_equal(ds_mgmt_pool_discard_nranks, 2);
+	for (i = 0; i < 2; i++)
+		assert_int_equal(ds_mgmt_pool_discard_ranks[i], TEST_RANKS[i]);
 
 	D_FREE(call.body.data);
 	D_FREE(resp.body.data);
@@ -3960,7 +3929,6 @@ main(void)
 	    POOL_DISCARD_TEST(test_drpc_pool_discard_no_ranks),
 	    POOL_DISCARD_TEST(test_drpc_pool_discard_mgmt_svc_fails),
 	    POOL_DISCARD_TEST(test_drpc_pool_discard_success),
-	    POOL_DISCARD_TEST(test_drpc_pool_discard_all_targets),
 	    POOL_DISCARD_QUERY_TEST(test_drpc_pool_discard_query_bad_uuid),
 	    POOL_DISCARD_QUERY_TEST(test_drpc_pool_discard_query_no_ranks),
 	    POOL_DISCARD_QUERY_TEST(test_drpc_pool_discard_query_mgmt_svc_fails),

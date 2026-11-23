@@ -764,23 +764,17 @@ func (cmd *poolReintegrateCmd) Execute(args []string) error {
 // before their reintegration: the massive unmaps and the in-device NVMe
 // garbage collection they trigger are waited out (quiesce) before the ranks
 // are brought back, so that the reintegration itself stays I/O-smooth.
+// The discard always covers all targets of each selected rank.
 type poolDiscardCmd struct {
 	poolRanksCmd
-	TargetIdx  string `long:"target-idx" description:"Comma-separated list of target index(es) to be discarded on each rank; empty = all"`
 	QuiesceSec uint32 `long:"quiesce-sec" default:"180" description:"Seconds each rank waits after its discard for the NVMe garbage collection to settle (0 disables)"`
 }
 
 // Execute is run when poolDiscardCmd subcommand is activated
 func (cmd *poolDiscardCmd) Execute(args []string) error {
-	var idxList []uint32
-	if err := common.ParseNumberList(cmd.TargetIdx, &idxList); err != nil {
-		return errors.WithMessage(err, "parsing target list")
-	}
-
 	req := &control.PoolDiscardReq{
 		ID:         cmd.PoolID().String(),
 		Ranks:      cmd.RankList.Ranks(),
-		TargetIdx:  idxList,
 		QuiesceSec: cmd.QuiesceSec,
 	}
 

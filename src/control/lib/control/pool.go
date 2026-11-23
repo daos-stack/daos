@@ -1118,12 +1118,12 @@ func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanks
 
 // PoolDiscardReq contains the inputs for a pool discard request: emptying
 // DOWN/DOWNOUT ranks and waiting out the NVMe garbage collection, as a
-// preparation step before their reintegration.
+// preparation step before their reintegration. The discard always covers all
+// targets of each rank.
 type PoolDiscardReq struct {
 	poolRequest
 	ID         string          `json:"id"`
 	Ranks      []ranklist.Rank `json:"ranks"`
-	TargetIdx  []uint32        `json:"target_idx"`
 	QuiesceSec uint32          `json:"quiesce_sec"`
 }
 
@@ -1145,7 +1145,6 @@ func PoolDiscard(ctx context.Context, rpcClient UnaryInvoker, req *PoolDiscardRe
 		Sys:        req.getSystem(rpcClient),
 		Id:         req.ID,
 		Ranks:      ranklist.RanksToUint32(req.Ranks),
-		TargetIdx:  req.TargetIdx,
 		QuiesceSec: req.QuiesceSec,
 	}
 

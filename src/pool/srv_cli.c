@@ -1082,8 +1082,8 @@ dsc_pool_svc_update_target_state(uuid_t pool_uuid, d_rank_list_t *ranks, uint64_
 }
 
 struct pool_discard_arg {
-	struct pool_target_addr_list *pda_addrs;
-	uint32_t                      pda_quiesce_sec;
+	d_rank_list_t *pda_ranks;
+	uint32_t       pda_quiesce_sec;
 };
 
 static int
@@ -1092,8 +1092,8 @@ pool_discard_init(uuid_t pool_uuid, crt_rpc_t *rpc, void *varg)
 	struct pool_discard_arg *arg = varg;
 	struct pool_discard_in  *in  = crt_req_get(rpc);
 
-	in->pdci_addrs.ca_arrays = arg->pda_addrs->pta_addrs;
-	in->pdci_addrs.ca_count  = arg->pda_addrs->pta_number;
+	in->pdci_ranks.ca_arrays = arg->pda_ranks->rl_ranks;
+	in->pdci_ranks.ca_count  = arg->pda_ranks->rl_nr;
 	in->pdci_quiesce_sec     = arg->pda_quiesce_sec;
 	return 0;
 }
@@ -1115,14 +1115,15 @@ static struct dsc_pool_svc_call_cbs pool_discard_cbs = {.pscc_op      = POOL_DIS
 							.pscc_fini    = NULL};
 
 /**
- * Ask the PS leader to start an admin-initiated discard (asynchronous on the
- * involved ranks; poll the progress with dsc_pool_svc_discard_query()).
+ * Ask the PS leader to start an admin-initiated discard of all targets of
+ * \a ranks (asynchronous on the involved ranks; poll the progress with
+ * dsc_pool_svc_discard_query()).
  */
 int
 dsc_pool_svc_discard(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t deadline,
-		     struct pool_target_addr_list *addrs, uint32_t quiesce_sec)
+		     d_rank_list_t *ranks, uint32_t quiesce_sec)
 {
-	struct pool_discard_arg arg = {.pda_addrs = addrs, .pda_quiesce_sec = quiesce_sec};
+	struct pool_discard_arg arg = {.pda_ranks = ranks, .pda_quiesce_sec = quiesce_sec};
 
 	return dsc_pool_svc_call(pool_uuid, svc_ranks, &pool_discard_cbs, &arg, deadline);
 }

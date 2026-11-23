@@ -1003,7 +1003,6 @@ func TestControl_PoolDiscard(t *testing.T) {
 			req: &PoolDiscardReq{
 				ID:         test.MockUUID(),
 				Ranks:      []ranklist.Rank{1, 2},
-				TargetIdx:  []uint32{0, 1},
 				QuiesceSec: 180,
 			},
 			mic: &MockInvokerConfig{
