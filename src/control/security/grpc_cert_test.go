@@ -18,7 +18,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -27,21 +26,13 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/daos-stack/daos/src/control/common/test"
 	"github.com/daos-stack/daos/src/control/fault"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
-
-// testGrpcSvcServer implements a very basic grpc interface for testing purposes
-type testGrpcSvcServer struct {
-	UnimplementedTestGrpcSvcServer
-}
-
-func (s *testGrpcSvcServer) Hello(_ context.Context, req *HelloReq) (*HelloResp, error) {
-	return &HelloResp{
-		Greeting: fmt.Sprintf("Hello %s", req.Name),
-	}, nil
-}
 
 type genKeypairFn func() (crypto.PublicKey, crypto.PrivateKey, error)
 
@@ -61,7 +52,7 @@ func createCert(t *testing.T, commonName string, parent *x509.Certificate, signe
 
 	template := &x509.Certificate{
 		NotBefore: time.Now(),
-		NotAfter:  time.Now().Add(time.Minute),
+		NotAfter:  time.Now().Add(5 * time.Minute), // plenty of time even on a slow-running VM
 		Subject: pkix.Name{
 			Organization: []string{"DAOS"},
 		},
@@ -146,9 +137,11 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 		genKey                     genKeypairFn
 		overrideClientCiphersuites []uint16
 		overrideServerCiphersuites []uint16
+		expSuite                   uint16
 	}{
 		"RSA cert": {
-			genKey: genRSAKeys,
+			genKey:   genRSAKeys,
+			expSuite: tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
 		},
 		"ECDSA cert": {
 			genKey: func() (crypto.PublicKey, crypto.PrivateKey, error) {
@@ -158,19 +151,23 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 				}
 				return &key.PublicKey, key, nil
 			},
+			expSuite: tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 		},
 		"ed25519 cert": {
 			genKey: func() (crypto.PublicKey, crypto.PrivateKey, error) {
 				return ed25519.GenerateKey(rand.Reader)
 			},
+			expSuite: tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 		},
 		"client deprecated only": {
 			genKey:                     genRSAKeys,
 			overrideClientCiphersuites: []uint16{tls.TLS_RSA_WITH_AES_256_GCM_SHA384},
+			expSuite:                   tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
 		},
 		"server deprecated only": {
 			genKey:                     genRSAKeys,
 			overrideServerCiphersuites: []uint16{tls.TLS_RSA_WITH_AES_256_GCM_SHA384},
+			expSuite:                   tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -211,12 +208,9 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 			cliCfg.CertificateConfig.PrivateKeyPath = cliKeyPath
 			cliCfg.CertificateConfig.ClientCertDir = testDir
 
-			var srvCred credentials.TransportCredentials
-			var err error
+			srvCred, err := GetServerTransportCredentials(srvCfg)
 			if len(tc.overrideServerCiphersuites) > 0 {
 				srvCred, err = customTransportCred(srvCfg, serverTLSConfig, tc.overrideServerCiphersuites)
-			} else {
-				srvCred, err = GetServerTransportCredentials(srvCfg)
 			}
 			if err != nil {
 				if faultErr, ok := err.(*fault.Fault); ok {
@@ -225,11 +219,9 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			var cliCred credentials.TransportCredentials
+			cliCred, err := GetClientTransportCredentials(cliCfg)
 			if len(tc.overrideClientCiphersuites) > 0 {
 				cliCred, err = customTransportCred(cliCfg, clientTLSConfig, tc.overrideClientCiphersuites)
-			} else {
-				cliCred, err = GetClientTransportCredentials(cliCfg)
 			}
 			if err != nil {
 				if faultErr, ok := err.(*fault.Fault); ok {
@@ -238,35 +230,46 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			pbNow := timestamppb.Now()
+
 			// stand up server
-			testGrpcSvc := &testGrpcSvcServer{}
-			srv := grpc.NewServer(grpc.Creds(srvCred))
-			srv.RegisterService(&TestGrpcSvc_ServiceDesc, testGrpcSvc)
-			testAddr := "localhost:1234"
-			lis, err := net.Listen("tcp", testAddr)
+			srv := grpc.NewServer(grpc.Creds(srvCred), grpc.UnknownServiceHandler(func(srv any, stream grpc.ServerStream) error {
+				return stream.SendMsg(pbNow)
+			}))
+
+			lis, err := net.Listen("tcp", "localhost:0") // let the OS choose the port
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer lis.Close()
+
 			go srv.Serve(lis)
+			defer srv.Stop()
 
 			// set up client
-			cli, err := grpc.NewClient(testAddr, grpc.WithTransportCredentials(cliCred))
+			cli, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(cliCred))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer cli.Close()
 
 			t.Logf("client state after creation: %s", cli.GetState())
-			var resp HelloResp
-			err = cli.Invoke(context.Background(), TestGrpcSvc_Hello_FullMethodName, &HelloReq{
-				Name: name,
-			}, &resp)
+			var resp timestamppb.Timestamp
+			var peerInfo peer.Peer
+			err = cli.Invoke(context.Background(), "/Dont/Care", &timestamppb.Timestamp{}, &resp, grpc.Peer(&peerInfo))
 			t.Logf("client state after invoke: %s", cli.GetState())
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("response: %s", resp.Greeting)
+			t.Logf("response: %s", resp.AsTime().String())
+			test.CmpAny(t, "response", pbNow, &resp, cmpopts.IgnoreUnexported(timestamppb.Timestamp{}))
+
+			tlsInfo, ok := peerInfo.AuthInfo.(credentials.TLSInfo)
+			if !ok {
+				t.Fatalf("unexpected auth info type %T", peerInfo.AuthInfo)
+			}
+			t.Logf("ciphersuite: %s", tls.CipherSuiteName(tlsInfo.State.CipherSuite))
+			test.CmpAny(t, "unexpected ciphersuite", tls.CipherSuiteName(tc.expSuite), tls.CipherSuiteName(tlsInfo.State.CipherSuite))
 		})
 	}
 }
