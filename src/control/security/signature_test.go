@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2019-2024 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -7,137 +8,144 @@
 package security
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	crand "crypto/rand"
-	"encoding/hex"
-	"flag"
+	"crypto/rsa"
 	mrand "math/rand"
-	"os"
-	"path/filepath"
 	"testing"
+
+	"github.com/pkg/errors"
+
+	"github.com/daos-stack/daos/src/control/common/test"
 )
 
-var update = flag.Bool("update", false, "update .golden files")
-
-func SeededSigner() *TokenSigner {
-	//This should ensure we get the same signature every time for testing purposes.
+func testSeededSigner() *TokenSigner {
+	// This should ensure we get the same signature every time for testing purposes.
 	r := mrand.New(mrand.NewSource(1))
 	return &TokenSigner{
 		randPool: r,
 	}
 }
 
-func SignTestSetup(t *testing.T) (rsaKey, ecdsaKey crypto.PrivateKey, source []byte) {
-	keyPath := "testdata/certs/daosCA.key"
-	if err := os.Chmod(keyPath, MaxUserOnlyKeyPerm); err != nil {
-		t.Fatal(err)
-	}
-	rsaKey, err := LoadPrivateKey(keyPath)
-	if err != nil {
-		t.Fatalf("Unable to load private key for %s: %s", keyPath, err.Error())
-	}
-	ecdsaKey, err = ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
-	if err != nil {
-		t.Fatal("Failed to generate ecdsa key for testing")
-	}
-	source, err = os.ReadFile("testdata/certs/source.txt")
-	if err != nil {
-		t.Fatal("Failed to read in source file for Sign test.")
-	}
-	return
+// mockPrivateKey exists only to meet the crypto.PrivateKey interface without being a supported key type.
+type mockPrivateKey struct{}
+
+func (_ *mockPrivateKey) Public() crypto.PublicKey {
+	return nil
 }
 
-func TestSign(t *testing.T) {
+func (_ *mockPrivateKey) Equal(_ crypto.PrivateKey) bool {
+	return false
+}
 
-	rsaKey, ecdsaKey, source := SignTestSetup(t)
-	tokenSigner := SeededSigner()
+// mockPublicKey exists only to meet the crypto.PublicKey interface without being a supported key type.
+type mockPublicKey struct{}
 
-	testCases := []struct {
-		name string
-		data []byte
-		key  crypto.PrivateKey
+func (_ *mockPublicKey) Equal(_ crypto.PublicKey) bool {
+	return false
+}
+
+func TestSecurity_TokenSigner_Sign_Verify(t *testing.T) {
+	for name, tc := range map[string]struct {
+		genKeys      func(*testing.T) (crypto.PublicKey, crypto.PrivateKey)
+		expSignErr   error
+		expVerifyErr error
 	}{
-		{"RSA", source, rsaKey},
-		{"ImproperKey", source, ecdsaKey},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			golden := filepath.Join("testdata", "certs", tc.name+".golden")
-			result, err := tokenSigner.Sign(tc.key, tc.data)
-			if err != nil {
-				result = []byte(err.Error())
-			}
-			if *update {
-				err := os.WriteFile(golden, result, 0644)
+		"rsa": {
+			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
+				key, err := rsa.GenerateKey(crand.Reader, 1024)
 				if err != nil {
-					t.Errorf("failed to update golden file %s", golden)
+					t.Fatal(err)
 				}
-			}
-			expected, err := os.ReadFile(golden)
-			if err != nil {
-				t.Errorf("unable to read golden file %s", golden)
-			}
-
-			if !bytes.Equal(result, expected) {
-				t.Errorf("result %s; expected %s", hex.Dump(result), hex.Dump(expected))
-			}
-		})
-	}
-}
-
-func VerifyTestSetup(t *testing.T) (rsaKey, ecdsaKey crypto.PublicKey, source []byte) {
-	certPath := "testdata/certs/daosCA.crt"
-	if err := os.Chmod(certPath, MaxCertPerm); err != nil {
-		t.Fatal(err)
-	}
-	cert, err := LoadCertificate(certPath)
-	if err != nil {
-		t.Fatalf("Unable to load certificate for %s: %s", certPath, err.Error())
-	}
-	rsaKey = cert.PublicKey
-	gen, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
-	if err != nil {
-		t.Fatal("Failed to generate ecdsa key for testing")
-	}
-	ecdsaKey = gen.Public()
-	source, err = os.ReadFile("testdata/certs/source.txt")
-	if err != nil {
-		t.Fatal("Failed to read in source file for Sign test.")
-	}
-	return
-}
-
-func TestVerify(t *testing.T) {
-	rsaKey, ecdsaKey, source := VerifyTestSetup(t)
-	tokenSigner := DefaultTokenSigner()
-
-	testCases := []struct {
-		name string
-		data []byte
-		key  crypto.PublicKey
-	}{
-		{"RSA", source, rsaKey},
-		{"ImproperKey", source, ecdsaKey},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			golden := filepath.Join("testdata", "certs", tc.name+".golden")
-			expected, err := os.ReadFile(golden)
-			if err != nil {
-				t.Errorf("unable to read golden file %s", golden)
-			}
-
-			err = tokenSigner.Verify(tc.key, tc.data, expected)
-			if err != nil {
-				if !bytes.Equal(expected, []byte(err.Error())) {
-					t.Errorf("result %s; expected %s", err.Error(), expected)
+				return key.Public(), key
+			},
+		},
+		"bad rsa sig": {
+			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
+				key1, err := rsa.GenerateKey(crand.Reader, 1024)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
+				key2, err := rsa.GenerateKey(crand.Reader, 1024)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return key1.Public(), key2
+			},
+			expVerifyErr: errors.New("invalid"),
+		},
+		"ecdsa": {
+			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
+				key, err := ecdsa.GenerateKey(elliptic.P224(), crand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return key.Public(), key
+			},
+		},
+		"bad ecdsa sig": {
+			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
+				key1, err := ecdsa.GenerateKey(elliptic.P224(), crand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key2, err := ecdsa.GenerateKey(elliptic.P224(), crand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return key1.Public(), key2
+			},
+			expVerifyErr: errors.New("invalid"),
+		},
+		"ed25519": {
+			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
+				pub, priv, err := ed25519.GenerateKey(crand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &pub, &priv
+			},
+		},
+		"bad ed25519 sig": {
+			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
+				pub, _, err := ed25519.GenerateKey(crand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, priv, err := ed25519.GenerateKey(crand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &pub, &priv
+			},
+			expVerifyErr: errors.New("invalid"),
+		},
+		"unsupported": {
+			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
+				return &mockPublicKey{}, &mockPrivateKey{}
+			},
+			expSignErr:   errors.New("unsupported"),
+			expVerifyErr: errors.New("unsupported"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pubKey, privKey := tc.genKeys(t)
+			data := []byte(`
+	How doth the little crocodile
+	 improve his shining tail,
+	And pour the waters of the Nile
+	 on every golden scale.`)
+
+			tokenSigner := testSeededSigner()
+
+			sig, err := tokenSigner.Sign(privKey, data)
+			test.CmpErr(t, tc.expSignErr, err)
+
+			err = tokenSigner.Verify(pubKey, data, sig)
+			test.CmpErr(t, tc.expVerifyErr, err)
 		})
 	}
 }

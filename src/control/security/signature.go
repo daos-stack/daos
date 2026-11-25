@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2019-2021 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -8,9 +9,12 @@ package security
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha512"
+	"fmt"
 	"io"
 
 	"github.com/pkg/errors"
@@ -18,11 +22,19 @@ import (
 
 // UnsupportedKeyError is a structured error used to indicate that the PublicKey
 // or PrivateKey interface passed in represents a key type we do not support.
-type UnsupportedKeyError struct{}
+type UnsupportedKeyError struct {
+	keyType string
+}
 
 // Error is the implementation of the error interface.
 func (err *UnsupportedKeyError) Error() string {
-	return "key contains an unsupported key type"
+	return "unsupported key type " + err.keyType
+}
+
+func unsupportedKeyErr(key any) error {
+	return &UnsupportedKeyError{
+		keyType: fmt.Sprintf("%T", key),
+	}
 }
 
 // TokenSigner serves to encapsulate the functionality needed
@@ -59,11 +71,14 @@ func (s *TokenSigner) Sign(key crypto.PrivateKey, data []byte) ([]byte, error) {
 		s.randPool = rand.Reader
 	}
 	switch signingKey := key.(type) {
-	// TODO: Support key types other than RSA
 	case *rsa.PrivateKey:
 		return rsa.SignPSS(s.randPool, signingKey, crypto.SHA512, digest, nil)
+	case *ecdsa.PrivateKey:
+		return ecdsa.SignASN1(s.randPool, signingKey, digest)
+	case *ed25519.PrivateKey:
+		return ed25519.Sign(*signingKey, digest), nil
 	default:
-		return nil, &UnsupportedKeyError{}
+		return nil, unsupportedKeyErr(key)
 	}
 }
 
@@ -76,10 +91,19 @@ func (s *TokenSigner) Verify(key crypto.PublicKey, data []byte, sig []byte) erro
 	}
 
 	switch signingKey := key.(type) {
-	// TODO: Support key types other than RSA
 	case *rsa.PublicKey:
-		return rsa.VerifyPSS(signingKey, crypto.SHA512, digest, sig, nil)
+		return errors.Wrap(rsa.VerifyPSS(signingKey, crypto.SHA512, digest, sig, nil), "invalid RSA signature")
+	case *ecdsa.PublicKey:
+		if valid := ecdsa.VerifyASN1(signingKey, digest, sig); !valid {
+			return errors.New("invalid ECDSA signature")
+		}
+		return nil
+	case *ed25519.PublicKey:
+		if valid := ed25519.Verify(*signingKey, digest, sig); !valid {
+			return errors.New("invalid ed25519 signature")
+		}
+		return nil
 	default:
-		return &UnsupportedKeyError{}
+		return unsupportedKeyErr(key)
 	}
 }
