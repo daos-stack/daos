@@ -99,11 +99,13 @@ void mock_ds_mgmt_pool_get_prop_teardown(void);
  * Mock ds_mgmt_pool_discard
  */
 #define MOCK_DISCARD_RANKS_MAX 16
-extern int      ds_mgmt_pool_discard_return;
-extern uuid_t   ds_mgmt_pool_discard_uuid;
-extern uint32_t ds_mgmt_pool_discard_nranks;
-extern uint32_t ds_mgmt_pool_discard_quiesce_sec;
-extern d_rank_t ds_mgmt_pool_discard_ranks[MOCK_DISCARD_RANKS_MAX];
+extern int                              ds_mgmt_pool_discard_return;
+extern uuid_t                           ds_mgmt_pool_discard_uuid;
+extern uint32_t                         ds_mgmt_pool_discard_nranks;
+extern uint32_t                         ds_mgmt_pool_discard_quiesce_sec;
+extern d_rank_t                         ds_mgmt_pool_discard_ranks[MOCK_DISCARD_RANKS_MAX];
+extern struct pool_discard_rank_result *ds_mgmt_pool_discard_results_out;
+extern uint32_t                         ds_mgmt_pool_discard_result_nr_out;
 void
 				       mock_ds_mgmt_pool_discard_setup(void);
 
@@ -114,6 +116,7 @@ extern int                             ds_mgmt_pool_discard_query_return;
 extern uuid_t                          ds_mgmt_pool_discard_query_uuid;
 extern uint32_t                        ds_mgmt_pool_discard_query_nranks;
 extern struct pool_discard_rank_state *ds_mgmt_pool_discard_query_states_out;
+extern uint32_t                        ds_mgmt_pool_discard_query_states_nr_out;
 void
 					 mock_ds_mgmt_pool_discard_query_setup(void);
 

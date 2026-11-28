@@ -157,7 +157,7 @@ const (
 	MethodPoolDrain MgmtMethod = C.DRPC_METHOD_MGMT_POOL_DRAIN
 	// MethodPoolReintegrate is a ModuleMgmt method for reintegrating pool ranks
 	MethodPoolReintegrate MgmtMethod = C.DRPC_METHOD_MGMT_POOL_REINT
-	// MethodPoolDiscard is a ModuleMgmt method for discarding DOWNOUT pool ranks
+	// MethodPoolDiscard is a ModuleMgmt method for discarding DOWN/DOWNOUT pool ranks
 	MethodPoolDiscard MgmtMethod = C.DRPC_METHOD_MGMT_POOL_DISCARD
 	// MethodPoolDiscardQuery is a ModuleMgmt method for querying a pool discard
 	MethodPoolDiscardQuery MgmtMethod = C.DRPC_METHOD_MGMT_POOL_DISCARD_QUERY

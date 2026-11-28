@@ -1835,8 +1835,13 @@ func TestServer_MgmtSvc_PoolDiscard(t *testing.T) {
 			reqIn:  &mgmtpb.PoolDiscardReq{Id: mockUUID, Ranks: []uint32{1, 5}},
 			expErr: errors.New("pool request contains invalid rank: 5"),
 		},
-		"successful discard": {
-			drpcResp: &mgmtpb.PoolDiscardResp{},
+		"discard response is forwarded": {
+			drpcResp: &mgmtpb.PoolDiscardResp{
+				Results: []*mgmtpb.PoolDiscardResp_RankResult{
+					{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+					{Rank: 2, Outcome: mgmtpb.PoolDiscardResp_RankResult_REJECTED, Status: int32(daos.MiscError)},
+				},
+			},
 			// Expect the svc ranks to be filled in from the PS entry.
 			expDrpcReq: &mgmtpb.PoolDiscardReq{
 				Sys:        build.DefaultSystemName,
@@ -1963,17 +1968,17 @@ func TestServer_MgmtSvc_PoolDiscardQuery(t *testing.T) {
 			reqIn:  &mgmtpb.PoolDiscardQueryReq{Id: mockUUID, Ranks: []uint32{1, 5}},
 			expErr: errors.New("pool request contains invalid rank: 5"),
 		},
-		"successful query": {
+		"query response is forwarded": {
 			drpcResp: &mgmtpb.PoolDiscardQueryResp{
 				States: []*mgmtpb.PoolDiscardQueryResp_RankState{
 					{
-						Rank:  1,
-						Phase: mgmtpb.PoolDiscardQueryResp_RankState_QUIESCING,
+						Rank: 1, QueryStatus: int32(daos.MiscError),
+						Source: mgmtpb.PoolDiscardQueryResp_RankState_MANUAL, MapVersion: 7,
 					},
 					{
-						Rank:       2,
-						Phase:      mgmtpb.PoolDiscardQueryResp_RankState_DONE,
-						DoneAgeSec: 42,
+						Rank: 2, Phase: mgmtpb.PoolDiscardQueryResp_RankState_FAILED,
+						Status: int32(daos.MiscError),
+						Source: mgmtpb.PoolDiscardQueryResp_RankState_AUTOMATIC, MapVersion: 8,
 					},
 				},
 			},

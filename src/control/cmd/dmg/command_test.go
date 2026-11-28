@@ -26,6 +26,7 @@ import (
 	"github.com/daos-stack/daos/src/control/common/test"
 	"github.com/daos-stack/daos/src/control/lib/control"
 	"github.com/daos-stack/daos/src/control/lib/hardware"
+	"github.com/daos-stack/daos/src/control/lib/ranklist"
 	"github.com/daos-stack/daos/src/control/logging"
 	"github.com/daos-stack/daos/src/control/system"
 )
@@ -192,9 +193,22 @@ func (bci *bridgeConnInvoker) InvokeUnaryRPC(ctx context.Context, uReq control.U
 	case *control.PoolRanksReq:
 		resp = control.MockMSResponse("", nil, &mgmtpb.PoolRanksResp{})
 	case *control.PoolDiscardReq:
-		resp = control.MockMSResponse("", nil, &mgmtpb.PoolDiscardResp{})
+		pbResp := &mgmtpb.PoolDiscardResp{}
+		for _, rank := range ranklist.RankSetFromRanks(req.Ranks).Ranks() {
+			pbResp.Results = append(pbResp.Results, &mgmtpb.PoolDiscardResp_RankResult{
+				Rank:    uint32(rank),
+				Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED,
+			})
+		}
+		resp = control.MockMSResponse("", nil, pbResp)
 	case *control.PoolDiscardQueryReq:
-		resp = control.MockMSResponse("", nil, &mgmtpb.PoolDiscardQueryResp{})
+		pbResp := &mgmtpb.PoolDiscardQueryResp{}
+		for _, rank := range ranklist.RankSetFromRanks(req.Ranks).Ranks() {
+			pbResp.States = append(pbResp.States, &mgmtpb.PoolDiscardQueryResp_RankState{
+				Rank: uint32(rank),
+			})
+		}
+		resp = control.MockMSResponse("", nil, pbResp)
 	case *control.PoolExtendReq:
 		resp = control.MockMSResponse("", nil, &mgmtpb.PoolExtendResp{})
 	case *control.PoolRebuildManageReq:

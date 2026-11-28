@@ -45,12 +45,37 @@ crt_proc_struct_pool_target_addr(crt_proc_t proc, crt_proc_op_t proc_op,
 }
 
 static int
+crt_proc_struct_pool_discard_rank_result(crt_proc_t proc, crt_proc_op_t proc_op,
+					 struct pool_discard_rank_result *result)
+{
+	int rc;
+
+	rc = crt_proc_uint32_t(proc, proc_op, &result->pdrr_rank);
+	if (rc != 0)
+		return -DER_HG;
+
+	rc = crt_proc_int32_t(proc, proc_op, &result->pdrr_status);
+	if (rc != 0)
+		return -DER_HG;
+
+	rc = crt_proc_uint32_t(proc, proc_op, &result->pdrr_outcome);
+	if (rc != 0)
+		return -DER_HG;
+
+	return 0;
+}
+
+static int
 crt_proc_struct_pool_discard_rank_state(crt_proc_t proc, crt_proc_op_t proc_op,
 					struct pool_discard_rank_state *state)
 {
 	int rc;
 
 	rc = crt_proc_uint32_t(proc, proc_op, &state->pdrs_rank);
+	if (rc != 0)
+		return -DER_HG;
+
+	rc = crt_proc_int32_t(proc, proc_op, &state->pdrs_query_status);
 	if (rc != 0)
 		return -DER_HG;
 
@@ -63,6 +88,14 @@ crt_proc_struct_pool_discard_rank_state(crt_proc_t proc, crt_proc_op_t proc_op,
 		return -DER_HG;
 
 	rc = crt_proc_int32_t(proc, proc_op, &state->pdrs_status);
+	if (rc != 0)
+		return -DER_HG;
+
+	rc = crt_proc_uint32_t(proc, proc_op, &state->pdrs_map_version);
+	if (rc != 0)
+		return -DER_HG;
+
+	rc = crt_proc_uint32_t(proc, proc_op, &state->pdrs_source);
 	if (rc != 0)
 		return -DER_HG;
 

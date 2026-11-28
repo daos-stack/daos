@@ -31,6 +31,7 @@ typedef struct _Mgmt__PoolReintReq Mgmt__PoolReintReq;
 typedef struct _Mgmt__PoolReintResp Mgmt__PoolReintResp;
 typedef struct _Mgmt__PoolDiscardReq Mgmt__PoolDiscardReq;
 typedef struct _Mgmt__PoolDiscardResp Mgmt__PoolDiscardResp;
+typedef struct _Mgmt__PoolDiscardResp__RankResult Mgmt__PoolDiscardResp__RankResult;
 typedef struct _Mgmt__PoolDiscardQueryReq Mgmt__PoolDiscardQueryReq;
 typedef struct _Mgmt__PoolDiscardQueryResp Mgmt__PoolDiscardQueryResp;
 typedef struct _Mgmt__PoolDiscardQueryResp__RankState Mgmt__PoolDiscardQueryResp__RankState;
@@ -71,10 +72,20 @@ typedef struct _Mgmt__PoolRevokeClientResp Mgmt__PoolRevokeClientResp;
 
 /* --- enums --- */
 
+typedef enum _Mgmt__PoolDiscardResp__RankResult__Outcome {
+  MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__UNKNOWN = 0,
+  MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__ACCEPTED = 1,
+  MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__REUSED = 2,
+  MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__REJECTED = 3,
+  MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__NOT_SENT = 4
+    PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME)
+} Mgmt__PoolDiscardResp__RankResult__Outcome;
 /*
  * Phase of the local discard flow of one rank. A completed
  * discard parks in DONE or FAILED until the engine restarts
- * (back to NEVER) or a new discard starts over.
+ * (back to NEVER) or a new discard starts over. Interpret the state
+ * together with source and map_version, not as completion for the
+ * current exclusion/reintegration cycle.
  */
 typedef enum _Mgmt__PoolDiscardQueryResp__RankState__Phase {
   /*
@@ -99,6 +110,21 @@ typedef enum _Mgmt__PoolDiscardQueryResp__RankState__Phase {
   MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__PHASE__FAILED = 4
     PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__PHASE)
 } Mgmt__PoolDiscardQueryResp__RankState__Phase;
+typedef enum _Mgmt__PoolDiscardQueryResp__RankState__Source {
+  /*
+   * no recorded discard or source unavailable
+   */
+  MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__SOURCE__UNKNOWN = 0,
+  /*
+   * admin-initiated whole-rank discard
+   */
+  MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__SOURCE__MANUAL = 1,
+  /*
+   * automatic reintegration/extension discard
+   */
+  MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__SOURCE__AUTOMATIC = 2
+    PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__SOURCE)
+} Mgmt__PoolDiscardQueryResp__RankState__Source;
 typedef enum _Mgmt__PoolRebuildStatus__State {
   MGMT__POOL_REBUILD_STATUS__STATE__BUSY = 0,
   MGMT__POOL_REBUILD_STATUS__STATE__IDLE = 1,
@@ -692,6 +718,18 @@ struct  _Mgmt__PoolDiscardReq
     , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string, 0,NULL, 0,NULL, 0 }
 
 
+struct  _Mgmt__PoolDiscardResp__RankResult
+{
+  ProtobufCMessage base;
+  uint32_t rank;
+  int32_t status;
+  Mgmt__PoolDiscardResp__RankResult__Outcome outcome;
+};
+#define MGMT__POOL_DISCARD_RESP__RANK_RESULT__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_discard_resp__rank_result__descriptor) \
+    , 0, 0, MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__UNKNOWN }
+
+
 /*
  * PoolDiscardResp returns the acceptance state of the discard request.
  */
@@ -702,15 +740,16 @@ struct  _Mgmt__PoolDiscardResp
    * DAOS error code
    */
   int32_t status;
+  size_t n_results;
+  Mgmt__PoolDiscardResp__RankResult **results;
 };
 #define MGMT__POOL_DISCARD_RESP__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_discard_resp__descriptor) \
-    , 0 }
+    , 0, 0,NULL }
 
 
 /*
- * PoolDiscardQueryReq requests the per-rank progress of an admin-initiated
- * discard.
+ * PoolDiscardQueryReq requests the per-rank state of the last local discard.
  */
 struct  _Mgmt__PoolDiscardQueryReq
 {
@@ -743,6 +782,7 @@ struct  _Mgmt__PoolDiscardQueryResp__RankState
 {
   ProtobufCMessage base;
   uint32_t rank;
+  int32_t query_status;
   Mgmt__PoolDiscardQueryResp__RankState__Phase phase;
   /*
    * seconds since completion; only valid when phase = DONE
@@ -752,10 +792,19 @@ struct  _Mgmt__PoolDiscardQueryResp__RankState
    * DAOS error code; only valid when phase = FAILED
    */
   int32_t status;
+  /*
+   * MANUAL: leader validation version; AUTOMATIC: local map snapshot
+   * before starting discard. Zero means unknown, not the current version.
+   */
+  uint32_t map_version;
+  /*
+   * retained through DONE/FAILED
+   */
+  Mgmt__PoolDiscardQueryResp__RankState__Source source;
 };
 #define MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_discard_query_resp__rank_state__descriptor) \
-    , 0, MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__PHASE__NEVER, 0, 0 }
+    , 0, 0, MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__PHASE__NEVER, 0, 0, 0, MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__SOURCE__UNKNOWN }
 
 
 /*
@@ -1883,6 +1932,9 @@ Mgmt__PoolDiscardReq *
 void   mgmt__pool_discard_req__free_unpacked
                      (Mgmt__PoolDiscardReq *message,
                       ProtobufCAllocator *allocator);
+/* Mgmt__PoolDiscardResp__RankResult methods */
+void   mgmt__pool_discard_resp__rank_result__init
+                     (Mgmt__PoolDiscardResp__RankResult         *message);
 /* Mgmt__PoolDiscardResp methods */
 void   mgmt__pool_discard_resp__init
                      (Mgmt__PoolDiscardResp         *message);
@@ -2585,6 +2637,9 @@ typedef void (*Mgmt__PoolReintResp_Closure)
 typedef void (*Mgmt__PoolDiscardReq_Closure)
                  (const Mgmt__PoolDiscardReq *message,
                   void *closure_data);
+typedef void (*Mgmt__PoolDiscardResp__RankResult_Closure)
+                 (const Mgmt__PoolDiscardResp__RankResult *message,
+                  void *closure_data);
 typedef void (*Mgmt__PoolDiscardResp_Closure)
                  (const Mgmt__PoolDiscardResp *message,
                   void *closure_data);
@@ -2720,10 +2775,13 @@ extern const ProtobufCMessageDescriptor mgmt__pool_reint_req__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_reint_resp__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_discard_req__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_discard_resp__descriptor;
+extern const ProtobufCMessageDescriptor mgmt__pool_discard_resp__rank_result__descriptor;
+extern const ProtobufCEnumDescriptor    mgmt__pool_discard_resp__rank_result__outcome__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_discard_query_req__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_discard_query_resp__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_discard_query_resp__rank_state__descriptor;
 extern const ProtobufCEnumDescriptor    mgmt__pool_discard_query_resp__rank_state__phase__descriptor;
+extern const ProtobufCEnumDescriptor    mgmt__pool_discard_query_resp__rank_state__source__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__list_pools_req__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__list_pools_resp__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__list_pools_resp__pool__descriptor;

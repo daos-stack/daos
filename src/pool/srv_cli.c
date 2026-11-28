@@ -1082,8 +1082,10 @@ dsc_pool_svc_update_target_state(uuid_t pool_uuid, d_rank_list_t *ranks, uint64_
 }
 
 struct pool_discard_arg {
-	d_rank_list_t *pda_ranks;
-	uint32_t       pda_quiesce_sec;
+	d_rank_list_t                   *pda_ranks;
+	uint32_t                         pda_quiesce_sec;
+	struct pool_discard_rank_result *pda_results;
+	uint32_t                        *pda_result_nr;
 };
 
 static int
@@ -1101,12 +1103,49 @@ pool_discard_init(uuid_t pool_uuid, crt_rpc_t *rpc, void *varg)
 static int
 pool_discard_consume(uuid_t pool_uuid, crt_rpc_t *rpc, void *varg)
 {
-	struct pool_discard_out *out = crt_reply_get(rpc);
-	int                      rc  = out->pdco_op.po_rc;
+	struct pool_discard_arg         *arg     = varg;
+	struct pool_discard_out         *out     = crt_reply_get(rpc);
+	struct pool_discard_rank_result *results = out->pdco_results.ca_arrays;
+	uint32_t                         i;
+	int                              rc = out->pdco_op.po_rc;
 
-	if (rc != 0)
+	if (rc != 0) {
 		DL_ERROR(rc, DF_UUID ": pool discard failed", DP_UUID(pool_uuid));
-	return rc;
+		return rc;
+	}
+	if (out->pdco_results.ca_count != arg->pda_ranks->rl_nr || results == NULL)
+		goto invalid;
+
+	for (i = 0; i < arg->pda_ranks->rl_nr; i++) {
+		/*
+		 * The PS leader returns results in the same sorted rank order as pda_ranks;
+		 * keep this index check aligned with ds_pool_discard_handler().
+		 */
+		if (results[i].pdrr_rank != arg->pda_ranks->rl_ranks[i])
+			goto invalid;
+		switch (results[i].pdrr_outcome) {
+		case POOL_DISCARD_ACCEPTED:
+		case POOL_DISCARD_REUSED:
+			if (results[i].pdrr_status != 0)
+				goto invalid;
+			break;
+		case POOL_DISCARD_UNKNOWN:
+		case POOL_DISCARD_REJECTED:
+		case POOL_DISCARD_NOT_SENT:
+			if (results[i].pdrr_status == 0)
+				goto invalid;
+			break;
+		default:
+			goto invalid;
+		}
+	}
+	memcpy(arg->pda_results, results, sizeof(*results) * arg->pda_ranks->rl_nr);
+	*arg->pda_result_nr = arg->pda_ranks->rl_nr;
+	return 0;
+
+invalid:
+	D_ERROR(DF_UUID ": invalid discard submission results\n", DP_UUID(pool_uuid));
+	return -DER_PROTO;
 }
 
 static struct dsc_pool_svc_call_cbs pool_discard_cbs = {.pscc_op      = POOL_DISCARD,
@@ -1117,21 +1156,39 @@ static struct dsc_pool_svc_call_cbs pool_discard_cbs = {.pscc_op      = POOL_DIS
 /**
  * Ask the PS leader to start an admin-initiated discard of all targets of
  * \a ranks (asynchronous on the involved ranks; poll the progress with
- * dsc_pool_svc_discard_query()).
+ * dsc_pool_svc_discard_query()). \a results must have room for
+ * \a ranks->rl_nr entries.
  */
 int
 dsc_pool_svc_discard(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t deadline,
-		     d_rank_list_t *ranks, uint32_t quiesce_sec)
+		     d_rank_list_t *ranks, uint32_t quiesce_sec,
+		     struct pool_discard_rank_result *results, uint32_t *result_nr)
 {
-	struct pool_discard_arg arg = {.pda_ranks = ranks, .pda_quiesce_sec = quiesce_sec};
+	struct pool_discard_arg arg = {
+	    .pda_quiesce_sec = quiesce_sec, .pda_results = results, .pda_result_nr = result_nr};
+	int rc;
 
-	return dsc_pool_svc_call(pool_uuid, svc_ranks, &pool_discard_cbs, &arg, deadline);
+	if (result_nr == NULL)
+		return -DER_INVAL;
+	*result_nr = 0;
+	if (ranks == NULL || ranks->rl_nr == 0 || ranks->rl_ranks == NULL || results == NULL)
+		return -DER_INVAL;
+
+	/* Keep the request sorted and unique for pool_discard_consume(). */
+	rc = d_rank_list_dup_sort_uniq(&arg.pda_ranks, ranks);
+	if (rc != 0)
+		return rc;
+
+	rc = dsc_pool_svc_call(pool_uuid, svc_ranks, &pool_discard_cbs, &arg, deadline);
+	d_rank_list_free(arg.pda_ranks);
+	return rc;
 }
 
 struct pool_discard_query_arg {
 	d_rank_list_t                  *pdqa_ranks;
 	/* out: caller-allocated array of pdqa_ranks->rl_nr entries */
 	struct pool_discard_rank_state *pdqa_states;
+	uint32_t                       *pdqa_states_nr;
 };
 
 static int
@@ -1148,24 +1205,34 @@ pool_discard_query_init(uuid_t pool_uuid, crt_rpc_t *rpc, void *varg)
 static int
 pool_discard_query_consume(uuid_t pool_uuid, crt_rpc_t *rpc, void *varg)
 {
-	struct pool_discard_query_arg *arg = varg;
-	struct pool_discard_query_out *out = crt_reply_get(rpc);
-	int                            rc  = out->pdqo_op.po_rc;
+	struct pool_discard_query_arg  *arg    = varg;
+	struct pool_discard_query_out  *out    = crt_reply_get(rpc);
+	struct pool_discard_rank_state *states = out->pdqo_states.ca_arrays;
+	uint32_t                        i;
+	int                             rc = out->pdqo_op.po_rc;
 
 	if (rc != 0) {
 		DL_ERROR(rc, DF_UUID ": pool discard query failed", DP_UUID(pool_uuid));
 		return rc;
 	}
-	if (out->pdqo_states.ca_count != arg->pdqa_ranks->rl_nr) {
-		D_ERROR(DF_UUID ": unexpected discard query reply: %zu states for %u ranks\n",
-			DP_UUID(pool_uuid), (size_t)out->pdqo_states.ca_count,
-			arg->pdqa_ranks->rl_nr);
-		return -DER_PROTO;
+	if (out->pdqo_states.ca_count != arg->pdqa_ranks->rl_nr || states == NULL)
+		goto invalid;
+	for (i = 0; i < arg->pdqa_ranks->rl_nr; i++) {
+		/*
+		 * The PS leader returns states in the same sorted rank order as pdqa_ranks;
+		 * keep this index check aligned with ds_pool_discard_query_handler().
+		 */
+		if (states[i].pdrs_rank != arg->pdqa_ranks->rl_ranks[i])
+			goto invalid;
 	}
 	/* Copy out before the reply buffer is released. */
-	memcpy(arg->pdqa_states, out->pdqo_states.ca_arrays,
-	       sizeof(*arg->pdqa_states) * out->pdqo_states.ca_count);
+	memcpy(arg->pdqa_states, states, sizeof(*states) * arg->pdqa_ranks->rl_nr);
+	*arg->pdqa_states_nr = arg->pdqa_ranks->rl_nr;
 	return 0;
+
+invalid:
+	D_ERROR(DF_UUID ": invalid discard query states\n", DP_UUID(pool_uuid));
+	return -DER_PROTO;
 }
 
 static struct dsc_pool_svc_call_cbs pool_discard_query_cbs = {.pscc_op   = POOL_DISCARD_QUERY,
@@ -1180,11 +1247,26 @@ static struct dsc_pool_svc_call_cbs pool_discard_query_cbs = {.pscc_op   = POOL_
  */
 int
 dsc_pool_svc_discard_query(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t deadline,
-			   d_rank_list_t *ranks, struct pool_discard_rank_state *states)
+			   d_rank_list_t *ranks, struct pool_discard_rank_state *states,
+			   uint32_t *states_nr)
 {
-	struct pool_discard_query_arg arg = {.pdqa_ranks = ranks, .pdqa_states = states};
+	struct pool_discard_query_arg arg = {.pdqa_states = states, .pdqa_states_nr = states_nr};
+	int                           rc;
 
-	return dsc_pool_svc_call(pool_uuid, svc_ranks, &pool_discard_query_cbs, &arg, deadline);
+	if (states_nr == NULL)
+		return -DER_INVAL;
+	*states_nr = 0;
+	if (ranks == NULL || ranks->rl_nr == 0 || ranks->rl_ranks == NULL || states == NULL)
+		return -DER_INVAL;
+
+	/* Keep the request sorted and unique for pool_discard_query_consume(). */
+	rc = d_rank_list_dup_sort_uniq(&arg.pdqa_ranks, ranks);
+	if (rc != 0)
+		return rc;
+
+	rc = dsc_pool_svc_call(pool_uuid, svc_ranks, &pool_discard_query_cbs, &arg, deadline);
+	d_rank_list_free(arg.pdqa_ranks);
+	return rc;
 }
 
 struct pool_update_acl_arg {
