@@ -129,9 +129,66 @@ func (PoolServiceState) EnumDescriptor() ([]byte, []int) {
 	return file_mgmt_pool_proto_rawDescGZIP(), []int{1}
 }
 
+type PoolDiscardResp_RankResult_Outcome int32
+
+const (
+	PoolDiscardResp_RankResult_UNKNOWN  PoolDiscardResp_RankResult_Outcome = 0
+	PoolDiscardResp_RankResult_ACCEPTED PoolDiscardResp_RankResult_Outcome = 1
+	PoolDiscardResp_RankResult_REUSED   PoolDiscardResp_RankResult_Outcome = 2
+	PoolDiscardResp_RankResult_REJECTED PoolDiscardResp_RankResult_Outcome = 3
+	PoolDiscardResp_RankResult_NOT_SENT PoolDiscardResp_RankResult_Outcome = 4
+)
+
+// Enum value maps for PoolDiscardResp_RankResult_Outcome.
+var (
+	PoolDiscardResp_RankResult_Outcome_name = map[int32]string{
+		0: "UNKNOWN",
+		1: "ACCEPTED",
+		2: "REUSED",
+		3: "REJECTED",
+		4: "NOT_SENT",
+	}
+	PoolDiscardResp_RankResult_Outcome_value = map[string]int32{
+		"UNKNOWN":  0,
+		"ACCEPTED": 1,
+		"REUSED":   2,
+		"REJECTED": 3,
+		"NOT_SENT": 4,
+	}
+)
+
+func (x PoolDiscardResp_RankResult_Outcome) Enum() *PoolDiscardResp_RankResult_Outcome {
+	p := new(PoolDiscardResp_RankResult_Outcome)
+	*p = x
+	return p
+}
+
+func (x PoolDiscardResp_RankResult_Outcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PoolDiscardResp_RankResult_Outcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_mgmt_pool_proto_enumTypes[2].Descriptor()
+}
+
+func (PoolDiscardResp_RankResult_Outcome) Type() protoreflect.EnumType {
+	return &file_mgmt_pool_proto_enumTypes[2]
+}
+
+func (x PoolDiscardResp_RankResult_Outcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PoolDiscardResp_RankResult_Outcome.Descriptor instead.
+func (PoolDiscardResp_RankResult_Outcome) EnumDescriptor() ([]byte, []int) {
+	return file_mgmt_pool_proto_rawDescGZIP(), []int{15, 0, 0}
+}
+
 // Phase of the local discard flow of one rank. A completed
 // discard parks in DONE or FAILED until the engine restarts
-// (back to NEVER) or a new discard starts over.
+// (back to NEVER) or a new discard starts over. Interpret the state
+// together with source and map_version, not as completion for the
+// current exclusion/reintegration cycle.
 type PoolDiscardQueryResp_RankState_Phase int32
 
 const (
@@ -171,11 +228,11 @@ func (x PoolDiscardQueryResp_RankState_Phase) String() string {
 }
 
 func (PoolDiscardQueryResp_RankState_Phase) Descriptor() protoreflect.EnumDescriptor {
-	return file_mgmt_pool_proto_enumTypes[2].Descriptor()
+	return file_mgmt_pool_proto_enumTypes[3].Descriptor()
 }
 
 func (PoolDiscardQueryResp_RankState_Phase) Type() protoreflect.EnumType {
-	return &file_mgmt_pool_proto_enumTypes[2]
+	return &file_mgmt_pool_proto_enumTypes[3]
 }
 
 func (x PoolDiscardQueryResp_RankState_Phase) Number() protoreflect.EnumNumber {
@@ -185,6 +242,55 @@ func (x PoolDiscardQueryResp_RankState_Phase) Number() protoreflect.EnumNumber {
 // Deprecated: Use PoolDiscardQueryResp_RankState_Phase.Descriptor instead.
 func (PoolDiscardQueryResp_RankState_Phase) EnumDescriptor() ([]byte, []int) {
 	return file_mgmt_pool_proto_rawDescGZIP(), []int{17, 0, 0}
+}
+
+type PoolDiscardQueryResp_RankState_Source int32
+
+const (
+	PoolDiscardQueryResp_RankState_UNKNOWN   PoolDiscardQueryResp_RankState_Source = 0 // no recorded discard or source unavailable
+	PoolDiscardQueryResp_RankState_MANUAL    PoolDiscardQueryResp_RankState_Source = 1 // admin-initiated whole-rank discard
+	PoolDiscardQueryResp_RankState_AUTOMATIC PoolDiscardQueryResp_RankState_Source = 2 // automatic reintegration/extension discard
+)
+
+// Enum value maps for PoolDiscardQueryResp_RankState_Source.
+var (
+	PoolDiscardQueryResp_RankState_Source_name = map[int32]string{
+		0: "UNKNOWN",
+		1: "MANUAL",
+		2: "AUTOMATIC",
+	}
+	PoolDiscardQueryResp_RankState_Source_value = map[string]int32{
+		"UNKNOWN":   0,
+		"MANUAL":    1,
+		"AUTOMATIC": 2,
+	}
+)
+
+func (x PoolDiscardQueryResp_RankState_Source) Enum() *PoolDiscardQueryResp_RankState_Source {
+	p := new(PoolDiscardQueryResp_RankState_Source)
+	*p = x
+	return p
+}
+
+func (x PoolDiscardQueryResp_RankState_Source) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PoolDiscardQueryResp_RankState_Source) Descriptor() protoreflect.EnumDescriptor {
+	return file_mgmt_pool_proto_enumTypes[4].Descriptor()
+}
+
+func (PoolDiscardQueryResp_RankState_Source) Type() protoreflect.EnumType {
+	return &file_mgmt_pool_proto_enumTypes[4]
+}
+
+func (x PoolDiscardQueryResp_RankState_Source) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PoolDiscardQueryResp_RankState_Source.Descriptor instead.
+func (PoolDiscardQueryResp_RankState_Source) EnumDescriptor() ([]byte, []int) {
+	return file_mgmt_pool_proto_rawDescGZIP(), []int{17, 0, 1}
 }
 
 type PoolRebuildStatus_State int32
@@ -232,11 +338,11 @@ func (x PoolRebuildStatus_State) String() string {
 }
 
 func (PoolRebuildStatus_State) Descriptor() protoreflect.EnumDescriptor {
-	return file_mgmt_pool_proto_enumTypes[3].Descriptor()
+	return file_mgmt_pool_proto_enumTypes[5].Descriptor()
 }
 
 func (PoolRebuildStatus_State) Type() protoreflect.EnumType {
-	return &file_mgmt_pool_proto_enumTypes[3]
+	return &file_mgmt_pool_proto_enumTypes[5]
 }
 
 func (x PoolRebuildStatus_State) Number() protoreflect.EnumNumber {
@@ -293,11 +399,11 @@ func (x PoolQueryTargetInfo_TargetState) String() string {
 }
 
 func (PoolQueryTargetInfo_TargetState) Descriptor() protoreflect.EnumDescriptor {
-	return file_mgmt_pool_proto_enumTypes[4].Descriptor()
+	return file_mgmt_pool_proto_enumTypes[6].Descriptor()
 }
 
 func (PoolQueryTargetInfo_TargetState) Type() protoreflect.EnumType {
-	return &file_mgmt_pool_proto_enumTypes[4]
+	return &file_mgmt_pool_proto_enumTypes[6]
 }
 
 func (x PoolQueryTargetInfo_TargetState) Number() protoreflect.EnumNumber {
@@ -342,11 +448,11 @@ func (x PoolRevokeClientReq_EvictMode) String() string {
 }
 
 func (PoolRevokeClientReq_EvictMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_mgmt_pool_proto_enumTypes[5].Descriptor()
+	return file_mgmt_pool_proto_enumTypes[7].Descriptor()
 }
 
 func (PoolRevokeClientReq_EvictMode) Type() protoreflect.EnumType {
-	return &file_mgmt_pool_proto_enumTypes[5]
+	return &file_mgmt_pool_proto_enumTypes[7]
 }
 
 func (x PoolRevokeClientReq_EvictMode) Number() protoreflect.EnumNumber {
@@ -1504,8 +1610,9 @@ func (x *PoolDiscardReq) GetQuiesceSec() uint32 {
 
 // PoolDiscardResp returns the acceptance state of the discard request.
 type PoolDiscardResp struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Status        int32                  `protobuf:"varint,1,opt,name=status,proto3" json:"status,omitempty"` // DAOS error code
+	state         protoimpl.MessageState        `protogen:"open.v1"`
+	Status        int32                         `protobuf:"varint,1,opt,name=status,proto3" json:"status,omitempty"` // DAOS error code
+	Results       []*PoolDiscardResp_RankResult `protobuf:"bytes,2,rep,name=results,proto3" json:"results,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1547,8 +1654,14 @@ func (x *PoolDiscardResp) GetStatus() int32 {
 	return 0
 }
 
-// PoolDiscardQueryReq requests the per-rank progress of an admin-initiated
-// discard.
+func (x *PoolDiscardResp) GetResults() []*PoolDiscardResp_RankResult {
+	if x != nil {
+		return x.Results
+	}
+	return nil
+}
+
+// PoolDiscardQueryReq requests the per-rank state of the last local discard.
 type PoolDiscardQueryReq struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Sys           string                 `protobuf:"bytes,1,opt,name=sys,proto3" json:"sys,omitempty"`                                   // DAOS system identifier
@@ -3897,19 +4010,84 @@ func (x *PoolRevokeClientResp) GetEvictScope() string {
 	return ""
 }
 
+type PoolDiscardResp_RankResult struct {
+	state         protoimpl.MessageState             `protogen:"open.v1"`
+	Rank          uint32                             `protobuf:"varint,1,opt,name=rank,proto3" json:"rank,omitempty"`
+	Status        int32                              `protobuf:"varint,2,opt,name=status,proto3" json:"status,omitempty"`
+	Outcome       PoolDiscardResp_RankResult_Outcome `protobuf:"varint,3,opt,name=outcome,proto3,enum=mgmt.PoolDiscardResp_RankResult_Outcome" json:"outcome,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PoolDiscardResp_RankResult) Reset() {
+	*x = PoolDiscardResp_RankResult{}
+	mi := &file_mgmt_pool_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PoolDiscardResp_RankResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PoolDiscardResp_RankResult) ProtoMessage() {}
+
+func (x *PoolDiscardResp_RankResult) ProtoReflect() protoreflect.Message {
+	mi := &file_mgmt_pool_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PoolDiscardResp_RankResult.ProtoReflect.Descriptor instead.
+func (*PoolDiscardResp_RankResult) Descriptor() ([]byte, []int) {
+	return file_mgmt_pool_proto_rawDescGZIP(), []int{15, 0}
+}
+
+func (x *PoolDiscardResp_RankResult) GetRank() uint32 {
+	if x != nil {
+		return x.Rank
+	}
+	return 0
+}
+
+func (x *PoolDiscardResp_RankResult) GetStatus() int32 {
+	if x != nil {
+		return x.Status
+	}
+	return 0
+}
+
+func (x *PoolDiscardResp_RankResult) GetOutcome() PoolDiscardResp_RankResult_Outcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return PoolDiscardResp_RankResult_UNKNOWN
+}
+
 type PoolDiscardQueryResp_RankState struct {
-	state         protoimpl.MessageState               `protogen:"open.v1"`
-	Rank          uint32                               `protobuf:"varint,1,opt,name=rank,proto3" json:"rank,omitempty"`
-	Phase         PoolDiscardQueryResp_RankState_Phase `protobuf:"varint,2,opt,name=phase,proto3,enum=mgmt.PoolDiscardQueryResp_RankState_Phase" json:"phase,omitempty"`
-	DoneAgeSec    uint64                               `protobuf:"varint,3,opt,name=done_age_sec,json=doneAgeSec,proto3" json:"done_age_sec,omitempty"` // seconds since completion; only valid when phase = DONE
-	Status        int32                                `protobuf:"varint,4,opt,name=status,proto3" json:"status,omitempty"`                             // DAOS error code; only valid when phase = FAILED
+	state       protoimpl.MessageState               `protogen:"open.v1"`
+	Rank        uint32                               `protobuf:"varint,1,opt,name=rank,proto3" json:"rank,omitempty"`
+	QueryStatus int32                                `protobuf:"varint,2,opt,name=query_status,json=queryStatus,proto3" json:"query_status,omitempty"`
+	Phase       PoolDiscardQueryResp_RankState_Phase `protobuf:"varint,3,opt,name=phase,proto3,enum=mgmt.PoolDiscardQueryResp_RankState_Phase" json:"phase,omitempty"`
+	DoneAgeSec  uint64                               `protobuf:"varint,4,opt,name=done_age_sec,json=doneAgeSec,proto3" json:"done_age_sec,omitempty"` // seconds since completion; only valid when phase = DONE
+	Status      int32                                `protobuf:"varint,5,opt,name=status,proto3" json:"status,omitempty"`                             // DAOS error code; only valid when phase = FAILED
+	// MANUAL: leader validation version; AUTOMATIC: local map snapshot
+	// before starting discard. Zero means unknown, not the current version.
+	MapVersion    uint32                                `protobuf:"varint,6,opt,name=map_version,json=mapVersion,proto3" json:"map_version,omitempty"`
+	Source        PoolDiscardQueryResp_RankState_Source `protobuf:"varint,7,opt,name=source,proto3,enum=mgmt.PoolDiscardQueryResp_RankState_Source" json:"source,omitempty"` // retained through DONE/FAILED
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PoolDiscardQueryResp_RankState) Reset() {
 	*x = PoolDiscardQueryResp_RankState{}
-	mi := &file_mgmt_pool_proto_msgTypes[49]
+	mi := &file_mgmt_pool_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3921,7 +4099,7 @@ func (x *PoolDiscardQueryResp_RankState) String() string {
 func (*PoolDiscardQueryResp_RankState) ProtoMessage() {}
 
 func (x *PoolDiscardQueryResp_RankState) ProtoReflect() protoreflect.Message {
-	mi := &file_mgmt_pool_proto_msgTypes[49]
+	mi := &file_mgmt_pool_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3940,6 +4118,13 @@ func (*PoolDiscardQueryResp_RankState) Descriptor() ([]byte, []int) {
 func (x *PoolDiscardQueryResp_RankState) GetRank() uint32 {
 	if x != nil {
 		return x.Rank
+	}
+	return 0
+}
+
+func (x *PoolDiscardQueryResp_RankState) GetQueryStatus() int32 {
+	if x != nil {
+		return x.QueryStatus
 	}
 	return 0
 }
@@ -3965,6 +4150,20 @@ func (x *PoolDiscardQueryResp_RankState) GetStatus() int32 {
 	return 0
 }
 
+func (x *PoolDiscardQueryResp_RankState) GetMapVersion() uint32 {
+	if x != nil {
+		return x.MapVersion
+	}
+	return 0
+}
+
+func (x *PoolDiscardQueryResp_RankState) GetSource() PoolDiscardQueryResp_RankState_Source {
+	if x != nil {
+		return x.Source
+	}
+	return PoolDiscardQueryResp_RankState_UNKNOWN
+}
+
 type ListPoolsResp_Pool struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Uuid          string                 `protobuf:"bytes,1,opt,name=uuid,proto3" json:"uuid,omitempty"`                                     // uuid of pool
@@ -3978,7 +4177,7 @@ type ListPoolsResp_Pool struct {
 
 func (x *ListPoolsResp_Pool) Reset() {
 	*x = ListPoolsResp_Pool{}
-	mi := &file_mgmt_pool_proto_msgTypes[50]
+	mi := &file_mgmt_pool_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3990,7 +4189,7 @@ func (x *ListPoolsResp_Pool) String() string {
 func (*ListPoolsResp_Pool) ProtoMessage() {}
 
 func (x *ListPoolsResp_Pool) ProtoReflect() protoreflect.Message {
-	mi := &file_mgmt_pool_proto_msgTypes[50]
+	mi := &file_mgmt_pool_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4050,7 +4249,7 @@ type ListContResp_Cont struct {
 
 func (x *ListContResp_Cont) Reset() {
 	*x = ListContResp_Cont{}
-	mi := &file_mgmt_pool_proto_msgTypes[51]
+	mi := &file_mgmt_pool_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4062,7 +4261,7 @@ func (x *ListContResp_Cont) String() string {
 func (*ListContResp_Cont) ProtoMessage() {}
 
 func (x *ListContResp_Cont) ProtoReflect() protoreflect.Message {
-	mi := &file_mgmt_pool_proto_msgTypes[51]
+	mi := &file_mgmt_pool_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4192,23 +4391,40 @@ const file_mgmt_pool_proto_rawDesc = "" +
 	"\x05ranks\x18\x03 \x03(\rR\x05ranks\x12\x1b\n" +
 	"\tsvc_ranks\x18\x04 \x03(\rR\bsvcRanks\x12\x1f\n" +
 	"\vquiesce_sec\x18\x05 \x01(\rR\n" +
-	"quiesceSec\")\n" +
+	"quiesceSec\"\xb2\x02\n" +
 	"\x0fPoolDiscardResp\x12\x16\n" +
-	"\x06status\x18\x01 \x01(\x05R\x06status\"j\n" +
+	"\x06status\x18\x01 \x01(\x05R\x06status\x12:\n" +
+	"\aresults\x18\x02 \x03(\v2 .mgmt.PoolDiscardResp.RankResultR\aresults\x1a\xca\x01\n" +
+	"\n" +
+	"RankResult\x12\x12\n" +
+	"\x04rank\x18\x01 \x01(\rR\x04rank\x12\x16\n" +
+	"\x06status\x18\x02 \x01(\x05R\x06status\x12B\n" +
+	"\aoutcome\x18\x03 \x01(\x0e2(.mgmt.PoolDiscardResp.RankResult.OutcomeR\aoutcome\"L\n" +
+	"\aOutcome\x12\v\n" +
+	"\aUNKNOWN\x10\x00\x12\f\n" +
+	"\bACCEPTED\x10\x01\x12\n" +
+	"\n" +
+	"\x06REUSED\x10\x02\x12\f\n" +
+	"\bREJECTED\x10\x03\x12\f\n" +
+	"\bNOT_SENT\x10\x04\"j\n" +
 	"\x13PoolDiscardQueryReq\x12\x10\n" +
 	"\x03sys\x18\x01 \x01(\tR\x03sys\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x14\n" +
 	"\x05ranks\x18\x03 \x03(\rR\x05ranks\x12\x1b\n" +
-	"\tsvc_ranks\x18\x04 \x03(\rR\bsvcRanks\"\xd3\x02\n" +
+	"\tsvc_ranks\x18\x04 \x03(\rR\bsvcRanks\"\x8e\x04\n" +
 	"\x14PoolDiscardQueryResp\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\x05R\x06status\x12<\n" +
-	"\x06states\x18\x02 \x03(\v2$.mgmt.PoolDiscardQueryResp.RankStateR\x06states\x1a\xe4\x01\n" +
+	"\x06states\x18\x02 \x03(\v2$.mgmt.PoolDiscardQueryResp.RankStateR\x06states\x1a\x9f\x03\n" +
 	"\tRankState\x12\x12\n" +
-	"\x04rank\x18\x01 \x01(\rR\x04rank\x12@\n" +
-	"\x05phase\x18\x02 \x01(\x0e2*.mgmt.PoolDiscardQueryResp.RankState.PhaseR\x05phase\x12 \n" +
-	"\fdone_age_sec\x18\x03 \x01(\x04R\n" +
+	"\x04rank\x18\x01 \x01(\rR\x04rank\x12!\n" +
+	"\fquery_status\x18\x02 \x01(\x05R\vqueryStatus\x12@\n" +
+	"\x05phase\x18\x03 \x01(\x0e2*.mgmt.PoolDiscardQueryResp.RankState.PhaseR\x05phase\x12 \n" +
+	"\fdone_age_sec\x18\x04 \x01(\x04R\n" +
 	"doneAgeSec\x12\x16\n" +
-	"\x06status\x18\x04 \x01(\x05R\x06status\"G\n" +
+	"\x06status\x18\x05 \x01(\x05R\x06status\x12\x1f\n" +
+	"\vmap_version\x18\x06 \x01(\rR\n" +
+	"mapVersion\x12C\n" +
+	"\x06source\x18\a \x01(\x0e2+.mgmt.PoolDiscardQueryResp.RankState.SourceR\x06source\"G\n" +
 	"\x05Phase\x12\t\n" +
 	"\x05NEVER\x10\x00\x12\x0e\n" +
 	"\n" +
@@ -4216,7 +4432,12 @@ const file_mgmt_pool_proto_rawDesc = "" +
 	"\tQUIESCING\x10\x02\x12\b\n" +
 	"\x04DONE\x10\x03\x12\n" +
 	"\n" +
-	"\x06FAILED\x10\x04\" \n" +
+	"\x06FAILED\x10\x04\"0\n" +
+	"\x06Source\x12\v\n" +
+	"\aUNKNOWN\x10\x00\x12\n" +
+	"\n" +
+	"\x06MANUAL\x10\x01\x12\r\n" +
+	"\tAUTOMATIC\x10\x02\" \n" +
 	"\fListPoolsReq\x12\x10\n" +
 	"\x03sys\x18\x01 \x01(\tR\x03sys\"\x83\x02\n" +
 	"\rListPoolsResp\x12\x16\n" +
@@ -4453,93 +4674,99 @@ func file_mgmt_pool_proto_rawDescGZIP() []byte {
 	return file_mgmt_pool_proto_rawDescData
 }
 
-var file_mgmt_pool_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_mgmt_pool_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
+var file_mgmt_pool_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
+var file_mgmt_pool_proto_msgTypes = make([]protoimpl.MessageInfo, 53)
 var file_mgmt_pool_proto_goTypes = []any{
-	(StorageMediaType)(0),                     // 0: mgmt.StorageMediaType
-	(PoolServiceState)(0),                     // 1: mgmt.PoolServiceState
-	(PoolDiscardQueryResp_RankState_Phase)(0), // 2: mgmt.PoolDiscardQueryResp.RankState.Phase
-	(PoolRebuildStatus_State)(0),              // 3: mgmt.PoolRebuildStatus.State
-	(PoolQueryTargetInfo_TargetState)(0),      // 4: mgmt.PoolQueryTargetInfo.TargetState
-	(PoolRevokeClientReq_EvictMode)(0),        // 5: mgmt.PoolRevokeClientReq.EvictMode
-	(*PoolCreateReq)(nil),                     // 6: mgmt.PoolCreateReq
-	(*PoolCreateResp)(nil),                    // 7: mgmt.PoolCreateResp
-	(*PoolDestroyReq)(nil),                    // 8: mgmt.PoolDestroyReq
-	(*PoolDestroyResp)(nil),                   // 9: mgmt.PoolDestroyResp
-	(*PoolEvictReq)(nil),                      // 10: mgmt.PoolEvictReq
-	(*PoolEvictResp)(nil),                     // 11: mgmt.PoolEvictResp
-	(*PoolExcludeReq)(nil),                    // 12: mgmt.PoolExcludeReq
-	(*PoolExcludeResp)(nil),                   // 13: mgmt.PoolExcludeResp
-	(*PoolDrainReq)(nil),                      // 14: mgmt.PoolDrainReq
-	(*PoolDrainResp)(nil),                     // 15: mgmt.PoolDrainResp
-	(*PoolExtendReq)(nil),                     // 16: mgmt.PoolExtendReq
-	(*PoolExtendResp)(nil),                    // 17: mgmt.PoolExtendResp
-	(*PoolReintReq)(nil),                      // 18: mgmt.PoolReintReq
-	(*PoolReintResp)(nil),                     // 19: mgmt.PoolReintResp
-	(*PoolDiscardReq)(nil),                    // 20: mgmt.PoolDiscardReq
-	(*PoolDiscardResp)(nil),                   // 21: mgmt.PoolDiscardResp
-	(*PoolDiscardQueryReq)(nil),               // 22: mgmt.PoolDiscardQueryReq
-	(*PoolDiscardQueryResp)(nil),              // 23: mgmt.PoolDiscardQueryResp
-	(*ListPoolsReq)(nil),                      // 24: mgmt.ListPoolsReq
-	(*ListPoolsResp)(nil),                     // 25: mgmt.ListPoolsResp
-	(*ListContReq)(nil),                       // 26: mgmt.ListContReq
-	(*ListContResp)(nil),                      // 27: mgmt.ListContResp
-	(*PoolQueryReq)(nil),                      // 28: mgmt.PoolQueryReq
-	(*StorageUsageStats)(nil),                 // 29: mgmt.StorageUsageStats
-	(*PoolRebuildStatus)(nil),                 // 30: mgmt.PoolRebuildStatus
-	(*PoolQueryResp)(nil),                     // 31: mgmt.PoolQueryResp
-	(*PoolProperty)(nil),                      // 32: mgmt.PoolProperty
-	(*PoolSetPropReq)(nil),                    // 33: mgmt.PoolSetPropReq
-	(*PoolSetPropResp)(nil),                   // 34: mgmt.PoolSetPropResp
-	(*PoolGetPropReq)(nil),                    // 35: mgmt.PoolGetPropReq
-	(*PoolGetPropResp)(nil),                   // 36: mgmt.PoolGetPropResp
-	(*PoolUpgradeReq)(nil),                    // 37: mgmt.PoolUpgradeReq
-	(*PoolQueryTargetReq)(nil),                // 38: mgmt.PoolQueryTargetReq
-	(*StorageTargetUsage)(nil),                // 39: mgmt.StorageTargetUsage
-	(*PoolQueryTargetInfo)(nil),               // 40: mgmt.PoolQueryTargetInfo
-	(*PoolQueryTargetResp)(nil),               // 41: mgmt.PoolQueryTargetResp
-	(*PoolRebuildStartReq)(nil),               // 42: mgmt.PoolRebuildStartReq
-	(*PoolRebuildStopReq)(nil),                // 43: mgmt.PoolRebuildStopReq
-	(*PoolSelfHealEvalReq)(nil),               // 44: mgmt.PoolSelfHealEvalReq
-	(*PoolGetCAReq)(nil),                      // 45: mgmt.PoolGetCAReq
-	(*PoolGetCAResp)(nil),                     // 46: mgmt.PoolGetCAResp
-	(*PoolAddCAReq)(nil),                      // 47: mgmt.PoolAddCAReq
-	(*PoolAddCAResp)(nil),                     // 48: mgmt.PoolAddCAResp
-	(*PoolRemoveCAReq)(nil),                   // 49: mgmt.PoolRemoveCAReq
-	(*PoolRemoveCAResp)(nil),                  // 50: mgmt.PoolRemoveCAResp
-	(*PoolGetCertWatermarksReq)(nil),          // 51: mgmt.PoolGetCertWatermarksReq
-	(*PoolGetCertWatermarksResp)(nil),         // 52: mgmt.PoolGetCertWatermarksResp
-	(*PoolRevokeClientReq)(nil),               // 53: mgmt.PoolRevokeClientReq
-	(*PoolRevokeClientResp)(nil),              // 54: mgmt.PoolRevokeClientResp
-	(*PoolDiscardQueryResp_RankState)(nil),    // 55: mgmt.PoolDiscardQueryResp.RankState
-	(*ListPoolsResp_Pool)(nil),                // 56: mgmt.ListPoolsResp.Pool
-	(*ListContResp_Cont)(nil),                 // 57: mgmt.ListContResp.Cont
+	(StorageMediaType)(0),                      // 0: mgmt.StorageMediaType
+	(PoolServiceState)(0),                      // 1: mgmt.PoolServiceState
+	(PoolDiscardResp_RankResult_Outcome)(0),    // 2: mgmt.PoolDiscardResp.RankResult.Outcome
+	(PoolDiscardQueryResp_RankState_Phase)(0),  // 3: mgmt.PoolDiscardQueryResp.RankState.Phase
+	(PoolDiscardQueryResp_RankState_Source)(0), // 4: mgmt.PoolDiscardQueryResp.RankState.Source
+	(PoolRebuildStatus_State)(0),               // 5: mgmt.PoolRebuildStatus.State
+	(PoolQueryTargetInfo_TargetState)(0),       // 6: mgmt.PoolQueryTargetInfo.TargetState
+	(PoolRevokeClientReq_EvictMode)(0),         // 7: mgmt.PoolRevokeClientReq.EvictMode
+	(*PoolCreateReq)(nil),                      // 8: mgmt.PoolCreateReq
+	(*PoolCreateResp)(nil),                     // 9: mgmt.PoolCreateResp
+	(*PoolDestroyReq)(nil),                     // 10: mgmt.PoolDestroyReq
+	(*PoolDestroyResp)(nil),                    // 11: mgmt.PoolDestroyResp
+	(*PoolEvictReq)(nil),                       // 12: mgmt.PoolEvictReq
+	(*PoolEvictResp)(nil),                      // 13: mgmt.PoolEvictResp
+	(*PoolExcludeReq)(nil),                     // 14: mgmt.PoolExcludeReq
+	(*PoolExcludeResp)(nil),                    // 15: mgmt.PoolExcludeResp
+	(*PoolDrainReq)(nil),                       // 16: mgmt.PoolDrainReq
+	(*PoolDrainResp)(nil),                      // 17: mgmt.PoolDrainResp
+	(*PoolExtendReq)(nil),                      // 18: mgmt.PoolExtendReq
+	(*PoolExtendResp)(nil),                     // 19: mgmt.PoolExtendResp
+	(*PoolReintReq)(nil),                       // 20: mgmt.PoolReintReq
+	(*PoolReintResp)(nil),                      // 21: mgmt.PoolReintResp
+	(*PoolDiscardReq)(nil),                     // 22: mgmt.PoolDiscardReq
+	(*PoolDiscardResp)(nil),                    // 23: mgmt.PoolDiscardResp
+	(*PoolDiscardQueryReq)(nil),                // 24: mgmt.PoolDiscardQueryReq
+	(*PoolDiscardQueryResp)(nil),               // 25: mgmt.PoolDiscardQueryResp
+	(*ListPoolsReq)(nil),                       // 26: mgmt.ListPoolsReq
+	(*ListPoolsResp)(nil),                      // 27: mgmt.ListPoolsResp
+	(*ListContReq)(nil),                        // 28: mgmt.ListContReq
+	(*ListContResp)(nil),                       // 29: mgmt.ListContResp
+	(*PoolQueryReq)(nil),                       // 30: mgmt.PoolQueryReq
+	(*StorageUsageStats)(nil),                  // 31: mgmt.StorageUsageStats
+	(*PoolRebuildStatus)(nil),                  // 32: mgmt.PoolRebuildStatus
+	(*PoolQueryResp)(nil),                      // 33: mgmt.PoolQueryResp
+	(*PoolProperty)(nil),                       // 34: mgmt.PoolProperty
+	(*PoolSetPropReq)(nil),                     // 35: mgmt.PoolSetPropReq
+	(*PoolSetPropResp)(nil),                    // 36: mgmt.PoolSetPropResp
+	(*PoolGetPropReq)(nil),                     // 37: mgmt.PoolGetPropReq
+	(*PoolGetPropResp)(nil),                    // 38: mgmt.PoolGetPropResp
+	(*PoolUpgradeReq)(nil),                     // 39: mgmt.PoolUpgradeReq
+	(*PoolQueryTargetReq)(nil),                 // 40: mgmt.PoolQueryTargetReq
+	(*StorageTargetUsage)(nil),                 // 41: mgmt.StorageTargetUsage
+	(*PoolQueryTargetInfo)(nil),                // 42: mgmt.PoolQueryTargetInfo
+	(*PoolQueryTargetResp)(nil),                // 43: mgmt.PoolQueryTargetResp
+	(*PoolRebuildStartReq)(nil),                // 44: mgmt.PoolRebuildStartReq
+	(*PoolRebuildStopReq)(nil),                 // 45: mgmt.PoolRebuildStopReq
+	(*PoolSelfHealEvalReq)(nil),                // 46: mgmt.PoolSelfHealEvalReq
+	(*PoolGetCAReq)(nil),                       // 47: mgmt.PoolGetCAReq
+	(*PoolGetCAResp)(nil),                      // 48: mgmt.PoolGetCAResp
+	(*PoolAddCAReq)(nil),                       // 49: mgmt.PoolAddCAReq
+	(*PoolAddCAResp)(nil),                      // 50: mgmt.PoolAddCAResp
+	(*PoolRemoveCAReq)(nil),                    // 51: mgmt.PoolRemoveCAReq
+	(*PoolRemoveCAResp)(nil),                   // 52: mgmt.PoolRemoveCAResp
+	(*PoolGetCertWatermarksReq)(nil),           // 53: mgmt.PoolGetCertWatermarksReq
+	(*PoolGetCertWatermarksResp)(nil),          // 54: mgmt.PoolGetCertWatermarksResp
+	(*PoolRevokeClientReq)(nil),                // 55: mgmt.PoolRevokeClientReq
+	(*PoolRevokeClientResp)(nil),               // 56: mgmt.PoolRevokeClientResp
+	(*PoolDiscardResp_RankResult)(nil),         // 57: mgmt.PoolDiscardResp.RankResult
+	(*PoolDiscardQueryResp_RankState)(nil),     // 58: mgmt.PoolDiscardQueryResp.RankState
+	(*ListPoolsResp_Pool)(nil),                 // 59: mgmt.ListPoolsResp.Pool
+	(*ListContResp_Cont)(nil),                  // 60: mgmt.ListContResp.Cont
 }
 var file_mgmt_pool_proto_depIdxs = []int32{
-	32, // 0: mgmt.PoolCreateReq.properties:type_name -> mgmt.PoolProperty
-	55, // 1: mgmt.PoolDiscardQueryResp.states:type_name -> mgmt.PoolDiscardQueryResp.RankState
-	56, // 2: mgmt.ListPoolsResp.pools:type_name -> mgmt.ListPoolsResp.Pool
-	57, // 3: mgmt.ListContResp.containers:type_name -> mgmt.ListContResp.Cont
-	0,  // 4: mgmt.StorageUsageStats.media_type:type_name -> mgmt.StorageMediaType
-	3,  // 5: mgmt.PoolRebuildStatus.state:type_name -> mgmt.PoolRebuildStatus.State
-	3,  // 6: mgmt.PoolRebuildStatus.derived_state:type_name -> mgmt.PoolRebuildStatus.State
-	30, // 7: mgmt.PoolQueryResp.rebuild:type_name -> mgmt.PoolRebuildStatus
-	29, // 8: mgmt.PoolQueryResp.tier_stats:type_name -> mgmt.StorageUsageStats
-	1,  // 9: mgmt.PoolQueryResp.state:type_name -> mgmt.PoolServiceState
-	32, // 10: mgmt.PoolSetPropReq.properties:type_name -> mgmt.PoolProperty
-	32, // 11: mgmt.PoolGetPropReq.properties:type_name -> mgmt.PoolProperty
-	32, // 12: mgmt.PoolGetPropResp.properties:type_name -> mgmt.PoolProperty
-	0,  // 13: mgmt.StorageTargetUsage.media_type:type_name -> mgmt.StorageMediaType
-	4,  // 14: mgmt.PoolQueryTargetInfo.state:type_name -> mgmt.PoolQueryTargetInfo.TargetState
-	39, // 15: mgmt.PoolQueryTargetInfo.space:type_name -> mgmt.StorageTargetUsage
-	40, // 16: mgmt.PoolQueryTargetResp.infos:type_name -> mgmt.PoolQueryTargetInfo
-	5,  // 17: mgmt.PoolRevokeClientReq.evict_mode:type_name -> mgmt.PoolRevokeClientReq.EvictMode
-	2,  // 18: mgmt.PoolDiscardQueryResp.RankState.phase:type_name -> mgmt.PoolDiscardQueryResp.RankState.Phase
-	19, // [19:19] is the sub-list for method output_type
-	19, // [19:19] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	34, // 0: mgmt.PoolCreateReq.properties:type_name -> mgmt.PoolProperty
+	57, // 1: mgmt.PoolDiscardResp.results:type_name -> mgmt.PoolDiscardResp.RankResult
+	58, // 2: mgmt.PoolDiscardQueryResp.states:type_name -> mgmt.PoolDiscardQueryResp.RankState
+	59, // 3: mgmt.ListPoolsResp.pools:type_name -> mgmt.ListPoolsResp.Pool
+	60, // 4: mgmt.ListContResp.containers:type_name -> mgmt.ListContResp.Cont
+	0,  // 5: mgmt.StorageUsageStats.media_type:type_name -> mgmt.StorageMediaType
+	5,  // 6: mgmt.PoolRebuildStatus.state:type_name -> mgmt.PoolRebuildStatus.State
+	5,  // 7: mgmt.PoolRebuildStatus.derived_state:type_name -> mgmt.PoolRebuildStatus.State
+	32, // 8: mgmt.PoolQueryResp.rebuild:type_name -> mgmt.PoolRebuildStatus
+	31, // 9: mgmt.PoolQueryResp.tier_stats:type_name -> mgmt.StorageUsageStats
+	1,  // 10: mgmt.PoolQueryResp.state:type_name -> mgmt.PoolServiceState
+	34, // 11: mgmt.PoolSetPropReq.properties:type_name -> mgmt.PoolProperty
+	34, // 12: mgmt.PoolGetPropReq.properties:type_name -> mgmt.PoolProperty
+	34, // 13: mgmt.PoolGetPropResp.properties:type_name -> mgmt.PoolProperty
+	0,  // 14: mgmt.StorageTargetUsage.media_type:type_name -> mgmt.StorageMediaType
+	6,  // 15: mgmt.PoolQueryTargetInfo.state:type_name -> mgmt.PoolQueryTargetInfo.TargetState
+	41, // 16: mgmt.PoolQueryTargetInfo.space:type_name -> mgmt.StorageTargetUsage
+	42, // 17: mgmt.PoolQueryTargetResp.infos:type_name -> mgmt.PoolQueryTargetInfo
+	7,  // 18: mgmt.PoolRevokeClientReq.evict_mode:type_name -> mgmt.PoolRevokeClientReq.EvictMode
+	2,  // 19: mgmt.PoolDiscardResp.RankResult.outcome:type_name -> mgmt.PoolDiscardResp.RankResult.Outcome
+	3,  // 20: mgmt.PoolDiscardQueryResp.RankState.phase:type_name -> mgmt.PoolDiscardQueryResp.RankState.Phase
+	4,  // 21: mgmt.PoolDiscardQueryResp.RankState.source:type_name -> mgmt.PoolDiscardQueryResp.RankState.Source
+	22, // [22:22] is the sub-list for method output_type
+	22, // [22:22] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_mgmt_pool_proto_init() }
@@ -4557,8 +4784,8 @@ func file_mgmt_pool_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_mgmt_pool_proto_rawDesc), len(file_mgmt_pool_proto_rawDesc)),
-			NumEnums:      6,
-			NumMessages:   52,
+			NumEnums:      8,
+			NumMessages:   53,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

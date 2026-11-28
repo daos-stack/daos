@@ -921,7 +921,8 @@ CRT_RPC_DECLARE(pool_tgt_discard, DAOS_ISEQ_POOL_TGT_DISCARD, DAOS_OSEQ_POOL_TGT
 	((uint32_t)			(pdci_quiesce_sec)	CRT_VAR)
 
 #define DAOS_OSEQ_POOL_DISCARD		/* output fields */		\
-	((struct pool_op_out)		(pdco_op)		CRT_VAR)
+	((struct pool_op_out)		(pdco_op)		CRT_VAR) \
+	((struct pool_discard_rank_result) (pdco_results)		CRT_ARRAY)
 
 CRT_RPC_DECLARE(pool_discard, DAOS_ISEQ_POOL_DISCARD, DAOS_OSEQ_POOL_DISCARD)
 
@@ -946,17 +947,20 @@ CRT_RPC_DECLARE(pool_discard_query, DAOS_ISEQ_POOL_DISCARD_QUERY, DAOS_OSEQ_POOL
 #define DAOS_ISEQ_POOL_TGT_DISCARD_MANUAL /* input fields */		 \
 	((uuid_t)			(ptdmi_uuid)		CRT_VAR) \
 	((d_rank_t)			(ptdmi_rank)		CRT_VAR) \
-	((uint32_t)			(ptdmi_quiesce_sec)	CRT_VAR)
+	((uint32_t)			(ptdmi_quiesce_sec)	CRT_VAR) \
+	((uint32_t)			(ptdmi_map_version)	CRT_VAR)
 
 #define DAOS_OSEQ_POOL_TGT_DISCARD_MANUAL /* output fields */		 \
-	((int32_t)			(ptdmo_rc)		CRT_VAR)
+	((int32_t)			(ptdmo_rc)		CRT_VAR) \
+	((uint32_t)			(ptdmo_reused)		CRT_VAR)
 
 CRT_RPC_DECLARE(pool_tgt_discard_manual, DAOS_ISEQ_POOL_TGT_DISCARD_MANUAL,
 		DAOS_OSEQ_POOL_TGT_DISCARD_MANUAL)
 
 /* POOL_TGT_DISCARD_QUERY: PS leader -> single rank, local discard progress */
 #define DAOS_ISEQ_POOL_TGT_DISCARD_QUERY /* input fields */		 \
-	((uuid_t)			(ptdqi_uuid)		CRT_VAR)
+	((uuid_t)			(ptdqi_uuid)		CRT_VAR) \
+	((d_rank_t)			(ptdqi_rank)		CRT_VAR)
 
 #define DAOS_OSEQ_POOL_TGT_DISCARD_QUERY /* output fields */		 \
 	((struct pool_discard_rank_state) (ptdqo_state)		CRT_VAR)

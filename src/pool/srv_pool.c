@@ -8315,7 +8315,7 @@ out:
  * with -DER_BUSY and leave them uncleaned.
  */
 static int
-pool_discard_leader_validate(struct pool_svc *svc, d_rank_list_t *ranks)
+pool_discard_leader_validate(struct pool_svc *svc, d_rank_list_t *ranks, uint32_t *map_version)
 {
 	uint32_t allowed = PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT;
 	uint32_t i;
@@ -8349,44 +8349,72 @@ pool_discard_leader_validate(struct pool_svc *svc, d_rank_list_t *ranks)
 		if (rc != 0)
 			break;
 	}
+	if (rc == 0)
+		*map_version = pool_map_get_version(svc->ps_pool->sp_map);
 	ABT_rwlock_unlock(svc->ps_pool->sp_lock);
 	return rc;
 }
 
-/* Send one POOL_TGT_DISCARD_MANUAL unicast to \a rank; returns the real rc. */
-static int
-pool_tgt_discard_manual_send(crt_context_t ctx, struct pool_svc *svc, d_rank_t rank,
-			     uint32_t quiesce_sec)
+struct pool_discard_manual_arg {
+	crt_context_t                    pdma_ctx;
+	crt_opcode_t                     pdma_opc;
+	uuid_t                           pdma_uuid;
+	uint32_t                         pdma_quiesce_sec;
+	uint32_t                         pdma_map_version;
+	struct pool_discard_rank_result *pdma_result;
+	ABT_future                       pdma_future;
+};
+
+static void
+pool_tgt_discard_manual_ult(void *data)
 {
+	struct pool_discard_manual_arg     *arg    = data;
+	struct pool_discard_rank_result    *result = arg->pdma_result;
 	struct pool_tgt_discard_manual_in  *in;
 	struct pool_tgt_discard_manual_out *out;
 	crt_endpoint_t                      ep;
 	crt_rpc_t                          *rpc;
-	crt_opcode_t                        opc = POOL_TGT_DISCARD_MANUAL;
 	int                                 rc;
 
-	rc = ds_pool_encode_opc(&opc);
+	result->pdrr_outcome = POOL_DISCARD_NOT_SENT;
+	ep.ep_grp            = NULL;
+	ep.ep_rank           = result->pdrr_rank;
+	ep.ep_tag            = 0;
+	rc                   = crt_req_create(arg->pdma_ctx, &ep, arg->pdma_opc, &rpc);
 	if (rc != 0)
-		return rc;
+		goto out;
 
-	ep.ep_grp  = NULL;
-	ep.ep_rank = rank;
-	ep.ep_tag  = 0;
-	rc         = crt_req_create(ctx, &ep, opc, &rpc);
-	if (rc != 0)
-		return rc;
 	in = crt_req_get(rpc);
-	uuid_copy(in->ptdmi_uuid, svc->ps_uuid);
-	in->ptdmi_rank        = rank;
-	in->ptdmi_quiesce_sec = quiesce_sec;
+	uuid_copy(in->ptdmi_uuid, arg->pdma_uuid);
+	in->ptdmi_rank        = result->pdrr_rank;
+	in->ptdmi_quiesce_sec = arg->pdma_quiesce_sec;
+	in->ptdmi_map_version = arg->pdma_map_version;
 
-	rc = dss_rpc_send(rpc);
+	result->pdrr_outcome = POOL_DISCARD_UNKNOWN;
+	rc                   = dss_rpc_send(rpc);
 	if (rc == 0) {
 		out = crt_reply_get(rpc);
-		rc  = out->ptdmo_rc;
+		/* when successful (out->ptdmo_rc == 0), out->ptdmo_reused should be 0 or 1:
+		 *   0: accepted
+		 *   1: reused
+		 */
+		if (out == NULL || out->ptdmo_rc > 0 ||
+		    (out->ptdmo_rc == 0 && out->ptdmo_reused > 1)) {
+			rc = -DER_PROTO;
+		} else {
+			rc = out->ptdmo_rc;
+			if (rc != 0)
+				result->pdrr_outcome = POOL_DISCARD_REJECTED;
+			else
+				result->pdrr_outcome =
+				    out->ptdmo_reused ? POOL_DISCARD_REUSED : POOL_DISCARD_ACCEPTED;
+		}
 	}
 	crt_req_decref(rpc);
-	return rc;
+out:
+	result->pdrr_status = rc;
+	rc                  = ABT_future_set(arg->pdma_future, NULL);
+	D_ASSERTF(rc == ABT_SUCCESS, "ABT_future_set failed %d.\n", rc);
 }
 
 /*
@@ -8398,16 +8426,29 @@ pool_tgt_discard_manual_send(crt_context_t ctx, struct pool_svc *svc, d_rank_t r
 void
 ds_pool_discard_handler(crt_rpc_t *rpc)
 {
-	struct pool_discard_in  *in  = crt_req_get(rpc);
-	struct pool_discard_out *out = crt_reply_get(rpc);
-	struct pool_svc         *svc;
-	d_rank_list_t            ranks;
-	uint32_t                 i;
-	int                      rc;
+	static const char *const outcomes[] = {
+	    [POOL_DISCARD_UNKNOWN]  = "acceptance unknown",
+	    [POOL_DISCARD_ACCEPTED] = "accepted",
+	    [POOL_DISCARD_REUSED]   = "reused",
+	    [POOL_DISCARD_REJECTED] = "rejected",
+	    [POOL_DISCARD_NOT_SENT] = "not sent",
+	};
+	struct pool_discard_in          *in  = crt_req_get(rpc);
+	struct pool_discard_out         *out = crt_reply_get(rpc);
+	struct pool_svc                 *svc;
+	struct pool_discard_rank_result *results      = NULL;
+	struct pool_discard_manual_arg  *args         = NULL;
+	d_rank_list_t                   *unique_ranks = NULL;
+	d_rank_list_t                    ranks;
+	ABT_future                       future = ABT_FUTURE_NULL;
+	crt_opcode_t                     opc    = POOL_TGT_DISCARD_MANUAL;
+	uint32_t                         map_version;
+	uint32_t                         i;
+	int                              rc;
 
 	ranks.rl_nr    = in->pdci_ranks.ca_count;
 	ranks.rl_ranks = in->pdci_ranks.ca_arrays;
-	if (ranks.rl_ranks == NULL || ranks.rl_nr == 0)
+	if (ranks.rl_ranks == NULL || ranks.rl_nr == 0 || in->pdci_ranks.ca_count > UINT32_MAX)
 		D_GOTO(out, rc = -DER_INVAL);
 	if (in->pdci_quiesce_sec > DAOS_POOL_DISCARD_QUIESCE_MAX_SEC)
 		D_GOTO(out, rc = -DER_INVAL);
@@ -8432,32 +8473,64 @@ ds_pool_discard_handler(crt_rpc_t *rpc)
 		D_GOTO(out_svc, rc = -DER_INVAL);
 	}
 
-	rc = pool_discard_leader_validate(svc, &ranks);
+	rc = pool_discard_leader_validate(svc, &ranks, &map_version);
 	if (rc != 0)
 		goto out_svc;
 
-	/* Sort the request ranks so duplicates need no additional RPC or allocation. */
-	d_rank_list_sort(&ranks);
-	for (i = 0; i < ranks.rl_nr; i++) {
-		d_rank_t rank = ranks.rl_ranks[i];
+	rc = d_rank_list_dup_sort_uniq(&unique_ranks, &ranks);
+	if (rc != 0)
+		goto out_svc;
 
-		if (i > 0 && rank == ranks.rl_ranks[i - 1])
-			continue;
+	D_ALLOC_ARRAY(results, unique_ranks->rl_nr);
+	if (results == NULL)
+		D_GOTO(out_svc, rc = -DER_NOMEM);
+	D_ALLOC_ARRAY(args, unique_ranks->rl_nr);
+	if (args == NULL)
+		D_GOTO(out_svc, rc = -DER_NOMEM);
 
-		rc = pool_tgt_discard_manual_send(rpc->cr_ctx, svc, rank, in->pdci_quiesce_sec);
-		DS_POOL_LOG_PRINT(
-		    NOTE, DF_UUID ": manual discard %s on rank %u: quiesce %u sec: " DF_RC "\n",
-		    DP_UUID(svc->ps_uuid), rc == 0 ? "accepted" : "refused", rank,
-		    in->pdci_quiesce_sec, DP_RC(rc));
+	rc = ds_pool_encode_opc(&opc);
+	if (rc != 0)
+		goto out_svc;
+	rc = ABT_future_create(unique_ranks->rl_nr, NULL, &future);
+	if (rc != ABT_SUCCESS)
+		D_GOTO(out_svc, rc = dss_abterr2der(rc));
+
+	/*
+	 * Preserve sorted rank order for pool_discard_consume(): each ULT writes
+	 * its fixed results[i] slot, regardless of completion order.
+	 */
+	for (i = 0; i < unique_ranks->rl_nr; i++) {
+		results[i].pdrr_rank     = unique_ranks->rl_ranks[i];
+		args[i].pdma_ctx         = rpc->cr_ctx;
+		args[i].pdma_opc         = opc;
+		args[i].pdma_quiesce_sec = in->pdci_quiesce_sec;
+		args[i].pdma_map_version = map_version;
+		args[i].pdma_result      = &results[i];
+		args[i].pdma_future      = future;
+		uuid_copy(args[i].pdma_uuid, svc->ps_uuid);
+
+		rc = dss_ult_create(pool_tgt_discard_manual_ult, &args[i], DSS_XS_SELF, 0, 0, NULL);
 		if (rc != 0) {
-			/*
-			 * Already accepted ranks keep discarding (harmless and
-			 * observable via POOL_DISCARD_QUERY); report the error
-			 * for the whole request.
-			 */
-			break;
+			results[i].pdrr_status  = rc;
+			results[i].pdrr_outcome = POOL_DISCARD_NOT_SENT;
+			rc                      = ABT_future_set(future, NULL);
+			D_ASSERTF(rc == ABT_SUCCESS, "ABT_future_set failed %d.\n", rc);
 		}
 	}
+
+	rc = ABT_future_wait(future);
+	D_ASSERTF(rc == ABT_SUCCESS, "ABT_future_wait failed %d.\n", rc);
+	ABT_future_free(&future);
+
+	for (i = 0; i < unique_ranks->rl_nr; i++) {
+		DS_POOL_LOG_PRINT(
+		    NOTE, DF_UUID ": manual discard %s on rank %u: quiesce %u sec: " DF_RC "\n",
+		    DP_UUID(svc->ps_uuid), outcomes[results[i].pdrr_outcome], results[i].pdrr_rank,
+		    in->pdci_quiesce_sec, DP_RC(results[i].pdrr_status));
+	}
+	rc                          = 0;
+	out->pdco_results.ca_arrays = results;
+	out->pdco_results.ca_count  = unique_ranks->rl_nr;
 
 out_svc:
 	pool_svc_put_leader(svc);
@@ -8466,6 +8539,9 @@ out:
 	D_DEBUG(DB_MD, DF_UUID ": replying rpc: %p " DF_RC "\n", DP_UUID(in->pdci_op.pi_uuid), rpc,
 		DP_RC(rc));
 	crt_reply_send(rpc);
+	D_FREE(args);
+	D_FREE(results);
+	d_rank_list_free(unique_ranks);
 }
 
 struct pool_discard_query_arg {
@@ -8496,7 +8572,8 @@ pool_tgt_discard_query_ult(void *data)
 
 	in = crt_req_get(rpc);
 	uuid_copy(in->ptdqi_uuid, arg->pdqa_uuid);
-	rc = dss_rpc_send(rpc);
+	in->ptdqi_rank = ep.ep_rank;
+	rc             = dss_rpc_send(rpc);
 	if (rc == 0) {
 		out    = crt_reply_get(rpc);
 		*state = out->ptdqo_state;
@@ -8504,10 +8581,8 @@ pool_tgt_discard_query_ult(void *data)
 	crt_req_decref(rpc);
 
 out:
-	if (rc != 0) {
-		state->pdrs_phase  = DS_POOL_DISCARD_FAILED;
-		state->pdrs_status = rc;
-	}
+	if (rc != 0)
+		state->pdrs_query_status = rc;
 	ABT_future_set(arg->pdqa_future, NULL);
 }
 
@@ -8521,27 +8596,34 @@ ds_pool_discard_query_handler(crt_rpc_t *rpc)
 	struct pool_discard_query_in   *in  = crt_req_get(rpc);
 	struct pool_discard_query_out  *out = crt_reply_get(rpc);
 	struct pool_svc                *svc;
-	struct pool_discard_rank_state *states = NULL;
-	struct pool_discard_query_arg  *args   = NULL;
+	struct pool_discard_rank_state *states       = NULL;
+	struct pool_discard_query_arg  *args         = NULL;
+	d_rank_list_t                  *unique_ranks = NULL;
+	d_rank_list_t                   ranks;
 	ABT_future                      future = ABT_FUTURE_NULL;
 	crt_opcode_t                    opc    = POOL_TGT_DISCARD_QUERY;
-	d_rank_t                       *ranks  = in->pdqi_ranks.ca_arrays;
-	int                             nranks = in->pdqi_ranks.ca_count;
-	int                             i;
+	uint32_t                        i;
 	int                             rc;
 
-	if (ranks == NULL || nranks <= 0)
+	if (in->pdqi_ranks.ca_arrays == NULL || in->pdqi_ranks.ca_count == 0 ||
+	    in->pdqi_ranks.ca_count > UINT32_MAX)
 		D_GOTO(out, rc = -DER_INVAL);
+	ranks.rl_nr    = in->pdqi_ranks.ca_count;
+	ranks.rl_ranks = in->pdqi_ranks.ca_arrays;
 
 	rc = pool_svc_lookup_leader(in->pdqi_op.pi_uuid, &svc, &out->pdqo_op.po_hint);
 	if (rc != 0)
 		goto out;
 
-	D_ALLOC_ARRAY(states, nranks);
+	rc = d_rank_list_dup_sort_uniq(&unique_ranks, &ranks);
+	if (rc != 0)
+		goto out_svc;
+
+	D_ALLOC_ARRAY(states, unique_ranks->rl_nr);
 	if (states == NULL)
 		D_GOTO(out_svc, rc = -DER_NOMEM);
 
-	D_ALLOC_ARRAY(args, nranks);
+	D_ALLOC_ARRAY(args, unique_ranks->rl_nr);
 	if (args == NULL)
 		D_GOTO(out_svc, rc = -DER_NOMEM);
 
@@ -8549,12 +8631,16 @@ ds_pool_discard_query_handler(crt_rpc_t *rpc)
 	if (rc != 0)
 		goto out_svc;
 
-	rc = ABT_future_create(nranks, NULL, &future);
+	rc = ABT_future_create(unique_ranks->rl_nr, NULL, &future);
 	if (rc != ABT_SUCCESS)
 		D_GOTO(out_svc, rc = dss_abterr2der(rc));
 
-	for (i = 0; i < nranks; i++) {
-		states[i].pdrs_rank  = ranks[i];
+	/*
+	 * Preserve sorted rank order for pool_discard_query_consume(): each ULT writes
+	 * its fixed states[i] slot, regardless of completion order.
+	 */
+	for (i = 0; i < unique_ranks->rl_nr; i++) {
+		states[i].pdrs_rank  = unique_ranks->rl_ranks[i];
 		states[i].pdrs_phase = DS_POOL_DISCARD_NEVER;
 		args[i].pdqa_ctx     = rpc->cr_ctx;
 		args[i].pdqa_opc     = opc;
@@ -8564,8 +8650,7 @@ ds_pool_discard_query_handler(crt_rpc_t *rpc)
 
 		rc = dss_ult_create(pool_tgt_discard_query_ult, &args[i], DSS_XS_SELF, 0, 0, NULL);
 		if (rc != 0) {
-			states[i].pdrs_phase  = DS_POOL_DISCARD_FAILED;
-			states[i].pdrs_status = rc;
+			states[i].pdrs_query_status = rc;
 			ABT_future_set(future, NULL);
 		}
 	}
@@ -8576,7 +8661,7 @@ ds_pool_discard_query_handler(crt_rpc_t *rpc)
 
 	rc                         = 0;
 	out->pdqo_states.ca_arrays = states;
-	out->pdqo_states.ca_count  = nranks;
+	out->pdqo_states.ca_count  = unique_ranks->rl_nr;
 
 out_svc:
 	pool_svc_put_leader(svc);
@@ -8587,6 +8672,7 @@ out:
 	crt_reply_send(rpc);
 	D_FREE(args);
 	D_FREE(states);
+	d_rank_list_free(unique_ranks);
 }
 
 void

@@ -2875,8 +2875,8 @@ ds_pool_tgt_discard_ult(void *data)
 	pool->sp_discard_phase  = rc == 0 ? DS_POOL_DISCARD_DONE : DS_POOL_DISCARD_FAILED;
 	if (rc == 0)
 		pool->sp_discard_done_time = daos_getmtime_coarse();
-	pool->sp_discard_manual       = false;
 	pool->sp_discard_skip_quiesce = false;
+	pool->sp_discard_quiesce_sec  = 0;
 	discarding                    = atomic_fetch_sub(&pool->sp_discarding, 1);
 	D_ASSERT(discarding == 1);
 	ABT_mutex_unlock(pool->sp_mutex);
@@ -2896,6 +2896,7 @@ ds_pool_tgt_discard_handler(crt_rpc_t *rpc)
 	struct pool_target_addr_list	pta_list;
 	struct tgt_discard_arg		*arg = NULL;
 	struct ds_pool			*pool;
+	uint32_t                         map_version = 0;
 	int                              discarding = 0;
 	int				rc;
 
@@ -2941,9 +2942,15 @@ ds_pool_tgt_discard_handler(crt_rpc_t *rpc)
 		}
 	}
 
+	/* The automatic RPC has no leader version; retain the local snapshot, if any. */
+	ABT_rwlock_rdlock(pool->sp_lock);
+	if (pool->sp_map != NULL)
+		map_version = pool_map_get_version(pool->sp_map);
+	ABT_rwlock_unlock(pool->sp_lock);
+
 	ABT_mutex_lock(pool->sp_mutex);
 	if (!atomic_compare_exchange(&pool->sp_discarding, discarding, 1)) {
-		if (pool->sp_discard_manual) {
+		if (pool->sp_discard_source == DS_POOL_DISCARD_SOURCE_MANUAL) {
 			/*
 			 * Manual discard covers every local target. Reuse its cleanup,
 			 * but do not let its optional quiesce delay reintegration.
@@ -2963,8 +2970,10 @@ ds_pool_tgt_discard_handler(crt_rpc_t *rpc)
 	}
 	pool->sp_discard_status       = 0;
 	pool->sp_discard_phase        = DS_POOL_DISCARD_DISCARDING;
-	pool->sp_discard_manual       = false;
+	pool->sp_discard_map_version  = map_version;
+	pool->sp_discard_source       = DS_POOL_DISCARD_SOURCE_AUTOMATIC;
 	pool->sp_discard_skip_quiesce = false;
+	pool->sp_discard_quiesce_sec  = 0;
 	ABT_mutex_unlock(pool->sp_mutex);
 
 	D_INFO(DF_UUID " discard is scheduled\n", DP_UUID(arg->pool_uuid));
@@ -2977,8 +2986,8 @@ ds_pool_tgt_discard_handler(crt_rpc_t *rpc)
 		ABT_mutex_lock(pool->sp_mutex);
 		pool->sp_discard_status       = rc;
 		pool->sp_discard_phase        = DS_POOL_DISCARD_FAILED;
-		pool->sp_discard_manual       = false;
 		pool->sp_discard_skip_quiesce = false;
+		pool->sp_discard_quiesce_sec  = 0;
 		atomic_fetch_sub(&pool->sp_discarding, 1);
 		ABT_mutex_unlock(pool->sp_mutex);
 	}
@@ -3060,7 +3069,7 @@ out_eventual:
  * deliberately no way to skip this validation.
  */
 static int
-pool_tgt_discard_self_validate(struct ds_pool *pool)
+pool_tgt_discard_self_validate(struct ds_pool *pool, uint32_t leader_map_version)
 {
 	struct pool_target *tgts = NULL;
 	d_rank_t            rank = dss_self_rank();
@@ -3078,9 +3087,9 @@ pool_tgt_discard_self_validate(struct ds_pool *pool)
 
 	ABT_rwlock_rdlock(pool->sp_lock);
 	if (pool->sp_map == NULL) {
-		D_NOTE(DF_UUID ": no local pool map view, trusting the leader that "
-			       "rank %u is excluded\n",
-		       DP_UUID(pool->sp_uuid), rank);
+		D_WARN(DF_UUID ": no local pool map view, trusting the leader that "
+			       "rank %u is excluded at pool map version %u\n",
+		       DP_UUID(pool->sp_uuid), rank, leader_map_version);
 		D_GOTO(out_lock, rc = 0);
 	}
 
@@ -3128,13 +3137,14 @@ out_lock:
 void
 ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 {
-	struct pool_tgt_discard_manual_in  *in  = crt_req_get(rpc);
-	struct pool_tgt_discard_manual_out *out = crt_reply_get(rpc);
+	struct pool_tgt_discard_manual_in  *in   = crt_req_get(rpc);
+	struct pool_tgt_discard_manual_out *out  = crt_reply_get(rpc);
 	struct pool_target_addr             addr = {.pta_rank = dss_self_rank(), .pta_target = -1};
 	struct pool_target_addr_list        pta_list = {.pta_number = 1, .pta_addrs = &addr};
-	struct tgt_discard_arg             *arg = NULL;
+	struct tgt_discard_arg             *arg      = NULL;
 	struct ds_pool                     *pool;
 	int                                 discarding = 0;
+	uint32_t                            reused     = 0;
 	int                                 rc;
 
 	if (in->ptdmi_rank != dss_self_rank()) {
@@ -3168,7 +3178,7 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 		D_GOTO(out, rc);
 	}
 
-	rc = pool_tgt_discard_self_validate(pool);
+	rc = pool_tgt_discard_self_validate(pool, in->ptdmi_map_version);
 	if (rc != 0)
 		goto out_put;
 
@@ -3180,14 +3190,26 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 
 	ABT_mutex_lock(pool->sp_mutex);
 	if (!atomic_compare_exchange(&pool->sp_discarding, discarding, 1)) {
-		D_INFO(DF_UUID " discard is already in progress\n", DP_UUID(arg->pool_uuid));
+		if (pool->sp_discard_source == DS_POOL_DISCARD_SOURCE_MANUAL &&
+		    pool->sp_discard_quiesce_sec == in->ptdmi_quiesce_sec) {
+			reused = 1;
+			rc     = 0;
+			D_INFO(DF_UUID " reusing active manual discard: quiesce %u sec\n",
+			       DP_UUID(arg->pool_uuid), in->ptdmi_quiesce_sec);
+		} else {
+			rc = -DER_BUSY;
+			D_INFO(DF_UUID " incompatible discard is already in progress\n",
+			       DP_UUID(arg->pool_uuid));
+		}
 		ABT_mutex_unlock(pool->sp_mutex);
-		D_GOTO(out_put, rc = -DER_BUSY);
+		goto out_put;
 	}
 	pool->sp_discard_status       = 0;
 	pool->sp_discard_phase        = DS_POOL_DISCARD_DISCARDING;
-	pool->sp_discard_manual       = true;
+	pool->sp_discard_map_version  = in->ptdmi_map_version;
+	pool->sp_discard_source       = DS_POOL_DISCARD_SOURCE_MANUAL;
 	pool->sp_discard_skip_quiesce = false;
+	pool->sp_discard_quiesce_sec  = in->ptdmi_quiesce_sec;
 
 	D_INFO(DF_UUID " manual discard is scheduled: rank %u all targets quiesce %u sec\n",
 	       DP_UUID(arg->pool_uuid), in->ptdmi_rank, arg->quiesce_sec);
@@ -3198,15 +3220,16 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 	} else {
 		pool->sp_discard_status       = rc;
 		pool->sp_discard_phase        = DS_POOL_DISCARD_FAILED;
-		pool->sp_discard_manual       = false;
 		pool->sp_discard_skip_quiesce = false;
+		pool->sp_discard_quiesce_sec  = 0;
 		atomic_fetch_sub(&pool->sp_discarding, 1);
 	}
 	ABT_mutex_unlock(pool->sp_mutex);
 out_put:
 	ds_pool_put(pool);
 out:
-	out->ptdmo_rc = rc;
+	out->ptdmo_rc     = rc;
+	out->ptdmo_reused = reused;
 	D_DEBUG(DB_MD, DF_UUID ": replying manual discard rpc " DF_RC "\n", DP_UUID(in->ptdmi_uuid),
 		DP_RC(rc));
 	crt_reply_send(rpc);
@@ -3228,28 +3251,41 @@ ds_pool_tgt_discard_query_handler(crt_rpc_t *rpc)
 	uint64_t                           done_time;
 	int                                rc;
 
-	state->pdrs_rank = dss_self_rank();
+	if (in->ptdqi_rank != dss_self_rank()) {
+		D_ERROR(DF_UUID ": misdispatched: request rank %u != self rank %u\n",
+			DP_UUID(in->ptdqi_uuid), in->ptdqi_rank, dss_self_rank());
+		D_GOTO(reply, rc = -DER_INVAL);
+	}
 
 	rc = ds_pool_lookup(in->ptdqi_uuid, &pool);
 	if (rc) {
 		D_INFO(DF_UUID " can not be found: %d\n", DP_UUID(in->ptdqi_uuid), rc);
-		state->pdrs_phase  = DS_POOL_DISCARD_FAILED;
-		state->pdrs_status = rc;
 		goto reply;
 	}
 
 	ABT_mutex_lock(pool->sp_mutex);
-	state->pdrs_phase  = pool->sp_discard_phase;
-	state->pdrs_status = pool->sp_discard_status;
-	done_time          = pool->sp_discard_done_time;
+	state->pdrs_phase       = pool->sp_discard_phase;
+	state->pdrs_status      = pool->sp_discard_status;
+	state->pdrs_map_version = pool->sp_discard_map_version;
+	state->pdrs_source      = pool->sp_discard_source;
+	done_time               = pool->sp_discard_done_time;
 	ABT_mutex_unlock(pool->sp_mutex);
 	if (state->pdrs_phase == DS_POOL_DISCARD_DONE)
 		state->pdrs_done_age_sec = (daos_getmtime_coarse() - done_time) / 1000;
 	ds_pool_put(pool);
 reply:
-	D_DEBUG(DB_MD, DF_UUID ": replying discard query: phase %u status %d age " DF_U64 "\n",
-		DP_UUID(in->ptdqi_uuid), state->pdrs_phase, state->pdrs_status,
-		state->pdrs_done_age_sec);
+	state->pdrs_rank         = dss_self_rank();
+	state->pdrs_query_status = rc;
+	if (rc != 0) {
+		D_DEBUG(DB_MD, DF_UUID ": discard query failed: " DF_RC "\n",
+			DP_UUID(in->ptdqi_uuid), DP_RC(rc));
+	} else {
+		D_DEBUG(DB_MD,
+			DF_UUID ": replying discard query: phase %u status %d age " DF_U64
+				" source %u map version %u\n",
+			DP_UUID(in->ptdqi_uuid), state->pdrs_phase, state->pdrs_status,
+			state->pdrs_done_age_sec, state->pdrs_source, state->pdrs_map_version);
+	}
 	crt_reply_send(rpc);
 }
 

@@ -779,18 +779,43 @@ func (cmd *poolDiscardCmd) Execute(args []string) error {
 		QuiesceSec: cmd.QuiesceSec,
 	}
 
-	err := control.PoolDiscard(cmd.MustLogCtx(), cmd.ctlInvoker, req)
+	resp, err := control.PoolDiscard(cmd.MustLogCtx(), cmd.ctlInvoker, req)
 	if cmd.JSONOutputEnabled() {
-		return cmd.OutputJSON(nil, err)
+		if err == nil {
+			err = resp.Errors()
+		}
+		return cmd.OutputJSON(resp, err)
 	}
 	if err != nil {
 		return err
 	}
 
-	cmd.Infof("Pool discard accepted on rank(s) %s; poll the progress with "+
-		"'dmg pool query-discard' and reintegrate once every rank reports done",
-		cmd.RankList.String())
-	return nil
+	err = resp.Errors()
+	for _, result := range resp.Results {
+		var outcome string
+		switch result.Outcome {
+		case control.PoolDiscardOutcomeAccepted:
+			outcome = "accepted"
+		case control.PoolDiscardOutcomeReused:
+			outcome = "reused active manual discard"
+		case control.PoolDiscardOutcomeRejected:
+			outcome = "rejected"
+		case control.PoolDiscardOutcomeNotSent:
+			outcome = "not sent"
+		case control.PoolDiscardOutcomeUnknown:
+			outcome = "acceptance unknown"
+		default:
+			outcome = fmt.Sprintf("unknown outcome %d", result.Outcome)
+		}
+		if result.Status != 0 {
+			cmd.Infof("rank %d: %s: %s", result.Rank, outcome, daos.Status(result.Status))
+		} else {
+			cmd.Infof("rank %d: %s", result.Rank, outcome)
+		}
+	}
+	cmd.Info("Submission results describe this attempt, not completion; " +
+		"use 'dmg pool query-discard' to inspect history and progress")
+	return err
 }
 
 // poolQueryDiscardCmd reports the per-rank progress of a pool discard.
@@ -814,6 +839,12 @@ func (cmd *poolQueryDiscardCmd) Execute(args []string) error {
 	}
 
 	for _, s := range resp.States {
+		if s.QueryStatus != 0 {
+			cmd.Infof("rank %d: query failed: %s; discard state unknown", s.Rank,
+				daos.Status(s.QueryStatus))
+			continue
+		}
+
 		var status string
 
 		switch s.Phase {
@@ -826,11 +857,29 @@ func (cmd *poolQueryDiscardCmd) Execute(args []string) error {
 		case control.PoolDiscardDone:
 			status = fmt.Sprintf("done (%d sec ago)", s.DoneAgeSec)
 		case control.PoolDiscardFailed:
-			status = fmt.Sprintf("failed: %s", daos.Status(s.Status))
+			status = fmt.Sprintf("discard failed: %s", daos.Status(s.Status))
 		default:
 			status = fmt.Sprintf("unknown phase %d", s.Phase)
 		}
-		cmd.Infof("rank %d: %s", s.Rank, status)
+
+		source := "unknown"
+		versionLabel := "map version"
+		switch s.Source {
+		case control.PoolDiscardSourceManual:
+			source = "manual"
+			versionLabel = "leader map version"
+		case control.PoolDiscardSourceAutomatic:
+			source = "automatic"
+			versionLabel = "local map version"
+		case control.PoolDiscardSourceUnknown:
+		default:
+			source = fmt.Sprintf("unknown (%d)", s.Source)
+		}
+		version := "unknown"
+		if s.MapVersion != 0 {
+			version = fmt.Sprintf("%d", s.MapVersion)
+		}
+		cmd.Infof("rank %d: %s; source %s, %s %s", s.Rank, status, source, versionLabel, version)
 	}
 	return nil
 }
