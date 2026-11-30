@@ -2094,12 +2094,19 @@ obj_retry_cb(tse_task_t *task, struct dc_object *obj,
 		else if (result != -DER_INPROGRESS)
 			obj_auxi->long_retry_delay = 0;
 
-		if (!pmap_stale) {
+		/*
+		 * Network error to a dead but not yet excluded rank: the refreshed map is likely
+		 * unchanged. Resend at once the first time, then back off to avoid busy retry.
+		 * -DER_NOREPLY means the peer is alive, so no need to back off for it.
+		 */
+		if (!pmap_stale || (daos_crt_network_error(result) && result != -DER_NOREPLY)) {
 			uint32_t now = daos_gettime_coarse();
 
 			delay = dc_obj_retry_delay(task, opc, result, &obj_auxi->retry_cnt,
 						   obj_auxi->max_delay,
 						   obj_auxi->long_retry_delay == 1 ? true : false);
+			if (pmap_stale && obj_auxi->retry_cnt == 1)
+				delay = 0;
 			if (result == -DER_INPROGRESS &&
 			    ((obj_auxi->retry_warn_ts == 0 && obj_auxi->retry_cnt >= 10) ||
 			     (obj_auxi->retry_warn_ts > 0 && obj_auxi->retry_warn_ts + 10 < now))) {
@@ -6851,7 +6858,7 @@ dc_obj_update(tse_task_t *task, struct dtx_epoch *epoch, uint32_t map_ver,
 	if (rc != 0)
 		D_GOTO(out_task, rc);
 
-	if (daos_fail_check(DAOS_FAIL_TX_CONVERT) || daos_fail_check(DAOS_FAIL_TX_CONVERT_STALE_PM))
+	if (daos_fail_check(DAOS_FAIL_TX_CONVERT) || daos_fail_check(DAOS_FAIL_TX_CONVERT_RESTART))
 		D_GOTO(out_task, rc = -DER_NEED_TX);
 
 	/* For update, based on re-assembled sgl for csum calculate (to match with iod).

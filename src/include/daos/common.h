@@ -873,6 +873,8 @@ enum {
 #define DAOS_NVME_READ_ERR		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x52)
 #define DAOS_NVME_ALLOCBUF_ERR		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x53)	/* deprecated */
 #define DAOS_NVME_WAL_TX_LOST		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x54)
+/* bio_copy_prep() yields with both buffers held, fail value: for how long, in microseconds */
+#define DAOS_NVME_COPY_YIELD              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x55)
 
 #define DAOS_POOL_CREATE_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x60)
 #define DAOS_POOL_DESTROY_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x61)
@@ -963,8 +965,8 @@ enum {
 #define DAOS_MEM_PMEM_FREE_POISON          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa9)
 /* cap the EC aggregation upper bound at the epoch given by fail_value */
 #define DAOS_CONT_EC_AGG_EPOCH_MAX         (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xaa)
-/* client: force TX convert, then one stale pool map during its conditional existence check */
-#define DAOS_FAIL_TX_CONVERT_STALE_PM      (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xab)
+/* Convert update to internal TX, then restart the convert TX via stale pool map check */
+#define DAOS_FAIL_TX_CONVERT_RESTART       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xab)
 
 #define DAOS_CHK_CONT_ORPHAN		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xb0)
 #define DAOS_CHK_CONT_BAD_LABEL		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xb1)
