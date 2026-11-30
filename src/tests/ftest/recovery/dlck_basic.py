@@ -35,7 +35,8 @@ class DlckBasicTest(TestDlck):
         return []
 
     def cleanup_dpdk(self):
-        """Cleanup DPDK temporary files on the remote hosts."""
+        """Cleanup DPDK temporary files on the servers.
+        """
         cmd = 'rm -rf /tmp/dpdk*'
         command_root = command_as_user(command=cmd, user="root")
         result = run_remote(log=self.log, hosts=self.hostlist_servers, command=command_root)
@@ -46,14 +47,14 @@ class DlckBasicTest(TestDlck):
         """Mount 256G of memory-backed tmpfs for testing purposes on the remote hosts.
 
         Args:
-            tmpfs_mounts (str): The mount point of the tmpfs to mount.
+            tmpfs_mount (str): The mount point of the tmpfs to mount.
         """
         cmd = f'sudo bash -c "mkdir -p {tmpfs_mount} && ' \
-              f'mount -t tmpfs -o rw,uid=daos_server,' \
-              f'gid=daos_server,mode=0775,size=256G,huge=always tmpfs {tmpfs_mount}"'
-        result = run_remote(log=self.log, hosts=self.hostlist_servers, command=cmd)
+              f'mount -t tmpfs -o rw,size=256G,huge=always tmpfs {tmpfs_mount}"'
+        command = command_as_user(command=cmd, user="daos_server")
+        result = run_remote(log=self.log, hosts=self.hostlist_servers, command=command)
         if not result.passed:
-            self.fail(f"{cmd} failed on {result.failed_hosts}")
+            self.fail(f"{command} failed on {result.failed_hosts}")
 
     def unmount_dlck_tmpfs(self, tmpfs_mount):
         """Unmount the memory-backed tmpfs used for testing on the remote hosts.
@@ -66,7 +67,7 @@ class DlckBasicTest(TestDlck):
         result = run_remote(log=self.log, hosts=self.hostlist_servers, command=command_root)
         self.log.info("Unmounted dlck tmpfs on remote hosts")
         if not result.passed:
-            self.fail(f"{command_root} failed on {result.failed_hosts}")
+            return [f"{command_root} failed on {result.failed_hosts}"]
         return []
 
     def test_dlck_basic(self):
@@ -96,7 +97,7 @@ class DlckBasicTest(TestDlck):
                 self.server_managers[0].get_config_value("path"), "daos_control", "engine0",
                 "daos_nvme.conf")
             self.cleanup_dpdk()
-            self.log.info("Setting DAOS_DMA_INIT_PCT=1 for dlck MDonSSD environment")
+            self.log.info("Setting DAOS_DMA_INIT_PCT=1 as a workaround for DAOS-19874.")
             dlck.env["DAOS_DMA_INIT_PCT"] = "1"
             self.mount_dlck_tmpfs(tmpfs_mount=tmpfs_mount)
             # Make sure to clean the mounts even if the test hits an error.
@@ -149,7 +150,7 @@ class DlckBasicTest(TestDlck):
                 self.server_managers[0].get_config_value("path"), "daos_control", "engine0",
                 "daos_nvme.conf")
             self.cleanup_dpdk()
-            self.log.info("Setting DAOS_DMA_INIT_PCT=1 for dlck MDonSSD environment")
+            self.log.info("Setting DAOS_DMA_INIT_PCT=1 as a workaround for DAOS-19874.")
             dlck.env["DAOS_DMA_INIT_PCT"] = "1"
             self.mount_dlck_tmpfs(tmpfs_mount=tmpfs_mount)
             # Make sure to clean the mounts even if the test hits an error.

@@ -18,7 +18,7 @@ from process_core_files import CoreFileException, CoreFileProcessing
 # pylint: disable=import-error,no-name-in-module
 from util.environment_utils import TestEnvironment
 from util.host_utils import get_local_host
-from util.run_utils import find_command, run_local, run_remote, stop_processes
+from util.run_utils import command_as_user, find_command, run_local, run_remote, stop_processes
 from util.storage_utils import find_pci_address
 from util.systemctl_utils import stop_service
 from util.user_utils import get_chown_command
@@ -1006,9 +1006,8 @@ def collect_test_result(logger, test, test_result, job_results_dir, stop_daos, a
     test_env = TestEnvironment()
     if archive:
         logger.debug("Making all '%s' files accessible for archiving", test_env.log_dir)
-        result = run_remote(logger, test.host_info.all_hosts,
-                            "sudo -n {}".format(get_chown_command(options="-R",
-                                                                  file=test_env.log_dir)))
+        command = command_as_user(get_chown_command(options="-R", file=test_env.log_dir), 'root')
+        result = run_remote(logger, test.host_info.all_hosts, command)
         if not result.passed:
             message = f"Error making {test_env.log_dir} files accessible for archiving"
             test_result.fail_test(logger, "Process", message)
