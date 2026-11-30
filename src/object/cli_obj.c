@@ -2102,19 +2102,27 @@ obj_retry_cb(tse_task_t *task, struct dc_object *obj,
 		 */
 		if (!pmap_stale || (daos_crt_network_error(result) && result != -DER_NOREPLY)) {
 			uint32_t now = daos_gettime_coarse();
+			uint32_t timeout;
 
 			delay = dc_obj_retry_delay(task, opc, result, &obj_auxi->retry_cnt,
 						   obj_auxi->max_delay,
 						   obj_auxi->long_retry_delay == 1 ? true : false);
 			if (pmap_stale && obj_auxi->retry_cnt == 1)
 				delay = 0;
-			if (result == -DER_INPROGRESS &&
-			    ((obj_auxi->retry_warn_ts == 0 && obj_auxi->retry_cnt >= 10) ||
-			     (obj_auxi->retry_warn_ts > 0 && obj_auxi->retry_warn_ts + 10 < now))) {
+
+			if (obj_auxi->retry_warn_ts == 0) {
 				obj_auxi->retry_warn_ts = now;
-				obj_auxi->flags |= ORF_MAYBE_STARVE;
-				D_WARN("The task %p has been retried for %u times, maybe starve\n",
-				       task, obj_auxi->retry_cnt);
+			} else {
+				rc = crt_context_get_timeout(daos_task2ctx(task), &timeout);
+				if (rc != 0 || timeout < 60)
+					timeout = 60;
+
+				if (obj_auxi->retry_warn_ts + timeout * 2 <= now) {
+					obj_auxi->retry_warn_ts = now;
+					obj_auxi->flags |= ORF_MAYBE_STARVE;
+					D_WARN("Task %p has been retried %u times, maybe starve\n",
+					       task, obj_auxi->retry_cnt);
+				}
 			}
 		}
 
