@@ -830,6 +830,8 @@ enum {
 #define DAOS_FAIL_PARITY_EPOCH_DIFF	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x29)
 #define DAOS_FAIL_SHARD_NONEXIST	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2a)
 #define DAOS_REBUILD_ADMIN_STOP_RECLAIM   (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2b)
+/** Fail to defer the checksum verification of a fetch reply (client side) */
+#define DAOS_CSUM_VERIFY_DEFER_FAIL       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2c)
 
 #define DAOS_DTX_LEADER_SWITCH            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2f)
 #define DAOS_DTX_COMMIT_SYNC		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x30)
@@ -873,6 +875,8 @@ enum {
 #define DAOS_NVME_READ_ERR		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x52)
 #define DAOS_NVME_ALLOCBUF_ERR		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x53)	/* deprecated */
 #define DAOS_NVME_WAL_TX_LOST		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x54)
+/* bio_copy_prep() yields with both buffers held, fail value: for how long, in microseconds */
+#define DAOS_NVME_COPY_YIELD              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x55)
 
 #define DAOS_POOL_CREATE_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x60)
 #define DAOS_POOL_DESTROY_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x61)
@@ -963,6 +967,8 @@ enum {
 #define DAOS_MEM_PMEM_FREE_POISON          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa9)
 /* cap the EC aggregation upper bound at the epoch given by fail_value */
 #define DAOS_CONT_EC_AGG_EPOCH_MAX         (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xaa)
+/* Convert update to internal TX, then restart the convert TX via stale pool map check */
+#define DAOS_FAIL_TX_CONVERT_RESTART       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xab)
 
 #define DAOS_CHK_CONT_ORPHAN		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xb0)
 #define DAOS_CHK_CONT_BAD_LABEL		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xb1)
@@ -977,6 +983,9 @@ enum {
 #define DAOS_CHK_VERIFY_CONT_SHARDS     (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xba)
 #define DAOS_CHK_ORPHAN_POOL_SHARD        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xbb)
 #define DAOS_CHK_REPORT_FAILURE            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xbc)
+
+/* vos_fetch_begin() sees a gang address on a listed array extent, as in a corrupted VOS */
+#define DAOS_VOS_GANG_RECX                 (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xc0)
 
 #define DAOS_MGMT_FAIL_CREATE_QUERY       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xe0)
 

@@ -1176,6 +1176,7 @@ obj_rw_req_reassemb(struct dc_object *obj, daos_obj_rw_t *args,
 		D_ASSERTF(reasb_req->orr_iod_nr == args->nr, "%d != %d.\n",
 			  reasb_req->orr_iod_nr, args->nr);
 		memset(reasb_req->orr_fetch_stat, 0, args->nr * sizeof(*reasb_req->orr_fetch_stat));
+		reasb_req->orr_shard_failed = false;
 		if (!reasb_req->orr_size_fetched)
 			return 0;
 	}
@@ -2094,12 +2095,19 @@ obj_retry_cb(tse_task_t *task, struct dc_object *obj,
 		else if (result != -DER_INPROGRESS)
 			obj_auxi->long_retry_delay = 0;
 
-		if (!pmap_stale) {
+		/*
+		 * Network error to a dead but not yet excluded rank: the refreshed map is likely
+		 * unchanged. Resend at once the first time, then back off to avoid busy retry.
+		 * -DER_NOREPLY means the peer is alive, so no need to back off for it.
+		 */
+		if (!pmap_stale || (daos_crt_network_error(result) && result != -DER_NOREPLY)) {
 			uint32_t now = daos_gettime_coarse();
 
 			delay = dc_obj_retry_delay(task, opc, result, &obj_auxi->retry_cnt,
 						   obj_auxi->max_delay,
 						   obj_auxi->long_retry_delay == 1 ? true : false);
+			if (pmap_stale && obj_auxi->retry_cnt == 1)
+				delay = 0;
 			if (result == -DER_INPROGRESS &&
 			    ((obj_auxi->retry_warn_ts == 0 && obj_auxi->retry_cnt >= 10) ||
 			     (obj_auxi->retry_warn_ts > 0 && obj_auxi->retry_warn_ts + 10 < now))) {
@@ -5615,6 +5623,14 @@ obj_ec_comp_cb(struct obj_auxi_args *obj_auxi)
 	obj_reasb_io_fini(obj_auxi, false);
 }
 
+static ATOMIC uint64_t ec_fetch_again_nr;
+
+uint64_t
+dc_obj_ec_fetch_again_nr(void)
+{
+	return atomic_load(&ec_fetch_again_nr);
+}
+
 static int
 obj_comp_cb(tse_task_t *task, void *data)
 {
@@ -5637,8 +5653,15 @@ obj_comp_cb(tse_task_t *task, void *data)
 
 	rc = obj_comp_cb_internal(obj_auxi);
 	if (rc != 0 || obj_auxi->result) {
-		if (task->dt_result == 0)
-			task->dt_result = rc ? rc : obj_auxi->result;
+		int err = rc ? rc : obj_auxi->result;
+
+		/* The -DER_NONEXIST of the shards without the key, that tse populated to the
+		 * EC cond_fetch task, must not hide the failure of another shard.
+		 */
+		if (task->dt_result == 0 ||
+		    (task->dt_result == -DER_NONEXIST && err != -DER_NONEXIST &&
+		     obj_req_is_ec_cond_fetch(obj_auxi)))
+			task->dt_result = err;
 	} else if (obj_req_is_ec_cond_fetch(obj_auxi) && task->dt_result == -DER_NONEXIST &&
 		   !obj_auxi->cond_fetch_split) {
 		/* EC cond_fetch/check_exist task created multiple shard tasks, tse will populate
@@ -5748,7 +5771,12 @@ obj_comp_cb(tse_task_t *task, void *data)
 		/* Remove the original shard fetch tasks and will recreate new shard fetch tasks */
 		obj_io_set_new_shard_task(obj_auxi);
 		obj_auxi->io_retry = 1;
-		pm_stale = 1;
+		/* Only the degraded fetch and the data recovery need the pool map refresh,
+		 * otherwise it is a record size conflict, see dc_shard_update_size().
+		 */
+		if (obj_auxi->ec_wait_recov || obj_auxi->ec_degrade_fetch)
+			pm_stale = true;
+		atomic_fetch_add(&ec_fetch_again_nr, 1);
 		obj_auxi->ec_wait_recov = 0;
 		obj_auxi->ec_in_recov = 0;
 		obj_reasb_io_fini(obj_auxi, true);
@@ -6851,7 +6879,7 @@ dc_obj_update(tse_task_t *task, struct dtx_epoch *epoch, uint32_t map_ver,
 	if (rc != 0)
 		D_GOTO(out_task, rc);
 
-	if (daos_fail_check(DAOS_FAIL_TX_CONVERT))
+	if (daos_fail_check(DAOS_FAIL_TX_CONVERT) || daos_fail_check(DAOS_FAIL_TX_CONVERT_RESTART))
 		D_GOTO(out_task, rc = -DER_NEED_TX);
 
 	/* For update, based on re-assembled sgl for csum calculate (to match with iod).
