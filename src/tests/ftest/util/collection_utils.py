@@ -326,7 +326,7 @@ def list_files(logger, hosts, source, pattern, depth, test_result, file_type="f"
     else:
         for data in result.output:
             for line in data.stdout:
-                if (source in line) or re.search(source, line):
+                if source in line:
                     logger.debug("Found at least one file match on %s: %s", data.hosts, line)
                     hosts_with_files.add(data.hosts)
                     break
