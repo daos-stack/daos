@@ -50,8 +50,9 @@ class DlckBasicTest(TestDlck):
             tmpfs_mount (str): The mount point of the tmpfs to mount.
         """
         cmd = f'sudo bash -c "mkdir -p {tmpfs_mount} && ' \
-              f'mount -t tmpfs -o rw,size=256G,huge=always tmpfs {tmpfs_mount}"'
-        command = command_as_user(command=cmd, user="daos_server")
+              f'mount -t tmpfs -o rw,uid=daos_server,' \
+              f'gid=daos_server,mode=0775,size=256G,huge=always tmpfs {tmpfs_mount}"'
+        command = command_as_user(command=cmd, user="root")
         result = run_remote(log=self.log, hosts=self.hostlist_servers, command=command)
         if not result.passed:
             self.fail(f"{command} failed on {result.failed_hosts}")
