@@ -532,12 +532,16 @@ class PreReqComponent():
         opts.Add(BoolVariable('CMOCKA_FILTER_SUPPORTED', 'Allows to filter cmocka tests',
                               cmocka_filter_supported()))
         opts.Add(BoolVariable('CRT_PP', 'Preprocess CaRT sources', False))
+        opts.Add(BoolVariable('CART_NATIVE', 'Build native CaRT provider runtime', False))
         opts.Add(BoolVariable('HEAP_PROFILER', 'Instrument C code with Gperftools Heap Profiler',
                               False))
         opts.Add(ListVariable('PROVIDERS', "List of providers to build", 'all',
                               ['all', 'ofi', 'ucx']))
 
         opts.Update(self.__env)
+
+        if self.__env.get('CART_NATIVE'):
+            self.__env.AppendUnique(CPPDEFINES=['CRT_HAVE_NATIVE'])
 
         self._setup_compiler()
 

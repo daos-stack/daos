@@ -12,10 +12,11 @@
 #define D_LOGFAC	DD_FAC(hg)
 
 #include "crt_internal.h"
+#include "native/cart_proc.h"
 
 #define CRT_PROC_NULL (NULL)
 #define CRT_PROC_TYPE_FUNC(type)                                                                   \
-	int crt_proc_##type(crt_proc_t proc, crt_proc_op_t proc_op, type *data)                    \
+	int crt_hg_proc_##type(crt_proc_t proc, crt_proc_op_t proc_op, type *data)                 \
 	{                                                                                          \
 		type *buf;                                                                         \
 		if (FREEING(proc_op))                                                              \
@@ -52,7 +53,7 @@ crt_proc_op2hg(crt_proc_op_t crt_op, hg_proc_op_t *hg_op)
 }
 
 int
-crt_proc_get_op(crt_proc_t proc, crt_proc_op_t *proc_op)
+crt_hg_proc_get_op(crt_proc_t proc, crt_proc_op_t *proc_op)
 {
 	hg_proc_op_t	hg_proc_op;
 	int		rc = 0;
@@ -88,8 +89,7 @@ out:
 }
 
 int
-crt_proc_memcpy(crt_proc_t proc, crt_proc_op_t proc_op,
-		void *data, size_t data_size)
+crt_hg_proc_memcpy(crt_proc_t proc, crt_proc_op_t proc_op, void *data, size_t data_size)
 {
 	void *buf;
 
@@ -148,13 +148,18 @@ crt_proc_crt_bulk_t_deferred(struct crt_bulk *bulk)
 }
 
 int
-crt_proc_crt_bulk_t(crt_proc_t proc, crt_proc_op_t proc_op, crt_bulk_t *pcrt_bulk)
+crt_hg_proc_crt_bulk_t(crt_proc_t proc, crt_proc_op_t proc_op, crt_bulk_t *pcrt_bulk)
 {
 	struct crt_bulk *bulk = NULL;
 	hg_bulk_t        hg_bulk;
 	hg_return_t      hg_ret;
 	uint32_t         tmp = 0;
 	int              rc;
+	if (proc_op != CRT_PROC_DECODE && pcrt_bulk && *pcrt_bulk) {
+		struct crt_bulk *value = *pcrt_bulk;
+		if (value->native_local || value->native_remote)
+			return -DER_NOTSUPPORTED;
+	}
 
 	/*
 	 * We only send 'hg_bulk_t' over the wire. During encoding stage we
@@ -260,7 +265,7 @@ crt_proc_crt_bulk_t(crt_proc_t proc, crt_proc_op_t proc_op, crt_bulk_t *pcrt_bul
 }
 
 int
-crt_proc_d_string_t(crt_proc_t proc, crt_proc_op_t proc_op, d_string_t *data)
+crt_hg_proc_d_string_t(crt_proc_t proc, crt_proc_op_t proc_op, d_string_t *data)
 {
 	hg_return_t	hg_ret;
 
@@ -270,8 +275,7 @@ crt_proc_d_string_t(crt_proc_t proc, crt_proc_op_t proc_op, d_string_t *data)
 }
 
 int
-crt_proc_d_const_string_t(crt_proc_t proc, crt_proc_op_t proc_op,
-			  d_const_string_t *data)
+crt_hg_proc_d_const_string_t(crt_proc_t proc, crt_proc_op_t proc_op, d_const_string_t *data)
 {
 	hg_return_t	hg_ret;
 
@@ -287,8 +291,7 @@ crt_proc_uuid_t(crt_proc_t proc, crt_proc_op_t proc_op, uuid_t *data)
 }
 
 int
-crt_proc_d_rank_list_t(crt_proc_t proc, crt_proc_op_t proc_op,
-		       d_rank_list_t **data)
+crt_hg_proc_d_rank_list_t(crt_proc_t proc, crt_proc_op_t proc_op, d_rank_list_t **data)
 {
 	d_rank_list_t	*rank_list;
 	uint32_t	*buf;
@@ -343,7 +346,7 @@ out:
 }
 
 int
-crt_proc_d_iov_t(crt_proc_t proc, crt_proc_op_t proc_op, d_iov_t *div)
+crt_hg_proc_d_iov_t(crt_proc_t proc, crt_proc_op_t proc_op, d_iov_t *div)
 {
 	int rc;
 
@@ -390,7 +393,7 @@ out:
 }
 
 int
-crt_proc_d_sg_list_t(crt_proc_t proc, crt_proc_op_t proc_op, d_sg_list_t *p)
+crt_hg_proc_d_sg_list_t(crt_proc_t proc, crt_proc_op_t proc_op, d_sg_list_t *p)
 {
 	int		i;
 	int		rc;
@@ -463,6 +466,17 @@ crt_proc_corpc_hdr(crt_proc_t proc, struct crt_corpc_hdr *hdr)
 	if (FREEING(proc_op))
 		D_GOTO(out, rc = 0);
 
+	if (crt_native_cart_cursor(proc) != NULL) {
+		rc = crt_proc_uint32_t(proc, proc_op, &hdr->coh_grp_ver);
+		if (rc == 0)
+			rc = crt_proc_uint32_t(proc, proc_op, &hdr->coh_tree_topo);
+		if (rc == 0)
+			rc = crt_proc_uint32_t(proc, proc_op, &hdr->coh_root);
+		if (rc == 0)
+			rc = crt_proc_uint32_t(proc, proc_op, &hdr->coh_padding);
+		return rc;
+	}
+
 	buf = hg_proc_save_ptr(proc, 4 * sizeof(*buf));
 	if (ENCODING(proc_op)) {
 		buf[0] = hdr->coh_grp_ver;
@@ -481,6 +495,77 @@ out:
 }
 
 #define CRT_HDR_MAX_WIRE_BYTES 512U
+
+static size_t
+crt_proc_bytes_left(crt_proc_t proc)
+{
+	struct crt_native_proc *cursor = crt_native_cart_cursor(proc);
+	return cursor ? cursor->capacity - cursor->offset : hg_proc_get_size_left(proc);
+}
+
+/* Packed CaRT headers must not pass unaligned member pointers to scalar procs.
+ * Serialize aligned locals and assign only after each field has been decoded.
+ */
+static int
+native_proc_header_common(crt_proc_t proc, crt_proc_op_t op, struct crt_hdr_common *hdr)
+{
+	bool     encode = ENCODING(op);
+	uint8_t  major  = encode ? hdr->chc_envelope.che_major : 0;
+	uint8_t  minor  = encode ? hdr->chc_envelope.che_minor : 0;
+	uint16_t bytes  = encode ? hdr->chc_envelope.che_header_bytes : 0;
+	uint64_t hlc = encode ? hdr->chc_hlc : 0, id = encode ? hdr->chc_rpcid : 0;
+	int      rc = crt_proc_uint8_t(proc, op, &major);
+	if (!rc)
+		rc = crt_proc_uint8_t(proc, op, &minor);
+	if (!rc)
+		rc = crt_proc_uint16_t(proc, op, &bytes);
+	if (!rc)
+		rc = crt_proc_uint64_t(proc, op, &hlc);
+	if (!rc)
+		rc = crt_proc_uint64_t(proc, op, &id);
+	if (!rc && DECODING(op)) {
+		hdr->chc_envelope = (struct crt_hdr_envelope){major, minor, bytes};
+		hdr->chc_hlc      = hlc;
+		hdr->chc_rpcid    = id;
+	}
+	return rc;
+}
+
+static int
+native_proc_request_header(crt_proc_t proc, crt_proc_op_t op, struct crt_req_hdr *hdr)
+{
+	uint32_t fields[5] = {0};
+	if (ENCODING(op)) {
+		fields[0] = hdr->crh_opc;
+		fields[1] = hdr->crh_flags;
+		fields[2] = hdr->crh_src_rank;
+		fields[3] = hdr->crh_dst.packed;
+		fields[4] = hdr->crh_deadline_unix_sec;
+	}
+	int rc = native_proc_header_common(proc, op, &hdr->crh_common);
+	for (unsigned i = 0; !rc && i < 5; i++)
+		rc = crt_proc_uint32_t(proc, op, &fields[i]);
+	if (!rc && DECODING(op)) {
+		hdr->crh_opc               = fields[0];
+		hdr->crh_flags             = fields[1];
+		hdr->crh_src_rank          = fields[2];
+		hdr->crh_dst.packed        = fields[3];
+		hdr->crh_deadline_unix_sec = fields[4];
+	}
+	return rc;
+}
+
+static int
+native_proc_reply_header(crt_proc_t proc, crt_proc_op_t op, struct crt_reply_hdr *hdr)
+{
+	int32_t status = ENCODING(op) ? hdr->crh_status : 0;
+	int     rc     = native_proc_header_common(proc, op, &hdr->crh_common);
+	if (!rc)
+		rc = crt_proc_int32_t(proc, op, &status);
+	if (!rc && DECODING(op))
+		hdr->crh_status = status;
+	return rc;
+}
 
 /* Supports newer minor version by skipping unknown header parts */
 static int
@@ -503,7 +588,7 @@ crt_proc_hdr_validate_skip(crt_proc_t proc, crt_proc_op_t proc_op,
 		return 0;
 
 	/* We get here if the incoming minor version is newer */
-	if (hg_proc_get_size_left(proc) < extra_bytes)
+	if (crt_proc_bytes_left(proc) < extra_bytes)
 		return -DER_PROTO;
 
 	return crt_proc_memcpy(proc, proc_op, skip, extra_bytes);
@@ -531,10 +616,11 @@ crt_proc_req_hdr(crt_proc_t proc, struct crt_req_hdr *hdr)
 		hdr->crh_common.chc_envelope.che_header_bytes = sizeof(*hdr);
 	}
 
-	if (DECODING(proc_op) && hg_proc_get_size_left(proc) < sizeof(*hdr))
+	if (DECODING(proc_op) && crt_proc_bytes_left(proc) < sizeof(*hdr))
 		return -DER_PROTO;
 
-	rc = crt_proc_memcpy(proc, proc_op, hdr, sizeof(*hdr));
+	rc = crt_native_cart_cursor(proc) ? native_proc_request_header(proc, proc_op, hdr)
+					  : crt_proc_memcpy(proc, proc_op, hdr, sizeof(*hdr));
 	if (rc != 0 || ENCODING(proc_op))
 		return rc;
 
@@ -564,10 +650,11 @@ crt_proc_reply_hdr(crt_proc_t proc, struct crt_reply_hdr *hdr)
 		hdr->crh_common.chc_envelope.che_header_bytes = sizeof(*hdr);
 	}
 
-	if (DECODING(proc_op) && hg_proc_get_size_left(proc) < sizeof(*hdr))
+	if (DECODING(proc_op) && crt_proc_bytes_left(proc) < sizeof(*hdr))
 		return -DER_PROTO;
 
-	rc = crt_proc_memcpy(proc, proc_op, hdr, sizeof(*hdr));
+	rc = crt_native_cart_cursor(proc) ? native_proc_reply_header(proc, proc_op, hdr)
+					  : crt_proc_memcpy(proc, proc_op, hdr, sizeof(*hdr));
 	if (rc != 0 || ENCODING(proc_op))
 		return rc;
 
@@ -576,6 +663,28 @@ crt_proc_reply_hdr(crt_proc_t proc, struct crt_reply_hdr *hdr)
 }
 
 static double next_hlc_sync_err_report;
+static int
+native_peek_proc(crt_proc_t proc, void *arg)
+{
+	int                     rc     = crt_proc_req_hdr(proc, arg);
+	struct crt_native_proc *cursor = crt_native_cart_cursor(proc);
+	void                   *ignored;
+	if (rc == 0)
+		rc = crt_native_proc_span(cursor, cursor->capacity - cursor->offset, &ignored)
+			 ? -DER_PROTO
+			 : 0;
+	return rc;
+}
+
+int
+crt_native_header_peek(const void *payload, size_t size, struct crt_req_hdr *header)
+{
+	size_t used;
+	if (header == NULL)
+		return -DER_INVAL;
+	return crt_native_cart_run(native_peek_proc, header, CRT_PROC_DECODE, (void *)payload, size,
+				   NULL, NULL, &used);
+}
 
 /*
  * Report an HLC synchronization error with a simple 1h-per-message rate
@@ -748,6 +857,52 @@ crt_proc_output(struct crt_rpc_priv *rpc_priv, crt_proc_t proc)
 
 	D_ASSERT(crf != NULL);
 	return crf->crf_proc_out(proc, rpc_priv->crp_pub.cr_output);
+}
+
+struct native_payload {
+	struct crt_rpc_priv *rpc;
+	bool                 reply;
+};
+
+static int
+native_payload_proc(crt_proc_t proc, void *arg)
+{
+	struct native_payload *payload = arg;
+	struct crt_rpc_priv   *rpc     = payload->rpc;
+	crt_proc_op_t          op;
+	int                    rc = crt_proc_get_op(proc, &op);
+	if (rc != 0)
+		return rc;
+	if (op != CRT_PROC_FREE) {
+		rc = payload->reply ? crt_proc_reply_hdr(proc, &rpc->crp_reply_hdr)
+				    : crt_proc_req_hdr(proc, &rpc->crp_req_hdr);
+		if (rc != 0)
+			return rc;
+		/* Never decode a peer-selected opcode using a different body schema. */
+		if (!payload->reply && rpc->crp_req_hdr.crh_opc != rpc->crp_pub.cr_opc)
+			return -DER_PROTO;
+	}
+	if (!payload->reply && (rpc->crp_req_hdr.crh_flags & CRT_RPC_FLAG_COLL)) {
+		rc = crt_proc_corpc_hdr(proc, &rpc->crp_coreq_hdr);
+		if (rc != 0)
+			return rc;
+	}
+	if (payload->reply && rpc->crp_reply_hdr.crh_status != 0)
+		return 0; /* error replies carry no body */
+	if (payload->reply)
+		return rpc->crp_pub.cr_output == NULL ? 0 : crt_proc_output(rpc, proc);
+	return rpc->crp_pub.cr_input == NULL ? 0 : crt_proc_input(rpc, proc);
+}
+
+int
+crt_native_cart_payload(struct crt_rpc_priv *rpc, bool reply, crt_proc_op_t op, void *buffer,
+			size_t size, crt_native_cart_bulk_cb_t bulk, void *arg, size_t *used)
+{
+	struct native_payload payload = {.rpc = rpc, .reply = reply};
+	if (rpc == NULL || rpc->crp_opc_info == NULL)
+		return -DER_INVAL;
+	return crt_native_cart_run(native_payload_proc, &payload, op, buffer, size, bulk, arg,
+				   used);
 }
 
 int
@@ -985,6 +1140,9 @@ crt_proc_create(crt_context_t crt_ctx, void *buf, size_t buf_size,
 int
 crt_proc_destroy(crt_proc_t proc)
 {
+	/* Native cursors are scoped, stack-owned and destroyed by run(). */
+	if (crt_native_cart_cursor(proc) != NULL)
+		return -DER_INVAL;
 	hg_proc_t	hg_proc = (hg_proc_t)proc;
 	hg_return_t	hg_ret;
 	int		rc = 0;
@@ -1001,6 +1159,8 @@ crt_proc_destroy(crt_proc_t proc)
 int
 crt_proc_reset(crt_proc_t proc, void *buf, size_t buf_size, crt_proc_op_t proc_op)
 {
+	if (crt_native_cart_cursor(proc) != NULL)
+		return -DER_INVAL;
 	hg_proc_t	hg_proc = (hg_proc_t)proc;
 	hg_return_t	hg_ret;
 	hg_proc_op_t	hg_op = 0;
@@ -1021,6 +1181,9 @@ crt_proc_reset(crt_proc_t proc, void *buf, size_t buf_size, crt_proc_op_t proc_o
 size_t
 crp_proc_get_size_used(crt_proc_t proc)
 {
+	struct crt_native_proc *native = crt_native_cart_cursor(proc);
+	if (native != NULL)
+		return native->offset;
 	hg_proc_t	hg_proc = (hg_proc_t)proc;
 	hg_size_t	hg_size;
 
