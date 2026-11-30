@@ -1066,7 +1066,7 @@ def collect_test_result(logger, test, test_result, job_results_dir, stop_daos, a
         remote_files["dlck files"] = {
             "source": test_env.log_dir,
             "destination": os.path.join(job_results_dir, "latest", TEST_RESULTS_DIRS[6]),
-            "pattern": "dlck_check_*",
+            "pattern": "dlck_check_",
             "hosts": test.host_info.all_hosts,
             "depth": 1,
             "file_type": "d",
