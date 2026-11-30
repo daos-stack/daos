@@ -1935,36 +1935,31 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 	mockNvmeController1 := storage.MockNvmeController(1)
 
 	for name, tc := range map[string]struct {
-		scmMounted bool // if scmMounted we emulate ext4 fs is mounted
-		tmpfsEmpty bool // if false, an already-mounted ramdisk is not empty
-		// Per-instance override of tmpfsEmpty. Precedence over tmpfsEmpty when non-nil.
-		tmpfsEmptyPerInst []bool
-		// Per-instance override of expStartReady. Takes precedence over expStartReady
-		// when non-nil.
-		expStartReadyPerInst []bool
-		superblockExists     bool
-		instancesStarted     bool // engine already started
-		sMounts              []string
-		sClass               storage.Class
-		sDevs                []string
-		sSize                int
-		bClass               storage.Class
-		bDevs                [][]string
-		bSize                int
-		bmbcs                []*bdev.MockBackendConfig
-		awaitTimeout         time.Duration
-		getSysMemInfo        common.GetSysMemInfoFn
-		disableHPs           bool
-		nilReq               bool
-		noSrvCfg             bool
-		expAwaitExit         bool
-		expAwaitErr          error
-		expResp              *ctlpb.StorageFormatResp
-		expErr               error
-		reformat             bool // indicates setting of reformat parameter
-		replace              bool // indicates setting of replace parameter
-		start                bool // indicates setting of start parameter
-		expStartReady        bool // instances are released from the start hold
+		scmMounted       bool   // if scmMounted we emulate ext4 fs is mounted
+		tmpfsEmpty       []bool // per-instance like sMounts; missing entries mean false
+		superblockExists bool
+		instancesStarted bool // engine already started
+		sMounts          []string
+		sClass           storage.Class
+		sDevs            []string
+		sSize            int
+		bClass           storage.Class
+		bDevs            [][]string
+		bSize            int
+		bmbcs            []*bdev.MockBackendConfig
+		awaitTimeout     time.Duration
+		getSysMemInfo    common.GetSysMemInfoFn
+		disableHPs       bool
+		nilReq           bool
+		noSrvCfg         bool
+		expAwaitExit     bool
+		expAwaitErr      error
+		expResp          *ctlpb.StorageFormatResp
+		expErr           error
+		reformat         bool   // indicates setting of reformat parameter
+		replace          bool   // indicates setting of replace parameter
+		start            bool   // indicates setting of start parameter
+		expStartReady    []bool // per-instance; missing entries mean false
 	}{
 		"nil request": {
 			nilReq: true,
@@ -2132,7 +2127,7 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 			bClass:        storage.ClassNvme,
 			bDevs:         [][]string{{mockNvmeController0.PciAddr}},
 			replace:       true,
-			expStartReady: true,
+			expStartReady: []bool{true},
 			bmbcs: []*bdev.MockBackendConfig{
 				{
 					ScanRes: &storage.BdevScanResponse{
@@ -2243,7 +2238,7 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 		},
 		"ram already mounted but empty": {
 			scmMounted: true,
-			tmpfsEmpty: true,
+			tmpfsEmpty: []bool{true},
 			sMounts:    []string{"/mnt/daos"},
 			sClass:     storage.ClassRam,
 			sSize:      6,
@@ -2286,9 +2281,9 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 		// mounted-but-empty here.
 		"ram already mounted but empty; replace set": {
 			scmMounted:    true,
-			tmpfsEmpty:    true,
+			tmpfsEmpty:    []bool{true},
 			replace:       true,
-			expStartReady: true,
+			expStartReady: []bool{true},
 			sMounts:       []string{"/mnt/daos"},
 			sClass:        storage.ClassRam,
 			sSize:         6,
@@ -2326,19 +2321,15 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 				},
 			},
 		},
-		// Regression guard: if a replaced engine's ramdisk is ever left mounted
-		// with stale (non-empty) content instead of being force-reformatted by
-		// awaitStorageReady(), instanceSkips treats it the same as an unrelated,
-		// already-formatted engine and --replace will NOT release the start hold.
 		"ram already mounted and not empty; replace set": {
-			scmMounted:    true,
-			replace:       true,
-			expStartReady: false,
-			sMounts:       []string{"/mnt/daos"},
-			sClass:        storage.ClassRam,
-			sSize:         6,
-			bClass:        storage.ClassNvme,
-			bDevs:         [][]string{{mockNvmeController0.PciAddr}},
+			scmMounted: true,
+			replace:    true,
+			tmpfsEmpty: []bool{false},
+			sMounts:    []string{"/mnt/daos"},
+			sClass:     storage.ClassRam,
+			sSize:      6,
+			bClass:     storage.ClassNvme,
+			bDevs:      [][]string{{mockNvmeController0.PciAddr}},
 			bmbcs: []*bdev.MockBackendConfig{
 				{
 					ScanRes: &storage.BdevScanResponse{
@@ -2553,7 +2544,7 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 				{mockNvmeController1.PciAddr},
 			},
 			replace:       true,
-			expStartReady: true,
+			expStartReady: []bool{true, true},
 			// One for each engine.
 			bmbcs: []*bdev.MockBackendConfig{
 				{
@@ -2613,14 +2604,14 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 		// (empty); instance 1 shares the host but has also lost its
 		// superblock while retaining non-empty storage so refuses
 		"ram multi-io; second instance also missing superblock with stale data": {
-			scmMounted:           true,
-			replace:              true,
-			tmpfsEmptyPerInst:    []bool{true, false},
-			expStartReadyPerInst: []bool{true, false},
-			sMounts:              []string{"/mnt/daos0", "/mnt/daos1"},
-			sClass:               storage.ClassRam,
-			sSize:                6,
-			bClass:               storage.ClassNvme,
+			scmMounted:    true,
+			replace:       true,
+			tmpfsEmpty:    []bool{true, false},
+			expStartReady: []bool{true, false},
+			sMounts:       []string{"/mnt/daos0", "/mnt/daos1"},
+			sClass:        storage.ClassRam,
+			sSize:         6,
+			bClass:        storage.ClassNvme,
 			bDevs: [][]string{
 				{mockNvmeController0.PciAddr},
 				{mockNvmeController1.PciAddr},
@@ -2756,14 +2747,8 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 				RealReadFile:   true,
 			}
 			if tc.sClass == storage.ClassRam {
-				emptyPerInst := tc.tmpfsEmptyPerInst
-				if emptyPerInst == nil {
-					emptyPerInst = make([]bool, len(tc.sMounts))
-					for i := range emptyPerInst {
-						emptyPerInst[i] = tc.tmpfsEmpty
-					}
-				}
-				for _, empty := range emptyPerInst {
+				for i := range tc.sMounts {
+					empty := i < len(tc.tmpfsEmpty) && tc.tmpfsEmpty[i]
 					total := uint64(1234)
 					avail := total
 					if !empty {
@@ -2955,10 +2940,7 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 				case released = <-ei.(*EngineInstance).startReady:
 				default:
 				}
-				expReleased := tc.expStartReady
-				if tc.expStartReadyPerInst != nil {
-					expReleased = tc.expStartReadyPerInst[idx]
-				}
+				expReleased := idx < len(tc.expStartReady) && tc.expStartReady[idx]
 				test.AssertEqual(t, expReleased, released,
 					fmt.Sprintf("start hold released (instance %d)", idx))
 			}
@@ -4853,6 +4835,13 @@ func TestServer_CtlSvc_getEngineCfgFromScmNsp(t *testing.T) {
 // isAwaitingFormat() check in StorageFormat() prevents NotifyStorageReady() from
 // being called on engines that are not awaiting format.
 func TestStorageFormat_isAwaitingFormat_GuardsNotifyStorageReady(t *testing.T) {
+	// Calls are synchronous; only quietWait should elapse in passing runs.
+	const (
+		formatTimeout = 20 * time.Second
+		notifyTimeout = 5 * time.Second
+		quietWait     = 500 * time.Millisecond
+	)
+
 	for name, tc := range map[string]struct {
 		engine0AwaitingFormat bool
 		engine1AwaitingFormat bool
@@ -4935,7 +4924,7 @@ func TestStorageFormat_isAwaitingFormat_GuardsNotifyStorageReady(t *testing.T) {
 				Replace:  tc.replace,
 			}
 
-			ctx, cancel := context.WithTimeout(test.Context(t), 20*time.Second)
+			ctx, cancel := context.WithTimeout(test.Context(t), formatTimeout)
 			defer cancel()
 
 			_, err := cs.StorageFormat(ctx, req)
@@ -4945,7 +4934,7 @@ func TestStorageFormat_isAwaitingFormat_GuardsNotifyStorageReady(t *testing.T) {
 				t.Fatalf("unexpected error from StorageFormat: %v", err)
 			}
 
-			timeout := time.After(5 * time.Second)
+			timeout := time.After(notifyTimeout)
 			receivedCalls := 0
 
 			for receivedCalls < tc.expNotifyCalls {
@@ -4964,7 +4953,7 @@ func TestStorageFormat_isAwaitingFormat_GuardsNotifyStorageReady(t *testing.T) {
 			case engineIdx := <-notifyChan:
 				t.Fatalf("unexpected NotifyStorageReady call for engine %d (expected %d calls total)",
 					engineIdx, tc.expNotifyCalls)
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(quietWait):
 			}
 
 			notifyMu.Lock()

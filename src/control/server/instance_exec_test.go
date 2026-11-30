@@ -200,6 +200,42 @@ func TestServer_EngineInstance_awaitStart(t *testing.T) {
 	}
 }
 
+// TestServer_EngineInstance_awaitStart_concurrent exercises NotifyStartReady()
+// and abortStart() called concurrently (as would happen if a format --replace
+// release races a system stop/abort), verifying that the mutex-protected
+// startReady channel never panics or deadlocks under the race detector. Since
+// abortStart() drains any queued release and NotifyStartReady() does not replace
+// a queued abort, the abort wins regardless of which call happens first.
+func TestServer_EngineInstance_awaitStart_concurrent(t *testing.T) {
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+
+	for i := 0; i < 20; i++ {
+		runner := engine.NewTestRunner(nil, engine.MockConfig())
+		ei := NewEngineInstance(log, nil, nil, runner, nil)
+		ei.waitStart.SetTrue()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			ei.NotifyStartReady()
+		}()
+		go func() {
+			defer wg.Done()
+			ei.abortStart()
+		}()
+		wg.Wait()
+
+		ctx, cancel := context.WithTimeout(test.Context(t), 100*time.Millisecond)
+		err := ei.awaitStart(ctx)
+		cancel()
+
+		test.CmpErr(t, errStartAborted, err)
+	}
+}
+
+// runnableEngineConfig returns an engine config whose storage needs no format.
 func runnableEngineConfig(mnt string) *engine.Config {
 	return engine.MockConfig().WithStorage(
 		storage.NewTierConfig().
@@ -467,43 +503,6 @@ func TestServer_EngineInstance_Run_exitBeforeReady(t *testing.T) {
 			t.Fatalf("unexpected exit error: %v", err)
 		}
 	})
-}
-
-// TestServer_EngineInstance_awaitStart_concurrent exercises NotifyStartReady()
-// and abortStart() called concurrently (as would happen if a format --replace
-// release races a system stop/abort), verifying that the mutex-protected
-// startReady channel never panics or deadlocks under the race detector, and
-// that awaitStart() always observes a consistent outcome: either the engine
-// is released (nil) or sent back to format (errStartAborted).
-func TestServer_EngineInstance_awaitStart_concurrent(t *testing.T) {
-	log, buf := logging.NewTestLogger(t.Name())
-	defer test.ShowBufferOnFailure(t, buf)
-
-	for i := 0; i < 20; i++ {
-		runner := engine.NewTestRunner(nil, engine.MockConfig())
-		ei := NewEngineInstance(log, nil, nil, runner, nil)
-		ei.waitStart.SetTrue()
-
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			ei.NotifyStartReady()
-		}()
-		go func() {
-			defer wg.Done()
-			ei.abortStart()
-		}()
-		wg.Wait()
-
-		ctx, cancel := context.WithTimeout(test.Context(t), 100*time.Millisecond)
-		err := ei.awaitStart(ctx)
-		cancel()
-
-		if err != nil && err != errStartAborted {
-			t.Fatalf("unexpected error from awaitStart(): %s", err)
-		}
-	}
 }
 
 func TestServer_EngineInstance_initIncarnationFromSuperblock(t *testing.T) {
