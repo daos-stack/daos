@@ -467,7 +467,6 @@ class EngineYamlParameters(YamlParameters):  # pylint: disable=too-many-instance
         "ofi+verbs": [
             "FI_OFI_RXM_USE_SRX=1"],
         "ofi+cxi": [
-            "FI_OFI_RXM_USE_SRX=1",
             # Documented Slingshot engine settings (docs/admin/fabrics.md), except
             # LD_LIBRARY_PATH, which is site specific (see DAOS_TEST_SYSTEMD_LIBRARY_PATH).
             "D_MRECV_BUF=16",
