@@ -123,7 +123,9 @@ class DlckTestHelperRunner:
 
     def _cleanup_paths(self):
         """Return the VOS file and system database paths under the storage path."""
-        return [Path(self._storage) / self._pool_uuid / "vos-0", Path(self._storage) / "sys_db"]
+        pool_dir = Path(self._storage) / self._pool_uuid
+        sys_dir = Path(self._storage) / "daos_sys/"
+        return [pool_dir / "vos-0", sys_dir / "sys_db", pool_dir, sys_dir]
 
     def init(self):
         """Run dlck_test_helper"""
@@ -149,7 +151,7 @@ class DlckTestHelperRunner:
         """Remove created VOS file and system database."""
         if not self._files_created:
             return
-        subprocess.run(["sudo", "rm", "-f", "--", *map(str, self._cleanup_paths())], check=True)
+        subprocess.run(["sudo", "rm", "-fd", "--", *map(str, self._cleanup_paths())], check=True)
         self._files_created = False
 
 
