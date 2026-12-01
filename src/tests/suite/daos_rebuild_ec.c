@@ -2619,7 +2619,7 @@ static const struct CMUnitTest rebuild_tests[] = {
      rebuild_ec_reint_parity_epoch_inflation, rebuild_ec_8nodes_setup, test_teardown},
     {"REBUILD32: EC parity below a newer update after rebuild", rebuild_ec_parity_below_newer,
      rebuild_ec_8nodes_setup, test_teardown},
-    {"REBUILD51: EC rebuild waits for global EC aggregation pause", rebuild_ec_global_agg_pause,
+    {"REBUILD33: EC rebuild waits for global EC aggregation pause", rebuild_ec_global_agg_pause,
      rebuild_ec_8nodes_setup, test_teardown},
 };
 
