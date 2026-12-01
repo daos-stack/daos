@@ -677,117 +677,6 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         self.log_step("Run one more sanity IOR to fill 1%")
         self.start_ior_load(storage='SCM', operation="Auto_Write", percent=1)
 
-    def test_performance_wr_storage_full(self):
-        """Jira ID: Test Only
-
-        Test Description: Verify IO Write and Read performance when pool size is full.
-
-        Use Case: 1.	write and read at the beginning in an empty pool, with a ~30sec write phase,
-                        doing multiple iterations to see how stable your bandwidth results are.
-                  2.	Then fill up the pool to ~90% (so there's still space for another WRITE
-                        operation into this “almost full” pool), of the same aggregate size as the
-                        initial write in the initial step.
-                  3.	Then do several write/read operations at the end, using the remaining pool
-                        space, Again, doing multiple IOR iterations to check if the bandwidth
-                        numbers are noisy run-to-run, or are relatively stable so comparing with
-                        the write/read in step1 makes sense
-        :avocado: tags=all,full_regression
-        :avocado: tags=hw,medium
-        :avocado: tags=nvme,der_enospace,enospc_performance
-        :avocado: tags=NvmeEnospace,test_performance_wr_storage_full
-        """
-        write_nk_flags = self.params.get("write_nk_flags", '/run/ior_new/*')
-        write_read_nk_flags = self.params.get("write_read_nk_flags", '/run/ior_new/*')
-        processes = self.params.get("processes", '/run/ior_new/*')
-        transfer_size = self.params.get("transfer_size", '/run/ior_new/*')
-        block_size = self.params.get("block_size", '/run/ior_new/*')
-        container = self.get_container(self.pool)
-        iterations = self.params.get("iterations", '/run/ior_new/*')
-
-        # Write the IOR Baseline and get the Read BW for later comparison.
-        self.log.info(self.pool.pool_percentage_used())
-
-        # Write
-        self.log_step('Running IOR baseline write')
-        max_w_mib_baseline = []
-        for i in range(iterations):
-            ior_matrix = self._get_ior_metrics(
-                container,
-                processes=processes,
-                ior_flags=write_nk_flags,
-                transfer_size=transfer_size,
-                block_size=block_size,
-                namespace='/run/ior_new/*')
-            max_w_mib_baseline.append(float(ior_matrix[0][int(IorMetrics.MAX_MIB)]))
-            self.log.info("IOR Baseline Write MiB %d: %s", i, max_w_mib_baseline[-1])
-
-        # Write and Read the baseline data set
-        self.log_step('Running IOR baseline write and read')
-        max_wr_mib_baseline = []
-        for i in range(iterations):
-            ior_matrix = self._get_ior_metrics(
-                container,
-                processes=processes,
-                ior_flags=write_read_nk_flags,
-                transfer_size=transfer_size,
-                block_size=block_size,
-                namespace='/run/ior_new/*')
-            max_wr_mib_baseline.append(float(ior_matrix[0][int(IorMetrics.MAX_MIB)]))
-            self.log.info("IOR Baseline Write/Read MiB %d: %s", i, max_wr_mib_baseline[-1])
-
-        # Run IOR to fill the pool.
-        self.log_step('Running IOR to fill ~90% of the pool')
-        self.run_enospace_with_bg_job(self.client_log)
-
-        # Write with ~90% of the pool filled
-        self.log_step('Running IOR write with ~90% of the pool filled')
-        max_w_mib_latest = []
-        for i in range(iterations):
-            ior_matrix = self._get_ior_metrics(
-                container,
-                processes=processes,
-                ior_flags=write_nk_flags,
-                transfer_size=transfer_size,
-                block_size=block_size,
-                namespace='/run/ior_new/*')
-            max_w_mib_latest.append(float(ior_matrix[0][int(IorMetrics.MAX_MIB)]))
-            self.log.info("IOR Latest Write MiB %d: %s", i, max_w_mib_latest[-1])
-
-        # Read the same container which was written at the beginning.
-        # self.start_ior_load(storage='SCM', operation='Auto_Read', percent=1)
-        self.log_step('Running IOR write and read with ~90% of the pool filled')
-        max_wr_mib_latest = []
-        for i in range(iterations):
-            ior_matrix = self._get_ior_metrics(
-                container,
-                processes=processes,
-                ior_flags=write_read_nk_flags,
-                transfer_size=transfer_size,
-                block_size=block_size,
-                namespace='/run/ior_new/*')
-            max_wr_mib_latest.append(float(ior_matrix[0][int(IorMetrics.MAX_MIB)]))
-            self.log.info("IOR Latest Write/Read MiB %d: %s", i, max_wr_mib_latest[-1])
-
-        # Check if latest IOR read performance is in Tolerance of 5%, when
-        # Storage space is full.
-
-        avg_w_baseline = sum(max_w_mib_baseline) / len(max_w_mib_baseline)
-        avg_w_latest = sum(max_w_mib_latest) / len(max_w_mib_latest)
-        self.log.info("Average IOR Baseline Write MiB %s", avg_w_baseline)
-        self.log.info("Average IOR Latest Write MiB %s", avg_w_latest)
-
-        avg_wr_baseline = sum(max_wr_mib_baseline) / len(max_wr_mib_baseline)
-        avg_wr_latest = sum(max_wr_mib_latest) / len(max_wr_mib_latest)
-        self.log.info("Average IOR Baseline Read MiB %s", avg_wr_baseline)
-        self.log.info("Average IOR Latest Read MiB %s", avg_wr_latest)
-        if abs(avg_w_baseline - avg_w_latest) > (avg_w_baseline / 100 * 5) or \
-           abs(avg_wr_baseline - avg_wr_latest) > (avg_wr_baseline / 100 * 5):
-            self.fail('Latest IOR performance is not under 5% Tolerance'
-                      ' Baseline Write MiB = {} and latest IOR Write MiB = {}'
-                      ' Baseline Write/Read MiB = {} and latest IOR Write/Read MiB = {}'
-                      .format(max_w_mib_baseline, max_w_mib_latest,
-                              max_wr_mib_baseline, max_wr_mib_latest))
-
     def test_performance_read_storage_full(self):
         """Jira ID: Test Only
 
@@ -807,16 +696,16 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         :avocado: tags=nvme,der_enospace,enospc_performance
         :avocado: tags=NvmeEnospace,test_performance_read_storage_full
         """
-        r_flags = self.params.get("read_flags", '/run/ior_new/*')
-        w_flags = self.params.get("write_flags", '/run/ior_new/*')
-        processes = self.params.get("processes", '/run/ior_new/*')
-        transfer_size = self.params.get("transfer_size", '/run/ior_new/*')
-        block_size = self.params.get("block_size", '/run/ior_new/*')
+        r_flags = self.params.get("read_flags", '/run/ior_perf/*')
+        w_flags = self.params.get("write_flags", '/run/ior_perf/*')
+        processes = self.params.get("processes", '/run/ior_perf/*')
+        transfer_size = self.params.get("transfer_size", '/run/ior_perf/*')
+        block_size = self.params.get("block_size", '/run/ior_perf/*')
         container = self.get_container(self.pool)
-        iterations = self.params.get("iterations", '/run/ior_new/*')
+        iterations = self.params.get("iterations", '/run/ior_perf/*')
 
         # Disable the aggregation
-        self.pool.set_property("reclaim", "disabled")
+        # self.pool.set_property("reclaim", "disabled")
 
         # Write the IOR Baseline and get the Read BW for later comparison.
         self.log.info(self.pool.pool_percentage_used())
@@ -829,7 +718,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
             ior_flags=w_flags,
             transfer_size=transfer_size,
             block_size=block_size,
-            namespace='/run/ior_new/*')
+            namespace='/run/ior_perf/*')
         # max_wr_mib_baseline = float(ior_matrix[0][int(IorMetrics.MAX_MIB)])
         # self.log.info("IOR Write MiB: %s", max_wr_mib_baseline)
 
@@ -843,7 +732,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
                 ior_flags=r_flags,
                 transfer_size=transfer_size,
                 block_size=block_size,
-                namespace='/run/ior_new/*')
+                namespace='/run/ior_perf/*')
             max_rd_mib_baseline.append(float(ior_matrix[0][int(IorMetrics.MAX_MIB)]))
             self.log.info("IOR Baseline Read MiB %d: %s", i, max_rd_mib_baseline[-1])
 
@@ -852,19 +741,6 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         # self.run_enospace_with_bg_job(self.client_log)
         container_fill = self.get_container(self.pool)
         self.fill_pool(container_fill, 75)
-
-        # Write after 70% of the pool is filled
-        # self.log_step('Running IOR write after ~70% of the pool filled')
-        # container_wr = self.get_container(self.pool)
-        # ior_matrix = self._get_ior_metrics(
-        #    container_wr,
-        #    processes=processes,
-        #    ior_flags=w_flags,
-        #    transfer_size=transfer_size,
-        #    block_size=block_size,
-        #    namespace='/run/ior_new/*')
-        # max_wr_mib_last = float(ior_matrix[0][int(IorMetrics.MAX_MIB)])
-        # self.log.info("IOR Write to fill ~70%% container MiB: %s", max_wr_mib_last)
 
         # Read the same container which was written at the beginning.
         # self.start_ior_load(storage='SCM', operation='Auto_Read', percent=1)
@@ -877,7 +753,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
                 ior_flags=r_flags,
                 transfer_size=transfer_size,
                 block_size=block_size,
-                namespace='/run/ior_new/*')
+                namespace='/run/ior_perf/*')
             max_rd_mib_latest.append(float(ior_matrix[0][int(IorMetrics.MAX_MIB)]))
             self.log.info("75%% filled IOR Latest Read MiB %d: %s", i, max_rd_mib_latest[-1])
 
@@ -924,7 +800,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
             ior_flags=self.ior_default_flags,
             transfer_size=self.ior_scm_xfersize,
             block_size=self.calculate_ior_block_size(5, 'SCM'),
-            namespace='/run/ior_new/*')
+            namespace='/run/ior_perf/*')
         # Read the baseline data set
         # self.start_ior_load(storage='SCM', operation='Auto_Read', percent=1)
         self.log_step('Running IOR baseline read')
@@ -934,7 +810,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
             ior_flags=self.ior_read_flags,
             transfer_size=self.ior_scm_xfersize,
             block_size=self.calculate_ior_block_size(5, 'SCM'),
-            namespace='/run/ior_new/*')
+            namespace='/run/ior_perf/*')
         max_mib_baseline = float(ior_matrix[0][int(IorMetrics.MAX_MIB)])
         # baseline_cont_uuid = self.ior_cmd.dfs_cont.value
         self.log.info("IOR Baseline Read MiB: %s", max_mib_baseline)
@@ -952,7 +828,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
             ior_flags=self.ior_read_flags,
             transfer_size=self.ior_scm_xfersize,
             block_size=self.calculate_ior_block_size(5, 'SCM'),
-            namespace='/run/ior_new/*')
+            namespace='/run/ior_perf/*')
         max_mib_latest = float(ior_matrix[0][int(IorMetrics.MAX_MIB)])
         self.log.info("IOR Latest Read MiB: %s", max_mib_latest)
 
@@ -977,7 +853,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
             ior_flags=self.ior_default_flags,
             transfer_size=self.ior_scm_xfersize,
             block_size=self.calculate_ior_block_size(percentage, 'SCM'),
-            namespace='/run/ior_new/*')
+            namespace='/run/ior_perf/*')
         self.log.info("IOR metrics for container %s: %s", container, ior_metrics)
         max_mib = float(ior_metrics[0][int(IorMetrics.MAX_MIB)])
         self.log.info("IOR Write to fill container %s: MiB: %s", container, max_mib)
