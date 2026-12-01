@@ -179,6 +179,10 @@ func TestSecurity_Pem_ValidateCertDirectory(t *testing.T) {
 			perms:  0777,
 			expErr: errors.New("insecure permissions"),
 		},
+		"group writable": {
+			perms:  0775,
+			expErr: errors.New("insecure permissions"),
+		},
 		"not a directory": {
 			perms:  MaxDirPerm,
 			notDir: true,
