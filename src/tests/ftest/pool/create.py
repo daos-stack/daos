@@ -99,13 +99,13 @@ class PoolCreateTests(TestWithServers):
 
         # Define the pools to be used in the test with the appropriate scm and nvme sizes.
         one_rank_pool = self.get_pool(
-            namespace="/run/pool_2/*", create=False, target_list=ranks[:1],
+            create=False, target_list=ranks[:1],
             scm_size=size_params["scm_size"], nvme_size=size_params["nvme_size"])
         all_ranks_pool = self.get_pool(
-            namespace="/run/pool_2/*", create=False, target_list=ranks,
+            create=False, target_list=ranks,
             scm_size=size_params["scm_size"], nvme_size=size_params["nvme_size"])
         other_ranks_pool = self.get_pool(
-            namespace="/run/pool_2/*", create=False, target_list=ranks[1:],
+            create=False, target_list=ranks[1:],
             scm_size=size_params["scm_size"], nvme_size=size_params["nvme_size"])
 
         # Create a pool on the first rank to reserve space on that server
