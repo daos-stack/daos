@@ -8286,7 +8286,7 @@ pool_join_pre(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
 
 	rc = pool_discard_filter_tgts(svc, list, reint, &valid_list);
 	if (rc != 0)
-		goto out;
+		goto out_valid_list;
 
 	if (valid_list.pta_number == 0) {
 		D_INFO(DF_UUID ": no valid target to join\n", DP_UUID(svc->ps_uuid));
@@ -8309,7 +8309,6 @@ pool_join_pre(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
 
 out_valid_list:
 	pool_target_addr_list_free(&valid_list);
-out:
 	return rc;
 }
 
