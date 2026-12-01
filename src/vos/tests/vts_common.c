@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2016-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -93,6 +93,13 @@ int
 vts_ctx_init(struct vos_test_ctx *tcx, uint64_t scm_sz, uint64_t meta_sz, uint64_t data_sz,
 	     unsigned int flags)
 {
+	return vts_ctx_init_ex(tcx, scm_sz, meta_sz, data_sz, flags, 0);
+}
+
+int
+vts_ctx_init_ex(struct vos_test_ctx *tcx, uint64_t scm_sz, uint64_t meta_sz, uint64_t data_sz,
+		unsigned int flags, uint32_t version)
+{
 	int rc;
 
 	memset(tcx, 0, sizeof(*tcx));
@@ -110,7 +117,7 @@ vts_ctx_init(struct vos_test_ctx *tcx, uint64_t scm_sz, uint64_t meta_sz, uint64
 
 	/* specify @psize as both NVMe size and SCM size */
 	rc = vos_pool_create(tcx->tc_po_name, tcx->tc_po_uuid, scm_sz, data_sz, meta_sz, flags,
-			     0 /* version */, &tcx->tc_po_hdl);
+			     version, &tcx->tc_po_hdl);
 	if (rc) {
 		print_error("vpool create %s failed with error : %d\n",
 			    tcx->tc_po_name, rc);

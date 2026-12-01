@@ -1473,6 +1473,13 @@ insert_segments(daos_handle_t ih, struct agg_merge_window *mw, bool last, unsign
 		goto abort;
 	}
 
+	/* Buckets spilled to by SCM reservations must be persisted along with the publish */
+	rc = vos_obj_persist_bkts(obj);
+	if (rc) {
+		DL_ERROR(rc, "Persist object bucket chain failed.");
+		goto abort;
+	}
+
 	/* Adjust logical entry queue */
 	for (i = 0; i < mw->mw_lgc_cnt; i++) {
 		lgc_ent = &mw->mw_lgc_ents[i];

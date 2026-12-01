@@ -275,9 +275,13 @@ gc_extra_pin(struct vos_pool *pool, struct vos_obj_p2_df *p2, struct umem_pin_ha
 	if (!vos_pool_is_evictable(pool))
 		return 0;
 
-	D_ASSERT(p2->p2_bkt_cnt > 0);
-	/* Single bucket object, the primary bucket is already pinned in gc_reclaim_pool_p2() */
-	if (p2->p2_bkt_cnt == 1)
+	/*
+	 * Legacy pool object has the primary bucket only, and p2_bkt_cnt isn't valid.
+	 *
+	 * Single bucket object, the primary bucket is already pinned in gc_reclaim_pool_p2().
+	 * The p2_bkt_cnt could be zero if the object has no E bucket (all from NE bucket).
+	 */
+	if (!(pool->vp_feats & VOS_POOL_FEAT_MULTI_EBKT) || p2->p2_bkt_cnt <= 1)
 		return 0;
 
 	vos_bkt_array_init(&bkts);
@@ -509,7 +513,8 @@ gc_free_obj(struct vos_gc *gc, struct vos_pool *pool, daos_handle_t coh, struct 
 	struct umem_instance *umm = &pool->vp_umm;
 	int                   rc;
 
-	if (vos_pool_is_evictable(pool)) {
+	/* Legacy pool doesn't have the durable bucket chain */
+	if (vos_pool_is_evictable(pool) && (pool->vp_feats & VOS_POOL_FEAT_MULTI_EBKT)) {
 		struct vos_obj_p2_df *p2   = umem_off2ptr(umm, item->it_addr);
 		umem_off_t            next = p2->p2_bkt_extra;
 

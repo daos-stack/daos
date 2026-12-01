@@ -153,6 +153,7 @@ extern uint32_t vos_agg_gap;
 extern unsigned int vos_agg_nvme_thresh;
 extern bool vos_dkey_punch_propagate;
 extern bool vos_skip_old_partial_dtx;
+extern bool            vos_multi_ebkt_enabled;
 
 static inline uint32_t vos_byte2blkcnt(uint64_t bytes)
 {
@@ -1992,9 +1993,22 @@ vos_cache_tx_begin(struct vos_pool *pool)
 
 int
 vos_obj_bkt_update(struct vos_object *obj, umem_off_t umoff, bool shared);
+int
+vos_obj_persist_bkts(struct vos_object *obj);
 
 /* Hard limit for the max shared buckets an object may have */
 #define VOS_OBJ_BKTS_MAX 64
+
+/*
+ * Whether an object in @pool may spread over multiple E buckets. Legacy pools
+ * (without VOS_POOL_FEAT_MULTI_EBKT) can only track a single E bucket per object,
+ * and the mode can be switched off by DAOS_MD_ON_SSD_MULTI_EBKT=0.
+ */
+static inline bool
+vos_pool_multi_ebkt(struct vos_pool *pool)
+{
+	return vos_multi_ebkt_enabled && (pool->vp_feats & VOS_POOL_FEAT_MULTI_EBKT);
+}
 
 /* Generate umem_bucket_req_t according to object shared buckets */
 static inline void
@@ -2016,7 +2030,17 @@ vos_obj_bkt2req(struct vos_object *obj, uint32_t *ids, umem_bucket_req_t *req)
 
 	req->ubr_bkt_ids   = ids;
 	req->ubr_bkt_cnt   = cnt;
-	req->ubr_bkt_max   = VOS_OBJ_BKTS_MAX;
+	/*
+	 * In single E bucket mode, ubr_bkt_max == 1 forbids spilling over to SOE buckets,
+	 * the allocation falls back to the NE bucket once the listed buckets are full.
+	 */
+	if (vos_pool_multi_ebkt(vos_obj2pool(obj))) {
+		struct vos_pool *pool = vos_obj2pool(obj);
+		req->ubr_bkt_max =
+		    min(umem_cache_max_pin_pages(vos_pool2store(pool)), VOS_OBJ_BKTS_MAX);
+	} else {
+		req->ubr_bkt_max = 1;
+	}
 	req->ubr_bkt_flags = 0;
 }
 

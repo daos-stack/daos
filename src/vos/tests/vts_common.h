@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2016-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP.
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -96,6 +96,11 @@ vts_pool_fallocate(char **fname);
 int
 vts_ctx_init(struct vos_test_ctx *tcx, uint64_t scm_sz, uint64_t meta_sz, uint64_t datas_sz,
 	     unsigned int flags);
+
+/* Same as vts_ctx_init(), but create the pool with specified durable format @version */
+int
+vts_ctx_init_ex(struct vos_test_ctx *tcx, uint64_t scm_sz, uint64_t meta_sz, uint64_t data_sz,
+		unsigned int flags, uint32_t version);
 
 void
 vts_ctx_fini(struct vos_test_ctx *tcx);

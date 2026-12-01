@@ -29,7 +29,7 @@ DEFAULT_POOL_PROPS = {
     "data_thresh": 4096,
     "ec_cell_sz": 131072,   # 128 KiB
     "ec_pda": 1,
-    "global_version": 4,
+    "global_version": 5,
     "perf_domain": "root",
     "rd_fac": 3,
     "reclaim": "lazy",
