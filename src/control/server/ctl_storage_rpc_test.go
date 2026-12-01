@@ -4890,7 +4890,8 @@ func TestServer_CtlSvc_adjustScmSize(t *testing.T) {
 			output: expectedOutput{
 				availableBytes: []uint64{uint64(64) * humanize.GiByte},
 				usableBytes:    []uint64{0},
-				message:        "Engine 0 is not ready",
+				message: `Adjusting usable size to 0 Bytes of mount point "/mnt/daos0": ` +
+					"engine 0 is not ready",
 			},
 		},
 		// Engine 0 is not ready: the page size it kept from its last run is not used.
@@ -4945,7 +4946,8 @@ func TestServer_CtlSvc_adjustScmSize(t *testing.T) {
 					0,
 					806 * 5 * mdOnSsdPageSize,
 				},
-				message: "Engine 0 is not ready",
+				message: `Adjusting usable size to 0 Bytes of mount point "/mnt/daos0": ` +
+					"engine 0 is not ready",
 			},
 		},
 		"MD-on-SSD engine which did not report its page size": {
