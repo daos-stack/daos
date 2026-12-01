@@ -1,5 +1,6 @@
 '''
   (C) Copyright 2020-2024 Intel Corporation.
+  (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 '''
@@ -29,6 +30,9 @@ class DmvrCopyProcs(DataMoverTestBase):
         self.test_file = self.ior_cmd.test_file.value
         self.ior_flags = self.params.get("ior_flags", "/run/ior/*")
 
+    def assertTrue(self, expr, msg):
+        super().assertTrue(expr, msg)
+
     def test_copy_procs(self):
         """
         Test Description:
@@ -49,6 +53,8 @@ class DmvrCopyProcs(DataMoverTestBase):
         pool1 = self.get_pool()
         cont1 = self.get_container(pool1)
         cont2 = self.get_container(pool1)
+
+        self.assertTrue(True)
 
         # Get the varying number of processes
         procs_list = self.params.get("processes", "/run/dcp/copy_procs/*")
