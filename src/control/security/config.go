@@ -225,6 +225,9 @@ func (tc *TransportConfig) PreLoadCertData() error {
 		} else if err != nil {
 			return errors.Wrap(err, "checking client cert directory")
 		}
+		if err := ValidateCertDirectory(tc.ClientCertDir); err != nil {
+			return errors.Wrap(err, "checking client cert directory")
+		}
 	}
 
 	certificate, certPool, err := loadCertWithCustomCA(tc.CARootPath, tc.CertificatePath, tc.PrivateKeyPath, tc.maxKeyPerms)
