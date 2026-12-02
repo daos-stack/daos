@@ -44,8 +44,8 @@ enum {
 #define CRT_ISEQ_SHUTDOWN ((uint32_t)(unused)CRT_VAR)
 #define CRT_OSEQ_SHUTDOWN ((uint32_t)(unused)CRT_VAR)
 #define CRT_ISEQ_BULK                                                                              \
-	((crt_bulk_t)(bulk)CRT_VAR)((crt_bulk_t)(null_bulk)CRT_VAR)((uint32_t)(marker)CRT_VAR)      \
-	((uint32_t)(provider)CRT_VAR)
+	((crt_bulk_t)(bulk)CRT_VAR)((crt_bulk_t)(null_bulk)CRT_VAR)((uint32_t)(marker)CRT_VAR)(    \
+	    (uint32_t)(provider)CRT_VAR)
 #define CRT_OSEQ_BULK                                                                              \
 	((uint32_t)(verified)CRT_VAR)((uint32_t)(marker)CRT_VAR)((uint32_t)(provider)CRT_VAR)
 
