@@ -121,7 +121,7 @@ class PoolCreateTests(TestWithServers):
             self.log_step(f"Loop {index}: Verifying a pool cannot be created across all ranks")
             all_ranks_pool.create()
             self.assertEqual(
-                all_ranks_pool.dmg.result.exit_status, 0,
+                all_ranks_pool.dmg.result.exit_status, 1,
                 "Creating a large capacity pool across all servers should fail due to an "
                 "existing pool on one server consuming the required space."
             )
