@@ -77,4 +77,14 @@ typedef int (*dw_close_fn_t)(struct bio_meta_context *mc);
 void
 mock_dw_close_set(dw_close_fn_t mock_fn);
 
+/** Signature of vos_self_init(), for installing a test-provided fake implementation. */
+typedef int (*vos_self_init_fn_t)(const char *db_path, bool use_sys_db, int tgt_id);
+
+/**
+ * Install mock_fn as __wrap_vos_self_init()'s implementation. Pass NULL to restore the real
+ * vos_self_init() passthrough.
+ */
+void
+mock_vos_self_init_set(vos_self_init_fn_t mock_fn);
+
 #endif /* DAOS_DDB_MOCKS_H */

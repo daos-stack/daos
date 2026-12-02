@@ -62,6 +62,8 @@ def scons():
     # Required to test the error handling of the WAL session commands in ddb_commands.c
     tenv.AppendUnique(LINKFLAGS=['-Wl,--wrap=dw_open'])
     tenv.AppendUnique(LINKFLAGS=['-Wl,--wrap=dw_close'])
+    # Required to test the VOS initialization failure handling of dw_open()
+    tenv.AppendUnique(LINKFLAGS=['-Wl,--wrap=vos_self_init'])
 
     libs = [
         'uuid', 'daos_common_pmem', 'gurt', 'vea', 'abt', 'bio', 'cmocka', 'pthread', 'pmemobj',

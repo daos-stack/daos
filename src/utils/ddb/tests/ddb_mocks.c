@@ -151,3 +151,23 @@ __wrap_dw_close(struct bio_meta_context *mc)
 		return mock_dw_close(mc);
 	return __real_dw_close(mc);
 }
+
+/* Test-installed vos_self_init() implementation; NULL selects the real function. */
+static vos_self_init_fn_t mock_vos_self_init;
+
+void
+mock_vos_self_init_set(vos_self_init_fn_t mock_fn)
+{
+	mock_vos_self_init = mock_fn;
+}
+
+int
+__real_vos_self_init(const char *db_path, bool use_sys_db, int tgt_id);
+
+int
+__wrap_vos_self_init(const char *db_path, bool use_sys_db, int tgt_id)
+{
+	if (mock_vos_self_init != NULL)
+		return mock_vos_self_init(db_path, use_sys_db, tgt_id);
+	return __real_vos_self_init(db_path, use_sys_db, tgt_id);
+}

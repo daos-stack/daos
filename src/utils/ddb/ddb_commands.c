@@ -2186,6 +2186,12 @@ ddb_run_wal_open(struct ddb_ctx *ctx, struct wal_open_options *opt)
 		    opt->path);
 		break;
 	case -DER_NO_SERVICE:
+		ddb_errorf(ctx,
+			   "Failed to open the WAL of '%s': VOS could not be initialized (see the "
+			   "DAOS log for details).\n",
+			   opt->path);
+		break;
+	case -DER_ALREADY:
 		/* dwa_can_proceed() already reported the SPDK re-initialization limitation */
 		break;
 	default:

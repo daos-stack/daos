@@ -387,6 +387,16 @@ wal_open_error_mapping_test(void **state)
 	assert_null(ctx.dc_wal_mc);
 	assert_false(ddb_wal_is_open(&ctx));
 	assert_false(ctx.dc_write_mode);
+	assert_string_contains(fake_print_buf, "VOS could not be initialized");
+
+	/* The SPDK re-initialization guard already reported the refusal */
+	wal_ctx_init(&ctx);
+	will_return(dw_open_mock, -DER_ALREADY);
+	rc = ddb_run_wal_open(&ctx, &opt);
+	assert_int_equal(rc, -DER_ALREADY);
+	assert_null(ctx.dc_wal_mc);
+	assert_false(ddb_wal_is_open(&ctx));
+	assert_false(ctx.dc_write_mode);
 	assert_string_equal(fake_print_buf, "");
 
 	wal_ctx_init(&ctx);
