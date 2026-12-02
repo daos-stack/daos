@@ -136,7 +136,7 @@ setup(void **state)
 
 /** verify initialization failure returns immediately without running later phases */
 static void
-test_exec_all_init_failure(void **state)
+test__dlck_engine_exec_all__init_failure(void **state)
 {
 	struct tctx *ctx = *state;
 	int          rc;
@@ -152,7 +152,7 @@ test_exec_all_init_failure(void **state)
 
 /** verify execution failure skips joining but finalizes the initialized batch */
 static void
-test_exec_all_exec_failure(void **state)
+test__dlck_engine_exec_all__exec_failure(void **state)
 {
 	struct tctx *ctx = *state;
 	int          rc;
@@ -170,7 +170,7 @@ test_exec_all_exec_failure(void **state)
 
 /** verify partial execution join failure is propagated before finalization */
 static void
-test_exec_all_exec_join_failure(void **state)
+test__dlck_engine_exec_all__exec_join_failure(void **state)
 {
 	struct tctx *ctx = *state;
 	int          rc;
@@ -188,7 +188,7 @@ test_exec_all_exec_join_failure(void **state)
 
 /** verify successful execution joins and finalizes the batch */
 static void
-test_exec_all_success(void **state)
+test__dlck_engine_exec_all__success(void **state)
 {
 	struct tctx *ctx = *state;
 	int          rc;
@@ -207,7 +207,7 @@ test_exec_all_success(void **state)
 
 /** verify join failure is returned and marks the engine as un-stoppable */
 static void
-test_exec_all_join_failure(void **state)
+test__dlck_engine_exec_all__join_failure(void **state)
 {
 	struct tctx *ctx = *state;
 	int          rc;
@@ -226,7 +226,7 @@ test_exec_all_join_failure(void **state)
 
 /** verify an earlier engine join failure remains set after a successful batch */
 static void
-test_exec_all_preserves_engine_join_failure(void **state)
+test__dlck_engine_exec_all__preserves_engine_join_failure(void **state)
 {
 	struct tctx *ctx = *state;
 	int          rc;
@@ -247,12 +247,12 @@ test_exec_all_preserves_engine_join_failure(void **state)
 #define TEST(ID, FUNC) {"DLCK_ENGINE_EXEC_ALL_" #ID ": " #FUNC, FUNC, setup, NULL, NULL}
 
 static const struct CMUnitTest dlck_engine_exec_all_tests[] = {
-    TEST(101, test_exec_all_init_failure),
-    TEST(102, test_exec_all_exec_failure),
-    TEST(103, test_exec_all_exec_join_failure),
-    TEST(104, test_exec_all_success),
-    TEST(105, test_exec_all_join_failure),
-    TEST(106, test_exec_all_preserves_engine_join_failure),
+    TEST(101, test__dlck_engine_exec_all__init_failure),
+    TEST(102, test__dlck_engine_exec_all__exec_failure),
+    TEST(103, test__dlck_engine_exec_all__exec_join_failure),
+    TEST(104, test__dlck_engine_exec_all__success),
+    TEST(105, test__dlck_engine_exec_all__join_failure),
+    TEST(106, test__dlck_engine_exec_all__preserves_engine_join_failure),
 };
 
 int

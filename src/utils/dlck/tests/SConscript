@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 #
-"""Build DLCK  tests"""
+"""Build DLCK tests"""
 
 
 def build_dlck_args_ut(henv):

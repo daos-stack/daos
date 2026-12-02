@@ -349,9 +349,11 @@ dlck_exec_join(struct dlck_exec *de)
 void
 dlck_exec_fini(struct dlck_exec *de)
 {
-	for (int i = 0; i < de->targets; ++i) {
-		if (de->ults[i] == ABT_THREAD_NULL) {
-			de->arg_free_fn(de->arg_free_fn_arg, &de->ult_args[i]);
+	if (de->ults != NULL) {
+		for (int i = 0; i < de->targets; ++i) {
+			if (de->ults[i] == ABT_THREAD_NULL) {
+				de->arg_free_fn(de->arg_free_fn_arg, &de->ult_args[i]);
+			}
 		}
 	}
 

@@ -11,6 +11,8 @@
 
 #include <abt.h>
 
+#include <daos/checker.h>
+
 #include "dlck_abt.h"
 #include "dlck_args.h"
 

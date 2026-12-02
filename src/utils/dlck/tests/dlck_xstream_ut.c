@@ -35,7 +35,7 @@ struct ut_ctx {
 	struct dlck_xstream xss[TARGETS_MAX];
 };
 
-#define MOCK_XSS(IDX)  &ctx->xss[IDX]
+#define MOCK_XSS(IDX)  (&ctx->xss[IDX])
 #define MOCK_XSS_0     MOCK_XSS(0)
 #define MOCK_POOL_0    MOCK_POOL(0)
 #define MOCK_XSTREAM_0 MOCK_XSTREAM(0)
@@ -96,7 +96,7 @@ dlck_ult_create(ABT_pool pool, dlck_ult_func func, void *arg, ABT_thread *thread
 	return rc;
 }
 
-void
+static struct ut_ctx *
 ctx_reset(void **state)
 {
 	static struct ut_ctx ctx;
@@ -116,12 +116,14 @@ ctx_reset(void **state)
 	}
 
 	*state = &ctx;
+
+	return &ctx;
 }
 
 static int
 setup_xstream(void **state)
 {
-	ctx_reset(state);
+	(void)ctx_reset(state);
 	return 0;
 }
 
@@ -166,7 +168,7 @@ test__dlck_xstream_create__pool_failure(void **state)
 
 	EXPECT_ABT_XSTREAM_CREATE(ABT_SUCCESS, MOCK_XSTREAM_0);
 	EXPECT_ABT_XSTREAM_MAIN_POOLS(MOCK_XSTREAM_0, ABT_ERR_MEM, ABT_POOL_NULL);
-	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_SUCCESS);
+	EXPECT_ABT_XSTREAM_FREE(&MOCK_XSS_0->xstream, ABT_SUCCESS);
 
 	rc = dlck_xstream_create(MOCK_XSS_0);
 
@@ -191,7 +193,7 @@ test__dlck_xstream_free__resets_handles(void **state)
 
 	ctx->xss[0].xstream = MOCK_XSTREAM_0;
 	ctx->xss[0].pool    = MOCK_POOL_0;
-	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_SUCCESS);
+	EXPECT_ABT_XSTREAM_FREE(&MOCK_XSS_0->xstream, ABT_SUCCESS);
 
 	assert_int_equal(dlck_xstream_free(MOCK_XSS_0), DER_SUCCESS);
 	assert_ptr_equal(ctx->xss[0].xstream, ABT_XSTREAM_NULL);
@@ -432,7 +434,7 @@ test__dlck_xstream_stop__sys_success(void **state)
 	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 	EXPECT_ABT_POOL_IS_EMPTY(MOCK_POOL_0, ABT_SUCCESS, ABT_TRUE);
-	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_SUCCESS);
+	EXPECT_ABT_XSTREAM_FREE(&MOCK_XSS_0->xstream, ABT_SUCCESS);
 
 	rc = dlck_xstream_stop(MOCK_XSS_0);
 
@@ -452,7 +454,7 @@ test__dlck_xstream_stop__io_success(void **state)
 	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 	EXPECT_ABT_POOL_IS_EMPTY(MOCK_POOL_0, ABT_SUCCESS, ABT_TRUE);
-	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_SUCCESS);
+	EXPECT_ABT_XSTREAM_FREE(&MOCK_XSS_0->xstream, ABT_SUCCESS);
 
 	rc = dlck_xstream_stop(MOCK_XSS_0);
 
@@ -502,7 +504,7 @@ test__dlck_xstream_stop__free_failure(void **state)
 	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 	EXPECT_ABT_POOL_IS_EMPTY(MOCK_POOL_0, ABT_SUCCESS, ABT_TRUE);
-	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_ERR_INV_ARG);
+	EXPECT_ABT_XSTREAM_FREE(&MOCK_XSS_0->xstream, ABT_ERR_INV_ARG);
 
 	rc = dlck_xstream_stop(MOCK_XSS_0);
 
@@ -518,7 +520,7 @@ test__dlck_xstream_stop_all_no_error__success(void **state)
 	ctx->xss[0].xstream = MOCK_XSTREAM_0;
 	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
-	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_SUCCESS);
+	EXPECT_ABT_XSTREAM_FREE(&MOCK_XSS_0->xstream, ABT_SUCCESS);
 
 	dlck_xstream_stop_all_no_error(ctx->xss, ctx->engine.targets);
 
@@ -533,6 +535,25 @@ test__dlck_xstream_stop_all_no_error__skips_fini_called(void **state)
 
 	ctx->xss[0].xstream     = MOCK_XSTREAM_0;
 	ctx->xss[0].fini_called = true;
+
+	dlck_xstream_stop_all_no_error(ctx->xss, ctx->engine.targets);
+
+	assert_ptr_equal(ctx->xss[0].xstream, MOCK_XSTREAM_0);
+}
+
+/** verify best-effort cleanup does not re-finalize a stream after a failed stop */
+static void
+test__dlck_xstream_stop_all_no_error__skips_failed_stop(void **state)
+{
+	struct ut_ctx *ctx = *state;
+	int            rc;
+
+	ctx->xss[0].xstream = MOCK_XSTREAM_0;
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, -DER_INVAL);
+	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
+
+	rc = dlck_xstream_stop(MOCK_XSS_0);
+	assert_int_equal(rc, -DER_INVAL);
 
 	dlck_xstream_stop_all_no_error(ctx->xss, ctx->engine.targets);
 
@@ -670,7 +691,8 @@ static const struct CMUnitTest dlck_xstream_tests[] = {
     TEST_TARGETS(128, test__dlck_xstream_arg_free__null, 0),
     TEST_TARGETS(129, test__dlck_xstream_arg_free__collects_status, 1),
     TEST_TARGETS(130, test__dlck_xstream_stop_all_no_error__skips_fini_called, 0),
-    TEST_TARGETS_ENV(131, test__dlck_xstream_fini_ult_body__no_nvme_env, 0),
+    TEST_TARGETS(131, test__dlck_xstream_stop_all_no_error__skips_failed_stop, 0),
+    TEST_TARGETS_ENV(132, test__dlck_xstream_fini_ult_body__no_nvme_env, 0),
 };
 
 int
