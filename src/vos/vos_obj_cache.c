@@ -322,7 +322,22 @@ obj_load_bkts(struct vos_pool *pool, struct vos_object *obj, struct vos_obj_p2_d
 	int                         i;
 
 	obj->obj_bkt_id0 = p2->p2_bkt_id0;
+	/*
+	 * Legacy pool only persists the primary bucket, p2_bkt_cnt & p2_bkt_extra are
+	 * overlapped with the reserved fields of old layout, don't trust them.
+	 */
+	if (!(pool->vp_feats & VOS_POOL_FEAT_MULTI_EBKT)) {
+		obj->obj_bkt_cnt = (p2->p2_bkt_id0 != UMEM_DEFAULT_MBKT_ID) ? 1 : 0;
+		return 0;
+	}
+
 	obj->obj_bkt_cnt = p2->p2_bkt_cnt;
+	/* Object created before the pool being upgraded, p2_bkt_cnt was never persisted */
+	if (obj->obj_bkt_cnt == 0 && p2->p2_bkt_id0 != UMEM_DEFAULT_MBKT_ID) {
+		D_ASSERT(UMOFF_IS_NULL(next));
+		obj->obj_bkt_cnt = 1;
+	}
+
 	while (!UMOFF_IS_NULL(next)) {
 		node_df = umem_off2ptr(vos_pool2umm(pool), next);
 
@@ -640,14 +655,28 @@ set_bkt_node_df(struct vos_obj_bkt_node_df *node_df, struct vos_obj_bkt_node *no
 		node_df->bn_bkt_ids[i] = node->bn_bkt_ids[i];
 }
 
-/* Sync the durable bucket chain with the in-memory one. */
+static inline bool
+bkt_node_df_equal(struct vos_obj_bkt_node_df *node_df, struct vos_obj_bkt_node *node)
+{
+	return node_df->bn_bkt_cnt == node->bn_bkt_cnt &&
+	       memcmp(node_df->bn_bkt_ids, node->bn_bkt_ids,
+		      sizeof(node->bn_bkt_ids[0]) * node->bn_bkt_cnt) == 0;
+}
+
+/*
+ * Sync the durable bucket chain with the in-memory one. The in-memory chain only grows,
+ * so it's always a superset of the durable chain. The durable chain is compared with the
+ * in-memory one instead of relying on in-memory dirty flags, so that a durable change
+ * rolled back by tx abort will be re-applied by the next call.
+ */
 static int
 obj_persist_bkts(struct vos_object *obj)
 {
-	struct umem_instance       *umm     = vos_obj2umm(obj);
-	struct vos_obj_p2_df       *p2      = (struct vos_obj_p2_df *)obj->obj_df;
-	struct vos_obj_bkt_node_df *node_df = NULL, *prev_df = NULL;
+	struct umem_instance       *umm = vos_obj2umm(obj);
+	struct vos_obj_p2_df       *p2  = (struct vos_obj_p2_df *)obj->obj_df;
+	struct vos_obj_bkt_node_df *node_df;
 	struct vos_obj_bkt_node    *node;
+	umem_off_t                 *next_df;
 	umem_off_t                  off;
 	int                         rc;
 
@@ -661,6 +690,12 @@ obj_persist_bkts(struct vos_object *obj)
 		D_ASSERT(p2->p2_bkt_id0 == obj->obj_bkt_id0);
 	}
 
+	/* Legacy pool only persists the primary bucket */
+	if (!(vos_obj2pool(obj)->vp_feats & VOS_POOL_FEAT_MULTI_EBKT)) {
+		D_ASSERT(obj->obj_bkt_cnt == 1 && obj->obj_bkt_nodes == NULL);
+		return 0;
+	}
+
 	D_ASSERT(obj->obj_bkt_cnt >= p2->p2_bkt_cnt);
 	if (obj->obj_bkt_cnt != p2->p2_bkt_cnt) {
 		rc = umem_tx_add_ptr(umm, &p2->p2_bkt_cnt, sizeof(p2->p2_bkt_cnt));
@@ -669,50 +704,32 @@ obj_persist_bkts(struct vos_object *obj)
 		p2->p2_bkt_cnt = obj->obj_bkt_cnt;
 	}
 
-	if (!UMOFF_IS_NULL(p2->p2_bkt_extra))
-		node_df = umem_off2ptr(umm, p2->p2_bkt_extra);
-
+	next_df = &p2->p2_bkt_extra;
 	for (node = obj->obj_bkt_nodes; node != NULL; node = node->bn_next) {
-		if (node->bn_flags & VOS_BKT_NODE_FL_CREATE) {
-			D_ASSERT(node_df == NULL);
-
+		if (UMOFF_IS_NULL(*next_df)) {
+			/* The new node is covered by the tx, no need to tx_add before writing */
 			off = umem_zalloc(umm, sizeof(*node_df));
 			if (UMOFF_IS_NULL(off))
 				return -DER_NOSPACE;
 
-			if (UMOFF_IS_NULL(p2->p2_bkt_extra)) {
-				rc = umem_tx_add_ptr(umm, &p2->p2_bkt_extra,
-						     sizeof(p2->p2_bkt_extra));
-				if (rc)
-					return rc;
-				p2->p2_bkt_extra = off;
-			} else {
-				D_ASSERT(prev_df != NULL);
-				rc = umem_tx_add_ptr(umm, &prev_df->bn_next,
-						     sizeof(prev_df->bn_next));
-				if (rc)
-					return rc;
-				prev_df->bn_next = off;
-			}
+			rc = umem_tx_add_ptr(umm, next_df, sizeof(*next_df));
+			if (rc)
+				return rc;
+			*next_df = off;
 
 			node_df = umem_off2ptr(umm, off);
 			set_bkt_node_df(node_df, node);
-
-		} else if (node->bn_flags & VOS_BKT_NODE_FL_DIRTY) {
-			D_ASSERT(node_df != NULL);
-
-			rc = umem_tx_add_ptr(umm, node_df, sizeof(*node_df));
-			if (rc)
-				return rc;
-			set_bkt_node_df(node_df, node);
+		} else {
+			node_df = umem_off2ptr(umm, *next_df);
+			if (!bkt_node_df_equal(node_df, node)) {
+				D_ASSERT(node_df->bn_bkt_cnt <= node->bn_bkt_cnt);
+				rc = umem_tx_add_ptr(umm, node_df, sizeof(*node_df));
+				if (rc)
+					return rc;
+				set_bkt_node_df(node_df, node);
+			}
 		}
-
-		/* Clear node flags */
-		node->bn_flags = 0;
-
-		prev_df = node_df;
-		if (node_df != NULL)
-			node_df = umem_off2ptr(umm, node_df->bn_next);
+		next_df = &node_df->bn_next;
 	}
 
 	return 0;
@@ -1316,8 +1333,8 @@ out:
 	return rc;
 }
 
-int
-vos_obj_bkt_update(struct vos_object *obj, umem_off_t umoff, bool shared)
+static int
+obj_bkt_update(struct vos_object *obj, umem_off_t umoff, bool shared, bool *changed)
 {
 	struct umem_instance    *umm = vos_obj2umm(obj);
 	struct vos_obj_bkt_node *node, *last = NULL, *found_node = NULL;
@@ -1331,6 +1348,7 @@ vos_obj_bkt_update(struct vos_object *obj, umem_off_t umoff, bool shared)
 	if (obj->obj_bkt_id0 == UMEM_DEFAULT_MBKT_ID) {
 		/* The object has no E bucket yet, the spillover bucket becomes the primary one */
 		set_primary_bkt(obj, bkt_id);
+		*changed = true;
 		return obj_repin_bkt(obj);
 	}
 
@@ -1364,12 +1382,11 @@ vos_obj_bkt_update(struct vos_object *obj, umem_off_t umoff, bool shared)
 		else
 			obj->obj_bkt_nodes = node;
 		last = node;
-		last->bn_flags |= VOS_BKT_NODE_FL_CREATE;
 	}
 
 	last->bn_bkt_ids[last->bn_bkt_cnt++] = vos_bkt_id_encode(bkt_id, shared);
-	last->bn_flags |= VOS_BKT_NODE_FL_DIRTY;
 	obj->obj_bkt_cnt++;
+	*changed = true;
 
 	/* A new spillover bucket is added to object, repin object */
 	return obj_repin_bkt(obj);
@@ -1380,8 +1397,44 @@ found:
 		if (shared_cnt == VOS_OBJ_BKTS_MAX)
 			return -DER_NOTSUPPORTED;
 		found_node->bn_bkt_ids[idx] |= VOS_BKT_ID_SHARED_FLAG;
-		found_node->bn_flags |= VOS_BKT_NODE_FL_DIRTY;
+		*changed = true;
 	}
 
 	return 0;
+}
+
+int
+vos_obj_persist_bkts(struct vos_object *obj)
+{
+	/* pmem mode or non-evictable pool, the object isn't bound to any E bucket */
+	if (!vos_pool_is_evictable(vos_obj2pool(obj)))
+		return 0;
+
+	/* New object being created, the bucket chain will be persisted by incarnate */
+	if (obj->obj_df == NULL || obj->obj_bkt_id0 == UMEM_DEFAULT_MBKT_ID)
+		return 0;
+
+	D_ASSERT(umem_tx_inprogress(vos_obj2umm(obj)));
+	return obj_persist_bkts(obj);
+}
+
+int
+vos_obj_bkt_update(struct vos_object *obj, umem_off_t umoff, bool shared)
+{
+	bool changed = false;
+	int  rc;
+
+	rc = obj_bkt_update(obj, umoff, shared, &changed);
+	if (rc != 0 || !changed)
+		return rc;
+
+	/*
+	 * Allocation within a tx (e.g. tree nodes allocated after vos_obj_incarnate()) must
+	 * persist the bucket chain in the same tx, otherwise the new bucket is lost on restart.
+	 * Reservations outside a tx are persisted on publish.
+	 */
+	if (umem_tx_inprogress(vos_obj2umm(obj)))
+		rc = vos_obj_persist_bkts(obj);
+
+	return rc;
 }

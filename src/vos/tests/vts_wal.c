@@ -3538,6 +3538,489 @@ wal_soemb_spill_order_test(void **state)
 #undef WAL45_NEXP
 #undef WAL45_BKT_WIN
 
+/*
+ * Large object (spreads over multiple E buckets) tests.
+ *
+ * Records are 1K array extents (stored in SCM, so in the object's E buckets), 128 records
+ * per dkey. Record @n is in dkey (n / LOBJ_REC_PER_DKEY) at offset (n % LOBJ_REC_PER_DKEY).
+ */
+#define LOBJ_IO_SIZE        1024
+#define LOBJ_REC_PER_DKEY   128
+#define LOBJ_BKT_CNT        3
+#define LOBJ_REC_MAX        (LOBJ_BKT_CNT * 2 * MDTEST_MB_SIZE / LOBJ_IO_SIZE)
+/* Records to be written after the primary bucket is full in single E bucket mode */
+#define LOBJ_OVERFLOW_REC   1024
+#define LOBJ_ABORT_ALLOC_SZ (32 * 1024)
+
+struct large_obj {
+	daos_unit_oid_t lo_oid;
+	daos_epoch_t    lo_epoch;
+	uint32_t        lo_rec_nr;
+	/* Generation of the first LOBJ_REC_PER_DKEY records, bumped on overwrite */
+	uint32_t        lo_gen;
+	uint32_t        lo_bkt_ids[VOS_OBJ_BKTS_MAX];
+	uint32_t        lo_bkt_cnt;
+	uint64_t        lo_bkt_used[VOS_OBJ_BKTS_MAX];
+};
+
+static void
+lobj_buf_render(char *buf, uint32_t rec, uint32_t gen)
+{
+	int i;
+
+	for (i = 0; i < LOBJ_IO_SIZE; i++)
+		buf[i] = (char)(rec * 7 + gen * 13 + i);
+}
+
+static int
+lobj_rw(struct io_test_args *arg, struct large_obj *lo, uint32_t rec, char *buf, bool update)
+{
+	uint64_t    dkey = rec / LOBJ_REC_PER_DKEY;
+	daos_key_t  dkey_iov;
+	daos_iod_t  iod  = {0};
+	daos_recx_t recx = {0};
+	d_sg_list_t sgl  = {0};
+	int         rc;
+
+	arg->oid = lo->lo_oid;
+	d_iov_set(&dkey_iov, &dkey, sizeof(dkey));
+
+	rc = d_sgl_init(&sgl, 1);
+	assert_rc_equal(rc, 0);
+	sgl.sg_iovs[0].iov_buf     = buf;
+	sgl.sg_iovs[0].iov_buf_len = LOBJ_IO_SIZE;
+	sgl.sg_iovs[0].iov_len     = LOBJ_IO_SIZE;
+
+	iod.iod_name  = dkey_iov;
+	iod.iod_nr    = 1;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_size  = 1;
+	recx.rx_idx   = (rec % LOBJ_REC_PER_DKEY) * LOBJ_IO_SIZE;
+	recx.rx_nr    = LOBJ_IO_SIZE;
+	iod.iod_recxs = &recx;
+
+	if (update)
+		rc = io_test_obj_update(arg, ++lo->lo_epoch, 0, &dkey_iov, &iod, &sgl, NULL, true);
+	else
+		rc = io_test_obj_fetch(arg, lo->lo_epoch, 0, &dkey_iov, &iod, &sgl, true);
+
+	d_sgl_fini(&sgl, false);
+	return rc;
+}
+
+static void
+lobj_update(struct io_test_args *arg, struct large_obj *lo, uint32_t rec)
+{
+	char buf[LOBJ_IO_SIZE];
+	int  rc;
+
+	lobj_buf_render(buf, rec, rec < LOBJ_REC_PER_DKEY ? lo->lo_gen : 0);
+	rc = lobj_rw(arg, lo, rec, buf, true);
+	assert_rc_equal(rc, 0);
+}
+
+static void
+lobj_verify_rec(struct io_test_args *arg, struct large_obj *lo, uint32_t rec)
+{
+	char buf[LOBJ_IO_SIZE], expect[LOBJ_IO_SIZE];
+	int  rc;
+
+	memset(buf, 0, sizeof(buf));
+	rc = lobj_rw(arg, lo, rec, buf, false);
+	assert_rc_equal(rc, 0);
+	lobj_buf_render(expect, rec, rec < LOBJ_REC_PER_DKEY ? lo->lo_gen : 0);
+	assert_memory_equal(buf, expect, LOBJ_IO_SIZE);
+}
+
+/* Fetch & verify every @stride records, plus the last record */
+static void
+lobj_verify(struct io_test_args *arg, struct large_obj *lo, uint32_t stride)
+{
+	uint32_t rec;
+
+	for (rec = 0; rec < lo->lo_rec_nr; rec += stride)
+		lobj_verify_rec(arg, lo, rec);
+	lobj_verify_rec(arg, lo, lo->lo_rec_nr - 1);
+	print_message("Verified %u records of object " DF_UOID "\n", lo->lo_rec_nr,
+		      DP_UOID(lo->lo_oid));
+}
+
+static uint64_t
+lobj_bkt_usage(struct io_test_args *arg, uint32_t bkt_id)
+{
+	struct umem_pool *umm_pool = vos_cont2umm(vos_hdl2cont(arg->ctx.tc_co_hdl))->umm_pool;
+	uint64_t          used, total;
+	int               rc;
+
+	rc = umempobj_get_mbusage(umm_pool, bkt_id, &used, &total);
+	assert_rc_equal(rc, 0);
+	return used;
+}
+
+/* Retrieve the object buckets from the object cache */
+static void
+lobj_get_bkts(struct io_test_args *arg, struct large_obj *lo, uint32_t *ids, uint32_t *cnt)
+{
+	struct vos_container *cont = vos_hdl2cont(arg->ctx.tc_co_hdl);
+	struct vos_object    *obj;
+	umem_bucket_req_t     req;
+	int                   rc;
+
+	rc = vos_obj_acquire(cont, lo->lo_oid, false, &obj);
+	assert_rc_equal(rc, 0);
+	vos_obj_bkt2req(obj, ids, &req);
+	*cnt = req.ubr_bkt_cnt;
+	/* The in-memory bucket count must match the bucket list */
+	assert_int_equal(obj->obj_bkt_cnt, req.ubr_bkt_cnt);
+	vos_obj_release(obj, 0, false);
+}
+
+/* Bucket list of the object must not be changed (e.g. reloaded from durable format) */
+static void
+lobj_check_bkts(struct io_test_args *arg, struct large_obj *lo)
+{
+	uint32_t ids[VOS_OBJ_BKTS_MAX], cnt;
+
+	lobj_get_bkts(arg, lo, ids, &cnt);
+	assert_int_equal(cnt, lo->lo_bkt_cnt);
+	assert_memory_equal(ids, lo->lo_bkt_ids, sizeof(ids[0]) * cnt);
+}
+
+/*
+ * Write a large object until it spreads over @bkt_cnt E buckets (multiple E buckets mode),
+ * or until LOBJ_OVERFLOW_REC records are written after the primary bucket is full (single
+ * E bucket mode, @bkt_cnt == 1).
+ */
+static void
+lobj_fill(struct io_test_args *arg, struct large_obj *lo, uint32_t bkt_cnt, daos_epoch_t epoch)
+{
+	uint32_t ids[VOS_OBJ_BKTS_MAX], cnt = 0;
+	uint64_t ne_init, ne_used, used, prev_used = 0;
+	uint32_t overflow = 0;
+	int      i, j;
+
+	memset(lo, 0, sizeof(*lo));
+	lo->lo_oid   = dts_unit_oid_gen(DAOS_OT_ARRAY, 0);
+	lo->lo_epoch = epoch;
+	ne_init      = lobj_bkt_usage(arg, UMEM_DEFAULT_MBKT_ID);
+
+	while (lo->lo_rec_nr < LOBJ_REC_MAX) {
+		lobj_update(arg, lo, lo->lo_rec_nr);
+		if ((++lo->lo_rec_nr % CHECKPOINT_FREQ) == 0)
+			checkpoint_fn(&arg->ctx.tc_po_hdl);
+
+		lobj_get_bkts(arg, lo, ids, &cnt);
+		assert_true(cnt >= 1 && cnt <= bkt_cnt);
+		if (bkt_cnt > 1) {
+			if (cnt == bkt_cnt)
+				break;
+			continue;
+		}
+
+		/* Single E bucket mode, the overflow goes to NE bucket */
+		used = lobj_bkt_usage(arg, ids[0]);
+		if (overflow > 0 || (prev_used != 0 && used == prev_used)) {
+			if (++overflow == LOBJ_OVERFLOW_REC)
+				break;
+		}
+		prev_used = used;
+	}
+	assert_true(lo->lo_rec_nr < LOBJ_REC_MAX);
+
+	lo->lo_bkt_cnt = cnt;
+	memcpy(lo->lo_bkt_ids, ids, sizeof(ids[0]) * cnt);
+	ne_used = lobj_bkt_usage(arg, UMEM_DEFAULT_MBKT_ID);
+
+	print_message("Object " DF_UOID " written %u records, NE used: " DF_U64 " -> " DF_U64 "\n",
+		      DP_UOID(lo->lo_oid), lo->lo_rec_nr, ne_init, ne_used);
+	for (i = 0; i < cnt; i++) {
+		assert_int_not_equal(ids[i], UMEM_DEFAULT_MBKT_ID);
+		for (j = 0; j < i; j++)
+			assert_int_not_equal(ids[i], ids[j]);
+		lo->lo_bkt_used[i] = lobj_bkt_usage(arg, ids[i]);
+		print_message("  bucket[%d]: %u, used: " DF_U64 "\n", i, ids[i],
+			      lo->lo_bkt_used[i]);
+	}
+
+	/* The overflow data landed in NE bucket */
+	if (bkt_cnt == 1)
+		assert_true(ne_used >= ne_init + (uint64_t)LOBJ_OVERFLOW_REC * LOBJ_IO_SIZE);
+}
+
+/* All the space consumed by the object (in the object's E buckets) is reclaimed */
+static void
+lobj_check_reclaimed(struct io_test_args *arg, struct large_obj *lo, struct umem_pool *umm_pool)
+{
+	uint64_t used, total;
+	int      i, rc;
+
+	for (i = 0; i < lo->lo_bkt_cnt; i++) {
+		rc = umempobj_get_mbusage(umm_pool, lo->lo_bkt_ids[i], &used, &total);
+		assert_rc_equal(rc, 0);
+		print_message("  bucket[%d]: %u, used: " DF_U64 " -> " DF_U64 "\n", i,
+			      lo->lo_bkt_ids[i], lo->lo_bkt_used[i], used);
+		assert_true(used < lo->lo_bkt_used[i] / 10);
+	}
+}
+
+static void
+lobj_pool_reopen(struct io_test_args *arg, bool checkpoint)
+{
+	arg->checkpoint = checkpoint;
+	wal_pool_refill(arg);
+	arg->checkpoint = false;
+}
+
+static bool lobj_multi_ebkt_saved;
+
+static int
+setup_mb_io_single_ebkt(void **state)
+{
+	lobj_multi_ebkt_saved  = vos_multi_ebkt_enabled;
+	vos_multi_ebkt_enabled = false;
+	return setup_mb_io_v2(state);
+}
+
+static int
+teardown_mb_io_single_ebkt(void **state)
+{
+	int rc;
+
+	rc                     = teardown_mb_io(state);
+	vos_multi_ebkt_enabled = lobj_multi_ebkt_saved;
+	return rc;
+}
+
+/* Legacy pool doesn't support VOS_POOL_FEAT_MULTI_EBKT */
+static int
+setup_mb_io_legacy(void **state)
+{
+	int rc;
+
+	d_setenv("DAOS_NEMB_EMPTY_RECYCLE_THRESHOLD", "1", true);
+	memset(&test_args, 0, sizeof(test_args));
+	rc     = vts_ctx_init_ex(&test_args.ctx, MDTEST_VOS_SIZE_V2, MDTEST_META_BLOB_SIZE_V2,
+				 MDTEST_DATA_BLOB_SIZE_V2, VOS_POF_EXTERNAL_CHKPT, VOS_POOL_DF_2_8);
+	*state = (void *)&test_args;
+	return rc;
+}
+
+/* Large object I/O: update/fetch/overwrite across pool reopen (WAL replay & checkpoint) */
+static void
+p2_large_obj_io(void **state)
+{
+	struct io_test_args *arg  = *state;
+	struct vos_pool     *pool = vos_hdl2pool(arg->ctx.tc_po_hdl);
+	struct large_obj     lo;
+	uint32_t             rec;
+
+	assert_true(vos_pool_multi_ebkt(pool));
+	lobj_fill(arg, &lo, LOBJ_BKT_CNT, 1);
+	assert_int_equal(lo.lo_bkt_cnt, LOBJ_BKT_CNT);
+	lobj_verify(arg, &lo, 1);
+
+	/* Reopen pool after checkpoint, the bucket chain is loaded from meta blob */
+	lobj_pool_reopen(arg, true);
+	lobj_check_bkts(arg, &lo);
+	lobj_verify(arg, &lo, 1);
+
+	/* Overwrite the first dkey and append more records */
+	lo.lo_gen++;
+	for (rec = 0; rec < LOBJ_REC_PER_DKEY; rec++)
+		lobj_update(arg, &lo, rec);
+	for (rec = 0; rec < LOBJ_REC_PER_DKEY; rec++)
+		lobj_update(arg, &lo, lo.lo_rec_nr++);
+	lobj_check_bkts(arg, &lo);
+	lobj_verify(arg, &lo, 1);
+
+	/* Reopen pool without checkpoint, the overwrite/append are restored by WAL replay */
+	lobj_pool_reopen(arg, false);
+	lobj_check_bkts(arg, &lo);
+	lobj_verify(arg, &lo, 1);
+}
+
+/* Large object GC: reclaim by object punch & aggregation, then by container destroy */
+static void
+p2_large_obj_gc(void **state)
+{
+	struct io_test_args *arg  = *state;
+	struct vos_pool     *pool = vos_hdl2pool(arg->ctx.tc_po_hdl);
+	struct umem_pool    *umm_pool;
+	struct large_obj     lo[2];
+	daos_epoch_t         epoch;
+	int                  rc;
+
+	assert_true(vos_pool_multi_ebkt(pool));
+	lobj_fill(arg, &lo[0], LOBJ_BKT_CNT, 1);
+	assert_int_equal(lo[0].lo_bkt_cnt, LOBJ_BKT_CNT);
+
+	/* Reopen pool to drop the cached object, GC needs to pin buckets from durable chain */
+	lobj_pool_reopen(arg, true);
+	lobj_check_bkts(arg, &lo[0]);
+	/* lobj_check_bkts() loaded the object into cache, reopen again to drop it */
+	lobj_pool_reopen(arg, true);
+
+	epoch = lo[0].lo_epoch + 1;
+	reclaim_obj(arg, &lo[0].lo_oid, 1, &epoch);
+	print_message("Object " DF_UOID " reclaimed by punch & aggregation\n",
+		      DP_UOID(lo[0].lo_oid));
+	umm_pool = vos_cont2umm(vos_hdl2cont(arg->ctx.tc_co_hdl))->umm_pool;
+	lobj_check_reclaimed(arg, &lo[0], umm_pool);
+
+	/* Fill another large object, then reclaim it by container destroy */
+	lobj_fill(arg, &lo[1], LOBJ_BKT_CNT, epoch);
+	assert_int_equal(lo[1].lo_bkt_cnt, LOBJ_BKT_CNT);
+	lobj_pool_reopen(arg, true);
+
+	umm_pool = vos_cont2umm(vos_hdl2cont(arg->ctx.tc_co_hdl))->umm_pool;
+	rc       = vos_cont_close(arg->ctx.tc_co_hdl);
+	assert_rc_equal(rc, 0);
+	arg->ctx.tc_step = TCX_CO_CREATE;
+
+	rc = vos_cont_destroy(arg->ctx.tc_po_hdl, arg->ctx.tc_co_uuid);
+	assert_rc_equal(rc, 0);
+	arg->ctx.tc_step = TCX_PO_CREATE_OPEN;
+
+	gc_wait();
+	print_message("Object " DF_UOID " reclaimed by container destroy\n", DP_UOID(lo[1].lo_oid));
+	lobj_check_reclaimed(arg, &lo[1], umm_pool);
+}
+
+/*
+ * Single E bucket mode (legacy pool or DAOS_MD_ON_SSD_MULTI_EBKT=0): the object never
+ * spills over to other E buckets, the overflow goes to NE bucket.
+ */
+static void
+p2_large_obj_single_ebkt(void **state)
+{
+	struct io_test_args  *arg  = *state;
+	struct vos_pool      *pool = vos_hdl2pool(arg->ctx.tc_po_hdl);
+	struct vos_object    *obj;
+	struct vos_obj_p2_df *p2;
+	struct umem_pool     *umm_pool;
+	struct large_obj      lo;
+	daos_epoch_t          epoch;
+	uint64_t              ne_used, ne_reclaimed;
+	uint32_t              rec;
+	bool                  legacy;
+	int                   rc;
+
+	legacy = !(pool->vp_feats & VOS_POOL_FEAT_MULTI_EBKT);
+	print_message("%s pool, multiple E buckets mode is %s\n", legacy ? "Legacy" : "Current",
+		      vos_multi_ebkt_enabled ? "enabled" : "disabled");
+	assert_false(vos_pool_multi_ebkt(pool));
+
+	lobj_fill(arg, &lo, 1, 1);
+	assert_int_equal(lo.lo_bkt_cnt, 1);
+	ne_used = lobj_bkt_usage(arg, UMEM_DEFAULT_MBKT_ID);
+
+	/* Check the durable format, legacy pool only persists the primary bucket */
+	rc = vos_obj_acquire(vos_hdl2cont(arg->ctx.tc_co_hdl), lo.lo_oid, false, &obj);
+	assert_rc_equal(rc, 0);
+	assert_null(obj->obj_bkt_nodes);
+	p2 = (struct vos_obj_p2_df *)obj->obj_df;
+	assert_int_equal(p2->p2_bkt_id0, lo.lo_bkt_ids[0]);
+	assert_int_equal(p2->p2_bkt_cnt, legacy ? 0 : 1);
+	assert_true(UMOFF_IS_NULL(p2->p2_bkt_extra));
+	vos_obj_release(obj, 0, false);
+
+	lobj_verify(arg, &lo, 1);
+	lobj_pool_reopen(arg, true);
+	lobj_check_bkts(arg, &lo);
+	lobj_verify(arg, &lo, 1);
+
+	/* Overwrite the first dkey, it must not spill over to other E buckets */
+	lo.lo_gen++;
+	for (rec = 0; rec < LOBJ_REC_PER_DKEY; rec++)
+		lobj_update(arg, &lo, rec);
+	lobj_pool_reopen(arg, false);
+	lobj_check_bkts(arg, &lo);
+	lobj_verify(arg, &lo, 1);
+
+	epoch = lo.lo_epoch + 1;
+	reclaim_obj(arg, &lo.lo_oid, 1, &epoch);
+	umm_pool = vos_cont2umm(vos_hdl2cont(arg->ctx.tc_co_hdl))->umm_pool;
+	lobj_check_reclaimed(arg, &lo, umm_pool);
+
+	/* The overflow data in NE bucket is reclaimed as well */
+	ne_reclaimed = lobj_bkt_usage(arg, UMEM_DEFAULT_MBKT_ID);
+	print_message("NE used: " DF_U64 " -> " DF_U64 "\n", ne_used, ne_reclaimed);
+	assert_true(ne_reclaimed + (uint64_t)LOBJ_OVERFLOW_REC * LOBJ_IO_SIZE <= ne_used);
+}
+
+/*
+ * tx abort after a new E bucket being added: the durable bucket chain is rolled back while
+ * the in-memory chain keeps the new bucket, the next tx must re-persist the bucket chain.
+ */
+static void
+p2_large_obj_tx_abort(void **state)
+{
+	struct io_test_args  *arg  = *state;
+	struct vos_container *cont = vos_hdl2cont(arg->ctx.tc_co_hdl);
+	struct vos_object    *obj;
+	struct vos_obj_p2_df *p2;
+	struct umem_instance *umm;
+	struct large_obj      lo;
+	uint32_t              ids[VOS_OBJ_BKTS_MAX], cnt;
+	umem_off_t            off;
+	int                   rc;
+
+	assert_true(vos_pool_multi_ebkt(vos_cont2pool(cont)));
+	/* The new bucket will be appended to the existing extra bucket node */
+	lobj_fill(arg, &lo, LOBJ_BKT_CNT - 1, 1);
+	assert_int_equal(lo.lo_bkt_cnt, LOBJ_BKT_CNT - 1);
+
+	rc = vos_obj_acquire(cont, lo.lo_oid, true, &obj);
+	assert_rc_equal(rc, 0);
+	umm = vos_obj2umm(obj);
+	p2  = (struct vos_obj_p2_df *)obj->obj_df;
+	cnt = obj->obj_bkt_cnt;
+	assert_int_equal(p2->p2_bkt_cnt, cnt);
+
+	rc = umem_tx_begin(umm, NULL);
+	assert_rc_equal(rc, 0);
+	while (obj->obj_bkt_cnt == cnt) {
+		off = vos_obj_alloc(umm, obj, LOBJ_ABORT_ALLOC_SZ, false);
+		assert_false(UMOFF_IS_NULL(off));
+	}
+	assert_int_equal(obj->obj_bkt_cnt, cnt + 1);
+	/* The new bucket is persisted within the same tx of allocation */
+	assert_int_equal(p2->p2_bkt_cnt, cnt + 1);
+
+	rc = umem_tx_abort(umm, -DER_CANCELED);
+	assert_rc_equal(rc, -DER_CANCELED);
+	assert_int_equal(p2->p2_bkt_cnt, cnt);
+	assert_int_equal(obj->obj_bkt_cnt, cnt + 1);
+
+	rc = umem_tx_begin(umm, NULL);
+	assert_rc_equal(rc, 0);
+	rc = vos_obj_persist_bkts(obj);
+	assert_rc_equal(rc, 0);
+	rc = umem_tx_commit(umm);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(p2->p2_bkt_cnt, cnt + 1);
+	vos_obj_release(obj, 0, false);
+
+	lobj_get_bkts(arg, &lo, ids, &cnt);
+	lo.lo_bkt_cnt = cnt;
+	memcpy(lo.lo_bkt_ids, ids, sizeof(ids[0]) * cnt);
+
+	/* The durable chain must match the in-memory one, with or without WAL replay */
+	lobj_pool_reopen(arg, false);
+	lobj_check_bkts(arg, &lo);
+	lobj_verify(arg, &lo, 1);
+	lobj_pool_reopen(arg, true);
+	lobj_check_bkts(arg, &lo);
+	lobj_verify(arg, &lo, 1);
+}
+
+#undef LOBJ_ABORT_ALLOC_SZ
+#undef LOBJ_IO_SIZE
+#undef LOBJ_REC_PER_DKEY
+#undef LOBJ_BKT_CNT
+#undef LOBJ_REC_MAX
+#undef LOBJ_OVERFLOW_REC
+
 static const struct CMUnitTest wal_tests[] = {
     {"WAL01: Basic pool/cont create/destroy test", wal_tst_pool_cont, NULL, NULL},
     {"WAL02: Basic pool/cont create/destroy test with checkpointing", wal_tst_pool_cont,
@@ -3588,6 +4071,16 @@ static const struct CMUnitTest wal_MB_tests[] = {
      setup_mb_io, teardown_mb_io},
     {"WAL45: soemb spill (bkt_cnt lt bkt_max) and promotion order by emb utilization",
      wal_soemb_spill_order_test, setup_mb_io, teardown_mb_io},
+    {"WAL46: P2 large object (multiple E buckets) I/O", p2_large_obj_io, setup_mb_io_v2,
+     teardown_mb_io},
+    {"WAL47: P2 large object (multiple E buckets) GC", p2_large_obj_gc, setup_mb_io_v2,
+     teardown_mb_io},
+    {"WAL48: P2 large object in single E bucket mode", p2_large_obj_single_ebkt,
+     setup_mb_io_single_ebkt, teardown_mb_io_single_ebkt},
+    {"WAL49: P2 large object on legacy pool", p2_large_obj_single_ebkt, setup_mb_io_legacy,
+     teardown_mb_io},
+    {"WAL50: P2 large object bucket chain on tx abort", p2_large_obj_tx_abort, setup_mb_io_v2,
+     teardown_mb_io},
 };
 
 int

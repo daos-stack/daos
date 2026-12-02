@@ -40,6 +40,9 @@ struct vos_self_mode		 self_mode = {
 	.self_lock	= PTHREAD_MUTEX_INITIALIZER,
 };
 
+/* Allow an object to spread over multiple E buckets, see DAOS_MD_ON_SSD_MULTI_EBKT */
+bool vos_multi_ebkt_enabled = true;
+
 #define DF_MAX_BUF 128
 void
 vos_report_layout_incompat(const char *type, int version, int min_version,
@@ -712,6 +715,11 @@ vos_mod_init(void)
 
 	D_INFO("Set aggregate NVMe record threshold to %u blocks (blk_sz:%lu).\n",
 	       vos_agg_nvme_thresh, VOS_BLK_SZ);
+
+	vos_multi_ebkt_enabled = true;
+	d_getenv_bool("DAOS_MD_ON_SSD_MULTI_EBKT", &vos_multi_ebkt_enabled);
+	D_INFO("Multiple E buckets per object is %s\n",
+	       vos_multi_ebkt_enabled ? "enabled" : "disabled");
 
 	d_getenv_bool("DAOS_DKEY_PUNCH_PROPAGATE", &vos_dkey_punch_propagate);
 	D_INFO("DKEY punch propagation is %s\n", vos_dkey_punch_propagate ? "enabled" : "disabled");

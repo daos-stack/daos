@@ -57,19 +57,11 @@ vos_bkt_id_is_shared(uint32_t bkt_id)
 	return (bkt_id & VOS_BKT_ID_SHARED_FLAG) != 0;
 }
 
-enum {
-	/** The bucket node is newly created */
-	VOS_BKT_NODE_FL_CREATE = (1 << 0),
-	/** The bucket node change is not committed */
-	VOS_BKT_NODE_FL_DIRTY = (1 << 1),
-};
-
 /* In-memory bucket node for the on-disk vos_obj_bkt_node_df */
 struct vos_obj_bkt_node {
 	uint32_t bn_bkt_ids[VOS_OBJ_BKT_NODE_CAP];
 	uint8_t  bn_bkt_cnt; /* valid entries in bn_bkt_ids[] */
-	uint8_t  bn_flags;
-	uint16_t bn_pad;
+	uint8_t  bn_pad[3];
 	void    *bn_next;
 };
 

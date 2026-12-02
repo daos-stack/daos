@@ -29,7 +29,7 @@ DEFAULT_CONT_PROPS = {
     "ec_cell_sz": 131072,
     "ec_pda": "1",
     "encryption": "off",
-    "global_version": "4",
+    "global_version": "5",
     "layout_type": "POSIX",
     "layout_version": 1,
     "max_snapshot": 0,
