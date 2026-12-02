@@ -1253,7 +1253,8 @@ obj_shard_tgts_query(struct dc_object *obj, uint32_t map_ver, uint32_t shard,
 	}
 	layout = obj->cob_shards;
 
-	shard_tgt->st_ec_tgt = 0;
+	/* Do not touch shard_tgt until the shard is known to be valid for the request. */
+
 	if (obj_is_ec(obj)) {
 		uint32_t tgt_idx;
 		uint32_t grp_idx;
@@ -1268,7 +1269,10 @@ obj_shard_tgts_query(struct dc_object *obj, uint32_t map_ver, uint32_t shard,
 			D_GOTO(unlock, rc = -DER_NONEXIST);
 		}
 		shard_tgt->st_ec_tgt = tgt_idx;
+	} else {
+		shard_tgt->st_ec_tgt = 0;
 	}
+
 	shard_tgt->st_rank	= obj_shard->do_target_rank;
 	shard_tgt->st_shard	= shard;
 	shard_tgt->st_shard_id	= obj_shard->do_id.id_shard;
