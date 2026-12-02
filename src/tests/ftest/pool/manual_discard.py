@@ -49,7 +49,7 @@ class PoolManualDiscard(TestWithServers):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             result = self.server_managers[0].search_engine_logs(pattern)
-            if any(data.passed and not data.timeout and data.stdout for data in result.output):
+            if any(data.passed and data.stdout for data in result.output):
                 return
             time.sleep(1)
         self.fail(
@@ -83,7 +83,7 @@ class PoolManualDiscard(TestWithServers):
         while time.monotonic() < deadline:
             result = manager.search_engine_logs(pattern)
             for data in result.output:
-                if host in data.hosts and data.passed and not data.timeout and data.stdout:
+                if host in data.hosts and data.passed and data.stdout:
                     self.log.info("Verified rank %s on %s: %s", rank, host, data.stdout)
                     return
             time.sleep(1)
@@ -117,8 +117,10 @@ class PoolManualDiscard(TestWithServers):
         expected_version = excluded["version"] + 1
         while time.monotonic() < deadline:
             updated = pool.query()["response"]
-            self.assertEqual(updated["disabled_ranks"], [rank])
-            self.assertEqual(updated["disabled_targets"], excluded["disabled_targets"])
+            self.assertEqual(updated["disabled_ranks"], [rank],
+                             "Disabled ranks changed during rank-domain exclusion")
+            self.assertEqual(updated["disabled_targets"], excluded["disabled_targets"],
+                             "Disabled target count changed during rank-domain exclusion")
             self.assertEqual(updated["rebuild"], excluded["rebuild"],
                              "Unexpected rebuild during rank-domain exclusion")
             if updated["version"] > excluded["version"]:
@@ -139,7 +141,8 @@ class PoolManualDiscard(TestWithServers):
         self.assertNotEqual(excluded["svc_ldr"], rank, "Do not restart the pool service leader")
         properties = manager.dmg.system_get_prop(properties="self_heal")["response"]
         self.assertEqual(len(properties), 1, f"Unexpected system properties: {properties}")
-        self.assertEqual(properties[0]["key"], "self_heal")
+        self.assertEqual(properties[0]["key"], "self_heal",
+                         f"Unexpected system property: {properties[0]}")
         self.assertIn("pool_exclude", properties[0]["value"].split(";"),
                       "The no-map test requires system self_heal to include pool_exclude")
         # LIFO cleanup restores the engine before clearing the previously registered
@@ -161,12 +164,15 @@ class PoolManualDiscard(TestWithServers):
         manager.start_ranks([rank])
         self.assertFalse(manager.check_rank_state([rank], ["joined"], max_checks=60),
                          f"Rank {rank} did not rejoin the system")
-        self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS))
+        self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS),
+                         "Failed to set the rebuild fault")
         restarted = pool.query()["response"]
         self.assertEqual(restarted["version"], excluded["version"],
                          "Pool map changed while restarting the excluded rank")
-        self.assertEqual(restarted["disabled_ranks"], [rank])
-        self.assertNotIn(rank, restarted["svc_reps"])
+        self.assertEqual(restarted["disabled_ranks"], [rank],
+                         "Disabled ranks changed after restarting the excluded rank")
+        self.assertNotIn(rank, restarted["svc_reps"],
+                         f"Restarted rank {rank} is still a pool service replica")
         self.assertEqual(restarted["rebuild"], excluded["rebuild"],
                          "Unexpected rebuild while restarting the excluded rank")
         pool.verify_query_targets_state([rank], "down")
@@ -196,7 +202,7 @@ class PoolManualDiscard(TestWithServers):
 
         :avocado: tags=all,daily_regression
         :avocado: tags=hw,medium
-        :avocado: tags=pool,rebuild,fault_injection,manual_discard
+        :avocado: tags=pool,rebuild,faults,fault_injection,manual_discard
         :avocado: tags=PoolManualDiscard,test_manual_discard
         """
         self.run_manual_discard()
@@ -210,7 +216,7 @@ class PoolManualDiscard(TestWithServers):
 
         :avocado: tags=all,daily_regression
         :avocado: tags=hw,medium
-        :avocado: tags=pool,rebuild,fault_injection,manual_discard
+        :avocado: tags=pool,rebuild,faults,fault_injection,manual_discard
         :avocado: tags=PoolManualDiscard,test_manual_discard_no_map
         """
         self.run_manual_discard(restart_rank=True)
@@ -218,24 +224,24 @@ class PoolManualDiscard(TestWithServers):
     def verify_discard_rejected(self, pool, container, rank, target_states, rejection_log):
         """Require leader rejection without changing discard history, pool state or data."""
         before = pool.query(show_enabled=True)["response"]
-        self.assertEqual(before["rebuild"]["status"], 0)
-        self.assertIn(before["rebuild"]["state"], ("idle", "done"))
+        self.assertEqual(before["rebuild"]["status"], 0,
+                         f"Unexpected rebuild status before discard: {before['rebuild']}")
+        self.assertIn(before["rebuild"]["state"], ("idle", "done"),
+                      f"Unexpected rebuild state before discard: {before['rebuild']}")
         infos = pool.query_targets(rank=rank)["response"]["Infos"]
-        self.assertEqual([info["target_state"] for info in infos], target_states)
+        self.assertEqual([info["target_state"] for info in infos], target_states,
+                         f"Unexpected target states on rank {rank} before discard: {infos}")
         states = pool.dmg.pool_query_discard(pool.identifier, str(rank))["response"]["states"]
         self.assertEqual(len(states), 1, f"Unexpected discard response: {states}")
-        self.assertEqual(states[0]["rank"], rank)
-        self.assertEqual(states[0]["query_status"], 0)
-        self.assertEqual(states[0]["phase"], NEVER)
-        self.assertEqual(states[0]["status"], 0)
+        self.assertEqual(states[0]["rank"], rank, f"Unexpected discard rank: {states}")
+        self.assertEqual(states[0]["query_status"], 0, f"Discard query failed: {states}")
+        self.assertEqual(states[0]["phase"], NEVER,
+                         f"Expected no previous discard on rank {rank}: {states}")
+        self.assertEqual(states[0]["status"], 0, f"Unexpected initial discard status: {states}")
 
         # Leader validation fails before any per-rank acceptance results exist.
-        original_exception = pool.dmg.exit_status_exception
-        try:
-            pool.dmg.exit_status_exception = False
+        with pool.dmg.no_exception():
             result = pool.dmg.pool_discard(pool.identifier, str(rank), quiesce_sec=0)
-        finally:
-            pool.dmg.exit_status_exception = original_exception
         self.assertNotEqual(result.exit_status, 0, "Discard unexpectedly accepted an unsafe rank")
         self.assertIn("DER_INVAL", result.stdout_text + result.stderr_text,
                       f"Discard failed for an unexpected reason: {result}")
@@ -245,7 +251,8 @@ class PoolManualDiscard(TestWithServers):
         for key in ("version", "enabled_ranks", "disabled_ranks", "disabled_targets", "rebuild"):
             self.assertEqual(after[key], before[key], f"Rejected discard changed {key}")
         infos = pool.query_targets(rank=rank)["response"]["Infos"]
-        self.assertEqual([info["target_state"] for info in infos], target_states)
+        self.assertEqual([info["target_state"] for info in infos], target_states,
+                         f"Rejected discard changed target states on rank {rank}: {infos}")
         self.assertEqual(
             pool.dmg.pool_query_discard(pool.identifier, str(rank))["response"]["states"], states,
             "Rejected discard changed the recorded discard state")
@@ -264,12 +271,12 @@ class PoolManualDiscard(TestWithServers):
 
         :avocado: tags=all,daily_regression
         :avocado: tags=hw,medium
-        :avocado: tags=pool,rebuild,fault_injection,manual_discard
+        :avocado: tags=pool,rebuild,faults,fault_injection,manual_discard
         :avocado: tags=PoolManualDiscard,test_manual_discard_negative
         """
         ranks = sorted(self.server_managers[0].ranks)
         self.assertEqual(len(ranks), 3, "This test requires exactly three engine ranks")
-        rank = ranks[-1]
+        rank = self.random.choice(ranks)
         target_rejection = (
             f"discard rank {rank} target [0-9]+: status [0-9]+ is not "
             "DOWN/DOWNOUT, rejecting the whole request")
@@ -278,10 +285,12 @@ class PoolManualDiscard(TestWithServers):
             pool = self.get_pool(properties="rd_fac:2,reintegration:data_sync")
             pool.verify_prop({"reintegration": "data_sync"})
             initial = pool.query(show_enabled=True)["response"]
-            self.assertEqual(sorted(initial["enabled_ranks"]), ranks)
-            self.assertEqual(initial["disabled_targets"], 0)
-            self.assertEqual(initial["rebuild"]["state"], "idle")
-            self.assertEqual(initial["rebuild"]["status"], 0)
+            self.assertEqual(sorted(initial["enabled_ranks"]), ranks,
+                             "Unexpected enabled ranks in the new pool")
+            self.assertEqual(initial["disabled_targets"], 0, "New pool has disabled targets")
+            self.assertEqual(initial["rebuild"]["state"], "idle",
+                             "New pool rebuild state is not idle")
+            self.assertEqual(initial["rebuild"]["status"], 0, "New pool reports a rebuild error")
             container = self.get_container(pool)
             container.write_objects(obj_class="OC_RP_3G1")
             self.assertTrue(container.read_objects(), "Initial data verification failed")
@@ -291,7 +300,8 @@ class PoolManualDiscard(TestWithServers):
                 self.assertEqual(sorted(layout), ranks, "Expected one replica on each engine")
             target_count = len(pool.query_targets(rank=rank)["response"]["Infos"])
             self.assertGreater(target_count, 1, "Partial exclusion requires multiple targets")
-            self.assertEqual(initial["total_targets"], target_count * len(ranks))
+            self.assertEqual(initial["total_targets"], target_count * len(ranks),
+                             "Unexpected total target count in the new pool")
             if mode != "data_sync":
                 self.log_step(f"Switch reintegration to {mode} after data preparation")
                 pool.set_property("reintegration", mode)
@@ -306,7 +316,8 @@ class PoolManualDiscard(TestWithServers):
             pool.set_property("self_heal", "exclude")
             # LIFO cleanup clears the process-wide fault before this container and pool.
             self.register_cleanup(self.set_rebuild_fault)
-            self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS))
+            self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS),
+                             f"Failed to set the rebuild fault for the {mode} case")
             if mode == "data_sync":
                 self.log_step(f"Exclude only target 0 and require rejection of rank {rank}")
                 pool.exclude(str(rank), tgt_idx="0")
@@ -322,9 +333,12 @@ class PoolManualDiscard(TestWithServers):
             self.verify_discard_rejected(pool, container, rank, target_states, rejection_log)
 
             self.log_step(f"Clear the fault and destroy the {mode} test pool")
-            self.assertFalse(self.set_rebuild_fault())
-            self.assertTrue(container.destroy())
-            self.assertFalse(self.remove_pool(pool))
+            self.assertFalse(self.set_rebuild_fault(),
+                             f"Failed to clear the rebuild fault after the {mode} case")
+            self.assertTrue(container.destroy(),
+                            f"Failed to destroy the container after the {mode} case")
+            self.assertFalse(self.remove_pool(pool),
+                             f"Failed to remove the pool after the {mode} case")
 
     def wait_for_manual_discard_phase(self, pool, rank, phase, map_version, timeout):
         """Require the requested phase of this pool's manual discard, not stale history."""
@@ -334,14 +348,15 @@ class PoolManualDiscard(TestWithServers):
             states = pool.dmg.pool_query_discard(pool.identifier, str(rank))["response"]["states"]
             self.assertEqual(len(states), 1, f"Unexpected discard response: {states}")
             state = states[0]
-            self.assertEqual(state["rank"], rank)
+            self.assertEqual(state["rank"], rank, f"Unexpected discard rank: {state}")
             self.assertEqual(state["query_status"], 0, f"Discard query failed: {state}")
             self.assertEqual(state["status"], 0, f"Manual discard failed: {state}")
             self.assertEqual(state["source"], MANUAL_SOURCE,
                              f"Manual discard was replaced: {state}")
             self.assertEqual(state["map_version"], map_version,
                              f"Discard validation version changed: {state}")
-            self.assertIn(state["phase"], (DISCARDING, QUIESCING, DONE))
+            self.assertIn(state["phase"], (DISCARDING, QUIESCING, DONE),
+                          f"Unexpected manual discard phase: {state}")
             if state["phase"] == phase:
                 self.log.info("Verified manual discard pool=%s rank=%s state=%s",
                               pool.uuid, rank, state)
@@ -363,20 +378,22 @@ class PoolManualDiscard(TestWithServers):
 
         :avocado: tags=all,daily_regression
         :avocado: tags=hw,medium
-        :avocado: tags=pool,rebuild,fault_injection,manual_discard
+        :avocado: tags=pool,rebuild,faults,fault_injection,manual_discard
         :avocado: tags=PoolManualDiscard,test_manual_discard_quiescing_reintegrate
         """
         ranks = sorted(self.server_managers[0].ranks)
         self.assertEqual(len(ranks), 3, "This test requires exactly three engine ranks")
-        rank = ranks[-1]
+        rank = self.random.choice(ranks)
         self.log_step("Create a DATA_SYNC pool and write replicated objects")
         pool = self.get_pool(properties="rd_fac:2,reintegration:data_sync")
         pool.verify_prop({"reintegration": "data_sync"})
         initial = pool.query(show_enabled=True)["response"]
-        self.assertEqual(sorted(initial["enabled_ranks"]), ranks)
-        self.assertEqual(initial["disabled_targets"], 0)
-        self.assertEqual(initial["rebuild"]["state"], "idle")
-        self.assertEqual(initial["rebuild"]["status"], 0)
+        self.assertEqual(sorted(initial["enabled_ranks"]), ranks,
+                         "Unexpected enabled ranks in the new pool")
+        self.assertEqual(initial["disabled_targets"], 0, "New pool has disabled targets")
+        self.assertEqual(initial["rebuild"]["state"], "idle",
+                         "New pool rebuild state is not idle")
+        self.assertEqual(initial["rebuild"]["status"], 0, "New pool reports a rebuild error")
         container = self.get_container(pool)
         container.write_objects(obj_class="OC_RP_3G1")
         self.assertTrue(container.read_objects(), "Initial data verification failed")
@@ -392,18 +409,22 @@ class PoolManualDiscard(TestWithServers):
         pool.set_property("self_heal", "exclude")
         # LIFO cleanup clears the process-wide fault before container and pool teardown.
         self.register_cleanup(self.set_rebuild_fault)
-        self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS))
+        self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS),
+                         "Failed to set the rebuild fault")
         pool.exclude(str(rank))
         self.verify_exclude_skipped_rebuild(pool)
         excluded = pool.query()["response"]
-        self.assertGreater(excluded["version"], initial["version"])
-        self.assertEqual(excluded["disabled_ranks"], [rank])
+        self.assertGreater(excluded["version"], initial["version"],
+                           "Pool map version did not advance after exclusion")
+        self.assertEqual(excluded["disabled_ranks"], [rank],
+                         f"Expected only rank {rank} to be disabled after exclusion")
         self.assertEqual(excluded["rebuild"], dict(
-            initial["rebuild"], state="done", derived_state="done", degraded=True))
+            initial["rebuild"], state="done", derived_state="done", degraded=True),
+            "Unexpected rebuild status after suppressed exclude")
         pool.verify_query_targets_state([rank], "down")
 
         # Clear the fault before discard so reintegration can schedule its rebuild.
-        self.assertFalse(self.set_rebuild_fault())
+        self.assertFalse(self.set_rebuild_fault(), "Failed to clear the rebuild fault")
         quiesce = 120
         self.log_step(f"Submit manual discard with {quiesce}s quiesce and observe QUIESCING")
         pool.dmg.pool_discard(pool.identifier, str(rank), quiesce_sec=quiesce)
@@ -431,11 +452,16 @@ class PoolManualDiscard(TestWithServers):
         self.log_step("Wait for reintegration, verify the original data and restore self_heal")
         pool.wait_for_rebuild_to_end()
         reintegrated = pool.query(show_enabled=True)["response"]
-        self.assertGreater(reintegrated["version"], excluded["version"])
-        self.assertEqual(reintegrated["rebuild"]["status"], 0)
-        self.assertEqual(reintegrated["rebuild"]["state"], "done")
-        self.assertEqual(reintegrated["disabled_targets"], 0)
-        self.assertEqual(sorted(reintegrated["enabled_ranks"]), ranks)
+        self.assertGreater(reintegrated["version"], excluded["version"],
+                           "Pool map version did not advance after reintegration")
+        self.assertEqual(reintegrated["rebuild"]["status"], 0,
+                         "Reintegration reported a rebuild error")
+        self.assertEqual(reintegrated["rebuild"]["state"], "done",
+                         "Rebuild did not complete after reintegration")
+        self.assertEqual(reintegrated["disabled_targets"], 0,
+                         "Disabled targets remain after reintegration")
+        self.assertEqual(sorted(reintegrated["enabled_ranks"]), ranks,
+                         "Unexpected enabled ranks after reintegration")
         pool.verify_query_targets_state([rank], "up_in")
         self.wait_for_manual_discard_phase(pool, rank, DONE, excluded["version"], 5)
         self.assertTrue(container.read_objects(), "Data verification failed after reintegration")
@@ -449,19 +475,22 @@ class PoolManualDiscard(TestWithServers):
         pool = self.get_pool()
         pool.verify_prop({"reintegration": "data_sync"})
         initial = pool.query(show_enabled=True)["response"]
-        self.assertEqual(sorted(initial["enabled_ranks"]), ranks)
-        self.assertEqual(initial["disabled_targets"], 0)
-        self.assertEqual(initial["rebuild"]["state"], "idle")
-        self.assertEqual(initial["rebuild"]["status"], 0)
+        self.assertEqual(sorted(initial["enabled_ranks"]), ranks,
+                         "Unexpected enabled ranks in the new pool")
+        self.assertEqual(initial["disabled_targets"], 0, "New pool has disabled targets")
+        self.assertEqual(initial["rebuild"]["state"], "idle",
+                         "New pool rebuild state is not idle")
+        self.assertEqual(initial["rebuild"]["status"], 0, "New pool reports a rebuild error")
 
         container = self.get_container(pool)
         container.write_objects(obj_class="OC_RP_3G1")
         self.assertTrue(container.read_objects(), "Initial data verification failed")
         layouts = container.get_target_rank_lists()
         self.assertTrue(layouts, "No objects were written")
-        rank = ranks[-1]
         if restart_rank:
-            rank = max(value for value in ranks if value != initial["svc_ldr"])
+            rank = self.random.choice([value for value in ranks if value != initial["svc_ldr"]])
+        else:
+            rank = self.random.choice(ranks)
         self.log.info("Manual discard pool=%s rank=%s host=%s restart=%s", pool.uuid, rank,
                       self.server_managers[0].get_host(rank), restart_rank)
         for layout in layouts:
@@ -473,16 +502,19 @@ class PoolManualDiscard(TestWithServers):
         # On failure, framework teardown destroys this test pool with auto-rebuild
         # still disabled. Clear the process-wide fault before container/pool teardown.
         self.register_cleanup(self.set_rebuild_fault)
-        self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS))
+        self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS),
+                         "Failed to set the rebuild fault")
         pool.exclude(str(rank))
         self.verify_exclude_skipped_rebuild(pool)
         excluded = pool.query()["response"]
-        self.assertGreater(excluded["version"], initial["version"])
+        self.assertGreater(excluded["version"], initial["version"],
+                           "Pool map version did not advance after exclusion")
         expected_rebuild = dict(
             initial["rebuild"], state="done", derived_state="done", degraded=True)
         self.assertEqual(excluded["rebuild"], expected_rebuild,
                          "Unexpected rebuild status after suppressed exclude")
-        self.assertEqual(excluded["disabled_ranks"], [rank])
+        self.assertEqual(excluded["disabled_ranks"], [rank],
+                         f"Expected only rank {rank} to be disabled after exclusion")
         pool.verify_query_targets_state([rank], "down")
 
         if restart_rank:
@@ -490,16 +522,20 @@ class PoolManualDiscard(TestWithServers):
         self.discard_rank(pool, rank, excluded, require_no_map=restart_rank)
 
         self.log_step(f"Clear the fault and reintegrate rank {rank}")
-        self.assertFalse(self.set_rebuild_fault())
+        self.assertFalse(self.set_rebuild_fault(), "Failed to clear the rebuild fault")
         # Keep self_heal=exclude until reintegration completes, so a leader change
         # cannot regenerate an exclusion task while the rank is still DOWN.
         pool.reintegrate(str(rank))
         pool.wait_for_rebuild_to_end()
         reintegrated = pool.query(show_enabled=True)["response"]
-        self.assertEqual(reintegrated["rebuild"]["status"], 0)
-        self.assertEqual(reintegrated["rebuild"]["state"], "done")
-        self.assertEqual(reintegrated["disabled_targets"], 0)
-        self.assertEqual(sorted(reintegrated["enabled_ranks"]), ranks)
+        self.assertEqual(reintegrated["rebuild"]["status"], 0,
+                         "Reintegration reported a rebuild error")
+        self.assertEqual(reintegrated["rebuild"]["state"], "done",
+                         "Rebuild did not complete after reintegration")
+        self.assertEqual(reintegrated["disabled_targets"], 0,
+                         "Disabled targets remain after reintegration")
+        self.assertEqual(sorted(reintegrated["enabled_ranks"]), ranks,
+                         "Unexpected enabled ranks after reintegration")
         pool.verify_query_targets_state([rank], "up_in")
 
         self.log_step("Verify the original data and restore self_heal")
