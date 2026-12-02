@@ -39,6 +39,8 @@
   keep sibling registrations alphabetical. Use `env.Clone()`, a unique `OBJPREFIX` when needed,
   and only required sources, libraries, dependencies, include paths and linker wraps.
 - Set explicit `CPPPATH` for headers outside the default include paths.
+- Include `<stdarg.h>`, `<stddef.h>`, `<setjmp.h>` and `<stdint.h>` before `<cmocka.h>`; cmocka
+  requires them to be included first.
 - Build and run affected tests.
 - Name test functions `test__<function_name>__<condition_or_result>`, for example
   `test__dlck_exec_init__success`. Use the production function name as written, including its
