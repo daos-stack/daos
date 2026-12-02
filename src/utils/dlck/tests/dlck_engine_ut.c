@@ -238,9 +238,9 @@ setup_engine_build(void **state)
 static void
 test__dlck_exec_init__success(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	struct dlck_exec     *de  = &ctx->exec;
-	int                   rc;
+	struct ut_ctx    *ctx = *state;
+	struct dlck_exec *de  = &ctx->exec;
+	int               rc;
 
 	EXPECT_EXEC_INIT_ALLOC(ctx, 2);
 	for (int i = 0; i < 2; ++i) {
@@ -272,9 +272,9 @@ test__dlck_exec_init__success(void **state)
 static void
 test__dlck_exec_init__ults_alloc_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	struct dlck_exec     *de  = &ctx->exec;
-	int                   rc;
+	struct ut_ctx    *ctx = *state;
+	struct dlck_exec *de  = &ctx->exec;
+	int               rc;
 
 	EXPECT_D_CALLOC(2, sizeof(ABT_thread), NULL);
 
@@ -288,9 +288,9 @@ test__dlck_exec_init__ults_alloc_failure(void **state)
 static void
 test__dlck_exec_init__args_alloc_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	struct dlck_exec     *de  = &ctx->exec;
-	int                   rc;
+	struct ut_ctx    *ctx = *state;
+	struct dlck_exec *de  = &ctx->exec;
+	int               rc;
 
 	EXPECT_D_CALLOC(2, sizeof(ABT_thread), ctx->ults);
 	EXPECT_D_CALLOC(2, sizeof(void *), NULL);
@@ -307,9 +307,9 @@ test__dlck_exec_init__args_alloc_failure(void **state)
 static void
 test__dlck_exec_init__arg_alloc_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	struct dlck_exec     *de  = &ctx->exec;
-	int                   rc;
+	struct ut_ctx    *ctx = *state;
+	struct dlck_exec *de  = &ctx->exec;
+	int               rc;
 
 	EXPECT_EXEC_INIT_ALLOC(ctx, 2);
 	EXPECT_mock_arg_alloc_fn(&ctx->engine, 0, &ctx->custom_alloc, DER_SUCCESS,
@@ -332,8 +332,8 @@ test__dlck_exec_init__arg_alloc_failure(void **state)
 static void
 test__dlck_exec_start__success(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	for (int i = 0; i < 2; ++i) {
 		EXPECT_DLCK_ULT_CREATE(MOCK_POOL(i), DER_SUCCESS, MOCK_THREAD(i));
@@ -353,8 +353,8 @@ test__dlck_exec_start__success(void **state)
 static void
 test__dlck_exec_start__ult_create_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	EXPECT_DLCK_ULT_CREATE(MOCK_POOL(0), DER_SUCCESS, MOCK_THREAD(0));
 	expect_value(mock_exec_one, arg, &ctx->payload[0]);
@@ -411,8 +411,8 @@ test__dlck_exec_join_no_error__join_failure(void **state)
 static void
 test__dlck_exec_join__success(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	EXPECT_EXEC_JOIN_SUCCESS(ctx);
 
@@ -429,8 +429,8 @@ test__dlck_exec_join__success(void **state)
 static void
 test__dlck_exec_join__join_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	EXPECT_EXEC_JOIN_FAILURE(ctx);
 
@@ -446,8 +446,8 @@ test__dlck_exec_join__join_failure(void **state)
 static void
 test__dlck_exec_join__thread_free_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	ctx->exec.ults[0] = MOCK_THREAD(0);
 	ctx->exec.ults[1] = MOCK_THREAD(1);
@@ -501,9 +501,9 @@ test__dlck_exec_fini__skips_unjoined(void **state)
 static void
 test__dlck_engine_init__success(void **state)
 {
-	struct ut_ctx        *ctx    = *state;
-	struct dlck_engine   *engine = NULL;
-	int                   rc;
+	struct ut_ctx      *ctx    = *state;
+	struct dlck_engine *engine = NULL;
+	int                 rc;
 
 	EXPECT_ENGINE_INIT(ctx);
 
@@ -520,9 +520,9 @@ test__dlck_engine_init__success(void **state)
 static void
 test__dlck_engine_init__zero_targets(void **state)
 {
-	struct ut_ctx        *ctx    = *state;
-	struct dlck_engine   *engine = NULL;
-	int                   rc;
+	struct ut_ctx      *ctx    = *state;
+	struct dlck_engine *engine = NULL;
+	int                 rc;
 
 	EXPECT_ENGINE_INIT(ctx);
 
@@ -539,9 +539,9 @@ test__dlck_engine_init__zero_targets(void **state)
 static void
 test__dlck_engine_init__engine_alloc_failure(void **state)
 {
-	struct ut_ctx        *ctx    = *state;
-	struct dlck_engine   *engine = NULL;
-	int                   rc;
+	struct ut_ctx      *ctx    = *state;
+	struct dlck_engine *engine = NULL;
+	int                 rc;
 
 	EXPECT_D_CALLOC(1, sizeof(struct dlck_engine), NULL);
 
@@ -555,9 +555,9 @@ test__dlck_engine_init__engine_alloc_failure(void **state)
 static void
 test__dlck_engine_init__xss_alloc_failure(void **state)
 {
-	struct ut_ctx        *ctx    = *state;
-	struct dlck_engine   *engine = NULL;
-	int                   rc;
+	struct ut_ctx      *ctx    = *state;
+	struct dlck_engine *engine = NULL;
+	int                 rc;
 
 	EXPECT_D_CALLOC(1, sizeof(struct dlck_engine), &ctx->engine);
 	EXPECT_D_CALLOC(ctx->args.targets + 1, sizeof(struct dlck_xstream), NULL);
@@ -573,9 +573,9 @@ test__dlck_engine_init__xss_alloc_failure(void **state)
 static void
 test__dlck_engine_init__dbtree_classes_failure(void **state)
 {
-	struct ut_ctx        *ctx    = *state;
-	struct dlck_engine   *engine = NULL;
-	int                   rc;
+	struct ut_ctx      *ctx    = *state;
+	struct dlck_engine *engine = NULL;
+	int                 rc;
 
 	EXPECT_ENGINE_ALLOC(ctx, 2);
 	will_return(__wrap_dss_register_dbtree_classes, -DER_NOMEM);
@@ -591,9 +591,9 @@ test__dlck_engine_init__dbtree_classes_failure(void **state)
 static void
 test__dlck_engine_init__bio_nvme_init_failure(void **state)
 {
-	struct ut_ctx        *ctx    = *state;
-	struct dlck_engine   *engine = NULL;
-	int                   rc;
+	struct ut_ctx      *ctx    = *state;
+	struct dlck_engine *engine = NULL;
+	int                 rc;
 
 	EXPECT_ENGINE_ALLOC(ctx, 2);
 	will_return(__wrap_dss_register_dbtree_classes, DER_SUCCESS);
@@ -610,9 +610,9 @@ test__dlck_engine_init__bio_nvme_init_failure(void **state)
 static void
 test__dlck_engine_init__sm_init_failure(void **state)
 {
-	struct ut_ctx        *ctx    = *state;
-	struct dlck_engine   *engine = NULL;
-	int                   rc;
+	struct ut_ctx      *ctx    = *state;
+	struct dlck_engine *engine = NULL;
+	int                 rc;
 
 	EXPECT_ENGINE_ALLOC(ctx, 2);
 	will_return(__wrap_dss_register_dbtree_classes, DER_SUCCESS);
@@ -635,9 +635,9 @@ test__dlck_engine_init__sm_init_failure(void **state)
 static void
 test__dlck_engine_init__tls_key_create_failure(void **state)
 {
-	struct ut_ctx        *ctx    = *state;
-	struct dlck_engine   *engine = NULL;
-	int                   rc;
+	struct ut_ctx      *ctx    = *state;
+	struct dlck_engine *engine = NULL;
+	int                 rc;
 
 	EXPECT_ENGINE_ALLOC(ctx, 2);
 	will_return(__wrap_dss_register_dbtree_classes, DER_SUCCESS);
@@ -662,9 +662,9 @@ test__dlck_engine_init__tls_key_create_failure(void **state)
 static void
 test__dlck_engine_init__vos_tls_init_failure(void **state)
 {
-	struct ut_ctx        *ctx    = *state;
-	struct dlck_engine   *engine = NULL;
-	int                   rc;
+	struct ut_ctx      *ctx    = *state;
+	struct dlck_engine *engine = NULL;
+	int                 rc;
 
 	EXPECT_ENGINE_ALLOC(ctx, 2);
 	will_return(__wrap_dss_register_dbtree_classes, DER_SUCCESS);
@@ -691,9 +691,9 @@ test__dlck_engine_init__vos_tls_init_failure(void **state)
 static void
 test__dlck_engine_init__vos_sys_db_init_failure(void **state)
 {
-	struct ut_ctx        *ctx    = *state;
-	struct dlck_engine   *engine = NULL;
-	int                   rc;
+	struct ut_ctx      *ctx    = *state;
+	struct dlck_engine *engine = NULL;
+	int                 rc;
 
 	EXPECT_ENGINE_ALLOC(ctx, 2);
 	will_return(__wrap_dss_register_dbtree_classes, DER_SUCCESS);
@@ -724,8 +724,8 @@ test__dlck_engine_init__vos_sys_db_init_failure(void **state)
 static void
 test__dlck_engine_start__success(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	for (int i = 0; i <= ctx->args.targets; ++i) {
 		int tgt_id = (i == ctx->args.targets ? -1 : i);
@@ -747,8 +747,8 @@ test__dlck_engine_start__success(void **state)
 static void
 test__dlck_engine_start__create_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS(0), 0, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
 	EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS(1), -1, -DER_NOMEM, ABT_XSTREAM_NULL, ABT_POOL_NULL);
@@ -763,8 +763,8 @@ test__dlck_engine_start__create_failure(void **state)
 static void
 test__dlck_engine_start__sys_init_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS(0), -1, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
 	EXPECT_DLCK_XSTREAM_INIT(MOCK_XSS(0), -DER_NOMEM);
@@ -779,8 +779,8 @@ test__dlck_engine_start__sys_init_failure(void **state)
 static void
 test__dlck_engine_start__io_init_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS(0), 0, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
 	EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS(1), -1, DER_SUCCESS, MOCK_XSTREAM(1), MOCK_POOL(1));
@@ -799,8 +799,8 @@ test__dlck_engine_start__io_init_failure(void **state)
 static void
 test__dlck_engine_stop__success(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	for (int i = 0; i <= ctx->args.targets; ++i) {
 		EXPECT_DLCK_XSTREAM_STOP(MOCK_XSS(i), DER_SUCCESS);
@@ -815,8 +815,8 @@ test__dlck_engine_stop__success(void **state)
 static void
 test__dlck_engine_stop__xstream_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	EXPECT_DLCK_XSTREAM_STOP(MOCK_XSS(0), DER_SUCCESS);
 	EXPECT_DLCK_XSTREAM_STOP(MOCK_XSS(1), -DER_INVAL);
@@ -831,8 +831,8 @@ test__dlck_engine_stop__xstream_failure(void **state)
 static void
 test__dlck_engine_stop__join_fail(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	ctx->engine.join_fail = true;
 
@@ -847,8 +847,8 @@ test__dlck_engine_stop__join_fail(void **state)
 static void
 test__dlck_engine_fini__success(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	EXPECT_ENGINE_FINI(ctx);
 
@@ -860,8 +860,8 @@ test__dlck_engine_fini__success(void **state)
 static void
 test__dlck_engine_fini__sm_fini_failure(void **state)
 {
-	struct ut_ctx        *ctx = *state;
-	int                   rc;
+	struct ut_ctx *ctx = *state;
+	int            rc;
 
 	expect_function_call(__wrap_vos_db_fini);
 	expect_function_call(__wrap_vos_standalone_tls_fini);
