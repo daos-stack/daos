@@ -1563,7 +1563,8 @@ end state a successful `dmg system erase` would have produced.
    ```
 
    Each engine should come up reporting "SCM format required" (`AwaitFormat`
-   state). Confirm with `dmg system query -v`.
+   state), or "Metadata format required" in MD-on-SSD mode. Confirm with
+   `dmg system query -v`.
 
 4. Once every rank reports `AwaitFormat`, reformat the system as normal:
 

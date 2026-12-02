@@ -663,7 +663,34 @@ class DaosServerManager(SubprocessManager):
                 time.sleep(1)
         finally:
             self.manager.assign_hosts(orig_hosts)
-            self.manager.job.update_pattern(orig_pattern, orig_count)
+            self.manager.job.pattern = orig_pattern
+            self.manager.job.pattern_count = orig_count
+
+    def restart_for_format(self, hosts):
+        """Restart the specified servers and wait until they are ready for storage format.
+
+        Args:
+            hosts (NodeSet): hosts on which to restart the servers.
+
+        Raises:
+            ServerFailed: if there was an error starting the servers.
+        """
+        orig_hosts = self.manager.hosts.copy()
+        self.manager.assign_hosts(hosts)
+        orig_pattern = self.manager.job.pattern
+        orig_count = self.manager.job.pattern_count
+        try:
+            self.manager.job.update_pattern("format", len(hosts))
+            try:
+                self.manager.run()
+            except CommandFailure as error:
+                self.manager.kill()
+                raise ServerFailed(
+                    f"Failed to start servers before format: {error}") from error
+        finally:
+            self.manager.assign_hosts(orig_hosts)
+            self.manager.job.pattern = orig_pattern
+            self.manager.job.pattern_count = orig_count
 
     def start(self, extend=False):
         """Start the server through the job manager.
