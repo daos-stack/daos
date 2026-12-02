@@ -31,6 +31,7 @@ import (
 
 	"github.com/daos-stack/daos/src/control/common/test"
 	"github.com/daos-stack/daos/src/control/fault"
+	"github.com/daos-stack/daos/src/control/logging"
 	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
@@ -111,13 +112,13 @@ func writePrivateKey(t *testing.T, priv crypto.PrivateKey, path string) {
 	}
 }
 
-func customTransportCred(cfg *TransportConfig, genTLSCfg func(cfg *TransportConfig) *tls.Config, ciphersuites []uint16) (credentials.TransportCredentials, error) {
+func customTransportCred(log logging.Logger, cfg *TransportConfig, genTLSCfg func(logging.Logger, *TransportConfig) *tls.Config, ciphersuites []uint16) (credentials.TransportCredentials, error) {
 	err := cfg.PreLoadCertData()
 	if err != nil {
 		return nil, err
 	}
 
-	tlsCfg := genTLSCfg(cfg)
+	tlsCfg := genTLSCfg(log, cfg)
 	tlsCfg.CipherSuites = ciphersuites
 	creds := credentials.NewTLS(tlsCfg)
 	return creds, nil
@@ -171,6 +172,9 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			ctx := test.MustLogContext(t)
+			log := logging.FromContext(ctx)
+
 			caCert, caKey := createCA(t, tc.genKey)
 			caSigner, ok := caKey.(crypto.Signer)
 			if !ok {
@@ -208,9 +212,9 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 			cliCfg.CertificateConfig.PrivateKeyPath = cliKeyPath
 			cliCfg.CertificateConfig.ClientCertDir = testDir
 
-			srvCred, err := GetServerTransportCredentials(srvCfg)
+			srvCred, err := GetServerTransportCredentials(log, srvCfg)
 			if len(tc.overrideServerCiphersuites) > 0 {
-				srvCred, err = customTransportCred(srvCfg, serverTLSConfig, tc.overrideServerCiphersuites)
+				srvCred, err = customTransportCred(log, srvCfg, serverTLSConfig, tc.overrideServerCiphersuites)
 			}
 			if err != nil {
 				if faultErr, ok := err.(*fault.Fault); ok {
@@ -219,9 +223,9 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			cliCred, err := GetClientTransportCredentials(cliCfg)
+			cliCred, err := GetClientTransportCredentials(log, cliCfg)
 			if len(tc.overrideClientCiphersuites) > 0 {
-				cliCred, err = customTransportCred(cliCfg, clientTLSConfig, tc.overrideClientCiphersuites)
+				cliCred, err = customTransportCred(log, cliCfg, clientTLSConfig, tc.overrideClientCiphersuites)
 			}
 			if err != nil {
 				if faultErr, ok := err.(*fault.Fault); ok {
@@ -261,6 +265,7 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			t.Logf("response: %s", resp.AsTime().String())
 			test.CmpAny(t, "response", pbNow, &resp, cmpopts.IgnoreUnexported(timestamppb.Timestamp{}))
 

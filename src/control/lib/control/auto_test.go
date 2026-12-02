@@ -1951,6 +1951,7 @@ func TestControl_AutoConfig_genServerConfig(t *testing.T) {
 					return x.Equals(y)
 				}),
 				cmpopts.IgnoreUnexported(
+					security.TransportConfig{},
 					security.CertificateConfig{},
 					config.Server{},
 				),

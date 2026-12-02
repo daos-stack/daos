@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2019-2024 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/pkg/errors"
 	"gopkg.in/yaml.v2"
 
@@ -402,10 +404,8 @@ func TestSecurity_DefaultTransportConfigs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			result := tc.genTransportConfig()
 
-			if diff := cmp.Diff(tc.expResult, result, cmp.AllowUnexported(
-				TransportConfig{},
-				CertificateConfig{},
-			)); diff != "" {
+			if diff := cmp.Diff(tc.expResult, result, cmpopts.IgnoreUnexported(TransportConfig{}),
+				cmp.AllowUnexported(CertificateConfig{})); diff != "" {
 				t.Fatalf("(want-, got+)\n %s", diff)
 			}
 		})

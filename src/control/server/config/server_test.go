@@ -45,6 +45,7 @@ var (
 	defConfigCmpOpts = []cmp.Option{
 		cmpopts.SortSlices(func(x, y string) bool { return x < y }),
 		cmpopts.IgnoreUnexported(
+			security.TransportConfig{},
 			security.CertificateConfig{},
 			Server{},
 		),

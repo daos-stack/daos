@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"strconv"
+	sync "sync"
 	"time"
 
 	"github.com/pkg/errors"
@@ -104,6 +105,30 @@ type CredentialConfig struct {
 type TransportConfig struct {
 	AllowInsecure     bool `yaml:"allow_insecure"`
 	CertificateConfig `yaml:",inline"`
+
+	// TODO DAOS-19896: remove when deprecated ciphersuite is fully removed
+	// For now this is just for tracking if a notice has been logged.
+	deprecatedPeer map[string]struct{}
+	depPeerMutex   sync.Mutex
+}
+
+func (tc *TransportConfig) markDeprecatedPeer(peer string) {
+	tc.depPeerMutex.Lock()
+	defer tc.depPeerMutex.Unlock()
+
+	if tc.deprecatedPeer == nil {
+		tc.deprecatedPeer = make(map[string]struct{})
+	}
+
+	tc.deprecatedPeer[peer] = struct{}{}
+}
+
+func (tc *TransportConfig) notifiedDeprecatedPeer(peer string) bool {
+	tc.depPeerMutex.Lock()
+	defer tc.depPeerMutex.Unlock()
+
+	_, found := tc.deprecatedPeer[peer]
+	return found
 }
 
 func (tc *TransportConfig) String() string {
