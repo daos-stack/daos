@@ -129,16 +129,13 @@ dlck_engine_stop(struct dlck_engine *engine)
 	for (int i = 0; i <= engine->targets; ++i) {
 		rc = dlck_xstream_stop(&engine->xss[i]);
 		if (rc != DER_SUCCESS) {
-			goto xstream_free_all;
+			dlck_xstream_stop_all_no_error(engine->xss, engine->targets);
+			return rc;
+			;
 		}
 	}
 
 	return DER_SUCCESS;
-
-xstream_free_all:
-	dlck_xstream_stop_all_no_error(engine->xss, engine->targets);
-
-	return rc;
 }
 
 int
@@ -264,14 +261,12 @@ dlck_exec_init(struct dlck_engine *engine, struct dlck_exec *de)
 	int rc;
 
 	if (DAOS_FAIL_CHECK(DLCK_FAULT_ENGINE_EXEC)) { /** fault injection */
-		rc = daos_errno2der(daos_fail_value_get());
-		goto fail_report;
+		return daos_errno2der(daos_fail_value_get());
 	}
 
 	D_ALLOC_ARRAY(de->ults, de->targets);
 	if (de->ults == NULL) {
-		rc = -DER_NOMEM;
-		goto fail_report;
+		return -DER_NOMEM;
 	}
 
 	for (int i = 0; i < de->targets; ++i) {
@@ -300,25 +295,25 @@ fail_args_free:
 	D_FREE(de->ult_args);
 fail_ults_free:
 	D_FREE(de->ults);
-fail_report:
+
 	return rc;
 }
 
 int
 dlck_exec_start(struct dlck_engine *engine, struct dlck_exec *de)
 {
-	int rc = DER_SUCCESS;
+	int rc;
 
 	for (int i = 0; i < de->targets; ++i) {
 		rc = dlck_ult_create(engine->xss[i].pool, de->exec_one, de->ult_args[i],
 				     &de->ults[i]);
 		if (rc != DER_SUCCESS) {
 			dlck_exec_join_no_error(de);
-			break;
+			return rc;
 		}
 	}
 
-	return rc;
+	return DER_SUCCESS;
 }
 
 int
@@ -329,7 +324,6 @@ dlck_exec_join(struct dlck_exec *de)
 
 	if (DAOS_FAIL_CHECK(DLCK_FAULT_ENGINE_JOIN)) { /** fault injection */
 		de->join_fail = true;
-		dlck_exec_join_no_error(de);
 		return daos_errno2der(daos_fail_value_get());
 	}
 

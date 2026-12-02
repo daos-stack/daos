@@ -20,8 +20,9 @@
 - Separate module and header-macro tests.
 - Give every test function at least one concise comment line describing the behavior it verifies.
 - For suites with repeated CMocka registration fields, define small registration macros for common
-  fixture variants (for example, with setup/teardown and without a fixture). Keep IDs sequential and
-  derive the test name from the ID and function name so table entries stay concise and consistent.
+  fixture variants (for example, with setup/teardown and without a fixture). Keep IDs sequential
+  and derive the test name from the ID and function name so table entries stay concise and
+  consistent.
 - Put setup shared by multiple tests in named CMocka setup callbacks. Move only common state
   preparation there; keep assertions and values unique to a test in the test body.
 - For meaningful paths, prepare inputs and expectations, call the production entry point, then
@@ -39,6 +40,9 @@
   and only required sources, libraries, dependencies, include paths and linker wraps.
 - Set explicit `CPPPATH` for headers outside the default include paths.
 - Build and run affected tests.
+- Name test functions `test__<function_name>__<condition_or_result>`, for example
+  `test__dlck_exec_init__success`. Use the production function name as written, including its
+  own underscores, and a double underscore before the condition.
 
 ## Mocking Functions
 
@@ -70,6 +74,9 @@
 - For strings: `expect_string()` with `check_expected()`.
 - For pointers: `expect_value()` with `check_expected_ptr()`. This CMocka version does not provide
   `expect_ptr()`.
+- Don't call `function_called()` in a mock when the same function already checks its parameters
+  with `check_expected()` or `check_expected_ptr()`; those checks already verify the call. Use
+  `expect_function_call()` only for mocks without other checks.
 - Define helpers that register CMocka `expect_*()` expectations as macros, not functions. CMocka
   records the expectation's source location, so a function helper makes unconsumed-expectation
   diagnostics point to the helper instead of the test call site.

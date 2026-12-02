@@ -11,7 +11,6 @@
 #define TARGETS_MAX        3
 #define SYS_TAG            (DAOS_SERVER_TAG - DAOS_TGT_TAG)
 
-/** per-execution-stream sentinels so that resource mix-ups between the streams are caught */
 #define MOCK_POOL(IDX)     ((ABT_pool)(uintptr_t)(0x1000 + (IDX)))
 #define MOCK_EVENTUAL(IDX) ((ABT_eventual)(uintptr_t)(0x2000 + (IDX)))
 #define MOCK_THREAD(IDX)   ((ABT_thread)(uintptr_t)(0x3000 + (IDX)))
@@ -44,7 +43,6 @@
 	do {                                                                                       \
 		expect_value(dlck_xstream_stop_all_no_error, xss, XSS);                            \
 		expect_value(dlck_xstream_stop_all_no_error, targets, TARGETS);                    \
-		expect_function_call(dlck_xstream_stop_all_no_error);                              \
 	} while (0)
 
 #endif /* __UT_DLCK_XSTREAM_MOCK_H__ */

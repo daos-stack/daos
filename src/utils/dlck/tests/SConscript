@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 #
-"""Build versioned object store tests"""
+"""Build DLCK  tests"""
 
 
 def build_dlck_args_ut(henv):
@@ -121,7 +121,7 @@ def build_dlck_engine_ut(henv):
                                  '-Wl,--wrap=ABT_thread_free'])
     henv.require('argobots', 'cmocka')
 
-    libs = ['gurt', 'daos_common_pmem', 'cmocka', 'uuid', 'abt', 'pthread']
+    libs = ['gurt', 'daos_common_pmem', 'cmocka', 'uuid', 'pthread']
     srcs = [
         'dlck_engine_ut.c',
         'ut_abt_mock.c',

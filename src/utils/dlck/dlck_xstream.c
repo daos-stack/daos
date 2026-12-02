@@ -50,13 +50,21 @@ dlck_xstream_is_sys(int tgt_id)
 	return tgt_id < 0;
 }
 
+/**
+ * This function ought to strictly follow it counterpart in daos_engine (dss_xstream_has_nvme).
+ */
 static inline bool
 dlck_xstream_has_nvme(int tgt_id)
 {
+	/**
+	 * Since there are no helper execution streams (XS) right now. All non-sys XSes are main
+	 * XSes as defined for daos_engine.
+	 */
 	if (!dlck_xstream_is_sys(tgt_id)) {
 		return true;
 	}
 
+	/** DLCK employs only one sys XS and this is the one which talks to NVMe as necessary. */
 	return bio_nvme_configured(SMD_DEV_TYPE_META);
 }
 
@@ -93,6 +101,8 @@ dlck_xstream_free(struct dlck_xstream *xs)
 		return dss_abterr2der(rc);
 	}
 
+	xs->pool = ABT_POOL_NULL;
+
 	return DER_SUCCESS;
 }
 
@@ -116,6 +126,10 @@ dlck_xstream_init_ult_body(struct dlck_xstream *xs)
 		rc    = snprintf(name, DSS_XS_NAME_LEN, DSS_IO_XS_NAME_FMT, xs->tgt_id);
 	}
 
+	/**
+	 * >= DSS_XS_NAME_LEN	the output was truncated
+	 * < 0			other error
+	 */
 	if (rc < 0 || rc >= DSS_XS_NAME_LEN) {
 		return -DER_INVAL;
 	}
@@ -182,6 +196,12 @@ dlck_xstream_init(struct dlck_xstream *xs)
 
 	/* ABT_thread_free() waits for the ULT to join internally. */
 	rc_abt = ABT_thread_free(&init_ult);
+	/**
+	 * There are two possible issues here:
+	 * 1. Something is wrong with the provided argument. This is an internal error, so an
+	 * assertion is used here.
+	 * 2. The ULT has not joined. In this case, ABT_thread_free() will never return anyway.
+	 */
 	D_ASSERT(rc_abt == ABT_SUCCESS);
 
 	if (xs->ult_rc != DER_SUCCESS) {
@@ -229,7 +249,11 @@ dlck_xstream_fini_ult_body(struct dlck_xstream *xs)
 	dss_tls_fini(tls);
 
 fail:
-	/* On failure retain resources if the NVMe polling ULT may still be active. */
+	/**
+	 * In case of a fail we can't join/free the NVMe polling thread nor free TLS which may
+	 * result in a SIGSEGV. The best we can do is to leave the resources as they are and pass
+	 * error to the caller.
+	 */
 	return rc;
 }
 
@@ -251,6 +275,7 @@ dlck_xstream_stop_all_no_error(struct dlck_xstream *xss, unsigned targets)
 	for (unsigned i = 0; i <= targets; ++i) {
 		rc = dlck_ult_create(xss[i].pool, dlck_xstream_fini_ult, &xss[i], &fini_ult);
 		if (rc != DER_SUCCESS) {
+			/** Cannot free a thread possibly with running NVMe polling ULT. */
 			continue;
 		}
 
@@ -278,6 +303,12 @@ dlck_xstream_stop(struct dlck_xstream *xs)
 
 	/* ABT_thread_free() waits for the ULT to join internally. */
 	rc_abt = ABT_thread_free(&fini_ult);
+	/**
+	 * There are two possible issues here:
+	 * 1. Something is wrong with the provided argument. This is an internal error that
+	 * should never occur, so an assertion is used here.
+	 * 2. The ULT has not joined. In this case, ABT_thread_free() will never return anyway.
+	 */
 	D_ASSERT(rc_abt == ABT_SUCCESS);
 
 	if (xs->ult_rc != DER_SUCCESS) {
@@ -285,8 +316,9 @@ dlck_xstream_stop(struct dlck_xstream *xs)
 		D_ERROR(ULT_FINI_FAIL_FMT, xs->tgt_id, DP_RC(rc));
 		return rc;
 	}
-
+	/** make sure the XS is idle */
 	rc_abt = ABT_pool_is_empty(xs->pool, &is_empty);
+	/** Can fail only because of an internal error; hence, an assertion is used. */
 	D_ASSERT(rc_abt == ABT_SUCCESS);
 	if (is_empty != ABT_TRUE) {
 		D_ERROR("[%d] cannot free XS - it is busy\n", xs->tgt_id);

@@ -168,3 +168,49 @@ __wrap_ABT_eventual_test(ABT_eventual eventual, void **value, ABT_bool *is_ready
 
 	return rc;
 }
+
+int
+__wrap_ABT_xstream_create(ABT_sched sched, ABT_xstream *newxstream)
+{
+	int rc;
+
+	check_expected(sched);
+	assert_non_null(newxstream);
+	rc = mock_type(int);
+	if (rc == ABT_SUCCESS) {
+		*newxstream = mock_ptr_type(ABT_xstream);
+	}
+
+	return rc;
+}
+
+int
+__wrap_ABT_xstream_get_main_pools(ABT_xstream xstream, int max_pools, ABT_pool *pools)
+{
+	int rc;
+
+	check_expected(xstream);
+	check_expected(max_pools);
+	assert_non_null(pools);
+	rc = mock_type(int);
+	if (rc == ABT_SUCCESS) {
+		*pools = mock_ptr_type(ABT_pool);
+	}
+
+	return rc;
+}
+
+int
+__wrap_ABT_xstream_free(ABT_xstream *xstream)
+{
+	int rc;
+
+	assert_non_null(xstream);
+	check_expected_ptr(xstream);
+	rc = mock_type(int);
+	if (rc == ABT_SUCCESS) {
+		*xstream = ABT_XSTREAM_NULL;
+	}
+
+	return rc;
+}

@@ -22,6 +22,7 @@ dlck_engine_exec_all(struct dlck_engine *engine, arg_alloc_fn_t arg_alloc_fn,
 	    .arg_free_fn_arg  = arg_free_fn_arg,
 	    .exec_one         = exec_one,
 	    .ck               = ck,
+	    .join_fail        = false,
 	    .targets          = engine->targets,
 	};
 	int rc;

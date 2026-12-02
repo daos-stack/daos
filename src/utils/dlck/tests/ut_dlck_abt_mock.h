@@ -6,7 +6,7 @@
 #ifndef __UT_DLCK_ABT_MOCK_H__
 #define __UT_DLCK_ABT_MOCK_H__
 
-/* Link ut_dlck_abt_mock.c instead of dlck_abt.c to replace dlck_ult_create(). */
+/* Link ut_dlck_abt_mock.c instead of dlck_abt.c to mock it. */
 
 /**
  * Queue a dlck_ult_create() call. On DER_SUCCESS the mock stores THREAD in the ULT handle
