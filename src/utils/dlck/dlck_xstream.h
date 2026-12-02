@@ -7,6 +7,8 @@
 #ifndef __DLCK_XSTREAM__
 #define __DLCK_XSTREAM__
 
+#include <stdbool.h>
+
 #include <abt.h>
 
 #include "dlck_abt.h"
@@ -21,6 +23,7 @@ struct dlck_xstream {
 	ABT_thread   nvme_poll;
 	ABT_eventual nvme_poll_done;
 	int          ult_rc;
+	bool         fini_called;
 };
 
 int

@@ -62,6 +62,9 @@ dlck_xstream_is_sys(int tgt_id)
 static inline bool
 dlck_xstream_has_nvme(int tgt_id)
 {
+	if (getenv("DLCK_NO_NVME") != NULL) {
+		return false;
+	}
 	/**
 	 * Since there are no helper execution streams (XS) right now. All non-sys XSes are main
 	 * XSes as defined for daos_engine.
@@ -78,6 +81,8 @@ int
 dlck_xstream_create(struct dlck_xstream *xs)
 {
 	int rc;
+
+	xs->fini_called = false;
 
 	rc = ABT_xstream_create(ABT_SCHED_NULL, &xs->xstream);
 	if (rc != ABT_SUCCESS) {
@@ -279,6 +284,10 @@ dlck_xstream_stop_all_no_error(struct dlck_xstream *xss, unsigned targets)
 	int        rc_abt;
 
 	for (unsigned i = 0; i <= targets; ++i) {
+		if (xss[i].fini_called) {
+			continue;
+		}
+		xss[i].fini_called = true;
 		rc = dlck_ult_create(xss[i].pool, dlck_xstream_fini_ult, &xss[i], &fini_ult);
 		if (rc != DER_SUCCESS) {
 			/** Cannot free a thread possibly with running NVMe polling ULT. */
@@ -301,12 +310,12 @@ dlck_xstream_stop(struct dlck_xstream *xs)
 	int        rc;
 	int        rc_abt;
 
-	rc = dlck_ult_create(xs->pool, dlck_xstream_fini_ult, xs, &fini_ult);
+	xs->fini_called = true;
+	rc              = dlck_ult_create(xs->pool, dlck_xstream_fini_ult, xs, &fini_ult);
 	if (rc != DER_SUCCESS) {
 		D_ERROR(ULT_FINI_FAIL_FMT, xs->tgt_id, DP_RC(rc));
 		return rc;
 	}
-
 	/* ABT_thread_free() waits for the ULT to join internally. */
 	rc_abt = ABT_thread_free(&fini_ult);
 	/**

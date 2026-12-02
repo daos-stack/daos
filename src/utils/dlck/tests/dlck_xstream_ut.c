@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <abt.h>
@@ -524,6 +525,37 @@ test__dlck_xstream_stop_all_no_error__success(void **state)
 	assert_ptr_equal(ctx->xss[0].xstream, ABT_XSTREAM_NULL);
 }
 
+/** verify best-effort cleanup skips a stream whose fini was already called */
+static void
+test__dlck_xstream_stop_all_no_error__skips_fini_called(void **state)
+{
+	struct ut_ctx *ctx = *state;
+
+	ctx->xss[0].xstream     = MOCK_XSTREAM_0;
+	ctx->xss[0].fini_called = true;
+
+	dlck_xstream_stop_all_no_error(ctx->xss, ctx->engine.targets);
+
+	assert_ptr_equal(ctx->xss[0].xstream, MOCK_XSTREAM_0);
+}
+
+/** verify the fini body skips NVMe teardown when DLCK_NO_NVME is set */
+static void
+test__dlck_xstream_fini_ult_body__no_nvme_env(void **state)
+{
+	struct ut_ctx *ctx = *state;
+	int            rc;
+
+	ctx->xss[0].nvme_poll      = MOCK_THREAD(0);
+	ctx->xss[0].nvme_poll_done = MOCK_EVENTUAL(0);
+	setenv("DLCK_NO_NVME", "1", 1);
+	will_return(__wrap_dss_tls_get, &Mock_dtls);
+	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
+
+	rc = dlck_xstream_fini_ult_body(MOCK_XSS_0);
+	assert_int_equal(rc, DER_SUCCESS);
+}
+
 /** verify allocation returns a per-target XStream argument */
 static void
 test__dlck_xstream_arg_alloc__success(void **state)
@@ -593,8 +625,19 @@ test__dlck_xstream_arg_free__collects_status(void **state)
 	assert_null(arg_ptr);
 }
 
+static int
+teardown_xstream_env(void **unused)
+{
+	unsetenv("DLCK_NO_NVME");
+	return 0;
+}
+
 #define TEST_TARGETS(ID, FUNC, TARGETS)                                                            \
 	{"DLCK_XSTREAM_" #ID ": " #FUNC, FUNC, setup_xstream, NULL, (void *)(uintptr_t)(TARGETS)}
+
+#define TEST_TARGETS_ENV(ID, FUNC, TARGETS)                                                        \
+	{"DLCK_XSTREAM_" #ID ": " #FUNC, FUNC, setup_xstream, teardown_xstream_env,                \
+	 (void *)(uintptr_t)(TARGETS)}
 
 static const struct CMUnitTest dlck_xstream_tests[] = {
     TEST_TARGETS(101, test__dlck_xstream_create__success, 0),
@@ -626,6 +669,8 @@ static const struct CMUnitTest dlck_xstream_tests[] = {
     TEST_TARGETS(127, test__dlck_xstream_arg_alloc__failure, 1),
     TEST_TARGETS(128, test__dlck_xstream_arg_free__null, 0),
     TEST_TARGETS(129, test__dlck_xstream_arg_free__collects_status, 1),
+    TEST_TARGETS(130, test__dlck_xstream_stop_all_no_error__skips_fini_called, 0),
+    TEST_TARGETS_ENV(131, test__dlck_xstream_fini_ult_body__no_nvme_env, 0),
 };
 
 int

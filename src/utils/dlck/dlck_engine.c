@@ -131,7 +131,6 @@ dlck_engine_stop(struct dlck_engine *engine)
 		if (rc != DER_SUCCESS) {
 			dlck_xstream_stop_all_no_error(engine->xss, engine->targets);
 			return rc;
-			;
 		}
 	}
 
