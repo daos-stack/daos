@@ -929,7 +929,7 @@ class DmgCommand(DmgCommandBase):
         Args:
             pool (str): Pool UUID or label.
             ranks (str): Comma-separated engine rank ranges.
-            quiesce_sec (int, optional): Quiesce duration in seconds; 0 disables it.
+            quiesce_sec (int, optional): Quiescence duration in seconds; 0 disables it.
                 Defaults to None, which uses the dmg default.
 
         Returns:
