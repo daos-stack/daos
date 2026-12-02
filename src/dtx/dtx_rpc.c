@@ -1040,7 +1040,7 @@ dtx_refresh_internal(struct ds_cont_child *cont, int *check_count, d_list_t *che
 		}
 
 again:
-		rc = dtx_leader_get(pool, dsp->dsp_mbs, &dsp->dsp_oid, dsp->dsp_version, &target);
+		rc = dtx_leader_get(pool, dsp->dsp_mbs, &dsp->dsp_oid, &target);
 		if (rc < 0) {
 			/**
 			 * Currently, for EC object, if parity node is
@@ -1090,13 +1090,23 @@ again:
 		 * then pool map may be refreshed during that. Let's retry
 		 * to find out the new leader.
 		 */
-		if (target->ta_comp.co_status != PO_COMP_ST_UP &&
-		    target->ta_comp.co_status != PO_COMP_ST_UPIN) {
-			if (unlikely(++count % 10 == 3))
+		if (!pool_dtx_leader_candidate_status(target->ta_comp.co_status)) {
+			if (unlikely(++count % 10 == 3)) {
 				D_WARN("Get stale DTX leader %u/%u (st: %x) for "DF_DTI
 				       " %d times, maybe dead loop\n",
 				       target->ta_comp.co_rank, target->ta_comp.co_id,
 				       target->ta_comp.co_status, DP_DTI(&dsp->dsp_xid), count);
+				d_list_del(&dsp->dsp_link);
+				if (for_io) {
+					dsp->dsp_status = -DER_INPROGRESS;
+					d_list_add_tail(&dsp->dsp_link, act_list);
+				} else {
+					dtx_dsp_free(dsp);
+				}
+				if (--(*check_count) == 0)
+					break;
+				continue;
+			}
 			goto again;
 		}
 
