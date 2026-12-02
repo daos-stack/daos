@@ -1844,6 +1844,17 @@ chk_engine_cont_cleanup(struct chk_pool_rec *cpr, struct ds_pool_svc *ds_svc,
 		if (rc == 0)
 			continue;
 
+		if (rc == -DER_CONT_DESTROYING) {
+			/* Leave this normal case to the container destroyer. */
+			D_DEBUG(DB_MD,
+				DF_ENGINE " on rank %u skips container " DF_UUIDF "/" DF_UUIDF
+					  " that is being destroyed\n",
+				DP_ENGINE(ins), dss_self_rank(), DP_UUID(cpr->cpr_uuid),
+				DP_UUID(ccr->ccr_uuid));
+			ccr->ccr_skip = 1;
+			continue;
+		}
+
 		if (rc != -DER_NONEXIST) {
 			D_CDEBUG(failout, DLOG_ERR, DLOG_DBG,
 				 DF_ENGINE" on rank %u failed to check container "
@@ -2730,7 +2741,7 @@ chk_engine_query_one(void *args)
 	if (rc <= 0)
 		goto out;
 
-	rc = vos_pool_open(path, shard->cqps_uuid, VOS_POF_FOR_CHECK_QUERY, &poh);
+	rc = vos_pool_open(path, shard->cqps_uuid, VOS_POF_FOR_CHECK, &poh);
 	if (rc != 0) {
 		D_ERROR("Failed to open vos pool "DF_UUIDF" on target %u/%d: "DF_RC"\n",
 			DP_UUID(shard->cqps_uuid), dss_self_rank(), tid, DP_RC(rc));
