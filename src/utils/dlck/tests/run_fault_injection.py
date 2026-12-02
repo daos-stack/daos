@@ -40,6 +40,7 @@ Template placeholders:
 
 MD-on-PMem mode:
   In this mode, a pool is automatically created and populated using `dlck_test_helper`. \
+The storage directory is temporarily mounted as tmpfs, hiding its existing contents. \
 Most templates are optimized for this mode, but some faults cannot be tested in it.
 
 MD-on-SSD mode:
@@ -119,20 +120,13 @@ class DlckTestHelperRunner:
     def __init__(self, storage, pool_uuid):
         self._storage = storage
         self._pool_uuid = pool_uuid
-        self._files_created = False
-
-    def _cleanup_paths(self):
-        """Return the VOS file and system database paths under the storage path."""
-        pool_dir = Path(self._storage) / self._pool_uuid
-        sys_dir = Path(self._storage) / "daos_sys/"
-        return [pool_dir / "vos-0", sys_dir / "sys_db", pool_dir, sys_dir]
+        self._mounted = False
 
     def init(self):
         """Run dlck_test_helper"""
-        existing = [p for p in self._cleanup_paths() if p.exists()]
-        if existing:
-            names = ", ".join(str(p) for p in existing)
-            raise SystemExit(f"stale files already exist, remove them first: {names}")
+        subprocess.run(["sudo", "mount", "-t", "tmpfs", "--", "tmpfs", self._storage],
+                       check=True)
+        self._mounted = True
         cmd = ["sudo", "-E", str(self.DLCK_TEST_HELPER), "--file", self._pool_uuid,
                "--storage", self._storage, "--create_pools", "--verbose", "--targets", "1"]
         env = dict(os.environ, DLCK_NO_NVME="1")
@@ -142,17 +136,16 @@ class DlckTestHelperRunner:
             raise SystemExit(f"dlck_test_helper failed with exit code {proc.returncode}\n\n"
                              f"{proc.stderr}\n\n{proc.stdout}")
         print(proc.stdout)
-        self._files_created = True
         # Change permissions of the VOS file to be read-only.
         vos_file = Path(self._storage) / self._pool_uuid / "vos-0"
         subprocess.run(["sudo", "chmod", "440", str(vos_file)], check=True)
 
     def fini(self):
-        """Remove created VOS file and system database."""
-        if not self._files_created:
+        """Unmount the temporary storage."""
+        if not self._mounted:
             return
-        subprocess.run(["sudo", "rm", "-fd", "--", *map(str, self._cleanup_paths())], check=True)
-        self._files_created = False
+        subprocess.run(["sudo", "umount", "--", self._storage], check=True)
+        self._mounted = False
 
 
 class DlckRunner:
