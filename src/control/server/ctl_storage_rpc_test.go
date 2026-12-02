@@ -1947,6 +1947,8 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 		bDevs            [][]string
 		bSize            int
 		bmbcs            []*bdev.MockBackendConfig
+		mdOnSsd          bool
+		mdFormatErr      error
 		awaitTimeout     time.Duration
 		getSysMemInfo    common.GetSysMemInfoFn
 		disableHPs       bool
@@ -1958,7 +1960,6 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 		expErr           error
 		reformat         bool   // indicates setting of reformat parameter
 		replace          bool   // indicates setting of replace parameter
-		start            bool   // indicates setting of start parameter
 		expStartReady    []bool // per-instance; missing entries mean false
 	}{
 		"nil request": {
@@ -2279,7 +2280,8 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 		// MD-on-SSD replace: awaitStorageReady() force-reformats the ramdisk before
 		// the engine blocks on format, so the replaced engine's tmpfs reads as
 		// mounted-but-empty here.
-		"ram already mounted but empty; replace set": {
+		"MD-on-SSD ramdisk already mounted but empty; replace set": {
+			mdOnSsd:       true,
 			scmMounted:    true,
 			tmpfsEmpty:    []bool{true},
 			replace:       true,
@@ -2306,8 +2308,9 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 			expResp: &ctlpb.StorageFormatResp{
 				Crets: []*ctlpb.NvmeControllerResult{
 					{
-						PciAddr: mockNvmeController0.PciAddr,
-						State:   new(ctlpb.ResponseState),
+						PciAddr:  mockNvmeController0.PciAddr,
+						State:    new(ctlpb.ResponseState),
+						RoleBits: storage.BdevRoleAll,
 					},
 				},
 				Mrets: []*ctlpb.ScmMountResult{
@@ -2320,6 +2323,22 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 					},
 				},
 			},
+		},
+		"MD-on-SSD; replace set; metadata format fails": {
+			mdOnSsd:     true,
+			mdFormatErr: errors.New("metadata format failed"),
+			scmMounted:  true,
+			replace:     true,
+			sMounts:     []string{"/mnt/daos"},
+			sClass:      storage.ClassRam,
+			sSize:       6,
+			bClass:      storage.ClassNvme,
+			bDevs:       [][]string{{mockNvmeController0.PciAddr}},
+			bmbcs:       []*bdev.MockBackendConfig{{}},
+			expResp: &ctlpb.StorageFormatResp{
+				Mrets: []*ctlpb.ScmMountResult{{Mntpoint: "/mnt/daos"}},
+			},
+			expErr: errors.New("formatting control metadata storage: metadata format failed"),
 		},
 		"ram already mounted and not empty; replace set": {
 			scmMounted: true,
@@ -2699,6 +2718,11 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 			}
 
 			config := config.DefaultServer().WithDisableHugepages(tc.disableHPs)
+			if tc.mdOnSsd {
+				config.WithControlMetadata(storage.ControlMetadata{
+					Path: filepath.Join(testDir, "control_metadata"),
+				})
+			}
 
 			// validate test parameters
 			if len(tc.sDevs) > 0 {
@@ -2733,6 +2757,10 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 							WithBdevFileSize(tc.bSize).
 							WithBdevDeviceList(tc.bDevs[idx]...),
 					)
+				if tc.mdOnSsd {
+					engine.WithStorageControlMetadataPath(config.Metadata.Path)
+					engine.Storage.Tiers[1].WithBdevDeviceRoles(storage.BdevRoleAll)
+				}
 				config.Engines = append(config.Engines, engine)
 			}
 
@@ -2777,6 +2805,15 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 
 			mscs := NewMockStorageControlService(log, config.Engines, sysProv, scmProv,
 				bdevProv, tc.getSysMemInfo)
+			metadataProv := &storage.MockMetadataProvider{
+				NeedsFormatRes: tc.mdOnSsd,
+				FormatErr:      tc.mdFormatErr,
+			}
+			if tc.mdOnSsd {
+				mscs.storage = storage.MockProvider(log, 0, &storage.Config{
+					ControlMetadata: config.Metadata,
+				}, sysProv, scmProv, bdevProv, metadataProv)
+			}
 
 			cs := &ControlService{
 				StorageControlService: *mscs,
@@ -2801,7 +2838,7 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 				// Engine specific bdev provider.
 				ebp := bdev.NewMockProvider(log, tc.bmbcs[i])
 				esp := storage.MockProvider(log, 0, &ec.Storage, sysProv,
-					scmProv, ebp, nil)
+					scmProv, ebp, metadataProv)
 
 				ei := NewEngineInstance(log, esp, nil, runner, nil)
 				ei.ready.Store(tc.instancesStarted)
@@ -4971,13 +5008,11 @@ func TestStorageFormat_isAwaitingFormat_GuardsNotifyStorageReady(t *testing.T) {
 
 type mockEngineWithNotify struct {
 	MockInstance
-	idx              uint32
-	awaitingFormat   bool
-	notifyChan       chan int
-	notifyMu         *sync.Mutex
-	notifyCallCount  *int
-	storageReady     chan struct{}
-	storageReadyOnce sync.Once
+	idx             uint32
+	awaitingFormat  bool
+	notifyChan      chan int
+	notifyMu        *sync.Mutex
+	notifyCallCount *int
 }
 
 func newMockEngineWithNotify(idx int, awaitingFormat bool, notifyChan chan int, notifyMu *sync.Mutex, notifyCallCount *int) *mockEngineWithNotify {
@@ -4988,7 +5023,6 @@ func newMockEngineWithNotify(idx int, awaitingFormat bool, notifyChan chan int, 
 		notifyChan:      notifyChan,
 		notifyMu:        notifyMu,
 		notifyCallCount: notifyCallCount,
-		storageReady:    make(chan struct{}),
 	}
 	m.cfg.Index = uint32(idx)
 	return m
@@ -5011,10 +5045,6 @@ func (m *mockEngineWithNotify) NotifyStorageReady(_ *ranklist.Rank) {
 	case m.notifyChan <- int(m.idx):
 	default:
 	}
-
-	m.storageReadyOnce.Do(func() {
-		close(m.storageReady)
-	})
 }
 
 func (m *mockEngineWithNotify) StorageFormatSCM(_ context.Context, _ bool) *ctlpb.ScmMountResult {

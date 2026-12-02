@@ -45,6 +45,12 @@ class StorageFormatReplaceTest(TestWithServers):
             server.clean_mount(host, job.control_metadata.path.value)
         else:
             server.clean_mount(host, scm_mount, index=0)
+            if job.using_dcpm:
+                # Removing files leaves ext4 intact; wipe its signature to require SCM format.
+                for device in job.get_engine_values("scm_list")[0]:
+                    command = f"sudo wipefs -a {shlex.quote(device)}"
+                    if not run_remote(self.log, host, command).passed:
+                        self.fail(f"Unable to wipe PMem device {device} on {host}")
 
         server.restart_for_format(host)
         if marker and not run_remote(self.log, host, f"sudo test ! -e {marker}").passed:

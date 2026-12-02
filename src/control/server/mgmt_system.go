@@ -1968,9 +1968,8 @@ func (h *EngineHarness) eraseEngineFormat(ctx context.Context, instances []Engin
 	}
 
 	if opts.wholeMetadataRoot {
-		// Remove once rather than per-engine, avoiding races between local engines
-		// and causing a "Metadata format required" report on restart in MD-on-SSD
-		// mode ("SCM format required" otherwise).
+		// Remove once rather than per-engine, avoiding races between local engines.
+		// MD-on-SSD engines report "Metadata format required" on restart.
 		if len(instances) > 0 {
 			if storage := instances[0].GetStorage(); storage != nil && storage.ControlMetadataPathConfigured() {
 				mdPath := storage.ControlMetadataPath()
