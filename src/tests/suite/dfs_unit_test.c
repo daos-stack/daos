@@ -3261,6 +3261,1167 @@ dfs_test_checker(void **state)
 	assert_int_equal(rc, 0);
 }
 
+#define HL_CHK_NLINK 3
+
+/** check the hardlinked file through every name: same link count and same data */
+static void
+checker_hl_verify(const char *pool_str, const char *group, const char *cname, const char *data,
+		  daos_size_t len)
+{
+	const char *paths[HL_CHK_NLINK] = {"/hl_file", "/hl_dir/hl_file_l2", "/hl_file_l3"};
+	dfs_t      *dfs;
+	dfs_obj_t  *obj;
+	struct stat stbuf;
+	d_sg_list_t sgl;
+	d_iov_t     iov;
+	daos_size_t read_size;
+	char        buf[1024];
+	int         i;
+	int         rc;
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(pool_str, group, cname, O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+
+	for (i = 0; i < HL_CHK_NLINK; i++) {
+		rc = dfs_lookup(dfs, paths[i], O_RDONLY, &obj, NULL, &stbuf);
+		assert_int_equal(rc, 0);
+		assert_int_equal((int)stbuf.st_nlink, HL_CHK_NLINK);
+		assert_int_equal((int)stbuf.st_size, (int)len);
+
+		memset(buf, 0, sizeof(buf));
+		d_iov_set(&iov, buf, len);
+		sgl.sg_nr     = 1;
+		sgl.sg_nr_out = 1;
+		sgl.sg_iovs   = &iov;
+		rc            = dfs_read(dfs, obj, &sgl, 0, &read_size, NULL);
+		assert_int_equal(rc, 0);
+		assert_int_equal((int)read_size, (int)len);
+		assert_memory_equal(buf, data, len);
+
+		rc = dfs_release(obj);
+		assert_int_equal(rc, 0);
+	}
+
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+}
+
+/*
+ * The GIT object must never be treated as a leaked object by the checker: with remove it would be
+ * punched (destroying all hardlink metadata), and with relink it would be linked into lost+found.
+ */
+static void
+dfs_test_checker_hardlink(void **state)
+{
+	test_arg_t   *arg = *state;
+	dfs_t        *dfs;
+	dfs_obj_t    *dir, *file, *link_obj, *lf;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	char          data[1024];
+	uint64_t      nr_oids_before = 0, nr_oids_after = 0;
+	daos_anchor_t anchor   = {0};
+	uint32_t      num_ents = 10;
+	struct dirent ents[10];
+	char         *cname = "cont_chkr_hl";
+	int           rc;
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_CREAT | O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_open(dfs, NULL, "hl_dir", S_IFDIR | S_IWUSR | S_IRUSR | S_IXUSR, O_RDWR | O_CREAT,
+		      0, 0, NULL, &dir);
+	assert_int_equal(rc, 0);
+	rc = dfs_open(dfs, NULL, "hl_file", S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT, 0, 0,
+		      NULL, &file);
+	assert_int_equal(rc, 0);
+
+	memset(data, 'h', sizeof(data));
+	d_iov_set(&iov, data, sizeof(data));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+	rc            = dfs_write(dfs, file, &sgl, 0, NULL);
+	assert_int_equal(rc, 0);
+
+	/** 3 names for the same file: this writes the GIT object */
+	rc = dfs_link(dfs, file, dir, "hl_file_l2", &link_obj, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(link_obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_link(dfs, file, NULL, "hl_file_l3", &link_obj, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(link_obj);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_release(file);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(dir);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** have to call fini to release the cached container handle for the checker to work */
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+
+	checker_hl_verify(arg->pool.pool_str, arg->group, cname, data, sizeof(data));
+
+	/** nothing is leaked: remove must not punch anything, in particular not the GIT object */
+	get_nr_oids(arg->pool.poh, cname, &nr_oids_before);
+	rc = dfs_cont_check(arg->pool.poh, cname,
+			    DFS_CHECK_PRINT | DFS_CHECK_REMOVE | DFS_CHECK_VERIFY, NULL);
+	assert_int_equal(rc, 0);
+	get_nr_oids(arg->pool.poh, cname, &nr_oids_after);
+	assert_int_equal((int)nr_oids_after, (int)nr_oids_before);
+	checker_hl_verify(arg->pool.pool_str, arg->group, cname, data, sizeof(data));
+
+	/** relink must not link anything (in particular not the GIT object) into lost+found */
+	rc = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT | DFS_CHECK_RELINK, "tlf");
+	assert_int_equal(rc, 0);
+	checker_hl_verify(arg->pool.pool_str, arg->group, cname, data, sizeof(data));
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_lookup(dfs, "/lost+found/tlf", O_RDONLY, &lf, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_readdir(dfs, lf, &anchor, &num_ents, ents);
+	assert_int_equal(rc, 0);
+	assert_int_equal((int)num_ents, 0);
+	rc = dfs_release(lf);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, cname, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+}
+
+/** punch the GIT entry of @file_oid, as a hardlinked file whose GIT entry was lost */
+static void
+git_entry_punch(daos_handle_t coh, daos_obj_id_t file_oid)
+{
+	struct daos_prop_entry    *entry;
+	struct daos_prop_co_roots *roots;
+	daos_prop_t               *prop;
+	daos_handle_t              git_oh;
+	daos_key_t                 dkey;
+	int                        rc;
+
+	prop = daos_prop_alloc(1);
+	assert_non_null(prop);
+	prop->dpp_entries[0].dpe_type = DAOS_PROP_CO_ROOTS;
+	rc                            = daos_cont_query(coh, NULL, prop, NULL);
+	assert_rc_equal(rc, 0);
+	entry = daos_prop_entry_get(prop, DAOS_PROP_CO_ROOTS);
+	assert_non_null(entry);
+	roots = (struct daos_prop_co_roots *)entry->dpe_val_ptr;
+
+	rc = daos_obj_open(coh, roots->cr_oids[2], DAOS_OO_RW, &git_oh, NULL);
+	assert_rc_equal(rc, 0);
+	d_iov_set(&dkey, &file_oid, sizeof(file_oid));
+	rc = daos_obj_punch_dkeys(git_oh, DAOS_TX_NONE, DAOS_COND_PUNCH, 1, &dkey, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(git_oh, NULL);
+	assert_rc_equal(rc, 0);
+	daos_prop_free(prop);
+}
+
+/*
+ * The checker walks a hardlinked file by the OID in its entry. A lost GIT entry is reported, and
+ * the file object must not be reported as leaked. With fix-hl, the GIT inode is rebuilt.
+ */
+static void
+dfs_test_checker_hardlink_nogit(void **state)
+{
+	test_arg_t   *arg = *state;
+	dfs_t        *dfs;
+	dfs_obj_t    *file;
+	daos_obj_id_t file_oid;
+	daos_handle_t coh;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	char          data[1024];
+	uint64_t      nr_oids = 0, nr_oids_after = 0;
+	char         *cname = "cont_chkr_nogit";
+	int           rc;
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_CREAT | O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+
+	memset(data, 'w', sizeof(data));
+	d_iov_set(&iov, data, sizeof(data));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+
+	/** a hardlinked file with 2 names */
+	rc = dfs_open(dfs, NULL, "hl_file", S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT, 0, 0,
+		      NULL, &file);
+	assert_int_equal(rc, 0);
+	rc = dfs_write(dfs, file, &sgl, 0, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_link(dfs, file, NULL, "hl_file_l2", NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_obj2id(file, &file_oid);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(file);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** have to call fini to release the cached container handle for the checker to work */
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+
+	/** lose the GIT entry of the hardlinked file */
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	git_entry_punch(coh, file_oid);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+
+	get_nr_oids(arg->pool.poh, cname, &nr_oids);
+	rc = dfs_cont_check(arg->pool.poh, cname,
+			    DFS_CHECK_PRINT | DFS_CHECK_REMOVE | DFS_CHECK_VERIFY, NULL);
+	assert_int_equal(rc, EIO);
+	get_nr_oids(arg->pool.poh, cname, &nr_oids_after);
+	assert_int_equal((int)nr_oids_after, (int)nr_oids);
+
+	rc = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT | DFS_CHECK_FIX_HL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT | DFS_CHECK_VERIFY, NULL);
+	assert_int_equal(rc, 0);
+	get_nr_oids(arg->pool.poh, cname, &nr_oids_after);
+	assert_int_equal((int)nr_oids_after, (int)nr_oids);
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, cname, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+}
+
+/** mirrors INODE_AKEY_NAME, OID_IDX and LINK_CNT_IDX in dfs_internal.h */
+#define TEST_GIT_INODE_AKEY   "DFS_INODE"
+#define TEST_GIT_MODE_IDX     0
+#define TEST_GIT_OID_IDX      sizeof(mode_t)
+#define TEST_GIT_LINK_CNT_IDX 88
+
+/** open the GIT object of the container */
+static void
+git_obj_open(daos_handle_t coh, daos_handle_t *git_oh)
+{
+	struct daos_prop_entry    *entry;
+	struct daos_prop_co_roots *roots;
+	daos_prop_t               *prop;
+	int                        rc;
+
+	prop = daos_prop_alloc(1);
+	assert_non_null(prop);
+	prop->dpp_entries[0].dpe_type = DAOS_PROP_CO_ROOTS;
+	rc                            = daos_cont_query(coh, NULL, prop, NULL);
+	assert_rc_equal(rc, 0);
+	entry = daos_prop_entry_get(prop, DAOS_PROP_CO_ROOTS);
+	assert_non_null(entry);
+	roots = (struct daos_prop_co_roots *)entry->dpe_val_ptr;
+	rc    = daos_obj_open(coh, roots->cr_oids[2], DAOS_OO_RW, git_oh, NULL);
+	assert_rc_equal(rc, 0);
+	daos_prop_free(prop);
+}
+
+/** overwrite @len bytes at @idx of the GIT inode of @file_oid, as a corrupted GIT inode */
+static void
+git_inode_set(daos_handle_t coh, daos_obj_id_t file_oid, uint64_t idx, void *buf, size_t len)
+{
+	daos_handle_t git_oh;
+	daos_key_t    dkey;
+	daos_iod_t    iod;
+	daos_recx_t   recx;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	int           rc;
+
+	git_obj_open(coh, &git_oh);
+	d_iov_set(&dkey, &file_oid, sizeof(file_oid));
+	d_iov_set(&iod.iod_name, TEST_GIT_INODE_AKEY, sizeof(TEST_GIT_INODE_AKEY) - 1);
+	recx.rx_idx   = idx;
+	recx.rx_nr    = len;
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_size  = 1;
+	d_iov_set(&iov, buf, len);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &iov;
+	rc = daos_obj_update(git_oh, DAOS_TX_NONE, DAOS_COND_DKEY_UPDATE, &dkey, 1, &iod, &sgl,
+			     NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(git_oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/** punch the GIT inode of @file_oid but keep its xattrs */
+static void
+git_inode_punch(daos_handle_t coh, daos_obj_id_t file_oid)
+{
+	daos_handle_t git_oh;
+	daos_key_t    dkey, akey;
+	int           rc;
+
+	git_obj_open(coh, &git_oh);
+	d_iov_set(&dkey, &file_oid, sizeof(file_oid));
+	d_iov_set(&akey, TEST_GIT_INODE_AKEY, sizeof(TEST_GIT_INODE_AKEY) - 1);
+	rc = daos_obj_punch_akeys(git_oh, DAOS_TX_NONE, DAOS_COND_PUNCH, &dkey, 1, &akey, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(git_oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/** punch entry @name from directory @dir_oid */
+static void
+entry_punch(daos_handle_t coh, daos_obj_id_t dir_oid, const char *name)
+{
+	daos_handle_t oh;
+	daos_key_t    dkey;
+	int           rc;
+
+	rc = daos_obj_open(coh, dir_oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+	d_iov_set(&dkey, (void *)name, strlen(name));
+	rc = daos_obj_punch_dkeys(oh, DAOS_TX_NONE, DAOS_COND_PUNCH, 1, &dkey, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+#define CHK_GIT_NR 4
+
+/*
+ * The checker checks every GIT inode: an invalid mode, a stored OID that differs from the GIT key,
+ * a link count of 0 and a GIT key without an inode are reported, and the check returns EIO. They
+ * are only reported, unless fix-hl is set: then all of them are fixed.
+ */
+static void
+dfs_test_checker_git(void **state)
+{
+	test_arg_t   *arg = *state;
+	dfs_t        *dfs;
+	dfs_obj_t    *file;
+	daos_obj_id_t oids[CHK_GIT_NR];
+	daos_handle_t coh;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	char          data[1024];
+	char          name[32];
+	mode_t        mode;
+	uint64_t      link_cnt;
+	uint64_t      nr_oids = 0, nr_oids_after = 0;
+	char         *cname = "cont_chkr_git";
+	int           i;
+	int           rc;
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_CREAT | O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+
+	memset(data, 'g', sizeof(data));
+	d_iov_set(&iov, data, sizeof(data));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+
+	/** hardlinked files with 2 names each; the last one has an xattr, which moves to GIT */
+	for (i = 0; i < CHK_GIT_NR; i++) {
+		sprintf(name, "file%d", i);
+		rc = dfs_open(dfs, NULL, name, S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT, 0, 0,
+			      NULL, &file);
+		assert_int_equal(rc, 0);
+		rc = dfs_write(dfs, file, &sgl, 0, NULL);
+		assert_int_equal(rc, 0);
+		if (i == CHK_GIT_NR - 1) {
+			rc = dfs_setxattr(dfs, file, "user.chk", "val", 4, 0);
+			assert_int_equal(rc, 0);
+		}
+		sprintf(name, "file%d_l2", i);
+		rc = dfs_link(dfs, file, NULL, name, NULL, NULL);
+		assert_int_equal(rc, 0);
+		rc = dfs_obj2id(file, &oids[i]);
+		assert_int_equal(rc, 0);
+		rc = dfs_release(file);
+		assert_int_equal(rc, 0);
+	}
+
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** have to call fini to release the cached container handle for the checker to work */
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+
+	print_message("checker on a consistent GIT\n");
+	rc = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT | DFS_CHECK_VERIFY, NULL);
+	assert_int_equal(rc, 0);
+
+	print_message("checker on corrupted GIT inodes\n");
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	mode = S_IFREG | S_IRUSR | S_IWUSR;
+	git_inode_set(coh, oids[0], TEST_GIT_MODE_IDX, &mode, sizeof(mode));
+	git_inode_set(coh, oids[1], TEST_GIT_OID_IDX, &oids[0], sizeof(daos_obj_id_t));
+	link_cnt = 0;
+	git_inode_set(coh, oids[2], TEST_GIT_LINK_CNT_IDX, &link_cnt, sizeof(link_cnt));
+	git_inode_punch(coh, oids[3]);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+
+	get_nr_oids(arg->pool.poh, cname, &nr_oids);
+	rc = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT | DFS_CHECK_VERIFY, NULL);
+	assert_int_equal(rc, EIO);
+	rc = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT | DFS_CHECK_REMOVE, NULL);
+	assert_int_equal(rc, EIO);
+	get_nr_oids(arg->pool.poh, cname, &nr_oids_after);
+	assert_int_equal((int)nr_oids_after, (int)nr_oids);
+
+	print_message("checker with fix-hl on corrupted GIT inodes\n");
+	rc = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT | DFS_CHECK_FIX_HL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT | DFS_CHECK_VERIFY, NULL);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, cname, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+}
+/** mirrors CSIZE_IDX in dfs_internal.h */
+#define TEST_ENTRY_CSIZE_IDX 36
+
+/** overwrite @len bytes at @idx of the inode of entry @name in directory @dir_oid */
+static void
+entry_inode_set(daos_handle_t coh, daos_obj_id_t dir_oid, const char *name, uint64_t idx, void *buf,
+		size_t len)
+{
+	daos_handle_t oh;
+	daos_key_t    dkey;
+	daos_iod_t    iod;
+	daos_recx_t   recx;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	int           rc;
+
+	rc = daos_obj_open(coh, dir_oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+	d_iov_set(&dkey, (void *)name, strlen(name));
+	d_iov_set(&iod.iod_name, TEST_GIT_INODE_AKEY, sizeof(TEST_GIT_INODE_AKEY) - 1);
+	recx.rx_idx   = idx;
+	recx.rx_nr    = len;
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_size  = 1;
+	d_iov_set(&iov, buf, len);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &iov;
+	rc = daos_obj_update(oh, DAOS_TX_NONE, DAOS_COND_DKEY_UPDATE, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/** add an xattr to entry @name in directory @dir_oid, as left over by an interrupted link */
+static void
+entry_xattr_add(daos_handle_t coh, daos_obj_id_t dir_oid, const char *name)
+{
+	daos_handle_t oh;
+	daos_key_t    dkey;
+	daos_iod_t    iod;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	char          val[] = "val";
+	int           rc;
+
+	rc = daos_obj_open(coh, dir_oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+	d_iov_set(&dkey, (void *)name, strlen(name));
+	d_iov_set(&iod.iod_name, "x:user.chk", strlen("x:user.chk"));
+	iod.iod_nr    = 1;
+	iod.iod_recxs = NULL;
+	iod.iod_type  = DAOS_IOD_SINGLE;
+	iod.iod_size  = sizeof(val);
+	d_iov_set(&iov, val, sizeof(val));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &iov;
+	rc = daos_obj_update(oh, DAOS_TX_NONE, DAOS_COND_DKEY_UPDATE, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+#define CHK_HL_NR 6
+
+/** hardlinked files used by dfs_test_checker_hardlink_names() */
+struct chk_hl {
+	daos_obj_id_t oid;
+	char          name[16];
+	char          name2[16];
+	bool          git;
+	bool          names;
+};
+
+/** drop the names and the GIT entry of @hl, leaving its object as a leaked object */
+static void
+chk_hl_drop(daos_handle_t coh, daos_obj_id_t root_oid, struct chk_hl *hl)
+{
+	if (hl->names) {
+		entry_punch(coh, root_oid, hl->name);
+		entry_punch(coh, root_oid, hl->name2);
+	}
+	if (hl->git)
+		git_entry_punch(coh, hl->oid);
+}
+
+static void
+chk_run(test_arg_t *arg, const char *cname, uint64_t flags, int expected)
+{
+	int rc;
+
+	rc = dfs_cont_check(arg->pool.poh, cname, flags, NULL);
+	assert_int_equal(rc, expected);
+}
+
+/*
+ * The checker compares every name of a hardlinked file with its GIT inode: entries with the
+ * hardlink bit but no GIT inode, names without the hardlink bit, leftover xattrs, a different
+ * chunk size, a wrong link count and GIT inodes without any name are reported, and the check
+ * returns EIO. With fix-hl, the link count, the hardlink bit, the xattrs and the chunk size of the
+ * names are fixed, and the check returns 0. Names inside orphaned directories are counted,
+ * unless "remove" punches those directories. Each fault is checked alone: it is applied, the check
+ * returns EIO, then the file is dropped and the check returns 0 again.
+ */
+static void
+dfs_test_checker_hardlink_names(void **state)
+{
+	test_arg_t   *arg = *state;
+	dfs_t        *dfs;
+	dfs_obj_t    *root, *dir, *file;
+	struct chk_hl hls[CHK_HL_NR];
+	daos_obj_id_t root_oid;
+	daos_handle_t coh;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	char          data[1024];
+	mode_t        mode;
+	uint64_t      val;
+	char         *cname = "cont_chkr_names";
+	int           i;
+	int           rc;
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_CREAT | O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_lookup(dfs, "/", O_RDWR, &root, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_obj2id(root, &root_oid);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(root);
+	assert_int_equal(rc, 0);
+
+	memset(data, 'n', sizeof(data));
+	d_iov_set(&iov, data, sizeof(data));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+
+	/** hardlinked files with 2 names each in the root directory */
+	for (i = 0; i < CHK_HL_NR; i++) {
+		sprintf(hls[i].name, "hl%d", i);
+		sprintf(hls[i].name2, "hl%d_l2", i);
+		hls[i].git   = true;
+		hls[i].names = true;
+		rc = dfs_open(dfs, NULL, hls[i].name, S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT,
+			      0, 0, NULL, &file);
+		assert_int_equal(rc, 0);
+		rc = dfs_write(dfs, file, &sgl, 0, NULL);
+		assert_int_equal(rc, 0);
+		rc = dfs_link(dfs, file, NULL, hls[i].name2, NULL, NULL);
+		assert_int_equal(rc, 0);
+		rc = dfs_obj2id(file, &hls[i].oid);
+		assert_int_equal(rc, 0);
+		rc = dfs_release(file);
+		assert_int_equal(rc, 0);
+	}
+
+	/** a hardlinked file with one name in the root and one in directory "od" */
+	rc = dfs_open(dfs, NULL, "od", S_IFDIR | S_IRWXU, O_RDWR | O_CREAT, 0, 0, NULL, &dir);
+	assert_int_equal(rc, 0);
+	rc = dfs_open(dfs, NULL, "of", S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT, 0, 0, NULL,
+		      &file);
+	assert_int_equal(rc, 0);
+	rc = dfs_write(dfs, file, &sgl, 0, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_link(dfs, file, dir, "of_l2", NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(file);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(dir);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** have to call fini to release the cached container handle for the checker to work */
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+
+	print_message("checker on consistent hardlinks\n");
+	chk_run(arg, cname, DFS_CHECK_PRINT | DFS_CHECK_VERIFY, 0);
+
+#define CHK_FAULT(msg, hl, fixed, fault)                                                           \
+	do {                                                                                       \
+		print_message("checker on %s\n", msg);                                             \
+		rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);          \
+		assert_rc_equal(rc, 0);                                                            \
+		fault;                                                                             \
+		rc = daos_cont_close(coh, NULL);                                                   \
+		assert_rc_equal(rc, 0);                                                            \
+		chk_run(arg, cname, DFS_CHECK_PRINT, EIO);                                         \
+		if (fixed) {                                                                       \
+			chk_run(arg, cname, DFS_CHECK_PRINT | DFS_CHECK_FIX_HL, 0);                \
+		} else {                                                                           \
+			rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);  \
+			assert_rc_equal(rc, 0);                                                    \
+			chk_hl_drop(coh, root_oid, hl);                                            \
+			rc = daos_cont_close(coh, NULL);                                           \
+			assert_rc_equal(rc, 0);                                                    \
+		}                                                                                  \
+		chk_run(arg, cname, DFS_CHECK_PRINT, 0);                                           \
+	} while (0)
+
+	val = 3;
+	CHK_FAULT("a wrong link count", &hls[0], true,
+		  git_inode_set(coh, hls[0].oid, TEST_GIT_LINK_CNT_IDX, &val, sizeof(val)));
+
+	mode = S_IFREG | S_IWUSR | S_IRUSR;
+	CHK_FAULT(
+	    "a name without the hardlink bit", &hls[1], true,
+	    entry_inode_set(coh, root_oid, hls[1].name2, TEST_GIT_MODE_IDX, &mode, sizeof(mode)));
+
+	val = 4096;
+	CHK_FAULT(
+	    "a name with a different chunk size", &hls[2], true,
+	    entry_inode_set(coh, root_oid, hls[2].name2, TEST_ENTRY_CSIZE_IDX, &val, sizeof(val)));
+
+	CHK_FAULT("a hardlinked name with leftover xattrs", &hls[3], true,
+		  entry_xattr_add(coh, root_oid, hls[3].name2));
+
+	hls[4].git = false;
+	CHK_FAULT("hardlinked names without a GIT inode", &hls[4], false,
+		  git_entry_punch(coh, hls[4].oid));
+
+	hls[5].names = false;
+	CHK_FAULT(
+	    "a GIT inode without any name", &hls[5], false,
+	    (entry_punch(coh, root_oid, hls[5].name), entry_punch(coh, root_oid, hls[5].name2)));
+#undef CHK_FAULT
+
+	print_message("checker on a hardlinked name inside an orphaned directory\n");
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	entry_punch(coh, root_oid, "od");
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+	/** the name in the orphaned directory is counted: the link count of 2 is right */
+	chk_run(arg, cname, DFS_CHECK_PRINT, 0);
+	/** remove punches the orphaned directory: the link count of 2 is wrong */
+	chk_run(arg, cname, DFS_CHECK_PRINT | DFS_CHECK_REMOVE, EIO);
+	chk_run(arg, cname, DFS_CHECK_PRINT, EIO);
+	/** fix-hl sets the link count to the remaining name */
+	chk_run(arg, cname, DFS_CHECK_PRINT | DFS_CHECK_FIX_HL, 0);
+	chk_run(arg, cname, DFS_CHECK_PRINT, 0);
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, cname, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+}
+/** add a GIT key that is not an OID */
+static void
+git_bad_key_add(daos_handle_t coh)
+{
+	daos_handle_t git_oh;
+	daos_key_t    dkey;
+	daos_iod_t    iod;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	char          val[] = "val";
+	int           rc;
+
+	git_obj_open(coh, &git_oh);
+	d_iov_set(&dkey, "bad", strlen("bad"));
+	d_iov_set(&iod.iod_name, "x:user.chk", strlen("x:user.chk"));
+	iod.iod_nr    = 1;
+	iod.iod_recxs = NULL;
+	iod.iod_type  = DAOS_IOD_SINGLE;
+	iod.iod_size  = sizeof(val);
+	d_iov_set(&iov, val, sizeof(val));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &iov;
+	rc            = daos_obj_update(git_oh, DAOS_TX_NONE, 0, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(git_oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/** check @path: number of names, data and, if @xval is set, the user.chk xattr */
+static void
+chk_hl_name(dfs_t *dfs, const char *path, int nlink, const char *data, daos_size_t len,
+	    const char *xval)
+{
+	dfs_obj_t  *obj;
+	struct stat stbuf;
+	d_sg_list_t sgl;
+	d_iov_t     iov;
+	daos_size_t size;
+	char        buf[1024];
+	int         rc;
+
+	rc = dfs_lookup(dfs, path, O_RDONLY, &obj, NULL, &stbuf);
+	assert_int_equal(rc, 0);
+	assert_int_equal((int)stbuf.st_nlink, nlink);
+
+	d_iov_set(&iov, buf, len);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+	rc            = dfs_read(dfs, obj, &sgl, 0, &size, NULL);
+	assert_int_equal(rc, 0);
+	assert_int_equal((int)size, (int)len);
+	assert_memory_equal(buf, data, len);
+
+	if (xval) {
+		size = sizeof(buf);
+		rc   = dfs_getxattr(dfs, obj, "user.chk", buf, &size);
+		assert_int_equal(rc, 0);
+		assert_string_equal(buf, xval);
+	}
+
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+}
+
+#define CHK_MISS_NR 7
+
+/*
+ * With fix-hl, hardlinked files whose GIT inode is missing are repaired: without a GIT key, a file
+ * with one name becomes a plain file; otherwise the GIT inode is rebuilt, and a GIT key without an
+ * inode keeps its xattrs, even if the only name lost its hardlink bit. A GIT key without an inode
+ * nor name is punched, as is a GIT key that is not an OID. A file whose names have different chunk
+ * sizes is not repaired.
+ */
+static void
+dfs_test_checker_hardlink_repair(void **state)
+{
+	test_arg_t   *arg = *state;
+	dfs_t        *dfs;
+	dfs_obj_t    *root, *file;
+	struct chk_hl hls[CHK_MISS_NR];
+	daos_obj_id_t root_oid;
+	daos_handle_t coh;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	char          data[1024];
+	char          path[32];
+	uint64_t      val;
+	mode_t        mode;
+	char         *cname = "cont_chkr_repair";
+	int           i;
+	int           rc;
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_CREAT | O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_lookup(dfs, "/", O_RDWR, &root, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_obj2id(root, &root_oid);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(root);
+	assert_int_equal(rc, 0);
+
+	memset(data, 'r', sizeof(data));
+	d_iov_set(&iov, data, sizeof(data));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+
+	/** hardlinked files with 2 names each, with an xattr that moves to GIT */
+	for (i = 0; i < CHK_MISS_NR; i++) {
+		sprintf(hls[i].name, "hl%d", i);
+		sprintf(hls[i].name2, "hl%d_l2", i);
+		hls[i].git   = false;
+		hls[i].names = true;
+		rc = dfs_open(dfs, NULL, hls[i].name, S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT,
+			      0, 0, NULL, &file);
+		assert_int_equal(rc, 0);
+		rc = dfs_write(dfs, file, &sgl, 0, NULL);
+		assert_int_equal(rc, 0);
+		rc = dfs_setxattr(dfs, file, "user.chk", "val", 4, 0);
+		assert_int_equal(rc, 0);
+		rc = dfs_link(dfs, file, NULL, hls[i].name2, NULL, NULL);
+		assert_int_equal(rc, 0);
+		rc = dfs_obj2id(file, &hls[i].oid);
+		assert_int_equal(rc, 0);
+		rc = dfs_release(file);
+		assert_int_equal(rc, 0);
+	}
+
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** have to call fini to release the cached container handle for the checker to work */
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+
+	print_message("checker with fix-hl on hardlinked files without a GIT inode\n");
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	/** no GIT key, one name */
+	git_entry_punch(coh, hls[0].oid);
+	entry_punch(coh, root_oid, hls[0].name2);
+	/** no GIT key, two names */
+	git_entry_punch(coh, hls[1].oid);
+	/** GIT key without an inode, one name */
+	git_inode_punch(coh, hls[2].oid);
+	entry_punch(coh, root_oid, hls[2].name2);
+	/** GIT key without an inode, two names */
+	git_inode_punch(coh, hls[3].oid);
+	/** GIT key without an inode nor name */
+	git_inode_punch(coh, hls[4].oid);
+	entry_punch(coh, root_oid, hls[4].name);
+	entry_punch(coh, root_oid, hls[4].name2);
+	/** GIT key without an inode, one name without the hardlink bit */
+	git_inode_punch(coh, hls[6].oid);
+	entry_punch(coh, root_oid, hls[6].name2);
+	mode = S_IFREG | S_IWUSR | S_IRUSR;
+	entry_inode_set(coh, root_oid, hls[6].name, TEST_GIT_MODE_IDX, &mode, sizeof(mode));
+	/** GIT key that is not an OID */
+	git_bad_key_add(coh);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+
+	chk_run(arg, cname, DFS_CHECK_PRINT, EIO);
+	chk_run(arg, cname, DFS_CHECK_PRINT | DFS_CHECK_FIX_HL, 0);
+	chk_run(arg, cname, DFS_CHECK_PRINT, 0);
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	/** a plain file keeps the xattrs of its entry, which were moved to the lost GIT key */
+	sprintf(path, "/%s", hls[0].name);
+	chk_hl_name(dfs, path, 1, data, sizeof(data), NULL);
+	for (i = 1; i < 4; i++) {
+		int         nlink = (i == 2) ? 1 : 2;
+		/** the xattrs of a GIT key without an inode are kept */
+		const char *xval = (i == 1) ? NULL : "val";
+
+		sprintf(path, "/%s", hls[i].name);
+		chk_hl_name(dfs, path, nlink, data, sizeof(data), xval);
+		if (nlink == 2) {
+			sprintf(path, "/%s", hls[i].name2);
+			chk_hl_name(dfs, path, nlink, data, sizeof(data), xval);
+		}
+	}
+	/** the GIT inode is rebuilt and the name gets its hardlink bit back */
+	sprintf(path, "/%s", hls[6].name);
+	chk_hl_name(dfs, path, 1, data, sizeof(data), "val");
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+
+	print_message("checker with fix-hl on names with different chunk sizes\n");
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	git_entry_punch(coh, hls[5].oid);
+	val = 4096;
+	entry_inode_set(coh, root_oid, hls[5].name2, TEST_ENTRY_CSIZE_IDX, &val, sizeof(val));
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+	chk_run(arg, cname, DFS_CHECK_PRINT | DFS_CHECK_FIX_HL, EIO);
+	chk_run(arg, cname, DFS_CHECK_PRINT, EIO);
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	chk_hl_drop(coh, root_oid, &hls[5]);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+	chk_run(arg, cname, DFS_CHECK_PRINT, 0);
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, cname, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+}
+#define CHK_NONAME_NR 3
+
+/*
+ * GIT inodes without any name: with "relink", the file is linked in lost+found as a plain file with
+ * the mode, data and xattrs of its GIT inode, even if it was never written. With "remove", the file
+ * object and its GIT inode are punched.
+ */
+static void
+dfs_test_checker_hardlink_noname(void **state)
+{
+	test_arg_t   *arg = *state;
+	dfs_t        *dfs;
+	dfs_obj_t    *root, *file;
+	struct chk_hl hls[CHK_NONAME_NR];
+	daos_obj_id_t root_oid;
+	daos_handle_t coh;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	struct stat   stbuf;
+	char          data[1024];
+	char          path[64];
+	uint64_t      nr_oids = 0, nr_oids_after = 0;
+	char         *cname = "cont_chkr_noname";
+	int           i;
+	int           rc;
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_CREAT | O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_lookup(dfs, "/", O_RDWR, &root, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_obj2id(root, &root_oid);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(root);
+	assert_int_equal(rc, 0);
+
+	memset(data, 'u', sizeof(data));
+	d_iov_set(&iov, data, sizeof(data));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+
+	/** hardlinked files with 2 names and an xattr; the second one is never written */
+	for (i = 0; i < CHK_NONAME_NR; i++) {
+		sprintf(hls[i].name, "nn%d", i);
+		sprintf(hls[i].name2, "nn%d_l2", i);
+		hls[i].git   = true;
+		hls[i].names = true;
+		rc = dfs_open(dfs, NULL, hls[i].name, S_IFREG | S_IWUSR | S_IRUSR | S_IRGRP,
+			      O_RDWR | O_CREAT, 0, 0, NULL, &file);
+		assert_int_equal(rc, 0);
+		if (i != 1) {
+			rc = dfs_write(dfs, file, &sgl, 0, NULL);
+			assert_int_equal(rc, 0);
+		}
+		rc = dfs_setxattr(dfs, file, "user.chk", "val", 4, 0);
+		assert_int_equal(rc, 0);
+		rc = dfs_link(dfs, file, NULL, hls[i].name2, NULL, NULL);
+		assert_int_equal(rc, 0);
+		rc = dfs_obj2id(file, &hls[i].oid);
+		assert_int_equal(rc, 0);
+		rc = dfs_release(file);
+		assert_int_equal(rc, 0);
+	}
+
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** have to call fini to release the cached container handle for the checker to work */
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+
+	print_message("checker with relink on GIT inodes without any name\n");
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	for (i = 0; i < 2; i++) {
+		entry_punch(coh, root_oid, hls[i].name);
+		entry_punch(coh, root_oid, hls[i].name2);
+	}
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+
+	chk_run(arg, cname, DFS_CHECK_PRINT, EIO);
+	rc = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT | DFS_CHECK_RELINK, "tlf");
+	assert_int_equal(rc, 0);
+	chk_run(arg, cname, DFS_CHECK_PRINT, 0);
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	/** the relinked files are plain files with the mode and xattrs of their GIT inode */
+	for (i = 0; i < 2; i++) {
+		dfs_obj_t  *obj;
+		char        xbuf[16];
+		daos_size_t xsize = sizeof(xbuf);
+
+		sprintf(path, "/lost+found/tlf/%" PRIu64 ".%" PRIu64, hls[i].oid.hi, hls[i].oid.lo);
+		rc = dfs_lookup(dfs, path, O_RDONLY, &obj, NULL, &stbuf);
+		assert_int_equal(rc, 0);
+		assert_int_equal(stbuf.st_mode, S_IFREG | S_IWUSR | S_IRUSR | S_IRGRP);
+		assert_int_equal((int)stbuf.st_nlink, 1);
+		assert_int_equal((int)stbuf.st_size, i == 1 ? 0 : (int)sizeof(data));
+		rc = dfs_getxattr(dfs, obj, "user.chk", xbuf, &xsize);
+		assert_int_equal(rc, 0);
+		assert_string_equal(xbuf, "val");
+		rc = dfs_release(obj);
+		assert_int_equal(rc, 0);
+	}
+	sprintf(path, "/lost+found/tlf/%" PRIu64 ".%" PRIu64, hls[0].oid.hi, hls[0].oid.lo);
+	chk_hl_name(dfs, path, 1, data, sizeof(data), "val");
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+
+	print_message("checker with remove on a GIT inode without any name\n");
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	entry_punch(coh, root_oid, hls[2].name);
+	entry_punch(coh, root_oid, hls[2].name2);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+
+	get_nr_oids(arg->pool.poh, cname, &nr_oids);
+	chk_run(arg, cname, DFS_CHECK_PRINT | DFS_CHECK_REMOVE, 0);
+	get_nr_oids(arg->pool.poh, cname, &nr_oids_after);
+	assert_int_equal((int)nr_oids_after, (int)nr_oids - 1);
+	chk_run(arg, cname, DFS_CHECK_PRINT, 0);
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, cname, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+}
+
+/*
+ * With fix-hl, a GIT inode rebuilt from a name in the namespace also fixes the names of the file
+ * inside orphaned directories: they get the hardlink bit back and lose their leftover xattrs, so
+ * that they are consistent once "relink" makes them reachable.
+ */
+static void
+dfs_test_checker_hardlink_orphan_fix(void **state)
+{
+	test_arg_t   *arg = *state;
+	dfs_t        *dfs;
+	dfs_obj_t    *root, *dir, *file;
+	daos_obj_id_t root_oid, dir_oid, file_oid;
+	daos_handle_t coh;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	char          data[1024];
+	char          path[96];
+	mode_t        mode;
+	char         *cname = "cont_chkr_orphan_fix";
+	int           rc;
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_CREAT | O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_lookup(dfs, "/", O_RDWR, &root, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_obj2id(root, &root_oid);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(root);
+	assert_int_equal(rc, 0);
+
+	memset(data, 'o', sizeof(data));
+	d_iov_set(&iov, data, sizeof(data));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+
+	/** a hardlinked file with one name in the root and one in directory "od" */
+	rc = dfs_open(dfs, NULL, "od", S_IFDIR | S_IRWXU, O_RDWR | O_CREAT, 0, 0, NULL, &dir);
+	assert_int_equal(rc, 0);
+	rc = dfs_obj2id(dir, &dir_oid);
+	assert_int_equal(rc, 0);
+	rc = dfs_open(dfs, NULL, "of", S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT, 0, 0, NULL,
+		      &file);
+	assert_int_equal(rc, 0);
+	rc = dfs_write(dfs, file, &sgl, 0, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_link(dfs, file, dir, "of_l2", NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_obj2id(file, &file_oid);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(file);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(dir);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** have to call fini to release the cached container handle for the checker to work */
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+
+	print_message("checker with fix-hl and relink on a lost GIT entry with an orphaned name\n");
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	/** the GIT entry is lost, the name in "od" lost its bit and has leftover xattrs */
+	git_entry_punch(coh, file_oid);
+	mode = S_IFREG | S_IWUSR | S_IRUSR;
+	entry_inode_set(coh, dir_oid, "of_l2", TEST_GIT_MODE_IDX, &mode, sizeof(mode));
+	entry_xattr_add(coh, dir_oid, "of_l2");
+	/** "od" becomes an orphaned directory */
+	entry_punch(coh, root_oid, "od");
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+
+	chk_run(arg, cname, DFS_CHECK_PRINT, EIO);
+	rc = dfs_cont_check(arg->pool.poh, cname,
+			    DFS_CHECK_PRINT | DFS_CHECK_FIX_HL | DFS_CHECK_RELINK, "tlf");
+	assert_int_equal(rc, 0);
+	/** the relinked name has the hardlink bit and no leftover xattrs */
+	chk_run(arg, cname, DFS_CHECK_PRINT, 0);
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	chk_hl_name(dfs, "/of", 2, data, sizeof(data), NULL);
+	sprintf(path, "/lost+found/tlf/%" PRIu64 ".%" PRIu64 "/of_l2", dir_oid.hi, dir_oid.lo);
+	chk_hl_name(dfs, path, 2, data, sizeof(data), NULL);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, cname, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+}
 static void
 mwc_sb_root_test(void **state, const char *cname, bool sb_test)
 {
@@ -3346,6 +4507,186 @@ static void
 dfs_test_relink_root(void **state)
 {
 	mwc_sb_root_test(state, "cont_relink_root", false);
+}
+
+/** read the SB version straight from the SB object, mirrors SB_DKEY / SB_VER_NAME */
+static uint16_t
+sb_version_get(daos_handle_t coh, daos_obj_id_t sb_oid)
+{
+	daos_handle_t oh;
+	daos_key_t    dkey;
+	daos_iod_t    iod;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	uint16_t      sb_ver = 0;
+	int           rc;
+
+	rc = daos_obj_open(coh, sb_oid, DAOS_OO_RO, &oh, NULL);
+	assert_rc_equal(rc, 0);
+	d_iov_set(&dkey, "DFS_SB_METADATA", strlen("DFS_SB_METADATA"));
+	d_iov_set(&iod.iod_name, "DFS_SB_VERSION", strlen("DFS_SB_VERSION"));
+	iod.iod_nr    = 1;
+	iod.iod_recxs = NULL;
+	iod.iod_type  = DAOS_IOD_SINGLE;
+	iod.iod_size  = sizeof(sb_ver);
+	d_iov_set(&iov, &sb_ver, sizeof(sb_ver));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &iov;
+	rc            = daos_obj_fetch(oh, DAOS_TX_NONE, 0, &dkey, 1, &iod, &sgl, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	assert_int_equal((int)iod.iod_size, (int)sizeof(sb_ver));
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+	return sb_ver;
+}
+
+/** overwrite the SB version, as a corrupted SB version */
+static void
+sb_version_set(daos_handle_t coh, daos_obj_id_t sb_oid, uint16_t sb_ver)
+{
+	daos_handle_t oh;
+	daos_key_t    dkey;
+	daos_iod_t    iod;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	int           rc;
+
+	rc = daos_obj_open(coh, sb_oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+	d_iov_set(&dkey, "DFS_SB_METADATA", strlen("DFS_SB_METADATA"));
+	d_iov_set(&iod.iod_name, "DFS_SB_VERSION", strlen("DFS_SB_VERSION"));
+	iod.iod_nr    = 1;
+	iod.iod_recxs = NULL;
+	iod.iod_type  = DAOS_IOD_SINGLE;
+	iod.iod_size  = sizeof(sb_ver);
+	d_iov_set(&iov, &sb_ver, sizeof(sb_ver));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &iov;
+	rc            = daos_obj_update(oh, DAOS_TX_NONE, 0, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/** run the DFS checker in print mode, with the container handle closed for its exclusive open */
+static int
+fix_sb_check(test_arg_t *arg, const char *cname, daos_handle_t *coh)
+{
+	int rc, rc2;
+
+	rc = daos_cont_close(*coh, NULL);
+	assert_rc_equal(rc, 0);
+	rc2 = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT, NULL);
+	rc  = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	return rc2;
+}
+
+/** punch the whole SB object, as a damaged SB that fix-sb has to recreate */
+static void
+sb_punch(daos_handle_t coh, daos_obj_id_t sb_oid)
+{
+	daos_handle_t oh;
+	int           rc;
+
+	rc = daos_obj_open(coh, sb_oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_punch(oh, DAOS_TX_NONE, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/*
+ * fix-sb must keep a container created before hardlink support (no GIT root OID) at the pre-GIT
+ * SB version, and write the current SB version only when the container has a GIT root OID.
+ */
+static void
+dfs_test_fix_sb_git_version(void **state)
+{
+	test_arg_t                *arg = *state;
+	dfs_t                     *dfs;
+	dfs_obj_t                 *file;
+	daos_handle_t              coh;
+	struct daos_prop_entry    *entry;
+	struct daos_prop_co_roots *roots;
+	daos_prop_t               *prop;
+	dfs_attr_t                 attr  = {};
+	char                      *cname = "cont_fix_sb_git";
+	int                        rc;
+
+	rc = dfs_cont_create_with_label(arg->pool.poh, cname, NULL, NULL, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+
+	prop = daos_prop_alloc(1);
+	assert_non_null(prop);
+	prop->dpp_entries[0].dpe_type = DAOS_PROP_CO_ROOTS;
+	rc                            = daos_cont_query(coh, NULL, prop, NULL);
+	assert_rc_equal(rc, 0);
+	entry = daos_prop_entry_get(prop, DAOS_PROP_CO_ROOTS);
+	assert_non_null(entry);
+	roots = (struct daos_prop_co_roots *)entry->dpe_val_ptr;
+	assert_false(daos_obj_id_is_nil(roots->cr_oids[2]));
+
+	/** container with a GIT root OID: fix-sb writes the current SB version */
+	print_message("fix-sb on a container with a GIT root OID\n");
+	sb_punch(coh, roots->cr_oids[0]);
+	rc = dfs_recreate_sb(coh, &attr);
+	assert_int_equal(rc, 0);
+	assert_int_equal(sb_version_get(coh, roots->cr_oids[0]), 3);
+
+	/** the checker refuses a GIT root OID with a pre-GIT SB version, which fix-sb repairs */
+	print_message("checker on a corrupted SB version below the hardlink version\n");
+	sb_version_set(coh, roots->cr_oids[0], 2);
+	rc = fix_sb_check(arg, cname, &coh);
+	assert_int_equal(rc, EINVAL);
+	sb_punch(coh, roots->cr_oids[0]);
+	rc = dfs_recreate_sb(coh, &attr);
+	assert_int_equal(rc, 0);
+	rc = fix_sb_check(arg, cname, &coh);
+	assert_int_equal(rc, 0);
+
+	/** simulate a container created before hardlink support */
+	print_message("fix-sb on a container without a GIT root OID\n");
+	roots->cr_oids[2] = DAOS_OBJ_NIL;
+	rc                = daos_cont_set_prop(coh, prop, NULL);
+	assert_rc_equal(rc, 0);
+
+	/** the checker refuses the hardlink SB version without a GIT root OID */
+	rc = fix_sb_check(arg, cname, &coh);
+	assert_int_equal(rc, EINVAL);
+
+	sb_punch(coh, roots->cr_oids[0]);
+	rc = dfs_recreate_sb(coh, &attr);
+	assert_int_equal(rc, 0);
+	assert_int_equal(sb_version_get(coh, roots->cr_oids[0]), 2);
+
+	/** a container without hardlink support is checked as before */
+	rc = fix_sb_check(arg, cname, &coh);
+	assert_int_equal(rc, 0);
+
+	/** the container mounts, and hardlinks are not supported on it */
+	rc = dfs_mount(arg->pool.poh, coh, O_RDWR, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_open(dfs, NULL, "file", S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT | O_EXCL, 0,
+		      0, NULL, &file);
+	assert_int_equal(rc, 0);
+	rc = dfs_link(dfs, file, NULL, "file_l2", NULL, NULL);
+	assert_int_equal(rc, ENOTSUP);
+	rc = dfs_release(file);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
+
+	daos_prop_free(prop);
+	rc = daos_cont_close(coh, NULL);
+	assert_int_equal(rc, 0);
+	rc = daos_cont_destroy(arg->pool.poh, cname, 0, NULL);
+	assert_rc_equal(rc, 0);
 }
 
 #define NR_FILES 5
@@ -6212,6 +7553,227 @@ dfs_test_move_deleted_flag(void **state)
 	assert_int_equal(rc, 0);
 }
 
+/** mirrors INODE_AKEY_NAME, MODE_IDX and DFS_MODE_HARDLINK in dfs_internal.h */
+#define TEST_INODE_AKEY_NAME   "DFS_INODE"
+#define TEST_INODE_MODE_IDX    0
+#define TEST_DFS_MODE_HARDLINK ((mode_t)(1U << 31))
+
+/** overwrite the raw mode of entry @name in directory @dir, as a corrupted entry */
+static void
+entry_mode_corrupt(dfs_obj_t *dir, const char *name, mode_t mode)
+{
+	daos_obj_id_t dir_oid;
+	daos_handle_t oh;
+	daos_key_t    dkey;
+	daos_iod_t    iod;
+	daos_recx_t   recx;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	int           rc;
+
+	rc = dfs_obj2id(dir, &dir_oid);
+	assert_int_equal(rc, 0);
+	rc = daos_obj_open(co_hdl, dir_oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+
+	d_iov_set(&dkey, (void *)name, strlen(name));
+	d_iov_set(&iod.iod_name, TEST_INODE_AKEY_NAME, sizeof(TEST_INODE_AKEY_NAME) - 1);
+	recx.rx_idx   = TEST_INODE_MODE_IDX;
+	recx.rx_nr    = sizeof(mode_t);
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_size  = 1;
+	d_iov_set(&iov, &mode, sizeof(mode));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &iov;
+	rc = daos_obj_update(oh, DAOS_TX_NONE, DAOS_COND_DKEY_UPDATE, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/** stat @name in @dir, check that it is a regular file with @nlink names and read its data */
+static void
+fix_entry_check(dfs_obj_t *dir, const char *name, int nlink, const char *data, daos_size_t len)
+{
+	dfs_obj_t  *obj;
+	struct stat stbuf;
+	d_sg_list_t sgl;
+	d_iov_t     iov;
+	daos_size_t read_size;
+	char        rbuf[64];
+	int         rc;
+
+	rc = dfs_stat(dfs_mt, dir, name, &stbuf);
+	assert_int_equal(rc, 0);
+	assert_true(S_ISREG(stbuf.st_mode));
+	assert_int_equal((int)stbuf.st_nlink, nlink);
+
+	rc = dfs_lookup_rel(dfs_mt, dir, name, O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, 0);
+	memset(rbuf, 0, sizeof(rbuf));
+	d_iov_set(&iov, rbuf, len);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+	rc            = dfs_read(dfs_mt, obj, &sgl, 0, &read_size, NULL);
+	assert_int_equal(rc, 0);
+	assert_int_equal((int)read_size, (int)len);
+	assert_memory_equal(rbuf, data, len);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+}
+
+/** chunk size of @name as used by a plain open, i.e. the one stored in its entry */
+static daos_size_t
+entry_chunk_size(dfs_obj_t *dir, const char *name)
+{
+	dfs_obj_t  *obj;
+	daos_size_t csize;
+	int         rc;
+
+	rc = dfs_open(dfs_mt, dir, name, S_IFREG, O_RDONLY, 0, 0, NULL, &obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_get_chunk_size(obj, &csize);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	return csize;
+}
+
+/** chunk size of @name as reported by stat, i.e. the one stored in its GIT inode */
+static daos_size_t
+git_chunk_size(dfs_obj_t *dir, const char *name)
+{
+	struct stat stbuf;
+	int         rc;
+
+	rc = dfs_stat(dfs_mt, dir, name, &stbuf);
+	assert_int_equal(rc, 0);
+	return stbuf.st_blksize;
+}
+
+/*
+ * The daos fs fix-entry routines on hardlinked files: fixing the entry type keeps the hardlink bit,
+ * and updating the chunk size changes the GIT inode and the entry of the given name only.
+ */
+static void
+dfs_test_fix_entry_hardlink(void **state)
+{
+	test_arg_t *arg = *state;
+	dfs_obj_t  *dir, *file, *obj;
+	d_sg_list_t sgl;
+	d_iov_t     iov;
+	daos_size_t old_csize;
+	char        buf[64];
+	int         rc;
+
+	if (arg->myrank != 0)
+		return;
+
+	rc = dfs_open(dfs_mt, NULL, "fe_dir", S_IFDIR | S_IWUSR | S_IRUSR | S_IXUSR,
+		      O_RDWR | O_CREAT | O_EXCL, 0, 0, NULL, &dir);
+	assert_int_equal(rc, 0);
+
+	memset(buf, 'f', sizeof(buf));
+	d_iov_set(&iov, buf, sizeof(buf));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+
+	rc = dfs_open(dfs_mt, dir, "file1", S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT | O_EXCL,
+		      0, 0, NULL, &file);
+	assert_int_equal(rc, 0);
+	rc = dfs_write(dfs_mt, file, &sgl, 0, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_link(dfs_mt, file, dir, "file1_l2", NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(file);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_open(dfs_mt, dir, "plain", S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT | O_EXCL,
+		      0, 0, NULL, &file);
+	assert_int_equal(rc, 0);
+	rc = dfs_write(dfs_mt, file, &sgl, 0, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(file);
+	assert_int_equal(rc, 0);
+
+	print_message("chunk size update through one of 2 names of a hardlinked file\n");
+	old_csize = entry_chunk_size(dir, "file1");
+	assert_int_not_equal((int)old_csize, 4096);
+	rc = dfs_lookup_rel(dfs_mt, dir, "file1_l2", O_RDWR, &obj, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_file_update_chunk_size(dfs_mt, obj, 4096);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	/** GIT and the given name changed; the other name waits for the DFS checker */
+	assert_int_equal((int)git_chunk_size(dir, "file1"), 4096);
+	assert_int_equal((int)entry_chunk_size(dir, "file1_l2"), 4096);
+	assert_int_equal((int)entry_chunk_size(dir, "file1"), (int)old_csize);
+	fix_entry_check(dir, "file1_l2", 2, buf, sizeof(buf));
+
+	rc = dfs_lookup_rel(dfs_mt, dir, "plain", O_RDWR, &obj, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_file_update_chunk_size(dfs_mt, obj, 4096);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	fix_entry_check(dir, "plain", 1, buf, sizeof(buf));
+
+	print_message("fix type keeps the hardlink bit of an intact hardlinked entry\n");
+	rc = dfs_obj_fix_type(dfs_mt, dir, "file1_l2");
+	assert_int_equal(rc, 0);
+	fix_entry_check(dir, "file1_l2", 2, buf, sizeof(buf));
+
+	print_message("fix type restores a hardlinked file whose type bits were corrupted\n");
+	entry_mode_corrupt(dir, "file1", S_IFDIR | S_IRWXU | TEST_DFS_MODE_HARDLINK);
+	rc = dfs_obj_fix_type(dfs_mt, dir, "file1");
+	assert_int_equal(rc, 0);
+	fix_entry_check(dir, "file1", 2, buf, sizeof(buf));
+	fix_entry_check(dir, "file1_l2", 2, buf, sizeof(buf));
+
+	print_message("fix type does not add the hardlink bit to a plain file\n");
+	entry_mode_corrupt(dir, "plain", S_IFDIR | S_IRWXU);
+	rc = dfs_obj_fix_type(dfs_mt, dir, "plain");
+	assert_int_equal(rc, 0);
+	fix_entry_check(dir, "plain", 1, buf, sizeof(buf));
+
+	print_message("fix type drops a corrupted hardlink bit on a plain file\n");
+	entry_mode_corrupt(dir, "plain", S_IFDIR | S_IRWXU | TEST_DFS_MODE_HARDLINK);
+	rc = dfs_obj_fix_type(dfs_mt, dir, "plain");
+	assert_int_equal(rc, 0);
+	fix_entry_check(dir, "plain", 1, buf, sizeof(buf));
+
+	print_message("fix type restores the hardlink bit lost by a hardlinked entry\n");
+	entry_mode_corrupt(dir, "file1", S_IFDIR | S_IRWXU);
+	rc = dfs_obj_fix_type(dfs_mt, dir, "file1");
+	assert_int_equal(rc, 0);
+	fix_entry_check(dir, "file1", 2, buf, sizeof(buf));
+
+	print_message("chunk size update through the last name of a hardlinked file\n");
+	rc = dfs_remove(dfs_mt, dir, "file1_l2", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_lookup_rel(dfs_mt, dir, "file1", O_RDWR, &obj, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_file_update_chunk_size(dfs_mt, obj, 8192);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	fix_entry_check(dir, "file1", 1, buf, sizeof(buf));
+	assert_int_equal((int)git_chunk_size(dir, "file1"), 8192);
+	assert_int_equal((int)entry_chunk_size(dir, "file1"), 8192);
+
+	rc = dfs_release(dir);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, "fe_dir", true, NULL);
+	assert_int_equal(rc, 0);
+}
+
 static const struct CMUnitTest dfs_unit_tests[] = {
     {"DFS_UNIT_TEST1: DFS mount / umount", dfs_test_mount, async_disable, test_case_teardown},
     {"DFS_UNIT_TEST2: DFS container modes", dfs_test_modes, async_disable, test_case_teardown},
@@ -6270,6 +7832,24 @@ static const struct CMUnitTest dfs_unit_tests[] = {
      test_case_teardown},
     {"DFS_UNIT_TEST37: dfs move deleted flag", dfs_test_move_deleted_flag, async_disable,
      test_case_teardown},
+    {"DFS_UNIT_TEST38: dfs MWC container checker with hardlinks", dfs_test_checker_hardlink,
+     async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST39: dfs MWC SB fix keeps the pre-GIT SB version", dfs_test_fix_sb_git_version,
+     async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST40: dfs fix entry type and chunk size on hardlinks", dfs_test_fix_entry_hardlink,
+     async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST41: dfs MWC container checker with a lost GIT entry",
+     dfs_test_checker_hardlink_nogit, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST42: dfs MWC container checker with corrupted GIT inodes", dfs_test_checker_git,
+     async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST43: dfs MWC container checker with inconsistent hardlink names",
+     dfs_test_checker_hardlink_names, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST44: dfs MWC container checker repair of missing GIT inodes",
+     dfs_test_checker_hardlink_repair, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST45: dfs MWC container checker relink or remove of nameless GIT inodes",
+     dfs_test_checker_hardlink_noname, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST46: dfs MWC container checker repair of orphaned hardlink names",
+     dfs_test_checker_hardlink_orphan_fix, async_disable, test_case_teardown},
 };
 
 static int

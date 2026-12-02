@@ -84,12 +84,18 @@ dfs_obj_copy_attr(dfs_obj_t *dst_obj, dfs_obj_t *src_obj);
 /*
  * Internal routine for the daos fs tool to update an existing chunk size of a file. Note that this
  * is just meant to be used for updating the chunk size on leaked oids for files that were relinked
- * in lost+found.
+ * in lost+found. For a hardlinked file, the chunk size is updated in its GIT inode and in the entry
+ * of this name only; if the file has other names, a message asks to run the DFS checker to fix
+ * hardlinks so that all names use the new chunk size.
  */
 int
 dfs_file_update_chunk_size(dfs_t *dfs, dfs_obj_t *obj, daos_size_t csize);
 
-/** Internal routine for the daos fs tool to fix a corrupted entry type in the mode bits */
+/*
+ * Internal routine for the daos fs tool to fix a corrupted entry type in the mode bits. On
+ * containers that support hardlinks, a file entry gets the hardlink bit if and only if its OID has
+ * a GIT entry: the bit of the corrupted mode is not trusted.
+ */
 int
 dfs_obj_fix_type(dfs_t *dfs, dfs_obj_t *parent, const char *name);
 

@@ -427,7 +427,7 @@ get_oclass_hints(const char *hints, daos_oclass_hints_t *dir_hints, daos_oclass_
 		 uint64_t rf);
 int
 open_sb(daos_handle_t coh, bool create, bool punch, int omode, daos_obj_id_t super_oid,
-	dfs_attr_t *attr, daos_handle_t *oh, dfs_layout_ver_t *ver, dfs_sb_ver_t *sb_ver);
+	dfs_attr_t *attr, daos_handle_t *oh, dfs_layout_ver_t *ver, dfs_sb_ver_t *sb_ver_io);
 int
 insert_entry(dfs_layout_ver_t ver, daos_handle_t oh, daos_handle_t th, const char *name, size_t len,
 	     uint64_t flags, struct dfs_entry *entry);
@@ -474,4 +474,13 @@ lookup_rel_path(dfs_t *dfs, dfs_obj_t *root, const char *path, int flags, dfs_ob
 int
 follow_symlink(dfs_t *dfs, dfs_obj_t *parent, const char *value, int flags, dfs_obj_t **_obj,
 	       mode_t *mode, struct stat *stbuf, size_t depth);
+
+/*
+ * Like dfs_lookup_rel() with O_NOFOLLOW for a single name, but the object is built from the raw
+ * entry: for a hardlinked file, the GIT inode is not fetched, so the object has the OID and the
+ * mode (with the hardlink bit) of the entry, and a missing or damaged GIT inode does not make it
+ * fail. Release the object with dfs_release().
+ */
+int
+dfs_lookup_dentry(dfs_t *dfs, dfs_obj_t *parent, const char *name, int flags, dfs_obj_t **obj);
 #endif /* __DFS_INTERNAL_H__ */
