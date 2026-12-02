@@ -1154,8 +1154,7 @@ rebuild_map_refresh_hint(void **state)
 	bool          refreshed;
 	int           i;
 
-	if (!test_runnable(arg, 4))
-		return;
+	test_runnable_or_skip(arg, 4);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0, 0, arg->myrank);

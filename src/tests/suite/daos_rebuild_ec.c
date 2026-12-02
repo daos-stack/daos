@@ -2242,10 +2242,11 @@ rebuild_ec_parity_below_newer(void **state)
 	char            stage[64];
 
 	print_message("BEGIN %s\n", __FUNCTION__);
-	if (!test_runnable(arg, 8))
-		return;
-	if (svc_nreplicas < 5)
-		return;
+	test_runnable_or_skip(arg, 8);
+	if (svc_nreplicas < 5) {
+		print_message("need at least 5 svcs, -s5\n");
+		skip();
+	}
 
 	D_ALLOC_PTR(ctxa);
 	D_ALLOC_PTR(ctxb);

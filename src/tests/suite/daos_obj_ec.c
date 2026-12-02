@@ -1934,8 +1934,7 @@ ec_singv_stale_shard_fetch(void **state)
 
 	FAULT_INJECTION_REQUIRED();
 
-	if (!test_runnable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	/* The checksum of the fetched data is only verified if checksum is enabled for the
 	 * container, do not depend on the default container properties for that.
