@@ -1243,24 +1243,26 @@ dfs_removexattr(dfs_t *dfs, dfs_obj_t *obj, const char *name);
 int
 dfs_listxattr(dfs_t *dfs, dfs_obj_t *obj, char *list, daos_size_t *size);
 
-
 enum {
 	/** print the leaked OIDS */
-	DFS_CHECK_PRINT		= (1 << 0),
+	DFS_CHECK_PRINT = (1 << 0),
 	/** remove / punch the leaked objects */
-	DFS_CHECK_REMOVE	= (1 << 1),
+	DFS_CHECK_REMOVE = (1 << 1),
 	/** relink the leaked oids under "/lost+found" */
-	DFS_CHECK_RELINK	= (1 << 2),
+	DFS_CHECK_RELINK = (1 << 2),
 	/** verify data consistency of each oid in the container (note that this will be slow) */
-	DFS_CHECK_VERIFY	= (1 << 3),
+	DFS_CHECK_VERIFY = (1 << 3),
 	/** Evict all open container handles to ensure exclusive open works for the checker */
-	DFS_CHECK_EVICT_ALL	= (1 << 4),
+	DFS_CHECK_EVICT_ALL = (1 << 4),
+	/** fix the hardlink metadata (GIT inodes and the entries of hardlinked files) */
+	DFS_CHECK_FIX_HL = (1 << 5),
 };
 
 /**
  * Scan the DFS namespace and check if there are any leaked objects. Depending on the flag passed,
  * either remove those leaked objects to reclaim space, add those object to "Lost+Found" directory,
- * or just print the oids to stdout.
+ * or just print the oids to stdout. On containers that support hardlinks, the hardlink metadata is
+ * also checked, and fixed if DFS_CHECK_FIX_HL is set.
  *
  * \param[in]	poh	Open pool handle.
  * \param[in]	cont	POSIX container label.

@@ -3462,9 +3462,7 @@ class PosixTests():
         rc = run_daos_cmd(self.conf, cmd)
         print(rc)
         assert rc.returncode == 0
-        output = rc.stdout.decode('utf-8')
-        line = output.splitlines()
-        if line[-1] != 'DFS checker: Number of leaked OIDs in namespace = 2':
+        if self._checker_value(rc, 'Number of leaked OIDs in namespace') != 2:
             raise NLTestFail('Wrong number of Leaked OIDs')
 
         # run again to check nothing is detected
@@ -3472,9 +3470,7 @@ class PosixTests():
         rc = run_daos_cmd(self.conf, cmd)
         print(rc)
         assert rc.returncode == 0
-        output = rc.stdout.decode('utf-8')
-        line = output.splitlines()
-        if line[-1] != 'DFS checker: Number of leaked OIDs in namespace = 0':
+        if self._checker_value(rc, 'Number of leaked OIDs in namespace') != 0:
             raise NLTestFail('Wrong number of Leaked OIDs')
 
         # remount dfuse
@@ -3527,9 +3523,7 @@ class PosixTests():
         rc = run_daos_cmd(self.conf, cmd)
         print(rc)
         assert rc.returncode == 0
-        output = rc.stdout.decode('utf-8')
-        line = output.splitlines()
-        if line[-1] != 'DFS checker: Number of leaked OIDs in namespace = 4':
+        if self._checker_value(rc, 'Number of leaked OIDs in namespace') != 4:
             raise NLTestFail('Wrong number of Leaked OIDs')
 
         # run again to check nothing is detected
@@ -3537,9 +3531,7 @@ class PosixTests():
         rc = run_daos_cmd(self.conf, cmd)
         print(rc)
         assert rc.returncode == 0
-        output = rc.stdout.decode('utf-8')
-        line = output.splitlines()
-        if line[-1] != 'DFS checker: Number of leaked OIDs in namespace = 0':
+        if self._checker_value(rc, 'Number of leaked OIDs in namespace') != 0:
             raise NLTestFail('Wrong number of Leaked OIDs')
 
         # remount dfuse
@@ -3573,6 +3565,170 @@ class PosixTests():
         # stop dfuse
         if dfuse.stop():
             self.fatal_errors = True
+
+    # Hardlink inconsistency counters printed by the DFS checker
+    HL_CHECK_COUNTERS = ('GIT keys that are not an OID',
+                         'GIT inodes with an invalid mode',
+                         'GIT inodes storing a different OID',
+                         'GIT inodes with a link count of 0',
+                         'GIT entries without an inode',
+                         'GIT inodes with a wrong link count',
+                         'GIT inodes without any name',
+                         'Hardlinked entries without a GIT inode',
+                         'Entries of a hardlinked file without the hardlink bit',
+                         'Hardlinked entries with leftover xattrs',
+                         'Hardlinked entries with a different chunk size')
+
+    @staticmethod
+    def _checker_value(rc, label):
+        """Return N from the single 'DFS checker: <label> = N' line of a daos fs check run"""
+        prefix = f'DFS checker: {label} = '
+        values = [line[len(prefix):] for line in rc.stdout.decode('utf-8').splitlines()
+                  if line.startswith(prefix)]
+        if len(values) != 1:
+            raise NLTestFail(f'{label!r} found {len(values)} times in daos fs check output')
+        return int(values[0])
+
+    def _fs_check(self, flags, expect_eio=False):
+        """Run daos fs check and return its 'DFS checker: <name> = <value>' counters"""
+        cmd = ['fs', 'check', self.pool.id(), self.container.id(), '--flags', flags]
+        rc = run_daos_cmd(self.conf, cmd)
+        print(rc)
+        if expect_eio:
+            assert rc.returncode != 0, rc
+            if 'failed fs check: errno 5' not in rc.stderr.decode('utf-8'):
+                raise NLTestFail(f'daos fs check --flags {flags} should fail with EIO')
+        else:
+            assert rc.returncode == 0, rc
+        counters = {}
+        for line in rc.stdout.decode('utf-8').splitlines():
+            if line.startswith('DFS checker: ') and ' = ' in line:
+                key, value = line[len('DFS checker: '):].rsplit(' = ', 1)
+                counters[key] = int(value)
+        print(counters)
+        return counters
+
+    def _check_hl_counters(self, counters, expected=None):
+        """Check every hardlink inconsistency counter, 0 unless set in expected"""
+        expected = expected or {}
+        for key in self.HL_CHECK_COUNTERS:
+            if counters.get(key) != expected.get(key, 0):
+                raise NLTestFail(f'{key} = {counters.get(key)}, expected {expected.get(key, 0)}')
+
+    def test_daos_fs_check_hl_clean(self):
+        """Test daos fs check on a consistent container with hardlinks"""
+        dfuse = DFuse(self.server, self.conf, pool=self.pool.id(), container=self.container,
+                      caching=False)
+        dfuse.start(v_hint='fs_check_hl_clean')
+        dir1 = join(dfuse.dir, 'd1')
+        dir2 = join(dfuse.dir, 'd2')
+        os.mkdir(dir1)
+        os.mkdir(dir2)
+        with open(join(dir1, 'plain'), 'w') as fd:
+            fd.write('plain')
+        # 2 names in one directory
+        with open(join(dir1, 'f1'), 'w') as fd:
+            fd.write('f1')
+        os.link(join(dir1, 'f1'), join(dir1, 'f1_l2'))
+        # 3 names across directories
+        with open(join(dir1, 'f2'), 'w') as fd:
+            fd.write('f2')
+        os.link(join(dir1, 'f2'), join(dir1, 'f2_l2'))
+        os.link(join(dir1, 'f2'), join(dir2, 'f2_l3'))
+        # an xattr of a hardlinked file lives in its GIT inode
+        with open(join(dir2, 'f3'), 'w') as fd:
+            fd.write('f3')
+        os.setxattr(join(dir2, 'f3'), 'user.chk', b'val')
+        os.link(join(dir2, 'f3'), join(dir1, 'f3_l2'))
+        if dfuse.stop():
+            self.fatal_errors = True
+
+        counters = self._fs_check('print')
+        assert counters['Number of leaked OIDs in namespace'] == 0, counters
+        assert counters['Number of hardlinked inodes in GIT'] == 3, counters
+        self._check_hl_counters(counters)
+
+        # fix-hl on a consistent container changes nothing
+        counters = self._fs_check('print,fix-hl')
+        assert counters['Hardlink inconsistencies fixed'] == 0, counters
+        self._check_hl_counters(counters)
+
+        dfuse = DFuse(self.server, self.conf, pool=self.pool.id(), container=self.container,
+                      caching=False)
+        dfuse.start(v_hint='fs_check_hl_clean')
+        dir1 = join(dfuse.dir, 'd1')
+        dir2 = join(dfuse.dir, 'd2')
+        assert os.stat(join(dir1, 'plain')).st_nlink == 1
+        assert os.stat(join(dir1, 'f1_l2')).st_nlink == 2
+        assert os.stat(join(dir2, 'f2_l3')).st_nlink == 3
+        assert os.getxattr(join(dir1, 'f3_l2'), 'user.chk') == b'val'
+        with open(join(dir2, 'f2_l3'), 'r') as fd:
+            assert fd.read() == 'f2'
+        if dfuse.stop():
+            self.fatal_errors = True
+
+    def test_daos_fs_check_hl_linkcnt(self):
+        """Test daos fs check and fix-hl on a hardlinked file that lost one of its names"""
+        dfuse = DFuse(self.server, self.conf, pool=self.pool.id(), container=self.container,
+                      caching=False)
+        dfuse.start(v_hint='fs_check_hl_linkcnt')
+        dir1 = join(dfuse.dir, 'd1')
+        os.mkdir(dir1)
+        with open(join(dir1, 'f'), 'w') as fd:
+            fd.write('data')
+        os.link(join(dir1, 'f'), join(dir1, 'f_l2'))
+        os.link(join(dir1, 'f'), join(dir1, 'f_l3'))
+        # an intact hardlinked file the fix must not touch
+        with open(join(dir1, 'g'), 'w') as fd:
+            fd.write('other')
+        os.link(join(dir1, 'g'), join(dir1, 'g_l2'))
+        if dfuse.stop():
+            self.fatal_errors = True
+
+        # the GIT inode of f keeps a link count of 3 for 2 names
+        daos_mw_fi = join(self.conf['PREFIX'], 'lib/daos/TESTING/tests/', 'daos_mw_fi')
+        cmd = [daos_mw_fi, self.pool.id(), self.container.id(), 'punch_entry', '/d1/f_l3']
+        self.server.run_daos_client_cmd(cmd)
+
+        expected = {'GIT inodes with a wrong link count': 1}
+        counters = self._fs_check('print', expect_eio=True)
+        assert counters['Number of leaked OIDs in namespace'] == 0, counters
+        assert counters['Number of hardlinked inodes in GIT'] == 2, counters
+        self._check_hl_counters(counters, expected)
+
+        # without fix-hl, nothing is fixed
+        counters = self._fs_check('print', expect_eio=True)
+        self._check_hl_counters(counters, expected)
+
+        counters = self._fs_check('print,fix-hl')
+        assert counters['Hardlink inconsistencies fixed'] == 1, counters
+        self._check_hl_counters(counters, expected)
+
+        counters = self._fs_check('print')
+        assert counters['Number of leaked OIDs in namespace'] == 0, counters
+        self._check_hl_counters(counters)
+
+        dfuse = DFuse(self.server, self.conf, pool=self.pool.id(), container=self.container,
+                      caching=False)
+        dfuse.start(v_hint='fs_check_hl_linkcnt')
+        dir1 = join(dfuse.dir, 'd1')
+        self._check_dirs_equal(['f', 'f_l2', 'g', 'g_l2'], dir1)
+        assert os.stat(join(dir1, 'f')).st_nlink == 2
+        assert os.stat(join(dir1, 'f_l2')).st_nlink == 2
+        assert os.stat(join(dir1, 'g')).st_nlink == 2
+        with open(join(dir1, 'f_l2'), 'r') as fd:
+            assert fd.read() == 'data'
+        # the fixed link count drops to 0 cleanly when every name is removed
+        os.unlink(join(dir1, 'f'))
+        assert os.stat(join(dir1, 'f_l2')).st_nlink == 1
+        os.unlink(join(dir1, 'f_l2'))
+        if dfuse.stop():
+            self.fatal_errors = True
+
+        counters = self._fs_check('print')
+        assert counters['Number of leaked OIDs in namespace'] == 0, counters
+        assert counters['Number of hardlinked inodes in GIT'] == 1, counters
+        self._check_hl_counters(counters)
 
     def test_daos_fs_fix(self):
         """Test DAOS FS Fix Tool"""
