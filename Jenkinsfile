@@ -691,7 +691,7 @@ pipeline {
                defaultValue: 'ci_ofed5 || ci_nvme5_only',
                description: 'Label to use for the Functional Hardware Medium Provider MD on SSD stage')
         string(name: 'FUNCTIONAL_HARDWARE_MEDIUM_VMD_LABEL',
-               defaultValue: 'ci_vmd5',
+               defaultValue: 'nodes_5 && vmd',
                description: 'Label to use for the Functional Hardware Medium VMD stage')
         string(name: 'FUNCTIONAL_HARDWARE_LARGE_LABEL',
                defaultValue: 'ci_nvme9',
