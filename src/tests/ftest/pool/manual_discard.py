@@ -353,11 +353,12 @@ class PoolManualDiscard(TestWithServers):
             f"Manual discard did not reach phase {phase} within {timeout}s: {state}")
 
     def test_manual_discard_quiescing_reintegrate(self):
-        """Reintegrate during manual quiesce, requiring reuse, early DONE and data recovery.
+        """Reintegrate during manual quiescence, requiring reuse, early DONE and data recovery.
 
         Observe QUIESCING before reintegration and require this pool's target-rank
-        reuse and skip-quiesce logs. Command success or a phase snapshot alone is
-        insufficient. Retain the manual source and validation version through DONE.
+        reuse logs and logs confirming that the remaining quiescence was skipped.
+        Command success or a phase snapshot alone is insufficient. Retain the manual
+        source and validation version through DONE.
         This test does not cover reintegration during the shorter DISCARDING phase.
 
         :avocado: tags=all,daily_regression
@@ -490,7 +491,7 @@ class PoolManualDiscard(TestWithServers):
 
         self.log_step(f"Clear the fault and reintegrate rank {rank}")
         self.assertFalse(self.set_rebuild_fault())
-        # Keep self_heal=exclude until reintegration completes, so leader failover
+        # Keep self_heal=exclude until reintegration completes, so a leader change
         # cannot regenerate an exclusion task while the rank is still DOWN.
         pool.reintegrate(str(rank))
         pool.wait_for_rebuild_to_end()
