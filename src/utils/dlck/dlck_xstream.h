@@ -51,4 +51,15 @@ dlck_xstream_arg_alloc(struct dlck_engine *engine, int idx, void *ctrl_ptr, void
 void
 dlck_xstream_arg_free(void *ctrl_ptr, void **arg);
 
+#ifdef DLCK_XSTREAM_UNIT_TEST
+void
+nvme_polling_ult(void *arg);
+
+int
+dlck_xstream_init_ult_body(struct dlck_xstream *xs);
+
+int
+dlck_xstream_fini_ult_body(struct dlck_xstream *xs);
+#endif
+
 #endif /* __DLCK_XSTREAM__ */

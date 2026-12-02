@@ -25,7 +25,6 @@
 #include "../dlck_xstream.h"
 #include "dlck_ut.h"
 #include "ut_abt_mock.h"
-#include "ut_dlck_abt_mock.h"
 #include "ut_dlck_daos_mock.h"
 #include "ut_dlck_xstream_mock.h"
 #include "ut_mem_mock.h"
@@ -35,6 +34,8 @@ struct ut_ctx {
 	struct dlck_xstream xss[TARGETS_MAX];
 };
 
+#define MOCK_XSS(IDX)  &ctx->xss[IDX]
+#define MOCK_XSS_0     MOCK_XSS(0)
 #define MOCK_POOL_0    MOCK_POOL(0)
 #define MOCK_XSTREAM_0 MOCK_XSTREAM(0)
 
@@ -62,6 +63,37 @@ struct ut_ctx {
 		expect_value(__wrap_ABT_xstream_free, xstream, XSTREAM);                           \
 		will_return(__wrap_ABT_xstream_free, RC);                                          \
 	} while (0)
+
+/**
+ * Queue a dlck_ult_create() call. On DER_SUCCESS the thread handle is stored in THREAD and ULT_RC
+ * is stored in the argument's ult_rc. The ULT body is not run.
+ */
+#define EXPECT_DLCK_ULT_CREATE(POOL, RC, THREAD, ULT_RC)                                           \
+	do {                                                                                       \
+		expect_value(dlck_ult_create, pool, POOL);                                         \
+		will_return(dlck_ult_create, RC);                                                  \
+		if ((RC) == DER_SUCCESS) {                                                         \
+			will_return(dlck_ult_create, THREAD);                                      \
+			will_return(dlck_ult_create, ULT_RC);                                      \
+		}                                                                                  \
+	} while (0)
+
+int
+dlck_ult_create(ABT_pool pool, dlck_ult_func func, void *arg, ABT_thread *thread)
+{
+	int rc;
+
+	check_expected_ptr(pool);
+	assert_non_null(func);
+	assert_non_null(thread);
+	rc = mock_type(int);
+	if (rc == DER_SUCCESS) {
+		*thread                              = mock_ptr_type(ABT_thread);
+		((struct dlck_xstream *)arg)->ult_rc = mock_type(int);
+	}
+
+	return rc;
+}
 
 void
 ctx_reset(void **state)
@@ -102,7 +134,7 @@ test__dlck_xstream_create__success(void **state)
 	EXPECT_ABT_XSTREAM_CREATE(ABT_SUCCESS, MOCK_XSTREAM_0);
 	EXPECT_ABT_XSTREAM_MAIN_POOLS(MOCK_XSTREAM_0, ABT_SUCCESS, MOCK_POOL_0);
 
-	rc = dlck_xstream_create(&ctx->xss[0]);
+	rc = dlck_xstream_create(MOCK_XSS_0);
 
 	assert_int_equal(rc, DER_SUCCESS);
 	assert_ptr_equal(ctx->xss[0].xstream, MOCK_XSTREAM_0);
@@ -118,7 +150,7 @@ test__dlck_xstream_create__failure(void **state)
 
 	EXPECT_ABT_XSTREAM_CREATE(ABT_ERR_MEM, ABT_XSTREAM_NULL);
 
-	rc = dlck_xstream_create(&ctx->xss[0]);
+	rc = dlck_xstream_create(MOCK_XSS_0);
 
 	assert_int_equal(rc, -DER_NOMEM);
 	assert_ptr_equal(ctx->xss[0].xstream, ABT_XSTREAM_NULL);
@@ -133,9 +165,9 @@ test__dlck_xstream_create__pool_failure(void **state)
 
 	EXPECT_ABT_XSTREAM_CREATE(ABT_SUCCESS, MOCK_XSTREAM_0);
 	EXPECT_ABT_XSTREAM_MAIN_POOLS(MOCK_XSTREAM_0, ABT_ERR_MEM, ABT_POOL_NULL);
-	EXPECT_ABT_XSTREAM_FREE(&ctx->xss[0].xstream, ABT_SUCCESS);
+	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_SUCCESS);
 
-	rc = dlck_xstream_create(&ctx->xss[0]);
+	rc = dlck_xstream_create(MOCK_XSS_0);
 
 	assert_int_equal(rc, -DER_NOMEM);
 	assert_ptr_equal(ctx->xss[0].xstream, ABT_XSTREAM_NULL);
@@ -147,7 +179,7 @@ test__dlck_xstream_free__null(void **state)
 {
 	struct ut_ctx *ctx = *state;
 
-	assert_int_equal(dlck_xstream_free(&ctx->xss[0]), DER_SUCCESS);
+	assert_int_equal(dlck_xstream_free(MOCK_XSS_0), DER_SUCCESS);
 }
 
 /** verify freeing a xstream clears both its handle and its pool */
@@ -158,72 +190,65 @@ test__dlck_xstream_free__resets_handles(void **state)
 
 	ctx->xss[0].xstream = MOCK_XSTREAM_0;
 	ctx->xss[0].pool    = MOCK_POOL_0;
-	EXPECT_ABT_XSTREAM_FREE(&ctx->xss[0].xstream, ABT_SUCCESS);
+	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_SUCCESS);
 
-	assert_int_equal(dlck_xstream_free(&ctx->xss[0]), DER_SUCCESS);
+	assert_int_equal(dlck_xstream_free(MOCK_XSS_0), DER_SUCCESS);
 	assert_ptr_equal(ctx->xss[0].xstream, ABT_XSTREAM_NULL);
 	assert_ptr_equal(ctx->xss[0].pool, ABT_POOL_NULL);
 }
 
-/** verify successful initialization of a sys stream without NVMe */
+/** verify successful initialization body of a sys stream without NVMe */
 static void
-test__dlck_xstream_init__sys_without_nvme(void **state)
+test__dlck_xstream_init_ult_body__sys_without_nvme(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
 	EXPECT_DSS_TLS_INIT(SYS_TAG, 0, -1, &Mock_dtls);
 	EXPECT_BIO_NVME_CONFIGURED(false);
-	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 
-	rc = dlck_xstream_init(&ctx->xss[0]);
+	rc = dlck_xstream_init_ult_body(MOCK_XSS_0);
 	assert_int_equal(rc, DER_SUCCESS);
 }
 
-/** verify a sys TLS initialization failure is returned to the caller */
+/** verify a sys TLS initialization failure is returned by the body */
 static void
-test__dlck_xstream_init__tls_failure(void **state)
+test__dlck_xstream_init_ult_body__tls_failure(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
 	EXPECT_DSS_TLS_INIT(SYS_TAG, 0, -1, NULL);
-	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 
-	rc = dlck_xstream_init(&ctx->xss[0]);
+	rc = dlck_xstream_init_ult_body(MOCK_XSS_0);
 	assert_int_equal(rc, -DER_NOMEM);
 }
 
 /** verify an NVMe context allocation failure finalizes the stream TLS */
 static void
-test__dlck_xstream_init__nvme_context_failure(void **state)
+test__dlck_xstream_init_ult_body__nvme_context_failure(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
 	EXPECT_DSS_TLS_INIT(DAOS_SERVER_TAG,
 			    DSS_MAIN_XS_ID_WITH_HELPER_POOL(0, DSS_SYS_XS_NR_DEFAULT), 0,
 			    &Mock_dtls);
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
 	EXPECT_BIO_XSCTXT_ALLOC(0, -DER_NOMEM, NULL);
 	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
-	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 
-	rc = dlck_xstream_init(&ctx->xss[0]);
+	rc = dlck_xstream_init_ult_body(MOCK_XSS_0);
 	assert_int_equal(rc, -DER_NOMEM);
 }
 
 /** verify eventual creation failure releases the context and stream TLS */
 static void
-test__dlck_xstream_init__eventual_failure(void **state)
+test__dlck_xstream_init_ult_body__eventual_failure(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
 	EXPECT_DSS_TLS_INIT(SYS_TAG, 0, -1, &Mock_dtls);
 	EXPECT_BIO_NVME_CONFIGURED(true);
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
@@ -231,94 +256,143 @@ test__dlck_xstream_init__eventual_failure(void **state)
 	EXPECT_ABT_EVENTUAL_CREATE(ABT_ERR_MEM, NULL);
 	expect_value(__wrap_bio_xsctxt_free, ctxt, Mock_xs_ctxt);
 	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
-	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 
-	rc = dlck_xstream_init(&ctx->xss[0]);
+	rc = dlck_xstream_init_ult_body(MOCK_XSS_0);
 	assert_int_equal(rc, -DER_NOMEM);
 }
 
 /** verify polling ULT creation failure releases the eventual, context, and stream TLS */
 static void
-test__dlck_xstream_init__poll_ult_failure(void **state)
+test__dlck_xstream_init_ult_body__poll_ult_failure(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
 	EXPECT_DSS_TLS_INIT(SYS_TAG, 0, -1, &Mock_dtls);
 	EXPECT_BIO_NVME_CONFIGURED(true);
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
 	EXPECT_BIO_XSCTXT_ALLOC(-1, DER_SUCCESS, Mock_xs_ctxt);
 	EXPECT_ABT_EVENTUAL_CREATE(ABT_SUCCESS, MOCK_EVENTUAL(0));
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, -DER_NOMEM, NULL);
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, -DER_NOMEM, NULL, DER_SUCCESS);
 	EXPECT_ABT_EVENTUAL_FREE(MOCK_EVENTUAL(0), ABT_SUCCESS);
 	expect_value(__wrap_bio_xsctxt_free, ctxt, Mock_xs_ctxt);
 	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
-	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 
-	rc = dlck_xstream_init(&ctx->xss[0]);
+	rc = dlck_xstream_init_ult_body(MOCK_XSS_0);
 	assert_int_equal(rc, -DER_NOMEM);
 }
 
 /** verify a polling ULT exits when its eventual reports an error */
 static void
-test__dlck_xstream_init__poll_eventual_error(void **state)
+test__nvme_polling_ult__eventual_error(void **state)
 {
 	struct ut_ctx *ctx = *state;
-	int            rc;
 
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
-	EXPECT_DSS_TLS_INIT(SYS_TAG, 0, -1, &Mock_dtls);
-	EXPECT_BIO_NVME_CONFIGURED(true);
-	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
-	EXPECT_BIO_XSCTXT_ALLOC(-1, DER_SUCCESS, Mock_xs_ctxt);
-	EXPECT_ABT_EVENTUAL_CREATE(ABT_SUCCESS, MOCK_EVENTUAL(0));
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, MOCK_THREAD(0));
+	Mock_dmi.dmi_nvme_ctxt     = Mock_xs_ctxt;
+	ctx->xss[0].nvme_poll_done = MOCK_EVENTUAL(0);
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
 	EXPECT_BIO_NVME_POLL(Mock_xs_ctxt, DER_SUCCESS);
 	will_return(__wrap_ABT_thread_yield, ABT_SUCCESS);
 	EXPECT_ABT_EVENTUAL_TEST(MOCK_EVENTUAL(0), ABT_ERR_INV_EVENTUAL, ABT_FALSE);
-	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 
-	rc = dlck_xstream_init(&ctx->xss[0]);
-	assert_int_equal(rc, DER_SUCCESS);
+	nvme_polling_ult(MOCK_XSS_0);
 }
 
-/** verify a sys stream without NVMe is finalized and released */
+/** verify a polling ULT exits once its eventual is ready */
 static void
-test__dlck_xstream_stop__sys_success(void **state)
+test__nvme_polling_ult__ready(void **state)
+{
+	struct ut_ctx *ctx = *state;
+
+	Mock_dmi.dmi_nvme_ctxt     = Mock_xs_ctxt;
+	ctx->xss[0].nvme_poll_done = MOCK_EVENTUAL(0);
+	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
+	EXPECT_BIO_NVME_POLL(Mock_xs_ctxt, DER_SUCCESS);
+	will_return(__wrap_ABT_thread_yield, ABT_SUCCESS);
+	EXPECT_ABT_EVENTUAL_TEST(MOCK_EVENTUAL(0), ABT_SUCCESS, ABT_TRUE);
+
+	nvme_polling_ult(MOCK_XSS_0);
+}
+
+/** verify the init ULT result is returned to the caller */
+static void
+test__dlck_xstream_init__success(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	ctx->xss[0].xstream = MOCK_XSTREAM_0;
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
+	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
+
+	rc = dlck_xstream_init(MOCK_XSS_0);
+	assert_int_equal(rc, DER_SUCCESS);
+}
+
+/** verify an init ULT failure is returned to the caller */
+static void
+test__dlck_xstream_init__body_failure(void **state)
+{
+	struct ut_ctx *ctx = *state;
+	int            rc;
+
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, -DER_NOMEM);
+	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
+
+	rc = dlck_xstream_init(MOCK_XSS_0);
+	assert_int_equal(rc, -DER_NOMEM);
+}
+
+/** verify a ULT creation failure is returned without freeing a thread */
+static void
+test__dlck_xstream_init__ult_create_failure(void **state)
+{
+	struct ut_ctx *ctx = *state;
+	int            rc;
+
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, -DER_NOMEM, NULL, DER_SUCCESS);
+
+	rc = dlck_xstream_init(MOCK_XSS_0);
+	assert_int_equal(rc, -DER_NOMEM);
+}
+
+/** verify the fini body of a sys stream without NVMe finalizes TLS */
+static void
+test__dlck_xstream_fini_ult_body__sys_without_nvme(void **state)
+{
+	struct ut_ctx *ctx = *state;
+	int            rc;
+
 	will_return(__wrap_dss_tls_get, &Mock_dtls);
 	EXPECT_BIO_NVME_CONFIGURED(false);
 	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
-	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
-	EXPECT_ABT_POOL_IS_EMPTY(MOCK_POOL_0, ABT_SUCCESS, ABT_TRUE);
-	EXPECT_ABT_XSTREAM_FREE(&ctx->xss[0].xstream, ABT_SUCCESS);
 
-	rc = dlck_xstream_stop(&ctx->xss[0]);
-
+	rc = dlck_xstream_fini_ult_body(MOCK_XSS_0);
 	assert_int_equal(rc, DER_SUCCESS);
-	assert_ptr_equal(ctx->xss[0].xstream, ABT_XSTREAM_NULL);
 }
 
-/** verify NVMe polling resources are released when stopping an IO stream */
+/** verify the fini body is a no-op when the stream has no TLS */
 static void
-test__dlck_xstream_stop__io_success(void **state)
+test__dlck_xstream_fini_ult_body__no_tls(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	ctx->xss[0].tgt_id         = 0;
-	ctx->xss[0].xstream        = MOCK_XSTREAM_0;
+	will_return(__wrap_dss_tls_get, NULL);
+
+	rc = dlck_xstream_fini_ult_body(MOCK_XSS_0);
+	assert_int_equal(rc, DER_SUCCESS);
+}
+
+/** verify the fini body releases NVMe polling resources of an IO stream */
+static void
+test__dlck_xstream_fini_ult_body__io_success(void **state)
+{
+	struct ut_ctx *ctx = *state;
+	int            rc;
+
 	ctx->xss[0].nvme_poll      = MOCK_THREAD(0);
 	ctx->xss[0].nvme_poll_done = MOCK_EVENTUAL(0);
 	Mock_dmi.dmi_nvme_ctxt     = Mock_xs_ctxt;
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
 	will_return(__wrap_dss_tls_get, &Mock_dtls);
 	EXPECT_ABT_EVENTUAL_SET(MOCK_EVENTUAL(0), ABT_SUCCESS);
 	EXPECT_ABT_THREAD_JOIN(MOCK_THREAD(0), ABT_SUCCESS);
@@ -326,30 +400,76 @@ test__dlck_xstream_stop__io_success(void **state)
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
 	expect_value(__wrap_bio_xsctxt_free, ctxt, Mock_xs_ctxt);
 	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
+
+	rc = dlck_xstream_fini_ult_body(MOCK_XSS_0);
+	assert_int_equal(rc, DER_SUCCESS);
+}
+
+/** verify an eventual set failure is returned without finalizing TLS */
+static void
+test__dlck_xstream_fini_ult_body__eventual_set_failure(void **state)
+{
+	struct ut_ctx *ctx = *state;
+	int            rc;
+
+	ctx->xss[0].nvme_poll_done = MOCK_EVENTUAL(0);
+	will_return(__wrap_dss_tls_get, &Mock_dtls);
+	EXPECT_ABT_EVENTUAL_SET(MOCK_EVENTUAL(0), ABT_ERR_INV_EVENTUAL);
+
+	rc = dlck_xstream_fini_ult_body(MOCK_XSS_0);
+	assert_int_equal(rc, -DER_INVAL);
+}
+
+/** verify a stopped stream returns the ULT result and frees the idle stream */
+static void
+test__dlck_xstream_stop__sys_success(void **state)
+{
+	struct ut_ctx *ctx = *state;
+	int            rc;
+
+	ctx->xss[0].xstream = MOCK_XSTREAM_0;
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 	EXPECT_ABT_POOL_IS_EMPTY(MOCK_POOL_0, ABT_SUCCESS, ABT_TRUE);
-	EXPECT_ABT_XSTREAM_FREE(&ctx->xss[0].xstream, ABT_SUCCESS);
+	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_SUCCESS);
 
-	rc = dlck_xstream_stop(&ctx->xss[0]);
+	rc = dlck_xstream_stop(MOCK_XSS_0);
+
+	assert_int_equal(rc, DER_SUCCESS);
+	assert_ptr_equal(ctx->xss[0].xstream, ABT_XSTREAM_NULL);
+}
+
+/** verify an IO stream is stopped and freed */
+static void
+test__dlck_xstream_stop__io_success(void **state)
+{
+	struct ut_ctx *ctx = *state;
+	int            rc;
+
+	ctx->xss[0].tgt_id  = 0;
+	ctx->xss[0].xstream = MOCK_XSTREAM_0;
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
+	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
+	EXPECT_ABT_POOL_IS_EMPTY(MOCK_POOL_0, ABT_SUCCESS, ABT_TRUE);
+	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_SUCCESS);
+
+	rc = dlck_xstream_stop(MOCK_XSS_0);
 
 	assert_int_equal(rc, DER_SUCCESS);
 }
 
-/** verify a fini ULT error is returned without freeing a busy stream */
+/** verify a fini ULT error is returned without freeing the stream */
 static void
 test__dlck_xstream_stop__fini_failure(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	ctx->xss[0].tgt_id         = 0;
-	ctx->xss[0].nvme_poll_done = MOCK_EVENTUAL(0);
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
-	will_return(__wrap_dss_tls_get, &Mock_dtls);
-	EXPECT_ABT_EVENTUAL_SET(MOCK_EVENTUAL(0), ABT_ERR_INV_EVENTUAL);
+	ctx->xss[0].tgt_id = 0;
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, -DER_INVAL);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 
-	rc = dlck_xstream_stop(&ctx->xss[0]);
+	rc = dlck_xstream_stop(MOCK_XSS_0);
 
 	assert_int_equal(rc, -DER_INVAL);
 }
@@ -361,14 +481,11 @@ test__dlck_xstream_stop__pool_not_empty(void **state)
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
-	will_return(__wrap_dss_tls_get, &Mock_dtls);
-	EXPECT_BIO_NVME_CONFIGURED(false);
-	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 	EXPECT_ABT_POOL_IS_EMPTY(MOCK_POOL_0, ABT_SUCCESS, ABT_FALSE);
 
-	rc = dlck_xstream_stop(&ctx->xss[0]);
+	rc = dlck_xstream_stop(MOCK_XSS_0);
 
 	assert_int_equal(rc, -DER_BUSY);
 }
@@ -381,28 +498,26 @@ test__dlck_xstream_stop__free_failure(void **state)
 	int            rc;
 
 	ctx->xss[0].xstream = MOCK_XSTREAM_0;
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
-	will_return(__wrap_dss_tls_get, NULL);
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 	EXPECT_ABT_POOL_IS_EMPTY(MOCK_POOL_0, ABT_SUCCESS, ABT_TRUE);
-	EXPECT_ABT_XSTREAM_FREE(&ctx->xss[0].xstream, ABT_ERR_INV_ARG);
+	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_ERR_INV_ARG);
 
-	rc = dlck_xstream_stop(&ctx->xss[0]);
+	rc = dlck_xstream_stop(MOCK_XSS_0);
 
 	assert_int_equal(rc, -DER_INVAL);
 }
 
-/** verify best-effort cleanup finalizes and releases a stream without TLS */
+/** verify best-effort cleanup frees the stream after a successful fini ULT */
 static void
 test__dlck_xstream_stop_all_no_error__success(void **state)
 {
 	struct ut_ctx *ctx = *state;
 
 	ctx->xss[0].xstream = MOCK_XSTREAM_0;
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread);
-	will_return(__wrap_dss_tls_get, NULL);
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
-	EXPECT_ABT_XSTREAM_FREE(&ctx->xss[0].xstream, ABT_SUCCESS);
+	EXPECT_ABT_XSTREAM_FREE(MOCK_XSS_0.xstream, ABT_SUCCESS);
 
 	dlck_xstream_stop_all_no_error(ctx->xss, ctx->engine.targets);
 
@@ -487,22 +602,30 @@ static const struct CMUnitTest dlck_xstream_tests[] = {
     TEST_TARGETS(103, test__dlck_xstream_create__pool_failure, 0),
     TEST_TARGETS(104, test__dlck_xstream_free__null, 0),
     TEST_TARGETS(105, test__dlck_xstream_free__resets_handles, 0),
-    TEST_TARGETS(106, test__dlck_xstream_init__sys_without_nvme, 0),
-    TEST_TARGETS(107, test__dlck_xstream_init__tls_failure, 0),
-    TEST_TARGETS(108, test__dlck_xstream_init__nvme_context_failure, 1),
-    TEST_TARGETS(109, test__dlck_xstream_init__eventual_failure, 0),
-    TEST_TARGETS(110, test__dlck_xstream_init__poll_ult_failure, 0),
-    TEST_TARGETS(111, test__dlck_xstream_init__poll_eventual_error, 0),
-    TEST_TARGETS(112, test__dlck_xstream_stop__sys_success, 0),
-    TEST_TARGETS(113, test__dlck_xstream_stop__io_success, 1),
-    TEST_TARGETS(114, test__dlck_xstream_stop__fini_failure, 1),
-    TEST_TARGETS(115, test__dlck_xstream_stop__pool_not_empty, 0),
-    TEST_TARGETS(116, test__dlck_xstream_stop__free_failure, 0),
-    TEST_TARGETS(117, test__dlck_xstream_stop_all_no_error__success, 0),
-    TEST_TARGETS(118, test__dlck_xstream_arg_alloc__success, 1),
-    TEST_TARGETS(119, test__dlck_xstream_arg_alloc__failure, 1),
-    TEST_TARGETS(120, test__dlck_xstream_arg_free__null, 0),
-    TEST_TARGETS(121, test__dlck_xstream_arg_free__collects_status, 1),
+    TEST_TARGETS(106, test__dlck_xstream_init_ult_body__sys_without_nvme, 0),
+    TEST_TARGETS(107, test__dlck_xstream_init_ult_body__tls_failure, 0),
+    TEST_TARGETS(108, test__dlck_xstream_init_ult_body__nvme_context_failure, 1),
+    TEST_TARGETS(109, test__dlck_xstream_init_ult_body__eventual_failure, 0),
+    TEST_TARGETS(110, test__dlck_xstream_init_ult_body__poll_ult_failure, 0),
+    TEST_TARGETS(111, test__nvme_polling_ult__ready, 0),
+    TEST_TARGETS(112, test__nvme_polling_ult__eventual_error, 0),
+    TEST_TARGETS(113, test__dlck_xstream_fini_ult_body__no_tls, 0),
+    TEST_TARGETS(114, test__dlck_xstream_fini_ult_body__sys_without_nvme, 0),
+    TEST_TARGETS(115, test__dlck_xstream_fini_ult_body__io_success, 1),
+    TEST_TARGETS(116, test__dlck_xstream_fini_ult_body__eventual_set_failure, 1),
+    TEST_TARGETS(117, test__dlck_xstream_init__success, 0),
+    TEST_TARGETS(118, test__dlck_xstream_init__body_failure, 0),
+    TEST_TARGETS(119, test__dlck_xstream_init__ult_create_failure, 0),
+    TEST_TARGETS(120, test__dlck_xstream_stop__sys_success, 0),
+    TEST_TARGETS(121, test__dlck_xstream_stop__io_success, 1),
+    TEST_TARGETS(122, test__dlck_xstream_stop__fini_failure, 1),
+    TEST_TARGETS(123, test__dlck_xstream_stop__pool_not_empty, 0),
+    TEST_TARGETS(124, test__dlck_xstream_stop__free_failure, 0),
+    TEST_TARGETS(125, test__dlck_xstream_stop_all_no_error__success, 0),
+    TEST_TARGETS(126, test__dlck_xstream_arg_alloc__success, 1),
+    TEST_TARGETS(127, test__dlck_xstream_arg_alloc__failure, 1),
+    TEST_TARGETS(128, test__dlck_xstream_arg_free__null, 0),
+    TEST_TARGETS(129, test__dlck_xstream_arg_free__collects_status, 1),
 };
 
 int

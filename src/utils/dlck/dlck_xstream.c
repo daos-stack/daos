@@ -20,9 +20,15 @@ dlck_engine_get_module_info(void);
 #define dlck_engine_get_module_info dss_get_module_info
 #endif
 
+#ifdef DLCK_XSTREAM_UNIT_TEST
+#define DLCK_XS_STATIC
+#else
+#define DLCK_XS_STATIC static
+#endif
+
 #define ULT_FINI_FAIL_FMT "[%d] ULT finalization failed - cannot safely free the XS: " DF_RC "\n"
 
-static void
+DLCK_XS_STATIC void
 nvme_polling_ult(void *arg)
 {
 	struct dlck_xstream    *xs = arg;
@@ -106,7 +112,7 @@ dlck_xstream_free(struct dlck_xstream *xs)
 	return DER_SUCCESS;
 }
 
-static int
+DLCK_XS_STATIC int
 dlck_xstream_init_ult_body(struct dlck_xstream *xs)
 {
 	int                     tag;
@@ -213,7 +219,7 @@ dlck_xstream_init(struct dlck_xstream *xs)
 	return xs->ult_rc;
 }
 
-static int
+DLCK_XS_STATIC int
 dlck_xstream_fini_ult_body(struct dlck_xstream *xs)
 {
 	struct dss_module_info *dmi;
