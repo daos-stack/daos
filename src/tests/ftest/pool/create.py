@@ -76,18 +76,13 @@ class PoolCreateTests(TestWithServers):
         :avocado: tags=pool
         :avocado: tags=PoolCreateTests,test_create_no_space_loop
         """
-        # Define four pools to create:
-        #  - one pool using almost all of the available capacity of all ranks (for scm/nvme sizes)
-        #  - one pool using almost all of the available capacity of one rank
-        #  - one pool using almost all of the available capacity of all rank
-        #  - one pool using almost all of the available capacity of the other ranks
-        ranks = sorted(self.server_managers[0].ranks.keys())
-        sizing_pool = self.get_pool(namespace="/run/pool_2/*", create=False, target_list=ranks)
-
         # Disable failing the test if a pool create fails
         self.get_dmg_command().exit_status_exception = False
 
-        # Create a pool on all ranks to get the scm/nvme sizes for future pools
+        # Create a pool using almost all of the available capacity of all rannks to get the
+        # scm/nvme sizes for future pools
+        ranks = sorted(self.server_managers[0].ranks.keys())
+        sizing_pool = self.get_pool(namespace="/run/pool_2/*", create=False, target_list=ranks)
         self.log_step("Creating sizing pool to determine SCM/NVMe sizes")
         sizing_pool.create()
         self.assertEqual(
@@ -95,9 +90,13 @@ class PoolCreateTests(TestWithServers):
             "Creating a large capacity pool on all servers should succeed."
         )
         size_params = get_size_params(sizing_pool)
+        self.log_step("Destroying the sizing pool")
         sizing_pool.destroy()
 
-        # Define the pools to be used in the test with the appropriate scm and nvme sizes.
+        # Define three pools to use in the test:
+        #  - one pool using the capacity from the sizing pool on one rank
+        #  - one pool using the capacity from the sizing pool on all ranks
+        #  - one pool using the capacity from the sizing pool on the other ranks
         one_rank_pool = self.get_pool(
             create=False, target_list=ranks[:1],
             scm_size=size_params["scm_size"], nvme_size=size_params["nvme_size"])
@@ -116,7 +115,7 @@ class PoolCreateTests(TestWithServers):
             "Creating a large capacity pool on a single server should succeed."
         )
 
-        for index in range(20):
+        for index in range(1, 21):
             # Create the second of three pools which should fail due to not enough space.
             self.log_step(f"Loop {index}: Verifying a pool cannot be created across all ranks")
             all_ranks_pool.create()
