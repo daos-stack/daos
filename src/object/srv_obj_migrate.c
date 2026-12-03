@@ -193,6 +193,8 @@ struct migrate_one {
 	daos_epoch_t             mo_epoch;
 	/* mo_iods were enumerated from a parity shard, see migrate_parity_epoch() */
 	uint32_t                  mo_from_parity : 1;
+	/* fetches done again for an extent fetched in part, see mrone_obj_fetch_map() */
+	uint32_t                  mo_partial_tries;
 
 	/* Epochs per recx in mo_iods, used for parity extent rebuild. */
 	daos_epoch_t           **mo_iods_update_ephs;
@@ -795,7 +797,7 @@ enum {
 static int
 mrone_obj_fetch_internal(struct migrate_one *mrone, daos_handle_t oh, d_sg_list_t *sgls,
 			 daos_iod_t *iods, int iod_num, daos_epoch_t eph, uint32_t flags,
-			 d_iov_t *csum_iov_fetch, struct migrate_pool_tls *tls)
+			 d_iov_t *csum_iov_fetch, daos_iom_t *ioms, struct migrate_pool_tls *tls)
 {
 	struct migr_resource *res       = migr_hdl2res(&mrone->mo_data_rsh);
 	uint32_t *extra_arg = NULL;
@@ -813,7 +815,7 @@ mrone_obj_fetch_internal(struct migrate_one *mrone, daos_handle_t oh, d_sg_list_
 	}
 	D_ASSERT(res != NULL);
 retry:
-	rc = dsc_obj_fetch(oh, eph, &mrone->mo_dkey, iod_num, iods, sgls, NULL, flags, extra_arg,
+	rc = dsc_obj_fetch(oh, eph, &mrone->mo_dkey, iod_num, iods, sgls, ioms, flags, extra_arg,
 			   csum_iov_fetch);
 	if ((rc == -DER_TIMEDOUT || rc == -DER_FETCH_AGAIN || rc == -DER_NOMEM ||
 	     rc == -DER_REBUILD_DELAY || daos_crt_network_error(rc)) &&
@@ -881,9 +883,9 @@ migrate_pool_tls_get_status(struct migrate_pool_tls *tls)
 }
 
 static int
-mrone_obj_fetch(struct migrate_one *mrone, daos_handle_t oh, d_sg_list_t *sgls,
-		daos_iod_t *iods, int iod_num, daos_epoch_t eph, uint32_t flags,
-		d_iov_t *csum_iov_fetch)
+mrone_obj_fetch(struct migrate_one *mrone, daos_handle_t oh, d_sg_list_t *sgls, daos_iod_t *iods,
+		int iod_num, daos_epoch_t eph, uint32_t flags, d_iov_t *csum_iov_fetch,
+		daos_iom_t *ioms)
 {
 	struct migrate_pool_tls *tls = mrone->mo_tls;
 	int			rc = 0;
@@ -896,8 +898,8 @@ mrone_obj_fetch(struct migrate_one *mrone, daos_handle_t oh, d_sg_list_t *sgls,
 	if (daos_oclass_grp_size(&mrone->mo_oca) > 1)
 		flags |= DIOF_TO_LEADER;
 
-	rc = mrone_obj_fetch_internal(mrone, oh, sgls, iods, iod_num, eph,
-				      flags, csum_iov_fetch, tls);
+	rc = mrone_obj_fetch_internal(mrone, oh, sgls, iods, iod_num, eph, flags, csum_iov_fetch,
+				      ioms, tls);
 	if (rc != 0)
 		D_GOTO(out, rc);
 
@@ -916,11 +918,175 @@ mrone_obj_fetch(struct migrate_one *mrone, daos_handle_t oh, d_sg_list_t *sgls,
 		csum_iov_fetch->iov_len = 0;
 		csum_iov_fetch->iov_buf = p;
 
-		rc = mrone_obj_fetch_internal(mrone, oh, sgls, iods, iod_num,
-					      eph, flags, csum_iov_fetch, tls);
+		rc = mrone_obj_fetch_internal(mrone, oh, sgls, iods, iod_num, eph, flags,
+					      csum_iov_fetch, ioms, tls);
 	}
 
 out:
+	return rc;
+}
+
+/*
+ * Fetch the array extents which are stored as they are fetched.
+ *
+ * The holes of an extent are not transferred, and the buffer is not touched there, see
+ * daos_obj_fetch(). An extent of the enumeration which cannot be fetched completely must not
+ * be stored: neither with what the buffer held before, nor as zeros with a valid checksum,
+ * which nothing can tell from data later (EC aggregation would generate the parity from them
+ * and remove the replicas that still have the data). It is reported by @partial, for the
+ * caller to handle it like an extent with no data at all (iod_size == 0), i.e. as
+ * -DER_DATA_LOSS: the shard then has a hole there.
+ *
+ * The reason can be a temporary one, for example an update which is not committed on the
+ * source yet, so the fetch is tried a few times before the extent is given up. The tries
+ * are counted for the mrone rather than for the fetch, so that a source which misses many
+ * extents cannot hold the rebuild for long.
+ *
+ * @partial is per iod: the caller fetches the extents of such an iod one by one, to store
+ * those which are complete.
+ */
+#define MIGRATE_PARTIAL_RETRY 3
+
+static int
+mrone_obj_fetch_map(struct migrate_one *mrone, daos_handle_t oh, d_sg_list_t *sgls,
+		    daos_iod_t *iods, int iod_num, daos_epoch_t eph, uint32_t flags,
+		    d_iov_t *csum_iov_fetch, bool *partial)
+{
+	daos_iom_t ioms[OBJ_ENUM_UNPACK_MAX_IODS];
+	int        retry   = 0;
+	bool       refetch = false;
+	bool       again;
+	int        i, j;
+	int        rc;
+
+	D_ASSERT(iod_num <= OBJ_ENUM_UNPACK_MAX_IODS);
+	memset(ioms, 0, sizeof(ioms[0]) * iod_num);
+again:
+	again = false;
+	for (i = 0; i < iod_num; i++) {
+		partial[i]         = false;
+		ioms[i].iom_flags  = DAOS_IOMF_DETAIL;
+		ioms[i].iom_nr_out = 0;
+		/* a fetch before trimmed the sgl to the data it got */
+		if (!refetch || iods[i].iod_size == 0)
+			continue;
+		for (j = 0; j < sgls[i].sg_nr; j++)
+			sgls[i].sg_iovs[j].iov_len = sgls[i].sg_iovs[j].iov_buf_len;
+	}
+	if (csum_iov_fetch != NULL)
+		csum_iov_fetch->iov_len = 0;
+
+	rc = mrone_obj_fetch(mrone, oh, sgls, iods, iod_num, eph, flags, csum_iov_fetch, ioms);
+	if (rc != 0)
+		goto out;
+
+	for (i = 0; i < iod_num; i++) {
+		uint64_t nr  = 0;
+		uint64_t got = 0;
+
+		if (iods[i].iod_type != DAOS_IOD_ARRAY || iods[i].iod_size == 0)
+			continue;
+
+		/* iom_nr_out > iom_nr: only a part of the extents of the map was returned */
+		if (ioms[i].iom_nr_out > ioms[i].iom_nr) {
+			if (retry++ < 3) {
+				/* fetch again with enough room for the maps */
+				for (j = 0; j < iod_num; j++) {
+					uint32_t iom_nr = max(ioms[j].iom_nr_out, ioms[j].iom_nr);
+
+					D_FREE(ioms[j].iom_recxs);
+					memset(&ioms[j], 0, sizeof(ioms[j]));
+					if (iom_nr == 0)
+						continue;
+					D_ALLOC_ARRAY(ioms[j].iom_recxs, iom_nr);
+					if (ioms[j].iom_recxs == NULL)
+						D_GOTO(out, rc = -DER_NOMEM);
+					ioms[j].iom_nr = iom_nr;
+				}
+				refetch = true;
+				goto again;
+			}
+			/* The extents keep changing, the fetched records cannot be counted. */
+			partial[i] = true;
+		} else {
+			for (j = 0; j < iods[i].iod_nr; j++)
+				nr += iods[i].iod_recxs[j].rx_nr;
+			for (j = 0; j < ioms[i].iom_nr_out; j++)
+				got += ioms[i].iom_recxs[j].rx_nr;
+			partial[i] = got < nr;
+		}
+		if (!partial[i])
+			continue;
+
+		again = true;
+		D_INFO(DF_RB ": " DF_UOID " dkey " DF_KEY " " DF_KEY " iod %d/%d eph " DF_X64
+			     ": " DF_U64 " of " DF_U64 " records fetched, map %u/%u, try %d\n",
+		       DP_RB_MRO(mrone), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+		       DP_KEY(&iods[i].iod_name), i, iod_num, eph, got, nr, ioms[i].iom_nr_out,
+		       ioms[i].iom_nr, mrone->mo_partial_tries);
+	}
+
+	if (again) {
+		static __thread uint64_t last;
+		uint64_t                 now;
+
+		if (mrone->mo_partial_tries < MIGRATE_PARTIAL_RETRY && !mrone->mo_tls->mpt_fini) {
+			mrone->mo_partial_tries++;
+			dss_sleep(1000);
+			refetch = true;
+			goto again;
+		}
+
+		/* The rebuild does not fail for it, and the shard is left with a hole: make it
+		 * visible, but not for every extent.
+		 */
+		now = daos_gettime_coarse();
+		if (now - last >= 60) {
+			last = now;
+			D_ERROR(DF_RB ": " DF_UOID " dkey " DF_KEY " eph " DF_X64 ": extent(s) not "
+				      "fetched completely, not migrated\n",
+				DP_RB_MRO(mrone), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+				eph);
+		}
+	}
+out:
+	for (i = 0; i < iod_num; i++)
+		D_FREE(ioms[i].iom_recxs);
+	return rc;
+}
+
+/*
+ * Fetch one extent of @iod alone into @buf, which is for this extent only.
+ *
+ * \return	0 if the extent was fetched completely, -DER_DATA_LOSS if it was not (or not
+ *		at all), or another error of the fetch.
+ */
+static int
+mrone_recx_fetch(struct migrate_one *mrone, daos_handle_t oh, daos_iod_t *iod, int idx, void *buf,
+		 daos_epoch_t eph, uint32_t flags)
+{
+	daos_iod_t  tmp     = *iod;
+	daos_recx_t recx    = iod->iod_recxs[idx];
+	daos_size_t len     = recx.rx_nr * iod->iod_size;
+	bool        partial = false;
+	d_sg_list_t sgl;
+	d_iov_t     iov;
+	int         rc;
+
+	memset(buf, 0, len);
+	d_iov_set(&iov, buf, len);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+	tmp.iod_nr    = 1;
+	tmp.iod_recxs = &recx;
+	rc            = mrone_obj_fetch_map(mrone, oh, &sgl, &tmp, 1, eph, flags, NULL, &partial);
+	if (rc == 0 && (tmp.iod_size == 0 || partial))
+		rc = -DER_DATA_LOSS;
+	D_DEBUG(DB_REBUILD,
+		DF_RB ": " DF_UOID " dkey " DF_KEY " " DF_KEY " " DF_RECX ": " DF_RC "\n",
+		DP_RB_MRO(mrone), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+		DP_KEY(&iod->iod_name), DP_RECX(recx), DP_RC(rc));
 	return rc;
 }
 
@@ -953,6 +1119,10 @@ migrate_csum_calc(struct daos_csummer *csummer, struct migrate_one *mrone, daos_
 	return rc;
 }
 
+static int
+migrate_fetch_update_bulk(struct migrate_one *mrone, daos_handle_t oh,
+			  struct ds_cont_child *ds_cont);
+
 #define MIGRATE_STACK_SIZE	131072
 #define MAX_BUF_SIZE		2048
 #define CSUM_BUF_SIZE		256
@@ -974,9 +1144,12 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 	int			 iod_cnt = 0;
 	int			 start;
 	char                     iov_buf[OBJ_ENUM_UNPACK_MAX_IODS][MAX_BUF_SIZE];
+	bool                     partial[OBJ_ENUM_UNPACK_MAX_IODS] = {0};
+	daos_size_t              sizes[OBJ_ENUM_UNPACK_MAX_IODS];
 	bool			 fetch = false;
 	int			 i;
 	int			 rc = 0;
+	int                      loss            = 0;
 	d_iov_t			*p_csum_iov = NULL;
 	d_iov_t			 csum_iov = {0};
 	d_iov_t                  packed_csum_iov = {0};
@@ -984,6 +1157,7 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 
 	D_ASSERT(mrone->mo_iod_num <= OBJ_ENUM_UNPACK_MAX_IODS);
 	for (i = 0; i < mrone->mo_iod_num; i++) {
+		sizes[i] = mrone->mo_iods[i].iod_size;
 		if (mrone->mo_iods[i].iod_size == 0)
 			continue;
 
@@ -997,6 +1171,8 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 		} else {
 			sgls[i].sg_nr = 1;
 			sgls[i].sg_nr_out = 1;
+			/* a hole is not transferred, see mrone_obj_fetch_map() */
+			memset(iov_buf[i], 0, MAX_BUF_SIZE);
 			d_iov_set(&iov[i], iov_buf[i], MAX_BUF_SIZE);
 			sgls[i].sg_iovs = &iov[i];
 			fetch = true;
@@ -1023,12 +1199,42 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 			p_csum_iov = &csum_iov;
 		}
 
-		rc = mrone_obj_fetch(mrone, oh, sgls, mrone->mo_iods, mrone->mo_iod_num,
-				     mrone->mo_epoch, DIOF_FOR_MIGRATION, p_csum_iov);
+		rc = mrone_obj_fetch_map(mrone, oh, sgls, mrone->mo_iods, mrone->mo_iod_num,
+					 mrone->mo_epoch, DIOF_FOR_MIGRATION, p_csum_iov, partial);
+		if (rc == -DER_DATA_LOSS) {
+			/* The fetch fails as a whole if one of the extents cannot be recovered,
+			 * see obj_ec_recov_data_check(). The others are not lost: leave the
+			 * dkey to the bulk migration, like below.
+			 */
+			for (i = 0; i < mrone->mo_iod_num; i++)
+				mrone->mo_iods[i].iod_size = sizes[i];
+			D_FREE(csum_iov.iov_buf);
+			return migrate_fetch_update_bulk(mrone, oh, ds_cont);
+		}
 
 		if (rc) {
 			DL_ERROR(rc, DF_RB ": mrone_obj_fetch", DP_RB_MRO(mrone));
 			D_GOTO(out, rc);
+		}
+
+		/* Only the extent which was not fetched completely is lost, not the other
+		 * extents of its iod. Nothing is stored yet: leave it to the bulk migration,
+		 * which fetches and stores the extents of such an iod one by one, those of an
+		 * EC object each at its own epoch. With the record sizes of the enumeration:
+		 * it prepares the update by them, and this fetch can have found no data for
+		 * another iod.
+		 *
+		 * The same for any iod which is not migrated, also the one no data was fetched
+		 * for: what is left of the dkey would be stored here at the minimum epoch of
+		 * all its extents, the ones which are skipped included.
+		 */
+		for (i = 0; i < mrone->mo_iod_num; i++) {
+			if (!partial[i] && (sizes[i] == 0 || mrone->mo_iods[i].iod_size != 0))
+				continue;
+			for (i = 0; i < mrone->mo_iod_num; i++)
+				mrone->mo_iods[i].iod_size = sizes[i];
+			D_FREE(csum_iov.iov_buf);
+			return migrate_fetch_update_bulk(mrone, oh, ds_cont);
 		}
 	}
 
@@ -1044,16 +1250,15 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 	for (i = 0, start = 0; i < mrone->mo_iod_num; i++) {
 		daos_iod_t *iods = mrone->mo_iods;
 
-		if (iods[i].iod_size > 0) {
+		if (iods[i].iod_size > 0 && !partial[i]) {
 			iod_cnt++;
 			continue;
 		}
 
-		/* skip empty record */
+		/* skip empty record, and the one which was not fetched completely */
 		if (iod_cnt == 0) {
 			D_DEBUG(DB_TRACE, DF_RB ": i %d iod_size = 0\n", DP_RB_MRO(mrone), i);
-			start = i + 1;
-			continue;
+			goto skip;
 		}
 
 		D_DEBUG(DB_TRACE, DF_RB ": update start %d cnt %d\n", DP_RB_MRO(mrone), start,
@@ -1079,8 +1284,32 @@ again1:
 			DL_ERROR(rc, DF_RB ": migrate failed", DP_RB_MRO(mrone));
 			break;
 		}
+skip:
 		iod_cnt = 0;
 		start = i + 1;
+		if (!partial[i])
+			continue;
+
+		loss = -DER_DATA_LOSS;
+		DL_INFO(loss,
+			DF_RB ": cont " DF_UUID " obj " DF_UOID " dkey " DF_KEY " " DF_KEY
+			      " nr %d/%d eph " DF_X64 ", not fetched completely",
+			DP_RB_MRO(mrone), DP_UUID(mrone->mo_cont_uuid), DP_UOID(mrone->mo_oid),
+			DP_KEY(&mrone->mo_dkey), DP_KEY(&iods[i].iod_name), mrone->mo_iod_num, i,
+			mrone->mo_epoch);
+		/* The packed checksums are consumed in the order of the iods: drop the ones of
+		 * this iod, which are before those of the next iods.
+		 */
+		if (!daos_oclass_is_ec(&mrone->mo_oca)) {
+			rc = migrate_csum_calc(csummer, mrone, &iods[i], 1, &sgls[i],
+					       &packed_csum_iov, &iod_csums);
+			daos_csummer_free_ic(csummer, &iod_csums);
+			if (rc != 0) {
+				DL_ERROR(rc, DF_RB ": error calculating checksums",
+					 DP_RB_MRO(mrone));
+				break;
+			}
+		}
 	}
 
 	if (iod_cnt > 0) {
@@ -1111,6 +1340,8 @@ out:
 	if (csum_iov.iov_buf != NULL)
 		D_FREE(csum_iov.iov_buf);
 
+	if (rc == 0)
+		rc = loss;
 	return rc;
 }
 
@@ -1242,8 +1473,11 @@ __migrate_fetch_update_parity(struct migrate_one *mrone, daos_handle_t oh, daos_
 	unsigned char	*p_bufs[OBJ_EC_MAX_P] = { 0 };
 	struct daos_csummer	*csummer = NULL;
 	unsigned char	*ptr;
+	bool                     partial[OBJ_ENUM_UNPACK_MAX_IODS] = {0};
+	bool                     one_by_one                        = false;
 	int		 i;
 	int		 rc;
+	int                      loss = 0;
 
 	D_ASSERT(iods_num <= OBJ_ENUM_UNPACK_MAX_IODS);
 	for (i = 0; i < iods_num; i++) {
@@ -1264,7 +1498,28 @@ __migrate_fetch_update_parity(struct migrate_one *mrone, daos_handle_t oh, daos_
 		DP_RB_MRO(mrone), DP_UOID(mrone->mo_oid), mrone, DP_KEY(&mrone->mo_dkey), iods_num,
 		mrone->mo_epoch, encode, mrone->mo_from_parity);
 
-	rc = mrone_obj_fetch(mrone, oh, sgls, iods, iods_num, fetch_eph, flags, NULL);
+	/* The replicas are stored as they are fetched: not if a part of them is missed, see
+	 * mrone_obj_fetch_map(). EC aggregation would take the zeros for the data, generate
+	 * the parity from them, and remove the replicas on the other parity shard, which can
+	 * be the only copy of the data when a data shard was left with a hole.
+	 *
+	 * The same for the data the parity is encoded from: a parity exists only for a stripe
+	 * which was written completely, so a hole there is a cell that a data shard lost. The
+	 * parity of the zeros would not match the one on the other parity shard, which can
+	 * still recover the cell, and a rebuild from it would store the zeros as the data. No
+	 * parity is stored for such a stripe.
+	 */
+	rc = mrone_obj_fetch_map(mrone, oh, sgls, iods, iods_num, fetch_eph, flags, NULL, partial);
+	if (rc == -DER_DATA_LOSS && !encode) {
+		/* The fetch fails as a whole if one of the extents cannot be recovered, see
+		 * obj_ec_recov_data_check(). The others are not lost: fetch all of them one by
+		 * one, like the extents of an iod which was fetched in part.
+		 */
+		for (i = 0; i < iods_num; i++)
+			partial[i] = true;
+		one_by_one = true;
+		rc         = 0;
+	}
 	if (rc) {
 		DL_ERROR(rc, DF_RB ": migrate dkey " DF_KEY " failed", DP_RB_MRO(mrone),
 			 DP_KEY(&mrone->mo_dkey));
@@ -1277,6 +1532,49 @@ __migrate_fetch_update_parity(struct migrate_one *mrone, daos_handle_t oh, daos_
 		daos_iod_t	tmp_iod;
 		daos_epoch_t	parity_eph;
 		int		j;
+
+		/* Nothing was fetched for this iod, see migrate_fetch_update_single(), or only
+		 * a part of it. Skip only this one: a zero-sized iod must not go to VOS, and
+		 * the others can be valid.
+		 */
+		if (iods[i].iod_size == 0 || partial[i]) {
+			DL_INFO(-DER_DATA_LOSS,
+				DF_RB ": cont " DF_UUID " obj " DF_UOID " dkey " DF_KEY " " DF_KEY
+				      " nr %d/%d eph " DF_X64 " fetch_eph " DF_X64 " encode %d",
+				DP_RB_MRO(mrone), DP_UUID(mrone->mo_cont_uuid),
+				DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+				DP_KEY(&iods[i].iod_name), iods_num, i, mrone->mo_epoch, fetch_eph,
+				encode);
+			if (iods[i].iod_size == 0 || (iods[i].iod_nr <= 1 && !one_by_one)) {
+				loss = -DER_DATA_LOSS;
+				continue;
+			}
+
+			/* Only the extent which was not fetched completely is lost, the other
+			 * extents of the iod are still to be stored: fetch them one by one.
+			 */
+			tmp_iod = iods[i];
+			ptr     = iov[i].iov_buf;
+			for (j = 0; j < iods[i].iod_nr; j++) {
+				daos_recx_t *recx = &iods[i].iod_recxs[j];
+
+				rc =
+				    mrone_recx_fetch(mrone, oh, &iods[i], j, ptr, fetch_eph, flags);
+				if (rc == 0)
+					rc = migrate_update_parity(
+					    mrone, migrate_parity_epoch(mrone, ephs[i][j], encode),
+					    ds_cont, ptr, recx->rx_idx, recx->rx_nr, &tmp_iod,
+					    p_bufs, csummer, encode);
+				if (rc != 0 && rc != -DER_DATA_LOSS)
+					D_GOTO(out, rc);
+				/* only what is really skipped is reported */
+				if (rc == -DER_DATA_LOSS)
+					loss = rc;
+				rc = 0;
+				ptr += recx->rx_nr * iods[i].iod_size;
+			}
+			continue;
+		}
 
 		offset = iods[i].iod_recxs[0].rx_idx;
 		size = iods[i].iod_recxs[0].rx_nr;
@@ -1326,6 +1624,8 @@ out:
 			D_FREE(p_bufs[i]);
 	}
 
+	if (rc == 0)
+		rc = loss;
 	return rc;
 }
 
@@ -1336,6 +1636,7 @@ migrate_fetch_update_parity(struct migrate_one *mrone, daos_handle_t oh,
 	int i;
 	int j;
 	int rc = 0;
+	int loss = 0;
 
 	/* If it is parity recxs from another replica, then let's encode it anyway */
 	for (i = 0; i < mrone->mo_iods_num_from_parity; i++) {
@@ -1373,6 +1674,12 @@ migrate_fetch_update_parity(struct migrate_one *mrone, daos_handle_t oh,
 			rc           = __migrate_fetch_update_parity(
                             mrone, oh, &iod, fetch_eph, &update_eph_p, 1, ds_cont,
                             DIOF_FOR_MIGRATION | DIOF_FETCH_EPOCH_EC_AGG_BOUNDARY, true);
+			/* skip only the extent with no data, see migrate_fetch_update_bulk() */
+			if (rc == -DER_DATA_LOSS) {
+				loss = rc;
+				rc   = 0;
+				continue;
+			}
 			if (rc)
 				return rc;
 		}
@@ -1385,6 +1692,8 @@ migrate_fetch_update_parity(struct migrate_one *mrone, daos_handle_t oh,
 						   ds_cont, DIOF_FOR_MIGRATION, false);
 	}
 
+	if (rc == 0)
+		rc = loss;
 	return rc;
 }
 
@@ -1428,6 +1737,9 @@ migrate_fetch_update_single(struct migrate_one *mrone, daos_handle_t oh,
 	uint32_t		tgt_off = 0;
 	int			 i;
 	int			 rc;
+	int                      loss  = 0;
+	int                      start = 0;
+	int                      cnt   = 0;
 	uint64_t                 ts = daos_gettime_coarse();
 
 	D_ASSERT(mrone->mo_iod_num <= OBJ_ENUM_UNPACK_MAX_IODS);
@@ -1457,8 +1769,8 @@ migrate_fetch_update_single(struct migrate_one *mrone, daos_handle_t oh,
 		p_csum_iov = &csum_iov;
 	}
 
-	rc = mrone_obj_fetch(mrone, oh, sgls, mrone->mo_iods, mrone->mo_iod_num,
-			     mrone->mo_epoch, DIOF_FOR_MIGRATION, p_csum_iov);
+	rc = mrone_obj_fetch(mrone, oh, sgls, mrone->mo_iods, mrone->mo_iod_num, mrone->mo_epoch,
+			     DIOF_FOR_MIGRATION, p_csum_iov, NULL);
 	/* migrate_csum_calc() may change csum_iov->iov_buf, so make a copy as original csum_iov
 	 * will be freed by daos_iov_free() below.
 	 */
@@ -1497,13 +1809,13 @@ migrate_fetch_update_single(struct migrate_one *mrone, daos_handle_t oh,
 			 *    corresponding DTX on a data shard is still prepared and its record
 			 *    is not visible to the migration fetch.
 			 *
-			 * No safe recovery is implemented here. Return -DER_DATA_LOSS to stop
-			 * this migration attempt; migrate_one_ult() does not propagate this
-			 * error to the target's migration status, so it does not fail the
-			 * overall rebuild.
+			 * No safe recovery is implemented here. Skip this iod only, the others
+			 * can be valid and are migrated only now, and return -DER_DATA_LOSS in
+			 * the end; migrate_one_ult() does not propagate this error to the
+			 * target's migration status, so it does not fail the overall rebuild.
 			 */
-			rc = -DER_DATA_LOSS;
-			DL_INFO(rc,
+			loss = -DER_DATA_LOSS;
+			DL_INFO(loss,
 				DF_RB ": cont " DF_UUID " obj " DF_UOID " dkey " DF_KEY " " DF_KEY
 				      " nr %d/%d eph " DF_X64,
 				DP_RB_MRO(mrone), DP_UUID(mrone->mo_cont_uuid),
@@ -1514,7 +1826,7 @@ migrate_fetch_update_single(struct migrate_one *mrone, daos_handle_t oh,
 				mrone_dump_info(mrone, oh, &mrone->mo_iods[i]);
 				log_nr++;
 			}
-			D_GOTO(out, rc);
+			continue;
 		}
 
 		if (!daos_oclass_is_ec(&mrone->mo_oca))
@@ -1556,22 +1868,49 @@ migrate_fetch_update_single(struct migrate_one *mrone, daos_handle_t oh,
 	}
 
 	csummer = dsc_cont2csummer(dc_obj_hdl2cont_hdl(oh));
-	rc      = migrate_csum_calc(csummer, mrone, mrone->mo_iods, mrone->mo_iod_num, sgls,
-				    &packed_csum_iov, &iod_csums);
-	if (rc != 0) {
-		DL_ERROR(rc, DF_RB ": unable to calculate iod csums", DP_RB_MRO(mrone));
-		goto out;
-	}
-
 	if (daos_oclass_is_ec(&mrone->mo_oca))
 		update_flags |= VOS_OF_EC;
 
+	/* One update for every run of iods with data, i.e. a single one for all the iods
+	 * unless some of them were skipped above. An iod with no data has no checksum in
+	 * the packed checksums, which are consumed in the order of the iods.
+	 *
+	 * The update is at the minimum epoch of all the iods, the skipped ones included. So
+	 * if an iod was skipped, every other one is stored alone, at its own epoch.
+	 */
+	for (i = 0; i <= mrone->mo_iod_num; i++) {
+		daos_epoch_t eph = mrone->mo_min_epoch;
+
+		if (i < mrone->mo_iod_num && mrone->mo_iods[i].iod_size != 0) {
+			cnt++;
+			if (loss == 0)
+				continue;
+		}
+		if (cnt > 0) {
+			if (loss != 0 && mrone->mo_iods_update_ephs != NULL &&
+			    mrone->mo_iods_update_ephs[start] != NULL &&
+			    mrone->mo_iods_update_ephs[start][0] != 0)
+				eph = mrone->mo_iods_update_ephs[start][0];
+
+			rc = migrate_csum_calc(csummer, mrone, &mrone->mo_iods[start], cnt,
+					       &sgls[start], &packed_csum_iov, &iod_csums);
+			if (rc != 0) {
+				DL_ERROR(rc, DF_RB ": unable to calculate iod csums",
+					 DP_RB_MRO(mrone));
+				goto out;
+			}
 again:
-	rc = vos_obj_update(ds_cont->sc_hdl, mrone->mo_oid,
-			    mrone->mo_min_epoch, mrone->mo_version,
-			    update_flags, &mrone->mo_dkey, mrone->mo_iod_num,
-			    mrone->mo_iods, iod_csums, sgls);
-	OBJ_CHECK_EAGAIN(rc, ts, "vos_obj_update", mrone->mo_oid, again);
+			rc = vos_obj_update(ds_cont->sc_hdl, mrone->mo_oid, eph, mrone->mo_version,
+					    update_flags, &mrone->mo_dkey, cnt,
+					    &mrone->mo_iods[start], iod_csums, &sgls[start]);
+			OBJ_CHECK_EAGAIN(rc, ts, "vos_obj_update", mrone->mo_oid, again);
+			daos_csummer_free_ic(csummer, &iod_csums);
+			if (rc != 0)
+				goto out;
+		}
+		start = i + 1;
+		cnt   = 0;
+	}
 out:
 	for (i = 0; i < mrone->mo_iod_num; i++) {
 		if (iov[i].iov_buf)
@@ -1587,6 +1926,8 @@ out:
 	daos_csummer_free_ic(csummer, &iod_csums);
 	daos_iov_free(&csum_iov);
 
+	if (rc == 0)
+		rc = loss;
 	return rc;
 }
 
@@ -1604,7 +1945,9 @@ __migrate_fetch_update_bulk(struct migrate_one *mrone, daos_handle_t oh,
 	struct daos_csummer  *csummer    = NULL;
 	struct dcs_iod_csums *iod_csums  = NULL;
 	d_iov_t              *p_csum_iov = NULL;
-	int                   rc, rc1, i;
+	bool                  partial[OBJ_ENUM_UNPACK_MAX_IODS] = {0};
+	bool                  lost                              = false;
+	int                   rc, rc1, i, j;
 	uint64_t              ts = daos_gettime_coarse();
 
 	if (daos_oclass_is_ec(&mrone->mo_oca))
@@ -1613,6 +1956,9 @@ __migrate_fetch_update_bulk(struct migrate_one *mrone, daos_handle_t oh,
 	D_ASSERT(iod_num <= OBJ_ENUM_UNPACK_MAX_IODS);
 
 again:
+	sgl_cnt = 0;
+	lost    = false;
+	memset(partial, 0, sizeof(partial));
 	rc = vos_update_begin(ds_cont->sc_hdl, mrone->mo_oid, update_eph, VOS_OF_REBUILD,
 			      &mrone->mo_dkey, iod_num, iods, mrone->mo_iods_csums,
 			      0, &ioh, NULL);
@@ -1640,6 +1986,18 @@ again:
 		if (rc)
 			goto post;
 		sgl_cnt++;
+
+		/* The fetch does not transfer the holes of the extent, see obj_bulk_transfer(),
+		 * and the DMA buffer still holds the data of an earlier I/O. An extent with a
+		 * hole is not stored at all, see mrone_obj_fetch_map(), so this only makes sure
+		 * that nothing else than the fetched data can get into VOS.
+		 */
+		for (j = 0; j < sgls[i].sg_nr_out; j++) {
+			d_iov_t *iov = &sgls[i].sg_iovs[j];
+
+			if (iov->iov_buf != NULL)
+				memset(iov->iov_buf, 0, iov->iov_buf_len);
+		}
 	}
 
 	D_DEBUG(DB_REBUILD,
@@ -1657,7 +2015,8 @@ again:
 		p_csum_iov = &csum_iov;
 	}
 
-	rc = mrone_obj_fetch(mrone, oh, sgls, iods, iod_num, fetch_eph, flags, p_csum_iov);
+	rc = mrone_obj_fetch_map(mrone, oh, sgls, iods, iod_num, fetch_eph, flags, p_csum_iov,
+				 partial);
 	/* migrate_csum_calc() may change csum_iov->iov_buf, so make a copy as original csum_iov
 	 * will be freed by daos_iov_free() below.
 	 */
@@ -1668,6 +2027,9 @@ again:
 		D_GOTO(post, rc);
 	}
 
+	if ((flags & DIOF_EC_RECOV_FROM_PARITY) && DAOS_FAIL_CHECK(DAOS_REBUILD_FETCH_EMPTY))
+		iods[0].iod_size = 0;
+
 	/*
 	 * Convert recxs back to VOS-space before computing checksums, so that
 	 * csum chunk boundaries match the VOS offsets where data and csums will
@@ -1676,6 +2038,23 @@ again:
 	 */
 	if (daos_oclass_is_ec(&mrone->mo_oca))
 		mrone_recx_daos2_vos(mrone, iods, iod_num);
+
+	/* The fetch trimmed the sgl to the data it got, the whole buffer is to be stored. */
+	for (i = 0; i < sgl_cnt; i++) {
+		sgls[i].sg_nr_out = sgls[i].sg_nr;
+		for (j = 0; j < sgls[i].sg_nr; j++)
+			sgls[i].sg_iovs[j].iov_len = sgls[i].sg_iovs[j].iov_buf_len;
+	}
+
+	/* The update is given up for an iod with no data, or fetched in part, see below: no
+	 * checksums are needed, and nothing is to be written to the media.
+	 */
+	for (i = 0; i < iod_num; i++) {
+		if (iods[i].iod_size == 0 || partial[i]) {
+			lost = true;
+			goto post;
+		}
+	}
 
 	csummer = dsc_cont2csummer(dc_obj_hdl2cont_hdl(oh));
 	rc = migrate_csum_calc(csummer, mrone, iods, iod_num, sgls, &packed_csum_iov, &iod_csums);
@@ -1689,13 +2068,13 @@ post:
 	for (i = 0; i < sgl_cnt; i++)
 		d_sgl_fini(&sgls[i], false);
 
-	rc = bio_iod_post(vos_ioh2desc(ioh), rc);
-	if (rc)
+	rc = bio_iod_post(vos_ioh2desc(ioh), lost ? -DER_DATA_LOSS : rc);
+	if (rc != 0 && !lost)
 		DL_ERROR(rc, DF_RB ": post EIOD for " DF_UOID " error", DP_RB_MRO(mrone),
 			 DP_UOID(mrone->mo_oid));
 
-	for (i = 0; rc == 0 && i < iod_num; i++) {
-		if (iods[i].iod_size == 0) {
+	for (i = 0; lost && i < iod_num; i++) {
+		if (iods[i].iod_size == 0 || partial[i]) {
 			static __thread int log_nr;
 
 			/* Do not pass a zero-sized IOD to VOS: it would trigger an assertion.
@@ -1708,6 +2087,9 @@ post:
 			 *    enumeration may see a committable DTX on a parity shard while the
 			 *    corresponding DTX on a data shard is still prepared and its record
 			 *    is not visible to the migration fetch.
+			 *
+			 * The same for an extent which was fetched only in part (@partial): what
+			 * was not fetched must not be stored as zeros, see mrone_obj_fetch_map().
 			 *
 			 * No safe recovery is implemented here. Return -DER_DATA_LOSS to stop
 			 * this migration attempt; migrate_one_ult() does not propagate this
@@ -1742,6 +2124,45 @@ end:
 		DL_ERROR(rc, DF_RB ": " DF_UOID " migrate error", DP_RB_MRO(mrone),
 			 DP_UOID(mrone->mo_oid));
 
+	/* All the iods are in one update, which was given up for the iod with no data, or
+	 * with an extent which was not fetched completely. Only that one is lost: the other
+	 * extents can be valid, and are migrated only now.
+	 *
+	 * Only for the objects which are not EC, an extent of an EC object is migrated alone.
+	 * The update was at the minimum epoch of all the extents, the lost one included, so
+	 * every other extent is fetched and stored alone now, at its own epoch. Such a request
+	 * is for an iod of its own, and is not divided any more, so this ends.
+	 */
+	if (rc == -DER_DATA_LOSS && !daos_oclass_is_ec(&mrone->mo_oca) && iods == mrone->mo_iods &&
+	    (iod_num > 1 || iods[0].iod_nr > 1)) {
+		daos_epoch_t **ephs = mrone->mo_iods_update_ephs;
+
+		/* only what is really skipped is reported */
+		rc = 0;
+		for (i = 0; i < iod_num; i++) {
+			/* no data was fetched for it */
+			if (iods[i].iod_size == 0) {
+				rc = -DER_DATA_LOSS;
+				continue;
+			}
+			for (j = 0; j < iods[i].iod_nr; j++) {
+				daos_iod_t   iod = iods[i];
+				daos_epoch_t eph = update_eph;
+
+				if (ephs != NULL && ephs[i] != NULL && ephs[i][j] != 0)
+					eph = ephs[i][j];
+				iod.iod_nr    = 1;
+				iod.iod_recxs = &iods[i].iod_recxs[j];
+				rc1 = __migrate_fetch_update_bulk(mrone, oh, &iod, 1, fetch_eph,
+								  eph, flags, ds_cont);
+				if (rc1 != 0 && rc1 != -DER_DATA_LOSS)
+					return rc1;
+				if (rc1 == -DER_DATA_LOSS)
+					rc = rc1;
+			}
+		}
+	}
+
 	return rc;
 }
 
@@ -1752,6 +2173,7 @@ migrate_fetch_update_bulk(struct migrate_one *mrone, daos_handle_t oh,
 	int i;
 	int j;
 	int rc = 0;
+	int loss = 0;
 
 	if (!daos_oclass_is_ec(&mrone->mo_oca))
 		return __migrate_fetch_update_bulk(mrone, oh, mrone->mo_iods,
@@ -1798,6 +2220,17 @@ migrate_fetch_update_bulk(struct migrate_one *mrone, daos_handle_t oh,
 			    DIOF_EC_RECOV_FROM_PARITY | DIOF_FOR_MIGRATION |
 				DIOF_FETCH_EPOCH_EC_AGG_BOUNDARY,
 			    ds_cont);
+			/* Nothing was fetched for this extent, for example the parity it comes
+			 * from is a stale copy of a punched record. Only this extent is skipped:
+			 * giving up here would also lose the other extents of the dkey, which
+			 * can be valid and are migrated only now. The error is still returned
+			 * in the end, see the comment in __migrate_fetch_update_bulk().
+			 */
+			if (rc == -DER_DATA_LOSS) {
+				loss = rc;
+				rc   = 0;
+				continue;
+			}
 			if (rc != 0)
 				D_GOTO(out, rc);
 		}
@@ -1833,6 +2266,10 @@ migrate_fetch_update_bulk(struct migrate_one *mrone, daos_handle_t oh,
 					       DP_RECX(iod.iod_recxs[0]),
 					       mrone->mo_iods_update_ephs[i][j]);
 					rc = 0;
+				} else if (rc == -DER_DATA_LOSS) {
+					/* same as above, skip only this extent */
+					loss = rc;
+					rc   = 0;
 				} else {
 					D_GOTO(out, rc);
 				}
@@ -1840,6 +2277,8 @@ migrate_fetch_update_bulk(struct migrate_one *mrone, daos_handle_t oh,
 		}
 	}
 out:
+	if (rc == 0)
+		rc = loss;
 	return rc;
 }
 

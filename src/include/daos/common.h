@@ -929,6 +929,15 @@ enum {
  */
 #define DAOS_OBJ_EC_SINGV_FETCH_RACE_REPLY (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x86)
 
+/** The rebuild fetch of an EC extent, which is migrated for its parity, gets no data */
+#define DAOS_REBUILD_FETCH_EMPTY           (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x8e)
+/**
+ * The rebuild fetch gets only the first half of every array extent, the second half is a hole,
+ * and the DMA buffer of the rebuild holds the data of an earlier I/O. Only the extents from
+ * the index of the fail value on get the hole.
+ */
+#define DAOS_REBUILD_FETCH_HOLE            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x8f)
+
 #define DAOS_VOS_AGG_RANDOM_YIELD	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x90)
 #define DAOS_VOS_AGG_MW_THRESH		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x91)
 #define DAOS_VOS_NON_LEADER		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x92)

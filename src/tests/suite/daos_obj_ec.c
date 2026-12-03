@@ -3095,7 +3095,8 @@ ec_fetch_iom(void **state)
  * IOM per IOD. Each IOM must be merged independently: the per-IOM merge state
  * (number of shards merged, number of extents that did not fit, and whether
  * the iom_recxs buffer was internally allocated by DAOS) must not be shared
- * between the IOMs.
+ * between the IOMs. And the reply of a shard which has no extent of an akey
+ * must not replace the IOM merged from the other shards.
  */
 static void
 ec_fetch_multi_iom(void **state)
@@ -3113,7 +3114,7 @@ ec_fetch_multi_iom(void **state)
 	daos_size_t   cell_size = ec_cell_size;
 	daos_size_t   buf_len;
 	char         *buf;
-	int           i, rc;
+	int           i, j, rc;
 
 	if (!test_runable(arg, 6))
 		return;
@@ -3207,6 +3208,63 @@ ec_fetch_multi_iom(void **state)
 		assert_int_equal(iom_recxs[i].rx_nr, 0);
 	}
 	D_FREE(ioms[1].iom_recxs);
+
+	/*
+	 * The two akeys have their extent in different data cells: the shard of a cell only
+	 * gets the akey which has an extent there, and replies with an empty IOM without a
+	 * type for the other one. It must not replace what the other shard replied. One of the
+	 * two IOMs is the one of the shard which replies last, whatever the order is.
+	 */
+	print_message("fetch 2 IODs with the extents in different data cells\n");
+	d_iov_set(&dkey, "miom_dkey_cells", strlen("miom_dkey_cells"));
+	for (i = 0; i < 2; i++) {
+		recxs[i].rx_idx   = i * cell_size;
+		recxs[i].rx_nr    = EC_IOM_EXT_SIZE;
+		iods[i].iod_recxs = &recxs[i];
+		iods[i].iod_nr    = 1;
+		iods[i].iod_size  = 1;
+		d_iov_set(&sg_iovs[i], buf, EC_IOM_EXT_SIZE);
+		sgls[i].sg_nr_out = 0;
+	}
+	rc = daos_obj_update(oh, DAOS_TX_NONE, 0, &dkey, 2, iods, sgls, NULL);
+	assert_rc_equal(rc, 0);
+
+	for (j = 0; j < 4; j++) {
+		memset(iom_recxs, 0, sizeof(iom_recxs));
+		memset(ioms, 0, sizeof(ioms));
+		/* the 1st IOM in the buffer of the caller, the 2nd one allocated by DAOS */
+		ioms[0].iom_recxs = iom_recxs;
+		ioms[0].iom_nr    = EC_IOM_BUF_NR;
+		for (i = 0; i < 2; i++) {
+			/* with and without the extents */
+			ioms[i].iom_flags = j < 2 ? DAOS_IOMF_DETAIL : 0;
+			iods[i].iod_size  = 1;
+			d_iov_set(&sg_iovs[i], buf, EC_IOM_EXT_SIZE);
+			sgls[i].sg_nr_out = 0;
+		}
+		rc = daos_obj_fetch(oh, DAOS_TX_NONE, 0, &dkey, 2, iods, sgls, ioms, NULL);
+		assert_rc_equal(rc, 0);
+
+		for (i = 0; i < 2; i++) {
+			assert_int_equal(iods[i].iod_size, 1);
+			assert_int_equal(ioms[i].iom_type, DAOS_IOD_ARRAY);
+			assert_int_equal(ioms[i].iom_size, 1);
+			assert_int_equal(ioms[i].iom_recx_lo.rx_idx, i * cell_size);
+			assert_int_equal(ioms[i].iom_recx_lo.rx_nr, EC_IOM_EXT_SIZE);
+			assert_int_equal(ioms[i].iom_recx_hi.rx_idx, i * cell_size);
+			assert_int_equal(ioms[i].iom_recx_hi.rx_nr, EC_IOM_EXT_SIZE);
+			if (j >= 2) {
+				assert_int_equal(ioms[i].iom_nr_out, 0);
+				continue;
+			}
+			assert_int_equal(ioms[i].iom_nr_out, 1);
+			assert_non_null(ioms[i].iom_recxs);
+			assert_int_equal(ioms[i].iom_recxs[0].rx_idx, i * cell_size);
+			assert_int_equal(ioms[i].iom_recxs[0].rx_nr, EC_IOM_EXT_SIZE);
+		}
+		assert_ptr_equal(ioms[0].iom_recxs, iom_recxs);
+		D_FREE(ioms[1].iom_recxs);
+	}
 
 	rc = daos_obj_close(oh, NULL);
 	assert_rc_equal(rc, 0);
