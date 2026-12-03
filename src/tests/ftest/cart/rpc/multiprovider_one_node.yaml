@@ -1,3 +1,6 @@
+ENV:
+  default:
+    - D_LOG_MASK: "INFO"
 hosts:
   hosts_1:
     config: one_node
