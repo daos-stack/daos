@@ -156,7 +156,7 @@ class PoolMembershipTest(IorTestBase):
         # the engine where we created the pool to another engine where we didn't create. We need to
         # create a new directory, set mode, copy while considering the speed, etc. For MD-on-SSD, we
         # use daos faults and that does the copying for us, so the steps are a lot simpler.
-        md_on_ssd = self.server_managers[0].manager.job.using_control_metadata
+        # md_on_ssd = self.server_managers[0].manager.job.using_control_metadata
 
         # MD-on-SSD variables.
         rank_to_mount = {}
@@ -168,116 +168,114 @@ class PoolMembershipTest(IorTestBase):
         orphan_pool_path = None
         pool_rank = 0
 
-        if md_on_ssd:
-            self.log_step(
-                f"MD-on-SSD: Inject orphan pool shard to rank {fault_rank} using daos faults.")
-            self.get_daos_command().faults_set_param(
-                location="DAOS_CHK_ORPHAN_POOL_SHARD", value=str(fault_rank))
+        # if md_on_ssd:
+        self.log_step(f"Inject orphan pool shard to rank {fault_rank} using daos faults.")
+        self.get_daos_command().faults_set_param(
+            location="DAOS_CHK_ORPHAN_POOL_SHARD", value=str(fault_rank))
 
-            storage_query_out = dmg_command.storage_query_usage()
-            hash_dict = storage_query_out["response"]["HostStorage"]
-            for storage_dict in hash_dict.values():
-                for scm_namespace in storage_dict["storage"]["scm_namespaces"]:
-                    rank_to_mount[scm_namespace["mount"]["rank"]] = scm_namespace["mount"]["path"]
+        storage_query_out = dmg_command.storage_query_usage()
+        hash_dict = storage_query_out["response"]["HostStorage"]
+        for storage_dict in hash_dict.values():
+            for scm_namespace in storage_dict["storage"]["scm_namespaces"]:
+                rank_to_mount[scm_namespace["mount"]["rank"]] = scm_namespace["mount"]["path"]
 
-            orphan_pool_host = self.server_managers[0].get_host(fault_rank)
-            for rank in sorted(rank_to_mount):
-                if (rank != fault_rank
-                        and self.server_managers[0].get_host(rank) != orphan_pool_host):
-                    pool_rank = rank
-                    break
-            else:
-                self.fail(f"No pool rank found on a different host from rank {fault_rank}!")
+        orphan_pool_host = self.server_managers[0].get_host(fault_rank)
+        for rank in sorted(rank_to_mount):
+            if (rank != fault_rank and self.server_managers[0].get_host(rank) != orphan_pool_host):
+                pool_rank = rank
+                break
+        else:
+            self.fail(f"No pool rank found on a different host from rank {fault_rank}!")
 
-            self.log.info("MD-on-SSD: rank_to_mount %s", rank_to_mount)
+        self.log.info("rank_to_mount %s", rank_to_mount)
 
         self.log_step(f"Create a pool on rank {pool_rank}.")
         pool = self.get_pool(connect=False, target_list=str(pool_rank))
 
         # PMEM variables. PMEM has quite different algorithm, so these names work better.
-        src_host = None
-        dst_host = None
-        src_mount = None
-        dst_mount = None
-        dst_rank = None
+        # src_host = None
+        # dst_host = None
+        # src_mount = None
+        # dst_mount = None
+        # dst_rank = None
 
-        if md_on_ssd:
-            orphan_pool_path = f"{rank_to_mount[fault_rank]}/{pool.uuid.lower()}"
-            self.log_step("Check that orphan pool shard was created on rank 3 mount.")
-            orphan_pool_result = check_file_exists(
-                hosts=NodeSet(orphan_pool_host), filename=orphan_pool_path, directory=True)
-            if not orphan_pool_result[0]:
-                self.fail(
-                    f"Orphan pool wasn't created on rank {fault_rank} on "
-                    f"{rank_to_mount[fault_rank]} at {orphan_pool_host}!")
-        else:
-            src_host, dst_host, src_mount, dst_mount, dst_rank = (
-                self.get_pmem_pool_copy_locations(pool_rank))
+        # if md_on_ssd:
+        orphan_pool_path = f"{rank_to_mount[fault_rank]}/{pool.uuid.lower()}"
+        self.log_step("Check that orphan pool shard was created on rank 3 mount.")
+        orphan_pool_result = check_file_exists(
+            hosts=NodeSet(orphan_pool_host), filename=orphan_pool_path, directory=True)
+        if not orphan_pool_result[0]:
+            self.fail(
+                f"Orphan pool wasn't created on rank {fault_rank} on "
+                f"{rank_to_mount[fault_rank]} at {orphan_pool_host}!")
+        # else:
+        #     src_host, dst_host, src_mount, dst_mount, dst_rank = (
+        #         self.get_pmem_pool_copy_locations(pool_rank))
 
         self.log_step("Stop servers.")
         dmg_command.system_stop()
 
-        if not md_on_ssd:
-            # 5. Copy /mnt/daos?/<pool_path> from the engine where we created the pool to
-            # another engine where we didn’t create.
+        # if not md_on_ssd:
+        #     # 5. Copy /mnt/daos?/<pool_path> from the engine where we created the pool to
+        #     # another engine where we didn’t create.
 
-            # 5-1. Since we're running rsync as user, update the mode of the source pool
-            # directory to 777.
-            self.log_step("Update mode of the source pool directory.")
-            chmod_cmd = (f"sudo chmod 777 {src_mount}; "
-                         f"sudo chmod -R 777 {src_mount}/{pool.uuid.lower()}")
-            if not run_remote(log=self.log, hosts=src_host, command=chmod_cmd).passed:
-                self.fail(f"Following command failed on {dst_host}! {chmod_cmd}")
+        #     # 5-1. Since we're running rsync as user, update the mode of the source pool
+        #     # directory to 777.
+        #     self.log_step("Update mode of the source pool directory.")
+        #     chmod_cmd = (f"sudo chmod 777 {src_mount}; "
+        #                  f"sudo chmod -R 777 {src_mount}/{pool.uuid.lower()}")
+        #     if not run_remote(log=self.log, hosts=src_host, command=chmod_cmd).passed:
+        #         self.fail(f"Following command failed on {dst_host}! {chmod_cmd}")
 
-            # 5-2. Update mode of the destination mount point to 777 so that we can send the
-            # pool files.
-            self.log_step("Update mode of the destination mount point.")
-            chmod_cmd = f"sudo chmod 777 {dst_mount}"
-            if not run_remote(log=self.log, hosts=dst_host, command=chmod_cmd).passed:
-                self.fail(f"Following command failed on {dst_host}! {chmod_cmd}")
+        #     # 5-2. Update mode of the destination mount point to 777 so that we can send the
+        #     # pool files.
+        #     self.log_step("Update mode of the destination mount point.")
+        #     chmod_cmd = f"sudo chmod 777 {dst_mount}"
+        #     if not run_remote(log=self.log, hosts=dst_host, command=chmod_cmd).passed:
+        #         self.fail(f"Following command failed on {dst_host}! {chmod_cmd}")
 
-            # 5-3. Since we're sending each file (vos-0 to 7 + rdb-pool) one at a time, we need
-            # to create the destination fake pool directory first.
-            self.log_step("Create a fake pool directory at the destination mount point.")
-            mkdir_cmd = f"sudo mkdir {dst_mount}/{pool.uuid.lower()}"
-            if not run_remote(log=self.log, hosts=dst_host, command=mkdir_cmd).passed:
-                self.fail(f"Following command failed on {dst_host}! {mkdir_cmd}")
+        #     # 5-3. Since we're sending each file (vos-0 to 7 + rdb-pool) one at a time, we need
+        #     # to create the destination fake pool directory first.
+        #     self.log_step("Create a fake pool directory at the destination mount point.")
+        #     mkdir_cmd = f"sudo mkdir {dst_mount}/{pool.uuid.lower()}"
+        #     if not run_remote(log=self.log, hosts=dst_host, command=mkdir_cmd).passed:
+        #         self.fail(f"Following command failed on {dst_host}! {mkdir_cmd}")
 
-            # 5-4. Update mode of the destination pool directory to 777 so that we can send
-            # the pool files.
-            self.log_step("Update mode of the fake pool directory at destination.")
-            chmod_cmd = f"sudo chmod 777 {dst_mount}/{pool.uuid.lower()}"
-            if not run_remote(log=self.log, hosts=dst_host, command=chmod_cmd).passed:
-                self.fail(f"Following command failed on {dst_host}! {chmod_cmd}")
+        #     # 5-4. Update mode of the destination pool directory to 777 so that we can send
+        #     # the pool files.
+        #     self.log_step("Update mode of the fake pool directory at destination.")
+        #     chmod_cmd = f"sudo chmod 777 {dst_mount}/{pool.uuid.lower()}"
+        #     if not run_remote(log=self.log, hosts=dst_host, command=chmod_cmd).passed:
+        #         self.fail(f"Following command failed on {dst_host}! {chmod_cmd}")
 
-            # 5-5. Send the files.
-            # 1. The initial ls command lists the content of the pool directory, which
-            # contains 8 vos files (because there are 8 targets) and rdb-pool file.
-            # 2. By using xargs, each item of the ls output is passed into rsync and the rsync
-            # commands are executed in parallel. i.e., each file is sent by separate rsync
-            # process in parallel.
+        #     # 5-5. Send the files.
+        #     # 1. The initial ls command lists the content of the pool directory, which
+        #     # contains 8 vos files (because there are 8 targets) and rdb-pool file.
+        #     # 2. By using xargs, each item of the ls output is passed into rsync and the rsync
+        #     # commands are executed in parallel. i.e., each file is sent by separate rsync
+        #     # process in parallel.
 
-            # - More explanations about the command:
-            # * We use --max-procs=8 to support at most 8 rsync processes to run in parallel.
-            # * -I% means replace % in the following rsync command by the output of ls. i.e.,
-            # file name.
-            # * rsync -avz means archive, verbose, and compress. By using compress, we can
-            # significantly reduce the size of the data and the transfer time.
-            # * By running rsync in parallel, we can significantly reduce the transfer time.
-            # e.g., For a 2TB pool with 8 targets per engine, each vos file size is about 7G
-            # (rdb-pool is smaller). If we run a simple rsync, which runs serially, it takes
-            # 1 min 50 sec. However, if we run them in parallel, it's reduced to 24 sec.
-            self.log_step(f"Copy pool files from {src_host}:{src_mount} to {dst_host}:{dst_mount}.")
-            xargs_rsync_cmd = (
-                f"ls {src_mount}/{pool.uuid.lower()} | "
-                f"xargs --max-procs=8 -I% "
-                f"rsync -avz {src_mount}/{pool.uuid.lower()}/% "
-                f"{str(dst_host)}:{dst_mount}/{pool.uuid.lower()}")
-            if not run_remote(log=self.log, hosts=src_host, command=xargs_rsync_cmd).passed:
-                self.fail(f"Following command failed on {src_host}! {xargs_rsync_cmd}")
+        #     # - More explanations about the command:
+        #     # * We use --max-procs=8 to support at most 8 rsync processes to run in parallel.
+        #     # * -I% means replace % in the following rsync command by the output of ls. i.e.,
+        #     # file name.
+        #     # * rsync -avz means archive, verbose, and compress. By using compress, we can
+        #     # significantly reduce the size of the data and the transfer time.
+        #     # * By running rsync in parallel, we can significantly reduce the transfer time.
+        #     # e.g., For a 2TB pool with 8 targets per engine, each vos file size is about 7G
+        #     # (rdb-pool is smaller). If we run a simple rsync, which runs serially, it takes
+        #     # 1 min 50 sec. However, if we run them in parallel, it's reduced to 24 sec.
+        #     self.log_step(f"Copy pool files from {src_host}:{src_mount} to {dst_host}:{dst_mount}.")
+        #     xargs_rsync_cmd = (
+        #         f"ls {src_mount}/{pool.uuid.lower()} | "
+        #         f"xargs --max-procs=8 -I% "
+        #         f"rsync -avz {src_mount}/{pool.uuid.lower()}/% "
+        #         f"{str(dst_host)}:{dst_mount}/{pool.uuid.lower()}")
+        #     if not run_remote(log=self.log, hosts=src_host, command=xargs_rsync_cmd).passed:
+        #         self.fail(f"Following command failed on {src_host}! {xargs_rsync_cmd}")
 
-            self.log_step("Verify copied pool filenames, sizes, and expected RDB/VOS files.")
-            self.verify_pmem_pool_copy(pool, src_host, src_mount, dst_host, dst_mount)
+        #     self.log_step("Verify copied pool filenames, sizes, and expected RDB/VOS files.")
+        #     self.verify_pmem_pool_copy(pool, src_host, src_mount, dst_host, dst_mount)
 
         self.log_step("Enable and start the checker.")
         dmg_command.check_enable()
@@ -300,22 +298,22 @@ class PoolMembershipTest(IorTestBase):
         self.log_step("Disable the checker and start server.")
         dmg_command.check_disable()
 
-        if md_on_ssd:
-            self.log_step("MD-on-SSD: Check that orphan pool shard was removed.")
-            orphan_pool_result = check_file_exists(
-                hosts=NodeSet(orphan_pool_host), filename=orphan_pool_path, directory=True)
-            if orphan_pool_result[0]:
-                self.fail(
-                    f"Orphan pool wasn't removed on rank {fault_rank} on "
-                    f"{rank_to_mount[fault_rank]} at {orphan_pool_host}!")
-        else:
-            self.log_step("PMEM: Check that orphan pool shard was removed.")
-            orphan_pool_path = f"{dst_mount}/{pool.uuid.lower()}"
-            orphan_pool_result = check_file_exists(
-                hosts=NodeSet(dst_host), filename=orphan_pool_path, directory=True)
-            if orphan_pool_result[0]:
-                self.fail(
-                    f"Orphan pool wasn't removed on rank {dst_rank} on {dst_mount} at {dst_host}!")
+        # if md_on_ssd:
+        self.log_step("Check that orphan pool shard was removed.")
+        orphan_pool_result = check_file_exists(
+            hosts=NodeSet(orphan_pool_host), filename=orphan_pool_path, directory=True)
+        if orphan_pool_result[0]:
+            self.fail(
+                f"Orphan pool wasn't removed on rank {fault_rank} on "
+                f"{rank_to_mount[fault_rank]} at {orphan_pool_host}!")
+        # else:
+        #     self.log_step("PMEM: Check that orphan pool shard was removed.")
+        #     orphan_pool_path = f"{dst_mount}/{pool.uuid.lower()}"
+        #     orphan_pool_result = check_file_exists(
+        #         hosts=NodeSet(dst_host), filename=orphan_pool_path, directory=True)
+        #     if orphan_pool_result[0]:
+        #         self.fail(
+        #             f"Orphan pool wasn't removed on rank {dst_rank} on {dst_mount} at {dst_host}!")
 
         self.log_step("Verify checker didn't destroy the pool and it still exists.")
         pool_list_out = dmg_command.pool_list()
