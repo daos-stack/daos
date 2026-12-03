@@ -323,6 +323,9 @@ dlck_exec_join(struct dlck_exec *de)
 
 	if (DAOS_FAIL_CHECK(DLCK_FAULT_ENGINE_JOIN)) { /** fault injection */
 		de->join_fail = true;
+		for (int i = 0; i < de->targets; ++i) {
+			(void)ABT_thread_join(de->ults[i]);
+		}
 		return daos_errno2der(daos_fail_value_get());
 	}
 
