@@ -833,6 +833,7 @@ enum {
 /** Fail to defer the checksum verification of a fetch reply (client side) */
 #define DAOS_CSUM_VERIFY_DEFER_FAIL       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2c)
 
+#define DAOS_DTX_DELAY_ABORT              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2d)
 #define DAOS_DTX_LEADER_SWITCH            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2f)
 #define DAOS_DTX_COMMIT_SYNC		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x30)
 #define DAOS_DTX_LEADER_ERROR		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x31)

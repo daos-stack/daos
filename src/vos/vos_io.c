@@ -2808,14 +2808,18 @@ abort:
 		vos_dedup_process(vos_cont2pool(ioc->ic_cont), &ioc->ic_dedup_entries, false);
 
 	if (dtx_is_valid_handle(dth)) {
-		if (err == 0)
+		/*
+		 * If the DTX is aborted by race after the local TX being committed, then the
+		 * DTXs in the CoS list have been committed with such local TX, not rollback.
+		 */
+		if (err == 0 || dth->dth_delay_aborted)
 			dth->dth_cos_done = 1;
 		else
 			dth->dth_cos_done = 0;
 
 		if (daes != NULL)
 			vos_dtx_post_handle(ioc->ic_cont, daes, cmts, dth->dth_dti_cos_count, false,
-					    err != 0, false);
+					    !dth->dth_cos_done, false);
 	}
 
 	if (err != 0)
