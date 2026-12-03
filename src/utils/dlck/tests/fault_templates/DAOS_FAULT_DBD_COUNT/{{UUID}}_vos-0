@@ -2,7 +2,7 @@ VOS file allocation: ok.
 Check pool:
 	path: {{STORAGE}}/{{UUID}}/vos-0
 	uuid: {{UUID}}
-- NVMe devices (if applicable): ok.
+- NVMe devices (if applicable)... ok.
 - Open the pool: ok.
 - Magic... ok.
 - Version... ok.
@@ -12,7 +12,8 @@ Check pool:
 -- Tree features... ok.
 -- Node (off=0xa7a4c0)... ok.
 - Containers tree: ok.
-- Pool extension (off=0x400550)... ok.
+- Pool extension (off=0x400550)...
+- Pool extension (off=0x400550): ok.
 - Garbage collector's tree...
 -- Tree class... ok.
 -- Tree features... ok.
@@ -56,6 +57,6 @@ Check container:
 ---- [7] ID (dae_xid)... ok.
 ---- [7] LID (dae_lid)... ok.
 ---- [7] Append to active DTX tree... ok.
---- DTX blob (off=0x514650)... expected 3 active entries, but found 3.
+--- error: DTX blob (off=0x514650)... expected 3 active entries, but found 3.
 - error: Active DTX blob list: DER_IO(-2001): 'I / O error'
 error: Check container: DER_IO(-2001): 'I / O error'
