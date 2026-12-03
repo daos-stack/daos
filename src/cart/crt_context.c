@@ -255,8 +255,7 @@ crt_context_provider_create(crt_context_t *crt_ctx, crt_provider_t provider, boo
 	size_t			uri_len = CRT_ADDR_STR_MAX_LEN;
 	int			ctx_idx;
 	int			max_ctx_num;
-	d_list_t		*ctx_list;
-	struct crt_prov_gdata   *prov_data;
+	d_list_t                *ctx_list;
 
 	if (crt_ctx == NULL) {
 		D_ERROR("invalid parameter of NULL crt_ctx.\n");
@@ -311,9 +310,14 @@ crt_context_provider_create(crt_context_t *crt_ctx, crt_provider_t provider, boo
 
 	ctx_list = crt_provider_get_ctx_list(primary, provider);
 	d_list_add_tail(&ctx->cc_link, ctx_list);
-	prov_data = HG_Class_get_data(ctx->cc_hg_ctx.chc_hgcla);
-	if (ctx_idx == 0)
+
+	if (ctx_idx == 0) {
+		struct crt_prov_gdata *prov_data;
+
+		D_ASSERT(primary == true);
+		prov_data                    = HG_Class_get_data(ctx->cc_hg_ctx.chc_hgcla);
 		prov_data->cpg_bulk_hg_class = ctx->cc_hg_ctx.chc_hgcla;
+	}
 
 	D_RWLOCK_UNLOCK(&crt_gdata.cg_rwlock);
 
@@ -773,7 +777,6 @@ int
 crt_context_destroy(crt_context_t crt_ctx, int force)
 {
 	struct crt_context      *ctx = crt_ctx;
-	struct crt_prov_gdata   *prov_data;
 	uint32_t                 timeout_sec;
 	int                      ctx_idx;
 	int                      provider;
@@ -863,6 +866,8 @@ crt_context_destroy(crt_context_t crt_ctx, int force)
 	provider = ctx->cc_hg_ctx.chc_provider;
 
 	if (ctx->cc_hg_ctx.chc_hgcla != NULL && !ctx->cc_hg_ctx.chc_shared_hg_class) {
+		struct crt_prov_gdata *prov_data;
+
 		prov_data = HG_Class_get_data(ctx->cc_hg_ctx.chc_hgcla);
 		if (prov_data != NULL) {
 			D_RWLOCK_WRLOCK(&crt_gdata.cg_rwlock);
