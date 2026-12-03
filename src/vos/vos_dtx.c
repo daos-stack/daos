@@ -4355,12 +4355,26 @@ out:
 		if (dae != NULL) {
 			if (unlikely(dae->dae_preparing && dae->dae_aborting)) {
 				dae->dae_preparing = 0;
-				rc = vos_dtx_abort_internal(cont, dae, true);
-				DL_CDEBUG(rc != 0, DLOG_ERR, DB_IO, rc,
-					  "Delay abort DTX " DF_DTI " (2)", DP_DTI(&dth->dth_xid));
+				if (rc == 0) {
+					/*
+					 * The DTX has been locally prepared, mark it as 'prepared'
+					 * before aborting it, that is required by DTX abort logic.
+					 */
+					dae->dae_prepared = 1;
+					rc                = vos_dtx_abort_internal(cont, dae, true);
+					DL_CDEBUG(rc != 0, DLOG_ERR, DB_IO, rc,
+						  "Delay abort DTX " DF_DTI " (2)",
+						  DP_DTI(&dth->dth_xid));
 
-				/* Aborted by race, return -DER_INPROGRESS for client retry. */
-				return -DER_INPROGRESS;
+					/* Aborted by race, return -DER_INPROGRESS for retry. */
+					return -DER_INPROGRESS;
+				}
+
+				/*
+				 * Local prepare failed, the persistent DTX entry has been rolled
+				 * back, nothing to be aborted. Fall through to failure cleanup.
+				 */
+				dae->dae_aborting = 0;
 			}
 
 			dae->dae_preparing = 0;
