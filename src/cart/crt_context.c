@@ -311,11 +311,12 @@ crt_context_provider_create(crt_context_t *crt_ctx, crt_provider_t provider, boo
 	ctx_list = crt_provider_get_ctx_list(primary, provider);
 	d_list_add_tail(&ctx->cc_link, ctx_list);
 
+	/* record ctx_idx=0 classes for either primary or secondary providers */
 	if (ctx_idx == 0) {
 		struct crt_prov_gdata *prov_data;
 
-		D_ASSERT(primary == true);
-		prov_data                    = HG_Class_get_data(ctx->cc_hg_ctx.chc_hgcla);
+		prov_data = HG_Class_get_data(ctx->cc_hg_ctx.chc_hgcla);
+		D_ASSERT(prov_data != NULL);
 		prov_data->cpg_bulk_hg_class = ctx->cc_hg_ctx.chc_hgcla;
 	}
 
