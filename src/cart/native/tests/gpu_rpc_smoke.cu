@@ -6,7 +6,7 @@
  * This intentionally does not claim to implement DAOS object or DFS schemas.
  */
 #include "../gpu/session.h"
-#include "../gpu/verbs.cuh"
+#include "../gpu/progress.cuh"
 extern "C" {
 #include "../provider.h"
 #include "../net.h"
@@ -103,7 +103,7 @@ run(crt_gpu::session_device device, uint64_t ticks, int *out)
 	unsigned issued = 0, completed = 0;
 	uint64_t started = clock64();
 	while (completed < 1024 && clock64() - started < ticks) {
-		if (progress(r, *device.control) == error::recovery) {
+		if (progress(device) == error::recovery) {
 			*out = 1;
 			return;
 		}

@@ -102,15 +102,14 @@ def scons():
         # Each CUDA translation unit owns its kernels; no device link step.
         # Never build this with the limited open-source GPUNetIO headers: the
         # proprietary two-sided header is required by the actual source.
-        gpu_headers = Glob('native/gpu/*.cuh') + Glob('native/gpu/*.h')
+        gpu_headers = (Glob('native/gpu/*.cuh') + Glob('native/gpu/*.h')
+                       + Glob('native/*.h'))
         for source in ['native/gpu/provider.cu', 'native/gpu/session.cu']:
             objects = denv.Command(source[:-3] + '.os', source,
                 nvcc + ' -std=c++17 -O2 -gencode=arch=compute_90,code=compute_90 '
                 + '-Xcompiler=-fPIC -DDOCA_ALLOW_EXPERIMENTAL_API '
                 + '$_CPPDEFFLAGS $_CPPINCFLAGS -c $SOURCE -o $TARGET')
-            Depends(objects, ['native/transport.h', 'native/gpu_state.h',
-                              'native/wire.h', 'native/bootstrap.h', 'native/provider.h']
-                    + gpu_headers)
+            Depends(objects, gpu_headers)
             gpu_objects.extend(objects)
 
     cart_targets = denv.SharedObject(sources) + gpu_objects
@@ -154,7 +153,7 @@ def scons():
             nvcc + ' -std=c++17 -O2 -gencode=arch=compute_90,code=compute_90 '
             + '-Xcompiler=-fPIC -DDOCA_ALLOW_EXPERIMENTAL_API '
             + '$_CPPDEFFLAGS $_CPPINCFLAGS -c $SOURCE -o $TARGET')
-        Depends(gpu_smoke_object, gpu_headers + ['native/transport.h'])
+        Depends(gpu_smoke_object, gpu_headers)
         gpu_smoke = gpu_smoke_env.Program('native_gpu_rpc_smoke', gpu_smoke_object)
         Depends(gpu_smoke, cart_lib)
         Alias('native_gpu_rpc_smoke', gpu_smoke)

@@ -12,9 +12,13 @@ namespace crt_gpu
 {
 struct rpc;
 struct session;
+struct bulk_session;
+struct transfer_pool;
 struct session_device {
 	rpc             *requests;
 	verbs_transport *control, *bulk;
+	bulk_session    *leases;
+	transfer_pool   *transfers;
 };
 struct bulk_buffer {
 	void    *address;

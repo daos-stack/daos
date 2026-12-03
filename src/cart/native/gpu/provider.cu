@@ -153,23 +153,24 @@ drive(doca_gpu_dev_verbs_qp *qp, gpu_work *work, unsigned depth)
 } // namespace
 
 struct crt_native_ep {
-	crt_native_config         config     = {};
-	crt_native_address        local      = {};
-	ibv_context              *ib         = nullptr;
-	doca_verbs_context       *context    = nullptr;
-	doca_verbs_pd            *pd         = nullptr;
-	doca_dev                 *dev        = nullptr;
-	doca_gpu                 *gpu        = nullptr;
-	doca_uar                 *uar        = nullptr;
-	doca_verbs_cq_attr       *cq_attr    = nullptr;
-	doca_verbs_qp_init_attr  *qp_init    = nullptr;
-	doca_verbs_qp_attr       *qp_attr    = nullptr;
-	doca_verbs_qp            *qp         = nullptr;
-	doca_verbs_cq            *cq[2]      = {};
-	gpu_buffer                buffers[4] = {}; /* SQ CQ, RQ CQ, QP WQ, QP DBR */
-	doca_gpu_verbs_qp        *exported   = nullptr;
-	doca_gpu_dev_verbs_qp    *device_qp  = nullptr;
-	cudaStream_t              stream     = nullptr;
+	bool                      device_used = false;
+	crt_native_config         config      = {};
+	crt_native_address        local       = {};
+	ibv_context              *ib          = nullptr;
+	doca_verbs_context       *context     = nullptr;
+	doca_verbs_pd            *pd          = nullptr;
+	doca_dev                 *dev         = nullptr;
+	doca_gpu                 *gpu         = nullptr;
+	doca_uar                 *uar         = nullptr;
+	doca_verbs_cq_attr       *cq_attr     = nullptr;
+	doca_verbs_qp_init_attr  *qp_init     = nullptr;
+	doca_verbs_qp_attr       *qp_attr     = nullptr;
+	doca_verbs_qp            *qp          = nullptr;
+	doca_verbs_cq            *cq[2]       = {};
+	gpu_buffer                buffers[4]  = {}; /* SQ CQ, RQ CQ, QP WQ, QP DBR */
+	doca_gpu_verbs_qp        *exported    = nullptr;
+	doca_gpu_dev_verbs_qp    *device_qp   = nullptr;
+	cudaStream_t              stream      = nullptr;
 	gpu_work                 *work = nullptr, *device_work = nullptr;
 	operation                *operations  = nullptr;
 	gpu_operation            *records     = nullptr;
@@ -299,7 +300,7 @@ stop(crt_native_ep *ep)
 		if (cudaStreamSynchronize(ep->stream) != cudaSuccess)
 			return EBUSY;
 		ep->in_flight = false;
-		if (ep->work) {
+		if (ep->work && !ep->device_used) {
 			ep->stats.cq_polls = ep->work->polls;
 			ep->stats.cqes     = ep->work->cqes;
 		}
@@ -814,9 +815,11 @@ crt_native_gpu_lease_begin(crt_native_ep *ep, crt_native_mr *const *mrs, unsigne
 		retained[i] = mrs[i];
 		mrs[i]->references++;
 		view->regions[i] = {reinterpret_cast<uint64_t>(mrs[i]->mr->addr),
-				    mrs[i]->mr->length, mrs[i]->mr->lkey};
+				    mrs[i]->mr->length, mrs[i]->mr->lkey, mrs[i]->mr->rkey,
+				    mrs[i]->access};
 	}
 	ep->device_owned = true;
+	ep->device_used  = true;
 	ep->owner_stream = stream;
 	ep->device_view  = view;
 	ep->leased_mrs   = retained;
@@ -837,6 +840,8 @@ crt_native_gpu_lease_end(crt_native_ep *ep)
 		return EBUSY;
 	if (rc != cudaSuccess || cudaStreamSynchronize(ep->owner_stream) != cudaSuccess)
 		return EIO;
+	crt_native_stats device_stats = ep->device_view ? ep->device_view->stats : ep->stats;
+
 	/* Keep the lease and MR references on every cleanup failure. stop() may
 	 * partially revoke hardware, so no additional GPU work may be submitted
 	 * after the first lease_end call, even when it returns an error. */
@@ -845,6 +850,7 @@ crt_native_gpu_lease_end(crt_native_ep *ep)
 	ep->device_owned = true;
 	if (error)
 		return error;
+	ep->stats = device_stats;
 	if (ep->device_view && cudaFree(ep->device_view) != cudaSuccess)
 		return EIO;
 	ep->device_view = nullptr;

@@ -24,7 +24,8 @@ extern "C" {
 namespace crt_gpu
 {
 struct session {
-	const crt_native_ops *ops = nullptr;
+	void                 *bulk_state = nullptr;
+	const crt_native_ops *ops        = nullptr;
 	crt_native_ep        *endpoints[2]{};
 	crt_native_mr        *control_mrs[2]{}, *bulk_mrs[64]{};
 	unsigned              bulk_count = 0;
@@ -235,7 +236,7 @@ setup(session &s, const crt_native_config &config, const char *local, const char
 	r->receive_count = receives;
 	r->frame_size    = frame_size;
 	r->next_id       = 1;
-	if (cudaMalloc(&s.tx, size_t(depth) * frame_size) != cudaSuccess ||
+	if (cudaMalloc(&s.tx, size_t(depth + 1) * frame_size) != cudaSuccess ||
 	    cudaMalloc(&s.rx, size_t(receives) * frame_size) != cudaSuccess ||
 	    cudaMalloc(&s.replies, size_t(depth) * frame_size) != cudaSuccess)
 		return ENOMEM;
@@ -243,7 +244,7 @@ setup(session &s, const crt_native_config &config, const char *local, const char
 	r->rx      = static_cast<uint8_t *>(s.rx);
 	r->replies = static_cast<uint8_t *>(s.replies);
 	crt_native_remote_memory ignored{};
-	rc = s.ops->register_memory(s.endpoints[0], s.tx, size_t(depth) * frame_size, 0,
+	rc = s.ops->register_memory(s.endpoints[0], s.tx, size_t(depth + 1) * frame_size, 0,
 				    &s.control_mrs[0], &ignored);
 	if (!rc)
 		rc = s.ops->register_memory(s.endpoints[0], s.rx, size_t(receives) * frame_size, 0,
@@ -270,6 +271,31 @@ setup(session &s, const crt_native_config &config, const char *local, const char
 		return rc;
 	s.leased[1]       = true;
 	s.device.requests = r;
+	// Connection-local tables are GPU-owned after setup. No host poller or
+	// callback participates in descriptor imports, key ACKs or RDMA progress.
+	size_t bulk_bytes = sizeof(bulk_session) + receives * sizeof(bulk_export) +
+			    receives * sizeof(bulk_import) + sizeof(transfer_pool) +
+			    depth * sizeof(bulk_transfer);
+	if (cudaMallocManaged(&s.bulk_state, bulk_bytes) != cudaSuccess)
+		return ENOMEM;
+	memset(s.bulk_state, 0, bulk_bytes);
+	auto *leases         = static_cast<bulk_session *>(s.bulk_state);
+	leases->capacity     = receives;
+	leases->regions      = s.device.bulk->regions;
+	leases->region_count = count;
+	leases->exports      = reinterpret_cast<bulk_export *>(leases + 1);
+	leases->imports      = reinterpret_cast<bulk_import *>(leases->exports + receives);
+	auto *transfers      = reinterpret_cast<transfer_pool *>(leases->imports + receives);
+	transfers->session   = leases;
+	transfers->capacity  = depth;
+	transfers->max_chunk = verbs_transport::max_transfer_size;
+	transfers->transfers = reinterpret_cast<bulk_transfer *>(transfers + 1);
+	r->bulk              = leases;
+	r->ack_frame         = r->tx + size_t(depth) * frame_size;
+	r->ack_capacity      = frame_size;
+	s.device.leases      = leases;
+	s.device.transfers   = transfers;
+
 	prepost<<<1, 1, 0, s.stream>>>(s.device, prepost_error);
 	if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(s.stream) != cudaSuccess)
 		return EIO;
@@ -315,7 +341,8 @@ session_destroy(session *s)
 {
 	if (!s)
 		return 0;
-	if (!s->state && !s->tx && !s->rx && !s->replies && !s->endpoints[0] && !s->endpoints[1]) {
+	if (!s->state && !s->tx && !s->rx && !s->replies && !s->bulk_state && !s->endpoints[0] &&
+	    !s->endpoints[1]) {
 		if (s->fd >= 0)
 			close(s->fd);
 		delete s;
@@ -364,7 +391,7 @@ session_destroy(session *s)
 			}
 	}
 	if (!rc) {
-		for (auto **p : {&s->tx, &s->rx, &s->replies, &s->state})
+		for (auto **p : {&s->tx, &s->rx, &s->replies, &s->state, &s->bulk_state})
 			if (*p) {
 				if (cudaFree(*p) != cudaSuccess) {
 					rc = EIO;

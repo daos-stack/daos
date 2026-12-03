@@ -150,6 +150,6 @@ The `jlo/daos-gpu-client` branch adds a separate owner-stream session API and
 GPU RPC engine under `src/cart/native/gpu/`. Host setup leases fresh endpoints
 and all registrations exclusively to the GPU stream. This is separate from
 the original host-progress adapter above. See `src/client/gpu/README.md` for
-the no-host-progress transport smoke test and the explicitly remaining DAOS
-object, bulk-lease, recovery and DFS work. No device DAOS storage API is
+the no-host-progress transport smoke test and the implemented bulk-lease layer and remaining DAOS
+object, recovery and DFS work. No device DAOS storage API is
 advertised by that transport test.

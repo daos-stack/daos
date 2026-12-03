@@ -5,14 +5,11 @@
 #ifndef CRT_NATIVE_GPU_VERBS_CUH
 #define CRT_NATIVE_GPU_VERBS_CUH
 #include "rpc.cuh"
+#include "transfer.cuh"
 #include <doca_gpunetio_dev_verbs_twosided.cuh>
 #include <doca_gpunetio_dev_verbs_onesided.cuh>
 namespace crt_gpu
 {
-struct region {
-	uint64_t address, length;
-	uint32_t lkey;
-};
 struct pending {
 	uint64_t ticket;
 	uint32_t index, length;
@@ -24,13 +21,15 @@ struct pending {
  * application thread. The owner multiplexes lanes and services this CQ.
  */
 struct verbs_transport {
-	doca_gpu_dev_verbs_qp *qp;
-	region                *regions;
-	pending               *operations;
-	uint32_t               region_count, depth, outstanding, reads, read_limit;
-	uint64_t               sq_cons, rq_cons;
-	uint32_t               next_queue;
-	error                  fault;
+	static constexpr uint32_t max_transfer_size = DOCA_GPUNETIO_VERBS_MAX_TRANSFER_SIZE;
+	doca_gpu_dev_verbs_qp    *qp;
+	region                   *regions;
+	pending                  *operations;
+	uint32_t                  region_count, depth, outstanding, reads, read_limit;
+	uint64_t                  sq_cons, rq_cons;
+	uint32_t                  next_queue;
+	error                     fault;
+	crt_native_stats          stats;
 #if defined(__CUDACC__) || defined(__CUDA__)
 	__device__ error
 	post(uint32_t index, void *p, uint32_t bytes, bool receive,
@@ -84,6 +83,19 @@ struct verbs_transport {
 				    DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_GPU,
 				    DOCA_GPUNETIO_VERBS_NIC_HANDLER_GPU_SM_DB>(qp, *remote, local,
 									       bytes, &o.ticket);
+			stats.single_posts++;
+			if (receive)
+				stats.recv_posts++;
+			else if (remote) {
+				if (read)
+					stats.read_posts++;
+				else
+					stats.write_posts++;
+			} else {
+				stats.send_posts++;
+				stats.send_bytes += bytes;
+			}
+
 			o.used = true;
 			outstanding++;
 			if (read)
@@ -102,6 +114,16 @@ struct verbs_transport {
 	{
 		return post(index, p, n, true);
 	}
+	__device__ error
+	post_rdma(uint32_t index, void *local, uint32_t bytes, uint64_t remote_address,
+		  uint32_t key, bool read)
+	{
+		if (!key || !bytes || bytes > UINT64_MAX - remote_address)
+			return error::invalid;
+		doca_gpu_dev_verbs_addr remote{remote_address, key};
+		return post(index, local, bytes, false, &remote, read);
+	}
+
 	__device__ error
 	poll(completion &out)
 	{
@@ -122,13 +144,14 @@ struct verbs_transport {
 			if (!o)
 				continue;
 			doca_gpu_dev_verbs_cqe64 *cqe = nullptr;
-			int                       rc  = receive
-							    ? doca_gpu_dev_verbs_poll_one_cq_device_at<
-								  DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_GPU,
-								  DOCA_GPUNETIO_VERBS_QP_RQ>(&qp->cq_rq, consumer, &cqe)
-							    : doca_gpu_dev_verbs_poll_one_cq_device_at<
-								  DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_GPU,
-								  DOCA_GPUNETIO_VERBS_QP_SQ>(&qp->cq_sq, consumer, &cqe);
+			stats.cq_polls++;
+			int rc = receive
+				     ? doca_gpu_dev_verbs_poll_one_cq_device_at<
+					   DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_GPU,
+					   DOCA_GPUNETIO_VERBS_QP_RQ>(&qp->cq_rq, consumer, &cqe)
+				     : doca_gpu_dev_verbs_poll_one_cq_device_at<
+					   DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_GPU,
+					   DOCA_GPUNETIO_VERBS_QP_SQ>(&qp->cq_sq, consumer, &cqe);
 			if (rc == EBUSY)
 				continue;
 			if (rc || !cqe) {
@@ -142,6 +165,8 @@ struct verbs_transport {
 				return error::recovery;
 			}
 			out = completion{receive, o->index, bytes, error::ok};
+			stats.cqes++;
+			stats.logical_completions++;
 			if (o->read)
 				reads--;
 			o->used = false;
