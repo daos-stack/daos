@@ -109,6 +109,12 @@ struct dc_tx {
 	/** Reference the pool. */
 	struct dc_pool          *tx_pool;
 
+	daos_unit_oid_t          tx_leader_oid;
+	/* The ID for DAOS target where DTX leader resides on. */
+	uint32_t                 tx_leader_tgt;
+	/* Save old MBS for new DTX leader when resend RPC. */
+	struct dtx_memberships  *tx_mbs;
+
 	struct daos_cpd_sg	 tx_head;
 	struct daos_cpd_sg	 tx_reqs;
 	struct daos_cpd_sg	 tx_disp;
@@ -234,6 +240,7 @@ dc_tx_free(struct d_hlink *hlink)
 	dc_cont_put(tx->tx_co);
 	dc_pool_put(tx->tx_pool);
 	D_MUTEX_DESTROY(&tx->tx_lock);
+	D_FREE(tx->tx_mbs);
 	D_FREE(tx);
 }
 
@@ -350,7 +357,8 @@ dc_tx_alloc(daos_handle_t coh, daos_epoch_t epoch, uint64_t flags,
 		tx->tx_epoch.oe_flags = 0;
 	}
 
-	tx->tx_co = dc;
+	tx->tx_leader_tgt = UINT32_MAX;
+	tx->tx_co         = dc;
 	D_ASSERT(tx->tx_co != NULL);
 	tx->tx_flags = flags;
 	tx->tx_status = TX_OPEN;
@@ -539,16 +547,33 @@ dc_tx_cleanup(struct dc_tx *tx)
 
 	if (tx->tx_head.dcs_type == DCST_BULK_HEAD) {
 		dc_tx_bulk_free(&tx->tx_head_bulk.dcb_bulk);
-		/* Free MBS buffer. */
-		D_FREE(tx->tx_head_bulk.dcb_iov.iov_buf);
+		if (tx->tx_set_resend && tx->tx_head_bulk.dcb_iov.iov_buf != NULL) {
+			D_FREE(tx->tx_mbs);
+			tx->tx_mbs                       = tx->tx_head_bulk.dcb_iov.iov_buf;
+			tx->tx_head_bulk.dcb_iov.iov_buf = NULL;
+		} else {
+			/* Free MBS buffer. */
+			D_FREE(tx->tx_head_bulk.dcb_iov.iov_buf);
+		}
 	} else {
 		dcsh = tx->tx_head.dcs_buf;
 		if (dcsh != NULL) {
-			D_FREE(dcsh->dcsh_mbs);
+			if (tx->tx_set_resend && dcsh->dcsh_mbs != NULL) {
+				D_FREE(tx->tx_mbs);
+				tx->tx_mbs     = dcsh->dcsh_mbs;
+				dcsh->dcsh_mbs = NULL;
+			} else {
+				D_FREE(dcsh->dcsh_mbs);
+			}
 			D_FREE(dcsh);
 		}
 	}
 	tx->tx_head.dcs_buf = NULL;
+
+	if (tx->tx_renew) {
+		tx->tx_leader_tgt = UINT32_MAX;
+		D_FREE(tx->tx_mbs);
+	}
 
 	if (tx->tx_disp.dcs_type == DCST_BULK_ENT) {
 		dc_tx_bulk_free(&tx->tx_disp_bulk.dcb_bulk);
@@ -685,8 +710,8 @@ dc_tx_check_pmv_internal(daos_handle_t th, struct dc_tx **ptx)
 
 	pm_ver = dc_pool_get_version(tx->tx_pool);
 
-	if (tx->tx_pm_ver != pm_ver ||
-	    DAOS_FAIL_CHECK(DAOS_DTX_STALE_PM)) {
+	if (tx->tx_pm_ver != pm_ver || DAOS_FAIL_CHECK(DAOS_DTX_STALE_PM) ||
+	    (tx->tx_for_convert && DAOS_FAIL_CHECK(DAOS_FAIL_TX_CONVERT_RESTART))) {
 		/* For external non-snap TX, restart it if pool map is stale. */
 		if (tx->tx_pm_ver != 0 && !tx->tx_fixed_epoch) {
 			tx->tx_status = TX_FAILED;
@@ -967,13 +992,15 @@ dc_tx_commit_cb(tse_task_t *task, void *data)
 	bool			  locked = true;
 
 	if (rc == 0) {
-		rc = oco->oco_ret;
-		if (rc == 0) {
-			int	*sub_rets = oco->oco_sub_rets.ca_arrays;
+		int *sub_rets = oco->oco_sub_rets.ca_arrays;
 
-			/* FIXME: currently, we pack one DTX per CPD RPC. */
+		rc = oco->oco_ret;
+		if (rc == 0)
+			/* Currently, we pack one DTX per CPD RPC. */
 			rc = sub_rets[0];
-		}
+		else if (rc == -DER_INPROGRESS && oco->oco_sub_rets.ca_count > 0 &&
+			 sub_rets != NULL && sub_rets[0] > 0)
+			tx->tx_leader_tgt = sub_rets[0] - 1;
 	}
 
 	D_DEBUG(DB_IO, "TX " DF_DTI " commit (%p) with version %u get result: %d, %d\n",
@@ -1553,7 +1580,7 @@ dc_tx_same_rdg(struct dtx_redundancy_group *grp1,
 }
 
 static size_t
-dc_tx_reduce_rdgs(d_list_t *dtr_list, uint32_t *grp_cnt, uint32_t *mod_cnt)
+dc_tx_reduce_rdgs(d_list_t *dtr_list, uint32_t *grp_cnt)
 {
 	struct dc_tx_rdg	*dtr;
 	struct dc_tx_rdg	*tmp;
@@ -1599,8 +1626,6 @@ dc_tx_reduce_rdgs(d_list_t *dtr_list, uint32_t *grp_cnt, uint32_t *mod_cnt)
 			size += sizeof(struct dtx_redundancy_group) +
 				sizeof(uint32_t) * dtr->dtr_group.drg_tgt_cnt;
 			(*grp_cnt)++;
-			if (!(dtr->dtr_group.drg_flags & DGF_RDONLY))
-				(*mod_cnt)++;
 		}
 	}
 
@@ -1608,8 +1633,6 @@ dc_tx_reduce_rdgs(d_list_t *dtr_list, uint32_t *grp_cnt, uint32_t *mod_cnt)
 	size += sizeof(struct dtx_redundancy_group) +
 		sizeof(uint32_t) * tmp->dtr_group.drg_tgt_cnt;
 	(*grp_cnt)++;
-	if (!(tmp->dtr_group.drg_flags & DGF_RDONLY))
-		(*mod_cnt)++;
 
 out:
 	/* Insert the leader dtr at the head position. */
@@ -1617,8 +1640,6 @@ out:
 	size += sizeof(struct dtx_redundancy_group) +
 		sizeof(uint32_t) * leader->dtr_group.drg_tgt_cnt;
 	(*grp_cnt)++;
-	if (!(leader->dtr_group.drg_flags & DGF_RDONLY))
-		(*mod_cnt)++;
 
 	return size;
 }
@@ -1862,6 +1883,75 @@ out:
 }
 
 static int
+dc_tx_resend_leader(struct dc_tx *tx, int act_grp_cnt, struct dc_tx_req_group *dtrgs,
+		    struct dtx_memberships *mbs, uint32_t tgt_cnt)
+{
+	struct pool_target      *target;
+	struct dtx_daos_target  *ddt;
+	struct dc_pool          *pool   = tx->tx_pool;
+	struct daos_cpd_req_idx *dcri   = NULL;
+	struct daos_cpd_sub_req *dcsr   = NULL;
+	uint32_t                 leader = UINT32_MAX;
+	int                      cnt;
+	int                      rc;
+	int                      i;
+
+	D_RWLOCK_RDLOCK(&pool->dp_map_lock);
+	if (pool_map_get_version(pool->dp_map) != tx->tx_pm_ver)
+		D_GOTO(out, rc = -DER_STALE);
+
+	/* The leader specified by the server (or used by the former attempt). */
+	rc = pool_map_find_target(pool->dp_map, tx->tx_leader_tgt, &target);
+	if (rc == 1 && pool_dtx_leader_candidate_status(target->ta_comp.co_status) &&
+	    dtrgs[tx->tx_leader_tgt].dtrg_req_idx != NULL) {
+		leader = tx->tx_leader_tgt;
+		D_GOTO(out, rc = 1);
+	}
+
+	if (tx->tx_mbs == NULL)
+		D_GOTO(out, rc = 0);
+
+	/* The first UPIN/DRAIN target in the original MBS will be the new leader. */
+	for (i = 0, ddt = &tx->tx_mbs->dm_tgts[0]; i < tx->tx_mbs->dm_tgt_cnt; i++, ddt++) {
+		if (unlikely(ddt->ddt_id >= tgt_cnt))
+			continue;
+
+		rc = pool_map_find_target(pool->dp_map, ddt->ddt_id, &target);
+		if (rc == 1 && pool_dtx_leader_candidate_status(target->ta_comp.co_status) &&
+		    dtrgs[ddt->ddt_id].dtrg_req_idx != NULL) {
+			leader = ddt->ddt_id;
+			D_GOTO(out, rc = 1);
+		}
+	}
+
+	rc = 0;
+
+out:
+	D_RWLOCK_UNLOCK(&pool->dp_map_lock);
+
+	if (rc != 1)
+		return rc;
+
+	cnt = dtrgs[leader].dtrg_read_cnt + dtrgs[leader].dtrg_write_cnt;
+	if (unlikely(cnt == 0))
+		return 0;
+
+	/* The last sub_request will be write if have. */
+	dcri = &dtrgs[leader].dtrg_req_idx[cnt - 1];
+	dcsr = &tx->tx_req_cache[dc_tx_leftmost_req(tx, false) + dcri->dcri_req_idx];
+
+	/* Always refresh the oid together with the target, the hint may come from server. */
+	tx->tx_leader_tgt          = leader;
+	tx->tx_leader_oid.id_pub   = ((struct dc_object *)(dcsr->dcsr_obj))->cob_md.omd_id;
+	tx->tx_leader_oid.id_shard = dcri->dcri_shard_id;
+
+	if (act_grp_cnt == 1 && !obj_is_ec(dcsr->dcsr_obj))
+		mbs->dm_flags |= DMF_SRDG_REP;
+
+	return 1;
+}
+
+static int
 dc_tx_commit_prepare(struct dc_tx *tx, tse_task_t *task)
 {
 	daos_unit_oid_t			 leader_oid = { 0 };
@@ -1882,8 +1972,7 @@ dc_tx_commit_prepare(struct dc_tx *tx, tse_task_t *task)
 	size_t				 size;
 	uint32_t			 leader_dtrg_idx = 0;
 	uint32_t			 act_tgt_cnt = 0;
-	uint32_t			 act_grp_cnt = 0;
-	uint32_t			 mod_grp_cnt = 0;
+	uint32_t                         act_grp_cnt     = 0;
 	uint32_t			 start;
 	uint32_t			 tgt_cnt;
 	uint32_t			 req_cnt;
@@ -1960,7 +2049,7 @@ dc_tx_commit_prepare(struct dc_tx *tx, tse_task_t *task)
 		}
 	}
 
-	size = dc_tx_reduce_rdgs(&dtr_list, &act_grp_cnt, &mod_grp_cnt);
+	size = dc_tx_reduce_rdgs(&dtr_list, &act_grp_cnt);
 
 	/* For the distributed transaction that all the touched targets
 	 * are in the same redundancy group, be as optimization, we will
@@ -1990,13 +2079,32 @@ dc_tx_commit_prepare(struct dc_tx *tx, tse_task_t *task)
 	mbs = dcsh->dcsh_mbs;
 	mbs->dm_flags = DMF_CONTAIN_LEADER;
 
-	/* For the case of modification(s) within single RDG,
-	 * elect leader as standalone modification case does.
-	 */
-	if (mod_grp_cnt == 1) {
+	rc = 0;
+
+	if (tx->tx_set_resend && tx->tx_leader_tgt != UINT32_MAX) {
+		if (unlikely(tx->tx_leader_tgt >= tgt_cnt)) {
+			/* Invalid hint: drop it, otherwise every retry will fail the same way. */
+			tx->tx_leader_tgt = UINT32_MAX;
+			D_GOTO(out, rc = -DER_STALE);
+		}
+
+		rc = dc_tx_resend_leader(tx, act_grp_cnt, dtrgs, mbs, tgt_cnt);
+		if (rc < 0)
+			goto out;
+	}
+
+	if (rc > 0) {
+		rc              = 0;
+		leader_oid      = tx->tx_leader_oid;
+		leader_dtrg_idx = tx->tx_leader_tgt;
+	} else if (act_grp_cnt == 1) {
+		/* Modification within single RDG, elect leader as standalone modification does. */
 		uint8_t	*bit_map;
 
-		i = dc_tx_leftmost_req(tx, true);
+		if (tx->tx_write_cnt > 0)
+			i = dc_tx_leftmost_req(tx, true);
+		else
+			i = dc_tx_leftmost_req(tx, false);
 		dcsr = &tx->tx_req_cache[i];
 		obj = dcsr->dcsr_obj;
 
@@ -2026,7 +2134,7 @@ dc_tx_commit_prepare(struct dc_tx *tx, tse_task_t *task)
 		leader_dtrg_idx     = obj_get_shard(obj, i)->po_target;
 		D_RWLOCK_UNLOCK(&obj->cob_lock);
 
-		if (!obj_is_ec(obj) && act_grp_cnt == 1)
+		if (!obj_is_ec(obj))
 			mbs->dm_flags |= DMF_SRDG_REP;
 
 		/* If there is only one redundancy group to be modified,
@@ -2262,6 +2370,9 @@ dc_tx_commit_prepare(struct dc_tx *tx, tse_task_t *task)
 	 * tx->tx_tgts_bulk.dcb_iov.iov_buf in dc_tx_cleanup().
 	 */
 	shard_tgts = NULL;
+
+	tx->tx_leader_oid = leader_oid;
+	tx->tx_leader_tgt = leader_dtrg_idx;
 
 	dc_tx_dump(tx);
 
@@ -3171,8 +3282,14 @@ dc_tx_per_akey_existence_sub_cb(tse_task_t *task, void *data)
 	return 0;
 }
 
+/*
+ * Completion callback of the aggregation task that depends on all per-akey existence check
+ * sub-tasks. It must NOT be registered on the parent (args->task) itself, because dc_tx_post()
+ * may complete the parent, and completing a task inside its own completion callback re-enters
+ * tse_task_complete_callback() and corrupts the parent's callback list.
+ */
 static int
-dc_tx_per_akey_existence_parent_cb(tse_task_t *task, void *data)
+dc_tx_per_akey_existence_agg_cb(tse_task_t *task, void *data)
 {
 	struct dc_tx_check_existence_cb_args	*args = data;
 	struct dc_object			*obj = NULL;
@@ -3189,6 +3306,10 @@ dc_tx_per_akey_existence_parent_cb(tse_task_t *task, void *data)
 				      args->iods_or_akeys, args->sgls);
 		D_MUTEX_UNLOCK(&tx->tx_lock);
 	}
+
+	/* Do not propagate the handled -DER_TX_RESTART to the restarted parent task. */
+	if (tx->tx_for_convert && rc == -DER_TX_RESTART)
+		task->dt_result = 0;
 
 	dc_tx_post(tx, obj, args->task, args->opc, rc, 0);
 	obj_decref(obj);
@@ -3251,6 +3372,10 @@ out:
 		D_FREE(args->tmp_iods);
 	}
 
+	/* Do not propagate the handled -DER_TX_RESTART to the restarted parent task. */
+	if (tx->tx_for_convert && rc == -DER_TX_RESTART)
+		task->dt_result = 0;
+
 	dc_tx_post(tx, obj, args->task, args->opc, rc, 0);
 	obj_decref(obj);
 
@@ -3269,6 +3394,7 @@ dc_tx_per_akey_existence_task(enum obj_rpc_opc opc, daos_handle_t oh, struct dc_
 	daos_iod_t				*in_iods = iods_or_akeys;
 	daos_iod_t				*iods = NULL;
 	tse_task_t				*task = NULL;
+	tse_task_t                              *agg     = NULL;
 	d_list_t				 task_list;
 	int					 rc = 0;
 	int					 i;
@@ -3287,6 +3413,22 @@ dc_tx_per_akey_existence_task(enum obj_rpc_opc opc, daos_handle_t oh, struct dc_
 	cb_args.nr		= nr;
 	cb_args.iods_or_akeys	= iods_or_akeys;
 	cb_args.sgls		= sgls;
+
+	/*
+	 * The aggregation task (without body) depends on all the sub-tasks, its completion
+	 * callback handles the result. Schedule it before adding dependencies, then it will be
+	 * marked as running and completed when all the sub-tasks completed.
+	 */
+	rc = dc_task_create(NULL, tse_task2sched(parent), NULL, &agg);
+	if (rc != 0)
+		goto fail;
+
+	/* Hold agg, aborting sub-tasks may complete and release it before the fail path. */
+	tse_task_addref(agg);
+
+	rc = tse_task_schedule(agg, false);
+	if (rc != 0)
+		goto fail;
 
 	/* XXX: individual sub-task for checking each akey's existence independently. */
 
@@ -3323,7 +3465,7 @@ dc_tx_per_akey_existence_task(enum obj_rpc_opc opc, daos_handle_t oh, struct dc_
 		tse_task_addref(task);
 		tse_task_list_add(task, &task_list);
 
-		rc = dc_task_depend(parent, 1, &task);
+		rc = dc_task_depend(agg, 1, &task);
 
 		/*
 		 * The task is in the task_list, then even if to be aborted, it will be handled
@@ -3341,6 +3483,8 @@ out:
 		if (unlikely(d_list_empty(&task_list))) {
 			struct dc_object	*obj;
 
+			tse_task_complete(agg, 0);
+
 			obj = obj_hdl2ptr(oh);
 			D_MUTEX_LOCK(&tx->tx_lock);
 			rc = dc_tx_add_update(tx, obj, flags, dkey, nr, iods_or_akeys, sgls);
@@ -3352,12 +3496,24 @@ out:
 			/* Drop the reference that is held via dc_tx_attach(). */
 			dc_tx_decref(tx);
 		} else {
-			rc = tse_task_register_comp_cb(parent, dc_tx_per_akey_existence_parent_cb,
+			rc = tse_task_register_comp_cb(agg, dc_tx_per_akey_existence_agg_cb,
 						       &cb_args, sizeof(cb_args));
 			if (rc != 0)
 				goto fail;
 
-			tse_task_list_sched(&task_list, true);
+			rc = dc_task_depend(parent, 1, &agg);
+			if (rc != 0) {
+				/* Abort sub-tasks to complete agg, then agg_cb() will post the
+				 * parent and release the TX.
+				 */
+				tse_task_list_traverse(&task_list, shard_task_abort, &rc);
+			} else {
+				/* Reset status for the converted task. */
+				if (tx->tx_for_convert)
+					parent->dt_result = 0;
+
+				tse_task_list_sched(&task_list, true);
+			}
 		}
 	} else {
 		if (task != NULL)
@@ -3370,12 +3526,17 @@ out:
 
 fail:
 		tse_task_list_traverse(&task_list, shard_task_abort, &rc);
+		if (agg != NULL)
+			tse_task_complete(agg, rc);
 
 		rc = dc_tx_post(tx, NULL, parent, opc, rc, 0);
 
 		/* Drop the reference that is held via dc_tx_attach(). */
 		dc_tx_decref(tx);
 	}
+
+	if (agg != NULL)
+		tse_task_decref(agg);
 
 	return rc;
 }
@@ -3458,7 +3619,9 @@ dc_tx_check_existence_task(enum obj_rpc_opc opc, daos_handle_t oh, struct dc_tx 
 	if (rc != 0) {
 		D_ERROR("Fail to add dep on check existence task: "DF_RC"\n",
 			DP_RC(rc));
-		goto out;
+		/* dc_tx_check_existence_cb() will post the parent and release resources. */
+		tse_task_complete(task, rc);
+		return rc;
 	}
 
 	/* Reset status for the converted task. */
@@ -3703,7 +3866,10 @@ dc_tx_convert_cb(tse_task_t *task, void *data)
 		 */
 		task->dt_result = 0;
 
+		/* Hold TX, it may be closed and released via dc_tx_convert_post(). */
+		dc_tx_addref(tx);
 		rc = dc_tx_convert_post(tx, obj, opc, rc, 0);
+		dc_tx_decref(tx);
 	} else {
 		dc_tx_close_internal(tx);
 	}
@@ -3734,6 +3900,13 @@ dc_tx_convert_post(struct dc_tx *tx, struct dc_object *obj, enum obj_rpc_opc opc
 		if (result == 0 && tx->tx_has_cond)
 			return 0;
 	}
+
+	/*
+	 * The condition check task has posted (completed the task and closed the TX) on failure,
+	 * nothing to do. The caller must hold a reference on the TX.
+	 */
+	if (tx->tx_closed)
+		return result;
 
 	if (result != 0)
 		D_GOTO(out, rc = result);
