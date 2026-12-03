@@ -341,7 +341,7 @@ dfs_connect_int(const char *pool, const char *sys, const char *cont, int flags, 
 	struct dfs_mnt_hdls *pool_hdl    = NULL;
 	struct dfs_mnt_hdls *cont_hdl    = NULL;
 	dfs_t               *dfs         = NULL;
-	int                  amode, cmode;
+	int                  amode, cmode, mflags;
 	int                  rc, rc2;
 
 	if (_dfs == NULL || pool == NULL || cont == NULL)
@@ -353,6 +353,7 @@ dfs_connect_int(const char *pool, const char *sys, const char *cont, int flags, 
 	}
 
 	amode = (flags & O_ACCMODE);
+	mflags = amode | (flags & MODE_MASK);
 
 	pool_hdl = dfs_hdl_lookup(pool, DFS_H_POOL, NULL);
 	if (pool_hdl == NULL) {
@@ -403,7 +404,7 @@ mount:
 			 */
 			for (b = 0; b < 7; b++) {
 				if (epoch == DAOS_EPOCH_MAX)
-					rc = dfs_mount(poh, coh, amode, &dfs);
+					rc = dfs_mount(poh, coh, mflags, &dfs);
 				else
 					rc = dfs_mount_snap(poh, coh, amode, epoch, name, &dfs);
 				if (rc == ENOENT)
@@ -426,7 +427,7 @@ mount:
 	} else {
 		cont_h_bump = true;
 		if (epoch == DAOS_EPOCH_MAX)
-			rc = dfs_mount(poh, cont_hdl->handle, amode, &dfs);
+			rc = dfs_mount(poh, cont_hdl->handle, mflags, &dfs);
 		else
 			rc = dfs_mount_snap(poh, cont_hdl->handle, amode, epoch, name, &dfs);
 		if (rc) {
@@ -657,16 +658,8 @@ dfs_mount_int(daos_handle_t poh, daos_handle_t coh, int flags, daos_epoch_t epoc
 			D_GOTO(err_super, rc);
 	}
 
-	/*
-	 * If container was created with balanced mode, only balanced mode
-	 * mounting should be allowed.
-	 */
+	/** Balanced containers always use DTX regardless of the mount flags. */
 	if ((dfs->attr.da_mode & MODE_MASK) == DFS_BALANCED) {
-		if ((flags & MODE_MASK) != DFS_BALANCED) {
-			D_ERROR("Can't use non-balanced mount flag on a POSIX"
-				" container created with balanced mode.\n");
-			D_GOTO(err_super, rc = EPERM);
-		}
 		dfs->use_dtx = true;
 		D_DEBUG(DB_ALL, "DFS mount in Balanced mode.\n");
 	} else {

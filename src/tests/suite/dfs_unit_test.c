@@ -201,6 +201,7 @@ dfs_test_modes(void **state)
 	daos_handle_t		coh;
 	dfs_attr_t		attr = {0};
 	dfs_t			*dfs;
+	daos_epoch_t             epoch;
 	int			rc;
 
 	if (arg->myrank != 0)
@@ -244,16 +245,31 @@ dfs_test_modes(void **state)
 	uuid_unparse(cuuid, str);
 	rc = daos_cont_open(arg->pool.poh, str, DAOS_COO_RW, &coh, &co_info, NULL);
 	assert_success(rc);
-	/** mount in Relaxed mode should fail with EPERM */
-	rc = dfs_mount(arg->pool.poh, coh, O_RDWR | DFS_RELAXED, &dfs);
-	assert_int_equal(rc, EPERM);
-	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY | DFS_RELAXED, &dfs);
-	assert_int_equal(rc, EPERM);
-	/** mount in default mode should fail with EPERM */
+	/** mount without the balanced flag should succeed and use balanced mode */
 	rc = dfs_mount(arg->pool.poh, coh, O_RDWR, &dfs);
-	assert_int_equal(rc, EPERM);
+	assert_int_equal(rc, 0);
+	rc = dfs_mkdir(dfs, NULL, "d", S_IFDIR | 0755, 0);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs, NULL, "d", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
 	/** mount in Balanced mode should succeed */
+	rc = dfs_mount(arg->pool.poh, coh, O_RDWR | DFS_BALANCED, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
 	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY | DFS_BALANCED, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
+	rc = daos_cont_create_snap(coh, &epoch, NULL, NULL);
+	assert_success(rc);
+	rc = dfs_mount_snap(arg->pool.poh, coh, O_RDONLY, epoch, NULL, &dfs);
 	assert_int_equal(rc, 0);
 	rc = dfs_umount(dfs);
 	assert_int_equal(rc, 0);
@@ -262,6 +278,28 @@ dfs_test_modes(void **state)
 	assert_success(rc);
 	rc = daos_cont_destroy(arg->pool.poh, str, 0, NULL);
 	assert_success(rc);
+
+	/** dfs_connect on a balanced container, with and without the balanced flag */
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	attr.da_mode = DFS_BALANCED;
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_CREAT | O_RDWR, &attr, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR | DFS_BALANCED, NULL,
+			 &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, "bal_cont", 0, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
 
 	/** create a DFS container with no mode specified */
 	rc = dfs_cont_create(arg->pool.poh, &cuuid, NULL, NULL, NULL);
