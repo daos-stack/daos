@@ -15,14 +15,14 @@ pool:
 
 container:
   type: POSIX
-  dfs_oclass: SX
+  dfs_oclass: RP2_G1
 
 ior: &ior_base
   ppn: 4
   api: DFS
   transfer_size: 512K
   block_size: 1G
-  dfs_oclass: SX
+  dfs_oclass: RP2_G1
 
 ior_write:
   <<: *ior_base
