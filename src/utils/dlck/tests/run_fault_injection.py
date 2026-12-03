@@ -162,7 +162,7 @@ class DlckRunner:
         """Return True if an NVMe device is specified."""
         return self._nvme is not None
 
-    def run(self, config, env={}):
+    def run(self, config, env):
         """Run dlck with the fault config; return the exit code and stdout."""
         env = dict(os.environ, D_FI_CONFIG=str(config), **env)
         cmd = ["sudo", "-E", str(self._dlck), "--file", self._file_arg,
@@ -301,7 +301,7 @@ class FaultInjectionTest:
         }
         if any(fault in name for fault in pool_faults):
             return env_check_pool_only
-        elif any(fault in name for fault in cont_faults):
+        if any(fault in name for fault in cont_faults):
             return env_check_cont_only
         return {}
 
