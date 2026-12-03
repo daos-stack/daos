@@ -8,7 +8,6 @@ import re
 
 import yaml
 from dlck_utils import TestDlck
-from fault_config_utils import FaultInjection
 from file_utils import distribute_files
 from run_utils import command_as_user, run_remote
 
@@ -124,14 +123,11 @@ class DlckBasicTest(TestDlck):
         :avocado: tags=DlckBasicTest,test_dlck_basic_fault
         """
         errors = []
-        faults_object = FaultInjection()
-        faults_dict = faults_object.get_faults_dict()
-        fault_list = self.params.get("fault_list", '/run/dlck_test_faults/*')
+        fault_dict = self.params.get("fault_dict", '/run/dlck_test_faults/*')
         self.log.info("Test log dir %s", self.test_env.log_dir)
         fault_inject_file = os.path.join(self.test_env.log_dir, "fi.yaml")
         self.log.info("Fault injection file: %s", fault_inject_file)
-        self.log.info("Faults: %s", fault_list)
-        self.log.info("Faults dict: %s", faults_dict)
+        self.log.info("Faults: %s", list(fault_dict.keys()))
         tmpfs_mount = "/mnt/dlck_test"
         dmg = self.get_dmg_command()
         pool = self.get_pool()
@@ -158,14 +154,12 @@ class DlckBasicTest(TestDlck):
             dlck.register_cleanup_method(self.unmount_dlck_tmpfs, tmpfs_mount=tmpfs_mount)
             dlck.storage.value = tmpfs_mount
 
-        for test_fault in fault_list:
-            if test_fault == "DAOS_FAULT_POOL_OPEN_BIO" and \
+        for fault_name, fault_id in fault_dict.items():
+            if fault_name == "DAOS_FAULT_POOL_OPEN_BIO" and \
                not self.server_managers[0].manager.job.using_control_metadata:
-                self.log.info("Skipping test fault %s as control metadata is not used", test_fault)
+                self.log.info("Skipping test fault %s as control metadata is not used", fault_name)
                 continue
-            fault_config = {
-                'fault_config': [
-                    {key: str(value) for key, value in faults_dict[test_fault].items()}]}
+            fault_config = {'fault_config': [{'id': str(fault_id)}]}
             with open(fault_inject_file, 'w') as f:
                 yaml.dump(fault_config, f)
             self.log.info("Reading the updated fault injection file contents")
@@ -178,7 +172,7 @@ class DlckBasicTest(TestDlck):
             self.log_step("Run dlck command after injecting fault")
             dlck.timeout = 120
             result = dlck.run()
-            errors.extend(self.check_dlck_result(result, test_fault))
+            errors.extend(self.check_dlck_result(result, fault_name))
 
         self.log_step("Perform dmg system start after running dlck command")
         dmg.system_start()
