@@ -3073,6 +3073,126 @@ rsb_mixed_extents(test_arg_t *arg)
 }
 
 /*
+ * Sixth part of REBUILD33: the single values of the akeys of a dkey are fetched together by
+ * the rebuild, and one which cannot be recovered failed the fetch of all of them: none was
+ * migrated, although only one is lost.
+ *
+ * Three short single values, which are on the first data shard and on the parity shards. The
+ * rank of a parity shard is excluded, with DAOS_REBUILD_SINGV_FETCH_LOSS: the fetch of all
+ * the values fails, and the fetch of the second one alone. The other two are on the rebuilt
+ * shard. With -DER_DATA_LOSS, and with -DER_CSUM.
+ */
+#define RSB_SINGV_NR   3
+#define RSB_SINGV_SIZE 20
+
+static void
+rsb_singv_batch(test_arg_t *arg, bool csum)
+{
+	daos_handle_t           coh;
+	daos_handle_t           oh;
+	daos_obj_id_t           oid;
+	d_rank_t                rank;
+	char                    str[DAOS_UUID_STR_SIZE];
+	char                    dkey[32];
+	char                    akeys[RSB_SINGV_NR][16];
+	char                    wbuf[RSB_SINGV_NR][RSB_SINGV_SIZE];
+	char                    rbuf[RSB_SINGV_SIZE];
+	struct daos_obj_layout *layout;
+	d_sg_list_t             sgls[RSB_SINGV_NR];
+	d_iov_t                 iovs[RSB_SINGV_NR];
+	daos_iod_t              iods[RSB_SINGV_NR];
+	d_iov_t                 dkey_iov;
+	uint32_t                pshard;
+	int                     stored = 0;
+	int                     missed = 0;
+	int                     i, retry, rc;
+
+	print_message("single values of a dkey, of which one %s\n",
+		      csum ? "has a checksum error" : "cannot be fetched");
+	rcl_dkey(csum ? 1 : 0, dkey, sizeof(dkey));
+	d_iov_set(&dkey_iov, dkey, strlen(dkey));
+	pshard = rcl_cell2shard(dkey, RCL_P0);
+	rsb_cont_create(arg, str, &coh);
+	oid = daos_test_oid_gen(coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+	rc  = daos_obj_open(coh, oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+
+	memset(iods, 0, sizeof(iods));
+	for (i = 0; i < RSB_SINGV_NR; i++) {
+		snprintf(akeys[i], sizeof(akeys[i]), "singv_%d", i);
+		memset(wbuf[i], 'a' + i, RSB_SINGV_SIZE);
+		d_iov_set(&iods[i].iod_name, akeys[i], strlen(akeys[i]));
+		iods[i].iod_size = RSB_SINGV_SIZE;
+		iods[i].iod_type = DAOS_IOD_SINGLE;
+		iods[i].iod_nr   = 1;
+		d_iov_set(&iovs[i], wbuf[i], RSB_SINGV_SIZE);
+		sgls[i].sg_nr     = 1;
+		sgls[i].sg_nr_out = 0;
+		sgls[i].sg_iovs   = &iovs[i];
+	}
+	rc = daos_obj_update(oh, DAOS_TX_NONE, 0, &dkey_iov, RSB_SINGV_NR, iods, sgls, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = daos_obj_layout_get(coh, oid, &layout);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(layout->ol_shards[0]->os_replica_nr, RCL_TGT_NR);
+	rank = layout->ol_shards[0]->os_shard_loc[pshard].sd_rank;
+	daos_obj_layout_free(layout);
+
+	/* the fail value is set with the fail_loc, which resets it otherwise */
+	print_message("exclude rank %u of parity shard %u\n", rank, pshard);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_REBUILD_SINGV_FETCH_LOSS | DAOS_FAIL_ALWAYS,
+				   1 | (csum ? DAOS_REBUILD_SINGV_FETCH_CSUM : 0), NULL);
+	assert_rc_equal(rc, 0);
+	rebuild_pools_ranks(&arg, 1, &rank, 1, false);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+
+	/* what the rebuilt shard has of every value */
+	for (i = 0; i < RSB_SINGV_NR; i++) {
+		tse_task_t *task;
+
+		for (retry = 0; retry < 60; retry++) {
+			task = NULL;
+			memset(rbuf, 0, sizeof(rbuf));
+			d_iov_set(&iovs[i], rbuf, RSB_SINGV_SIZE);
+			sgls[i].sg_nr_out = 0;
+			iods[i].iod_size  = RSB_SINGV_SIZE;
+			rc = dc_obj_fetch_task_create(oh, DAOS_TX_NONE, 0, &dkey_iov, 1,
+						      DIOF_TO_SPEC_SHARD, &iods[i], &sgls[i], NULL,
+						      &pshard, NULL, NULL, NULL, &task);
+			assert_rc_equal(rc, 0);
+			rc = dc_task_schedule(task, true);
+			if (rc != -DER_INPROGRESS)
+				break;
+			sleep(1);
+		}
+		assert_rc_equal(rc, 0);
+		print_message("%s %s on the rebuilt shard %u: size %zu, 0x%02x ('%c')\n", dkey,
+			      akeys[i], pshard, iods[i].iod_size, (unsigned char)rbuf[0], 'a' + i);
+		if (iods[i].iod_size == 0) {
+			missed++;
+			continue;
+		}
+		assert_int_equal(iods[i].iod_size, RSB_SINGV_SIZE);
+		assert_memory_equal(rbuf, wbuf[i], RSB_SINGV_SIZE);
+		stored++;
+	}
+	/* only the value which could not be fetched alone is missed */
+	assert_int_equal(missed, 1);
+	assert_int_equal(stored, RSB_SINGV_NR - 1);
+
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+	reintegrate_pools_ranks(&arg, 1, &rank, 1, false);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_cont_destroy(arg->pool.poh, str, 1, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/*
  * Fifth part of REBUILD33: a cell is not recovered from a stripe which misses another cell.
  *
  * The cell of a stripe with parity is rebuilt from the parity and the other data cells.
@@ -3356,6 +3476,8 @@ rebuild_ec_fetch_hole(void **state)
 	rsb_stale_copy(arg);
 	rsb_mixed_extents(arg);
 	rsb_recov_hole(arg);
+	rsb_singv_batch(arg, false);
+	rsb_singv_batch(arg, true);
 	print_message("END %s\n", __FUNCTION__);
 }
 

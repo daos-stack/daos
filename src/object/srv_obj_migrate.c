@@ -1726,6 +1726,7 @@ migrate_fetch_update_single(struct migrate_one *mrone, daos_handle_t oh,
 	d_sg_list_t		 sgls[OBJ_ENUM_UNPACK_MAX_IODS];
 	d_iov_t			 iov[OBJ_ENUM_UNPACK_MAX_IODS] = { 0 };
 	struct dcs_layout	 los[OBJ_ENUM_UNPACK_MAX_IODS] = { 0 };
+	daos_size_t              sizes[OBJ_ENUM_UNPACK_MAX_IODS];
 	char			*data;
 	daos_size_t		 size;
 	d_iov_t			 csum_iov = {0};
@@ -1769,8 +1770,47 @@ migrate_fetch_update_single(struct migrate_one *mrone, daos_handle_t oh,
 		p_csum_iov = &csum_iov;
 	}
 
+	for (i = 0; i < mrone->mo_iod_num; i++)
+		sizes[i] = mrone->mo_iods[i].iod_size;
+
 	rc = mrone_obj_fetch(mrone, oh, sgls, mrone->mo_iods, mrone->mo_iod_num, mrone->mo_epoch,
 			     DIOF_FOR_MIGRATION, p_csum_iov, NULL);
+	if (rc == 0 && mrone->mo_iod_num > 1 && daos_oclass_is_ec(&mrone->mo_oca) &&
+	    DAOS_FAIL_CHECK(DAOS_REBUILD_SINGV_FETCH_LOSS))
+		rc = (daos_fail_value_get() & DAOS_REBUILD_SINGV_FETCH_CSUM) ? -DER_CSUM
+									     : -DER_DATA_LOSS;
+
+	/* The values of the akeys of the dkey are fetched together, and one which cannot be
+	 * recovered, or whose checksum is wrong on every shard it can be fetched from, fails
+	 * the fetch of all of them: fetch them one by one, to migrate those which are there.
+	 * The lost ones are skipped below, as a value with no data. Only for an EC object,
+	 * whose checksums are calculated here rather than fetched.
+	 */
+	if ((rc == -DER_DATA_LOSS || rc == -DER_CSUM) && mrone->mo_iod_num > 1 &&
+	    daos_oclass_is_ec(&mrone->mo_oca)) {
+		D_INFO(DF_RB ": " DF_UOID " dkey " DF_KEY " eph " DF_X64 ": %d single values not "
+			     "fetched together, fetch them one by one\n",
+		       DP_RB_MRO(mrone), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+		       mrone->mo_epoch, mrone->mo_iod_num);
+		for (i = 0; i < mrone->mo_iod_num; i++) {
+			mrone->mo_iods[i].iod_size = sizes[i];
+			iov[i].iov_len             = iov[i].iov_buf_len;
+			sgls[i].sg_nr_out          = 1;
+			rc = mrone_obj_fetch(mrone, oh, &sgls[i], &mrone->mo_iods[i], 1,
+					     mrone->mo_epoch, DIOF_FOR_MIGRATION, NULL, NULL);
+			if (rc == 0 && DAOS_FAIL_CHECK(DAOS_REBUILD_SINGV_FETCH_LOSS) &&
+			    i == (daos_fail_value_get() & ~DAOS_REBUILD_SINGV_FETCH_CSUM))
+				rc = (daos_fail_value_get() & DAOS_REBUILD_SINGV_FETCH_CSUM)
+					 ? -DER_CSUM
+					 : -DER_DATA_LOSS;
+			if (rc == -DER_DATA_LOSS || rc == -DER_CSUM) {
+				mrone->mo_iods[i].iod_size = 0;
+				rc                         = 0;
+			}
+			if (rc != 0)
+				break;
+		}
+	}
 	/* migrate_csum_calc() may change csum_iov->iov_buf, so make a copy as original csum_iov
 	 * will be freed by daos_iov_free() below.
 	 */

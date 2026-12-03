@@ -937,6 +937,13 @@ enum {
  * the index of the fail value on get the hole.
  */
 #define DAOS_REBUILD_FETCH_HOLE            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x8f)
+/**
+ * The rebuild fetch of more than one single value of a dkey of an EC object fails with
+ * -DER_DATA_LOSS, and so does the fetch of the value at the index of the fail value alone.
+ */
+#define DAOS_REBUILD_SINGV_FETCH_LOSS      (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x8d)
+/** with this bit in the fail value the fetches fail with -DER_CSUM instead */
+#define DAOS_REBUILD_SINGV_FETCH_CSUM      0x100
 
 #define DAOS_VOS_AGG_RANDOM_YIELD	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x90)
 #define DAOS_VOS_AGG_MW_THRESH		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x91)
