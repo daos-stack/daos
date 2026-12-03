@@ -79,7 +79,7 @@ class PoolCreateTests(TestWithServers):
         # Disable failing the test if a pool create fails
         self.get_dmg_command().exit_status_exception = False
 
-        # Create a pool using almost all of the available capacity of all rannks to get the
+        # Create a pool using almost all of the available capacity of all ranks to get the
         # scm/nvme sizes for future pools
         ranks = sorted(self.server_managers[0].ranks.keys())
         sizing_pool = self.get_pool(namespace="/run/pool_2/*", create=False, target_list=ranks)
