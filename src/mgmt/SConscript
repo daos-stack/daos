@@ -23,7 +23,7 @@ def scons():
     pb_objs = denv.SharedObject(['acl.pb-c.c', 'pool.pb-c.c', 'svc.pb-c.c',
                                  'cont.pb-c.c', 'server.pb-c.c',
                                  'check.pb-c.c', 'shared/ranks.pb-c.c',
-                                 'system.pb-c.c']) + chk_pb
+                                 'system.pb-c.c', 'obj.pb-c.c']) + chk_pb
 
     mgmt_crtproto_lib = denv.d_library('daos_mgmt_crtproto',
                                        denv.SharedObject(['rpc.c']),

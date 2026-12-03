@@ -1438,3 +1438,241 @@ vos_obj_bkt_update(struct vos_object *obj, umem_off_t umoff, bool shared)
 
 	return rc;
 }
+
+/* Fill bucket info, the shared flag is encoded in \a ids[] */
+static void
+obj_bkts_info_fill(struct vos_pool *pool, uint32_t *ids, uint32_t nr, struct vos_obj_bkt_info *info)
+{
+	struct umem_instance *umm = vos_pool2umm(pool);
+	uint32_t              i;
+	int                   rc;
+
+	for (i = 0; i < nr; i++) {
+		info[i].obi_id     = vos_bkt_id_raw(ids[i]);
+		info[i].obi_shared = vos_bkt_id_is_shared(ids[i]);
+		rc = umempobj_get_mbusage(umm->umm_pool, info[i].obi_id, &info[i].obi_allocated,
+					  &info[i].obi_maxsz);
+		if (rc != 0) {
+			info[i].obi_allocated = 0;
+			info[i].obi_maxsz     = 0;
+		}
+	}
+}
+
+/* Collect the durable bucket chain, the primary bucket is always tagged as shared */
+static int
+obj_df_bkts_collect(struct vos_pool *pool, struct vos_obj_p2_df *p2, uint32_t **ids_p,
+		    uint32_t *nr_p, uint32_t *cnt_p)
+{
+	struct umem_instance       *umm = vos_pool2umm(pool);
+	struct vos_obj_bkt_node_df *node_df;
+	umem_off_t                  next;
+	uint32_t                   *ids;
+	uint32_t                    nr = 0;
+	int                         i;
+
+	*ids_p = NULL;
+	*nr_p  = 0;
+
+	if (!(pool->vp_feats & VOS_POOL_FEAT_MULTI_EBKT)) {
+		/* Legacy pool, only the primary bucket is persisted */
+		*cnt_p = (p2->p2_bkt_id0 != UMEM_DEFAULT_MBKT_ID) ? 1 : 0;
+		if (*cnt_p == 0)
+			return 0;
+
+		D_ALLOC_PTR(ids);
+		if (ids == NULL)
+			return -DER_NOMEM;
+		ids[0] = vos_bkt_id_encode(p2->p2_bkt_id0, true);
+		*ids_p = ids;
+		*nr_p  = 1;
+		return 0;
+	}
+
+	*cnt_p = p2->p2_bkt_cnt;
+	/* Object created before the pool being upgraded */
+	if (*cnt_p == 0 && p2->p2_bkt_id0 != UMEM_DEFAULT_MBKT_ID)
+		*cnt_p = 1;
+
+	if (p2->p2_bkt_id0 != UMEM_DEFAULT_MBKT_ID)
+		nr++;
+	for (next = p2->p2_bkt_extra; !UMOFF_IS_NULL(next); next = node_df->bn_next) {
+		node_df = umem_off2ptr(umm, next);
+		nr += node_df->bn_bkt_cnt;
+	}
+	if (nr == 0)
+		return 0;
+
+	D_ALLOC_ARRAY(ids, nr);
+	if (ids == NULL)
+		return -DER_NOMEM;
+
+	nr = 0;
+	if (p2->p2_bkt_id0 != UMEM_DEFAULT_MBKT_ID)
+		ids[nr++] = vos_bkt_id_encode(p2->p2_bkt_id0, true);
+	for (next = p2->p2_bkt_extra; !UMOFF_IS_NULL(next); next = node_df->bn_next) {
+		node_df = umem_off2ptr(umm, next);
+		for (i = 0; i < node_df->bn_bkt_cnt; i++)
+			ids[nr++] = node_df->bn_bkt_ids[i];
+	}
+
+	*ids_p = ids;
+	*nr_p  = nr;
+	return 0;
+}
+
+/* Compare the cached bucket chain (if any) with the durable one */
+static void
+obj_cached_bkts_check(struct vos_container *cont, struct vos_obj_bkts *bkts, uint32_t *ids,
+		      uint32_t nr)
+{
+	struct daos_lru_cache   *occ = vos_obj_cache_get(cont->vc_pool->vp_sysdb);
+	struct vos_object       *obj;
+	struct vos_obj_bkt_node *node;
+	uint32_t                 idx = 0;
+	int                      i;
+	int                      rc;
+
+	bkts->ob_cached   = false;
+	bkts->ob_mismatch = false;
+
+	rc = obj_get(occ, cont, bkts->ob_oid, false, &obj);
+	if (rc != 0)
+		return;
+
+	if (!obj->obj_bkt_alloted || obj->obj_bkt_loading || obj->obj_df == NULL)
+		goto out;
+
+	bkts->ob_cached     = true;
+	bkts->ob_cached_cnt = obj->obj_bkt_cnt;
+
+	if (obj->obj_bkt_cnt != bkts->ob_cnt)
+		bkts->ob_mismatch = true;
+
+	if (obj->obj_bkt_id0 != UMEM_DEFAULT_MBKT_ID) {
+		if (idx >= nr || ids[idx] != vos_bkt_id_encode(obj->obj_bkt_id0, true))
+			bkts->ob_mismatch = true;
+		idx++;
+	}
+
+	for (node = obj->obj_bkt_nodes; node != NULL; node = node->bn_next) {
+		for (i = 0; i < node->bn_bkt_cnt; i++) {
+			if (idx >= nr || ids[idx] != node->bn_bkt_ids[i])
+				bkts->ob_mismatch = true;
+			idx++;
+		}
+	}
+
+	if (idx != nr)
+		bkts->ob_mismatch = true;
+out:
+	vos_obj_release(obj, 0, false);
+}
+
+static int
+obj_shard_bkts_query(struct vos_container *cont, daos_unit_oid_t uoid, vos_obj_bkts_cb_t cb,
+		     void *arg)
+{
+	struct vos_pool    *pool = cont->vc_pool;
+	struct vos_obj_df  *obj_df;
+	struct vos_obj_bkts bkts = {0};
+	uint32_t           *ids  = NULL;
+	uint32_t            nr   = 0;
+	int                 rc;
+
+	rc = vos_oi_find(cont, uoid, &obj_df, NULL);
+	if (rc == -DER_NONEXIST)
+		return 0; /* Removed by aggregation or GC */
+	if (rc != 0)
+		return rc;
+
+	bkts.ob_oid = uoid;
+	rc = obj_df_bkts_collect(pool, (struct vos_obj_p2_df *)obj_df, &ids, &nr, &bkts.ob_cnt);
+	if (rc != 0)
+		return rc;
+
+	if (nr != 0) {
+		D_ALLOC_ARRAY(bkts.ob_bkts, nr);
+		if (bkts.ob_bkts == NULL)
+			D_GOTO(out, rc = -DER_NOMEM);
+		obj_bkts_info_fill(pool, ids, nr, bkts.ob_bkts);
+	}
+	bkts.ob_nr = nr;
+
+	obj_cached_bkts_check(cont, &bkts, ids, nr);
+
+	rc = cb(&bkts, arg);
+out:
+	D_FREE(bkts.ob_bkts);
+	D_FREE(ids);
+	return rc;
+}
+
+int
+vos_obj_bkts_query(daos_handle_t coh, daos_obj_id_t oid, vos_obj_bkts_cb_t cb, void *arg)
+{
+	struct vos_container *cont = vos_hdl2cont(coh);
+	struct vos_obj_df    *obj_df;
+	daos_unit_oid_t       uoid  = {0};
+	daos_unit_oid_t      *uoids = NULL, *tmp;
+	daos_handle_t         ih;
+	d_iov_t               key_iov, val_iov;
+	int                   nr = 0, cap = 0, i;
+	int                   rc;
+
+	D_ASSERT(cont != NULL && cb != NULL);
+	if (!vos_pool_is_evictable(cont->vc_pool))
+		return -DER_NOTSUPPORTED;
+
+	rc = dbtree_iter_prepare(cont->vc_btr_hdl, 0, &ih);
+	if (rc != 0)
+		return rc;
+
+	/*
+	 * OI keys are compared by memcmp, all shards of the object are adjacent and
+	 * located after {oid, 0, 0}. Collect the shards first, then query each shard
+	 * without holding the iterator.
+	 */
+	uoid.id_pub = oid;
+	d_iov_set(&key_iov, &uoid, sizeof(uoid));
+	rc = dbtree_iter_probe(ih, BTR_PROBE_GE, DAOS_INTENT_DEFAULT, &key_iov, NULL);
+	while (rc == 0) {
+		d_iov_set(&key_iov, NULL, 0);
+		d_iov_set(&val_iov, NULL, 0);
+		rc = dbtree_iter_fetch(ih, &key_iov, &val_iov, NULL);
+		if (rc != 0)
+			break;
+
+		obj_df = val_iov.iov_buf;
+		if (daos_oid_cmp(obj_df->vo_id.id_pub, oid) != 0)
+			break;
+
+		if (nr == cap) {
+			cap = cap ? cap * 2 : 8;
+			D_REALLOC_ARRAY(tmp, uoids, nr, cap);
+			if (tmp == NULL) {
+				rc = -DER_NOMEM;
+				break;
+			}
+			uoids = tmp;
+		}
+		uoids[nr++] = obj_df->vo_id;
+
+		rc = dbtree_iter_next(ih);
+	}
+	dbtree_iter_finish(ih);
+
+	if (rc == -DER_NONEXIST)
+		rc = 0;
+	if (rc != 0)
+		goto out;
+
+	for (i = 0; i < nr; i++) {
+		rc = obj_shard_bkts_query(cont, uoids[i], cb, arg);
+		if (rc != 0)
+			break;
+	}
+out:
+	D_FREE(uoids);
+	return rc;
+}

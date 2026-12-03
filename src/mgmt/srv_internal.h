@@ -29,6 +29,7 @@
 #include "check.pb-c.h"
 #include "svc.pb-c.h"
 #include "smd.pb-c.h"
+#include "obj.pb-c.h"
 #include "system.pb-c.h"
 #include "rpc.h"
 #include "srv_layout.h"
@@ -182,6 +183,9 @@ int ds_mgmt_dev_manage_led(Ctl__LedManageReq *req, Ctl__DevManageResp *resp);
 int ds_mgmt_get_bs_state(uuid_t bs_uuid, int *bs_state);
 void ds_mgmt_hdlr_get_bs_state(crt_rpc_t *rpc_req);
 int ds_mgmt_dev_replace(uuid_t old_uuid, uuid_t new_uuid, Ctl__DevManageResp *resp);
+int
+    ds_mgmt_obj_bkts_query(uuid_t pool_uuid, uuid_t cont_uuid, daos_obj_id_t oid, uint32_t *tgt_ids,
+			   size_t tgt_nr, Ctl__ObjBktsRankResp *resp);
 
 /** srv_target.c */
 int ds_mgmt_tgt_setup(void);
