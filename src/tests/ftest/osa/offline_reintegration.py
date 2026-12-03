@@ -159,7 +159,7 @@ class OSAOfflineReintegration(OSAUtils, ServerFillUp):
                 free_space_after_reintegration = self.pool.get_total_free_space(refresh=True)
                 pver_reint = self.pool.get_version(True)
                 self.log.info("Pool Version after reintegrate %d", pver_reint)
-                if pver_reint <= pver_exclude:
+                if not pver_reint > pver_exclude:
                     self.fail(f"Pool version after reintegrate: {pver_reint} !> {pver_exclude}")
                 if not free_space_after_reintegration > free_space_after_exclude:
                     self.fail(
