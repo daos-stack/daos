@@ -50,12 +50,15 @@ class CartMultiproviderOneNodeTest(Test):
                     server.kill()
                     server.wait()
 
-    @staticmethod
-    def run_client(binary, directory, fabric, env, flags):
-        """Run a client with the selected fabric."""
+    def run_client(self, binary, directory, fabric, env, flags, name):
+        """Run a client and retain its stdout/stderr in the test results."""
         args = [binary, "-a", directory, "-p", fabric["provider"], "-i", fabric["interface"],
                 "-d", fabric["domain"]] + flags
-        subprocess.run(args, env=env, check=True, timeout=60)
+        output_path = os.path.join(self.logdir, f"{name}.output")
+        self.log.info("Client output: %s", output_path)
+        with open(output_path, "w", encoding="utf-8") as output:
+            subprocess.run(args, env=env, stdout=output, stderr=subprocess.STDOUT,
+                           check=True, timeout=60)
 
     def test_multiprovider(self):
         """Check both providers against both ranks and cross-provider bulk forwarding.
@@ -74,8 +77,13 @@ class CartMultiproviderOneNodeTest(Test):
         primary = self.fabric("primary", "eth0")
         secondary = self.fabric("secondary", "lo")
         env = os.environ.copy()
+        for entry in self.params.get("default", "/run/ENV/", []):
+            env.update({key: str(value) for key, value in entry.items()})
         env.pop("D_PORT", None)
         env.pop("CRT_SECONDARY_PROVIDER", None)
+        env["D_LOG_FILE"] = os.path.join(self.logdir, "cart.log")
+        env["D_LOG_FILE_APPEND_PID"] = "1"
+        self.log.info("CaRT logs: %s (with PID suffixes)", env["D_LOG_FILE"])
         servers = []
 
         with tempfile.TemporaryDirectory(prefix="cart-multiprovider-") as workdir, \
@@ -92,13 +100,17 @@ class CartMultiproviderOneNodeTest(Test):
             ]
             try:
                 for rank in range(2):
+                    output_path = os.path.join(self.logdir, f"server-{rank}.output")
+                    self.log.info("Server rank %s output: %s", rank, output_path)
+                    output = stack.enter_context(open(output_path, "w", encoding="utf-8"))
                     servers.append(stack.enter_context(
-                        subprocess.Popen(server_args + ["-r", str(rank)], env=env)))
+                        subprocess.Popen(server_args + ["-r", str(rank)], env=env,
+                                         stdout=output, stderr=subprocess.STDOUT)))
                 ready = os.path.join(secondary_dir, "multiprovider_test.attach_info_tmp")
                 self.wait_ready(ready, servers)
-                self.run_client(binary, primary_dir, primary, env, [])
-                self.run_client(binary, secondary_dir, secondary, env, ["-s"])
-                self.run_client(binary, primary_dir, primary, env, ["-q"])
+                self.run_client(binary, primary_dir, primary, env, [], "client-primary")
+                self.run_client(binary, secondary_dir, secondary, env, ["-s"], "client-secondary")
+                self.run_client(binary, primary_dir, primary, env, ["-q"], "client-shutdown")
                 for server in servers:
                     if server.wait(timeout=30) != 0:
                         self.fail("CaRT server exited with an error")
