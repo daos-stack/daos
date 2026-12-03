@@ -1825,6 +1825,55 @@ vos_obj_key2anchor(daos_handle_t coh, daos_unit_oid_t oid, daos_key_t *dkey, dao
 int
 vos_obj_layout_upgrade(daos_handle_t hdl, daos_unit_oid_t oid, uint32_t layout_ver);
 
+/** Evictable memory bucket used by a VOS object (md-on-ssd phase 2) */
+struct vos_obj_bkt_info {
+	/** Bucket ID */
+	uint32_t    obi_id;
+	/** The bucket holds object shared data (dkey tree, dkey records) */
+	bool        obi_shared;
+	/** Allocated bytes in the bucket (by all objects sharing the bucket) */
+	daos_size_t obi_allocated;
+	/** Maximum size of the bucket */
+	daos_size_t obi_maxsz;
+};
+
+/** Bucket information of a VOS object shard */
+struct vos_obj_bkts {
+	daos_unit_oid_t          ob_oid;
+	/** Durable bucket count recorded in the object durable format */
+	uint32_t                 ob_cnt;
+	/** Number of entries in \a ob_bkts (durable bucket chain) */
+	uint32_t                 ob_nr;
+	struct vos_obj_bkt_info *ob_bkts;
+	/** The bucket chain is loaded in the object cache */
+	bool                     ob_cached;
+	/** In-memory bucket count, valid when \a ob_cached is set */
+	uint32_t                 ob_cached_cnt;
+	/** The in-memory bucket chain differs from the durable one */
+	bool                     ob_mismatch;
+};
+
+/**
+ * Callback for vos_obj_bkts_query(), \a bkts is only valid within the callback.
+ * The callback must not yield.
+ */
+typedef int (*vos_obj_bkts_cb_t)(struct vos_obj_bkts *bkts, void *arg);
+
+/**
+ * Query the evictable memory buckets of all local shards of an object, it's read-only
+ * and doesn't load the object into the object cache.
+ *
+ * \param[in]	coh	Container open handle
+ * \param[in]	oid	Object ID
+ * \param[in]	cb	Callback called for each local object shard
+ * \param[in]	arg	Callback argument
+ *
+ * \return	0 on success, -DER_NOTSUPPORTED if the pool isn't evictable (md-on-ssd
+ *		phase 2), or other negative error code.
+ */
+int
+vos_obj_bkts_query(daos_handle_t coh, daos_obj_id_t oid, vos_obj_bkts_cb_t cb, void *arg);
+
 /**
  * Init standalone VOS TLS.
  * \param[in]	tags
