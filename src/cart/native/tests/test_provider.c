@@ -120,7 +120,7 @@ static struct crt_native_ops ops = {
     .close             = close_ep,
 };
 /* The enabled registry variant substitutes a fake provider, never libibverbs. */
-const struct crt_native_provider crt_native_mock_provider = {
+const struct crt_native_provider crt_native_doca_provider = {
     .abi           = CRT_NATIVE_PROVIDER_ABI,
     .name          = "mock+rc",
     .class_name    = "mock",
@@ -137,7 +137,7 @@ select_mock(const struct crt_native_config *c)
 int
 main(void)
 {
-	struct crt_native_provider p = crt_native_mock_provider;
+	struct crt_native_provider p = crt_native_doca_provider;
 	assert(crt_native_provider_validate(&p) == 0);
 	struct crt_native_config config = {0};
 	assert(crt_native_provider_ops(&p, &config) == &ops);
@@ -159,7 +159,7 @@ main(void)
 	p.abi--;
 	p.name = "bad://scheme";
 	assert(crt_native_provider_validate(&p) == EINVAL);
-	p            = crt_native_mock_provider;
+	p            = crt_native_doca_provider;
 	ops.progress = NULL;
 	assert(crt_native_provider_validate(&p) == EINVAL);
 	ops.progress     = progress;
@@ -169,9 +169,14 @@ main(void)
 	assert(crt_native_provider_find(NULL) == NULL);
 	assert(crt_native_provider_find("unknown") == NULL);
 	assert(crt_native_provider_at(9999) == NULL);
+#ifdef CRT_HAVE_NATIVE_RC
+	assert(crt_native_provider_at(0) == &crt_native_doca_provider);
+	assert(crt_native_provider_find("mock+rc") == &crt_native_doca_provider);
+	assert(crt_native_provider_at(1) == NULL);
+#else
 	assert(crt_native_provider_at(0) == NULL);
 	assert(crt_native_provider_find("mock+rc") == NULL);
-
+#endif
 	puts("Native provider API: ABI, callbacks, optional groups and registry passed");
 	return 0;
 }

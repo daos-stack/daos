@@ -18,6 +18,15 @@ def scons():
 
     test_env = env.Clone()
     test_env.require('mercury', 'uuid', 'cmocka')
+    # These tests link cart_targets directly, including the native verbs objects.
+    if env.get('CART_NATIVE_RC'):
+        test_env.AppendUnique(LIBS=['ibverbs'])
+    if env.get('CART_NATIVE_GPUNETIO'):
+        from os.path import dirname, join
+        nvcc = test_env.WhereIs('nvcc')
+        test_env.ParseConfig('pkg-config --cflags --libs doca-gpunetio doca-verbs doca-common')
+        test_env.AppendUnique(LIBS=['cudart', 'stdc++'])
+        test_env.AppendUnique(LIBPATH=[join(dirname(dirname(nvcc)), 'lib64')])
     # The test is checking that this feature works so disable the compile warnings for it.
     test_env.AppendIfSupported(CCFLAGS=['-Wno-gnu-designator', '-Wno-missing-field-initializers'])
     test_env.AppendUnique(LIBS=['pthread', 'm', 'yaml', 'dl'])

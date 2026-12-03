@@ -59,7 +59,11 @@ is not a claim that arbitrary transports or GPU execution already work.
 A transport with another address format or GPU execution requires an explicit,
 versioned bootstrap/capability extension, with rejection of incompatible peers.
 
-Concrete providers are optional additions to this runtime.
+The first implementation is `doca+rc`, built with `CART_NATIVE_RC=yes`.
+This option also enables the common runtime. `doca.c` owns device selection,
+configuration, and enumeration; `verbs.c` owns the host RC data path using
+open-source libibverbs. It does not require the proprietary DOCA SDK.
+Existing `CRT_NATIVE_*` settings and defaults remain supported.
 
 ## Preserved implementation behavior
 
@@ -74,3 +78,6 @@ paths; hardware-inline SENDs; negotiated RDMA READ concurrency; and counters.
 Run `make test` for all portable suites, or `make test-native` for the common
 runtime without the verbs implementation or RDMA headers. Hardware validation
 still requires Linux and an RDMA device; mock/sanitizer passes do not replace it.
+
+See [GPUNETIO.md](GPUNETIO.md) for optional proprietary DOCA GPU execution,
+its current host-control boundary, and CPU/GPU interoperability tests.

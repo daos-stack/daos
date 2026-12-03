@@ -532,7 +532,10 @@ class PreReqComponent():
         opts.Add(BoolVariable('CMOCKA_FILTER_SUPPORTED', 'Allows to filter cmocka tests',
                               cmocka_filter_supported()))
         opts.Add(BoolVariable('CRT_PP', 'Preprocess CaRT sources', False))
+        opts.Add(BoolVariable('CART_NATIVE_GPUNETIO', 'Build proprietary DOCA GPU execution', False))
         opts.Add(BoolVariable('CART_NATIVE', 'Build native CaRT provider runtime', False))
+        opts.Add(BoolVariable('CART_NATIVE_RC', 'Build experimental native doca+rc transport',
+                              False))
         opts.Add(BoolVariable('HEAP_PROFILER', 'Instrument C code with Gperftools Heap Profiler',
                               False))
         opts.Add(ListVariable('PROVIDERS', "List of providers to build", 'all',
@@ -540,8 +543,13 @@ class PreReqComponent():
 
         opts.Update(self.__env)
 
-        if self.__env.get('CART_NATIVE'):
+        if self.__env.get('CART_NATIVE_GPUNETIO'):
+            self.__env.Replace(CART_NATIVE_RC=True)
+            self.__env.AppendUnique(CPPDEFINES=['CRT_HAVE_GPUNETIO'])
+        if self.__env.get('CART_NATIVE') or self.__env.get('CART_NATIVE_RC'):
             self.__env.AppendUnique(CPPDEFINES=['CRT_HAVE_NATIVE'])
+        if self.__env.get('CART_NATIVE_RC'):
+            self.__env.AppendUnique(CPPDEFINES=['CRT_HAVE_NATIVE_RC'])
 
         self._setup_compiler()
 

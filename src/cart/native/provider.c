@@ -5,7 +5,13 @@
 #include "provider.h"
 #include <errno.h>
 #include <string.h>
+#ifdef CRT_HAVE_NATIVE_RC
+extern const struct crt_native_provider crt_native_doca_provider;
+#endif
 static const struct crt_native_provider *const providers[] = {
+#ifdef CRT_HAVE_NATIVE_RC
+    &crt_native_doca_provider,
+#endif
     NULL,
 };
 const struct crt_native_provider *

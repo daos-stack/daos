@@ -7,6 +7,7 @@
 from datetime import date
 
 import SCons.Action
+from os.path import dirname, join
 
 SRC = ['crt_bulk.c', 'crt_context.c', 'crt_corpc.c',
        'crt_ctl.c', 'crt_debug.c', 'crt_group.c', 'crt_hg.c', 'crt_hg_proc.c',
@@ -75,10 +76,39 @@ def scons():
     denv.require('mercury')
 
     sources = list(SRC)
-    if env.get('CART_NATIVE'):
+    if env.get('CART_NATIVE') or env.get('CART_NATIVE_RC'):
         sources.extend(['native/wire.c', 'native/bootstrap.c', 'native/rpc.c',
                         'native/channel.c', 'native/net.c'])
-    cart_targets = denv.SharedObject(sources)
+    if env.get('CART_NATIVE_RC'):
+        cenv = denv.Clone()
+        cenv.Replace(LIBS=[])
+        config = cenv.Configure()
+        have_verbs = config.CheckCHeader('infiniband/verbs.h') and config.CheckLib('ibverbs')
+        config.Finish()
+        if not have_verbs:
+            raise RuntimeError('CART_NATIVE_RC requires libibverbs development headers and '
+                               'library')
+        denv.AppendUnique(LIBS=['ibverbs'])
+        sources.extend(['native/doca.c', 'native/device.c', 'native/verbs.c'])
+
+    gpu_objects = []
+    if env.get('CART_NATIVE_GPUNETIO'):
+        nvcc = denv.WhereIs('nvcc')
+        if not nvcc:
+            raise RuntimeError('CART_NATIVE_GPUNETIO requires CUDA nvcc on PATH')
+        denv.ParseConfig('pkg-config --cflags --libs doca-gpunetio doca-verbs doca-common')
+        denv.AppendUnique(LIBS=['cudart', 'stdc++'])
+        denv.AppendUnique(LIBPATH=[join(dirname(dirname(nvcc)), 'lib64')])
+        # A single CUDA translation unit owns its kernels; no device link step.
+        # Never build this with the limited open-source GPUNetIO headers: the
+        # proprietary two-sided header is required by the actual source.
+        gpu_objects = denv.Command('native/gpunetio.os', 'native/gpunetio.cu',
+            nvcc + ' -std=c++17 -gencode=arch=compute_90,code=compute_90 '
+            + '-Xcompiler=-fPIC -DDOCA_ALLOW_EXPERIMENTAL_API '
+            + '$_CPPDEFFLAGS $_CPPINCFLAGS -c $SOURCE -o $TARGET')
+        Depends(gpu_objects, ['native/transport.h', 'native/gpu_state.h'])
+
+    cart_targets = denv.SharedObject(sources) + gpu_objects
 
     # Preprocess the CaRT sources if CRT_PP is set to True
     crt_pp = env.get('CRT_PP')
@@ -99,6 +129,17 @@ def scons():
 
     cart_lib = denv.d_library('cart', [cart_targets, swim_targets], SHLIBVERSION=CART_VERSION)
     denv.InstallVersionedLib('$PREFIX/lib64/', cart_lib, SHLIBVERSION=CART_VERSION)
+
+    if env.get('CART_NATIVE_RC'):
+        smoke_env = denv.Clone()
+        smoke_env.AppendUnique(LIBS=['cart', 'pthread'])
+        smoke = smoke_env.Program('native_cart_smoke', ['native/tests/cart_smoke.c'])
+        Depends(smoke, cart_lib)
+        Alias('native_cart_smoke', smoke)
+        smoke_env.Install('$PREFIX/bin', smoke)
+        header_test = smoke_env.Program('native_header_test', ['native/tests/cart_header_test.c'])
+        Depends(header_test, cart_lib)
+        Alias('native_header_test', header_test)
 
     Default(cart_lib)
     Export('cart_targets')

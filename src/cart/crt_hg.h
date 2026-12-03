@@ -73,6 +73,7 @@ typedef enum {
 	CRT_PROV_OFI_LAST = CRT_PROV_OFI_OPX,
 	CRT_PROV_UCX,
 	CRT_PROV_UCX_LAST = CRT_PROV_UCX,
+	CRT_PROV_DOCA_RC,
 	/* Note: This entry should be the last valid one in enum */
 	CRT_PROV_COUNT,
 	CRT_PROV_UNKNOWN = -1,

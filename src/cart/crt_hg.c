@@ -65,6 +65,13 @@ struct crt_na_dict crt_na_dict[] = {{
 					.nad_port_bind  = true,
 				    },
 				    {
+					.nad_type       = CRT_PROV_DOCA_RC,
+					.nad_native     = true,
+					.nad_str        = "doca+rc",
+					.nad_contig_eps = true,
+					.nad_port_bind  = true,
+				    },
+				    {
 					.nad_str = NULL,
 				    }};
 
