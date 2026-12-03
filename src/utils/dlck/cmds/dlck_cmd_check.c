@@ -87,6 +87,11 @@ objs_process(daos_handle_t coh, struct bundle *bndl)
 	struct vos_iter_anchors anchors = {0};
 	int                     rc;
 
+	if (!bndl->xa->ctrl->scope.objects) {
+		CK_PRINTF(bndl->ck, "Check oid(s): skipped.\n");
+		/** Continue with calling the iterator to go down the VOS tree. */
+	}
+
 	param.ip_hdl        = coh;
 	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
 	param.ip_flags      = VOS_IT_FOR_CHECK;
@@ -155,6 +160,11 @@ conts_process(struct xstream_arg *xa, daos_handle_t poh, struct checker *ck)
 	struct vos_iter_anchors anchors = {0};
 	struct bundle           cb_arg  = {.xa = xa, .ck = ck};
 	int                     rc;
+
+	if (!xa->ctrl->scope.containers) {
+		CK_PRINTF(ck, "Check container(s): skipped.\n");
+		/** Continue with calling the iterator to go down the VOS tree. */
+	}
 
 	param.ip_hdl        = poh;
 	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
@@ -262,6 +272,11 @@ exec_one(void *arg)
 			/** There is no point continuing without a logfile. */
 			dlck_status_set_rc(&xa->status, rc);
 			break;
+		}
+
+		if (!xa->ctrl->scope.pools) {
+			CK_PRINTF(&ck, "Check pool(s): skipped.\n");
+			/** Continue with going down the VOS tree. */
 		}
 
 		/** check the pool */
