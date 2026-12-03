@@ -227,6 +227,11 @@ pool_process(struct xstream_arg *xa, struct dlck_file *file, struct checker *ck)
 		goto report;
 	}
 
+	if (!xa->ctrl->scope.pools) {
+		CK_PRINTF(ck, "Check pool(s): skipped.\n");
+		/** Continue with going down the VOS tree. */
+	}
+
 	checker_fi_entry(exp_fail_locs, &fi_reenable);
 	rc = vos_pool_open_metrics(path, file->po_uuid, DLCK_POOL_OPEN_FLAGS, NULL, eff_ck, &poh);
 	checker_fi_exit(fi_reenable);
@@ -272,11 +277,6 @@ exec_one(void *arg)
 			/** There is no point continuing without a logfile. */
 			dlck_status_set_rc(&xa->status, rc);
 			break;
-		}
-
-		if (!xa->ctrl->scope.pools) {
-			CK_PRINTF(&ck, "Check pool(s): skipped.\n");
-			/** Continue with going down the VOS tree. */
 		}
 
 		/** check the pool */

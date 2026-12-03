@@ -1,5 +1,5 @@
-Check pool(s): skipped.
 VOS file allocation: ok.
+Check pool(s): skipped.
 Check container:
 	uuid: {{UUID}}
 - error: Container does not exist.
