@@ -185,7 +185,7 @@ def build_dlck_xstream_ut(henv):
                                  '-Wl,--wrap=bio_nvme_configured', '-Wl,--wrap=bio_nvme_poll',
                                  '-Wl,--wrap=bio_xsctxt_alloc', '-Wl,--wrap=bio_xsctxt_free',
                                  '-Wl,--wrap=dss_tls_init', '-Wl,--wrap=dss_tls_fini',
-                                 '-Wl,--wrap=dss_tls_get'])
+                                 '-Wl,--wrap=dss_tls_get', '-Wl,--wrap=getenv'])
     henv.require('argobots', 'cmocka')
 
     libs = ['gurt', 'daos_common_pmem', 'cmocka', 'uuid', 'abt', 'pthread']

@@ -60,11 +60,11 @@ dlck_xstream_arg_free(void *ctrl_ptr, void **arg);
 void
 nvme_polling_ult(void *arg);
 
-int
-dlck_xstream_init_ult_body(struct dlck_xstream *xs);
+void
+dlck_xstream_init_ult(void *arg);
 
-int
-dlck_xstream_fini_ult_body(struct dlck_xstream *xs);
+void
+dlck_xstream_fini_ult(void *arg);
 #endif
 
 #endif /* __DLCK_XSTREAM__ */

@@ -36,9 +36,9 @@ struct tctx {
 		expect_value(MOCK, de->ck, NULL);                                                  \
 	} while (0)
 
-#define EXPECT_EXEC_INIT(CTX, ENGINE, RC)                                                          \
+#define EXPECT_EXEC_INIT(CTX, RC)                                                                  \
 	do {                                                                                       \
-		expect_value(dlck_exec_init, engine, ENGINE);                                      \
+		expect_value(dlck_exec_init, engine, &(CTX)->engine);                              \
 		EXPECT_EXEC_STATE(CTX, dlck_exec_init, TARGET_COUNT);                              \
 		will_return(dlck_exec_init, RC);                                                   \
 	} while (0)
@@ -141,7 +141,7 @@ test__dlck_engine_exec_all__init_failure(void **state)
 	struct tctx *ctx = *state;
 	int          rc;
 
-	EXPECT_EXEC_INIT(ctx, &ctx->engine, -DER_NOMEM);
+	EXPECT_EXEC_INIT(ctx, -DER_NOMEM);
 
 	rc = dlck_engine_exec_all(&ctx->engine, mock_arg_alloc_fn, &ctx->custom_alloc,
 				  mock_arg_free_fn, &ctx->custom_free, mock_exec_one, NULL);
@@ -157,7 +157,7 @@ test__dlck_engine_exec_all__exec_failure(void **state)
 	struct tctx *ctx = *state;
 	int          rc;
 
-	EXPECT_EXEC_INIT(ctx, &ctx->engine, DER_SUCCESS);
+	EXPECT_EXEC_INIT(ctx, DER_SUCCESS);
 	EXPECT_ENGINE_EXEC(ctx, -DER_IO, false);
 	EXPECT_EXEC_FINI(ctx);
 
@@ -175,7 +175,7 @@ test__dlck_engine_exec_all__exec_join_failure(void **state)
 	struct tctx *ctx = *state;
 	int          rc;
 
-	EXPECT_EXEC_INIT(ctx, &ctx->engine, DER_SUCCESS);
+	EXPECT_EXEC_INIT(ctx, DER_SUCCESS);
 	EXPECT_ENGINE_EXEC(ctx, -DER_NOMEM, true);
 	EXPECT_EXEC_FINI(ctx);
 
@@ -193,7 +193,7 @@ test__dlck_engine_exec_all__success(void **state)
 	struct tctx *ctx = *state;
 	int          rc;
 
-	EXPECT_EXEC_INIT(ctx, &ctx->engine, DER_SUCCESS);
+	EXPECT_EXEC_INIT(ctx, DER_SUCCESS);
 	EXPECT_ENGINE_EXEC(ctx, DER_SUCCESS, false);
 	EXPECT_EXEC_JOIN(ctx, DER_SUCCESS, false);
 	EXPECT_EXEC_FINI(ctx);
@@ -212,7 +212,7 @@ test__dlck_engine_exec_all__join_failure(void **state)
 	struct tctx *ctx = *state;
 	int          rc;
 
-	EXPECT_EXEC_INIT(ctx, &ctx->engine, DER_SUCCESS);
+	EXPECT_EXEC_INIT(ctx, DER_SUCCESS);
 	EXPECT_ENGINE_EXEC(ctx, DER_SUCCESS, false);
 	EXPECT_EXEC_JOIN(ctx, -DER_INVAL, true);
 	EXPECT_EXEC_FINI(ctx);
@@ -232,7 +232,7 @@ test__dlck_engine_exec_all__preserves_engine_join_failure(void **state)
 	int          rc;
 
 	ctx->engine.join_fail = true;
-	EXPECT_EXEC_INIT(ctx, &ctx->engine, DER_SUCCESS);
+	EXPECT_EXEC_INIT(ctx, DER_SUCCESS);
 	EXPECT_ENGINE_EXEC(ctx, DER_SUCCESS, false);
 	EXPECT_EXEC_JOIN(ctx, DER_SUCCESS, false);
 	EXPECT_EXEC_FINI(ctx);

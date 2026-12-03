@@ -50,22 +50,10 @@ struct ut_ctx {
 	int                     custom_free;
 };
 
-#define MOCK_XSS(IDX) &ctx->xss[IDX]
-#define MOCK_XSS_0    MOCK_XSS(0)
+#define CTX_XSS(IDX) (&ctx->xss[IDX])
+#define CTX_XSS_0    CTX_XSS(0)
 
 /** composite expectation helpers */
-
-#define EXPECT_EXEC_INIT_ALLOC(ctx, NMEMB)                                                         \
-	do {                                                                                       \
-		EXPECT_D_CALLOC(NMEMB, sizeof(ABT_thread), (ctx)->ults);                           \
-		EXPECT_D_CALLOC(NMEMB, sizeof(void *), (ctx)->ult_args);                           \
-	} while (0)
-
-#define EXPECT_EXEC_FINI_FREE(ctx)                                                                 \
-	do {                                                                                       \
-		expect_value(__wrap_d_free, ptr, (ctx)->ult_args);                                 \
-		expect_value(__wrap_d_free, ptr, (ctx)->ults);                                     \
-	} while (0)
 
 /** the first ULT join fails and the second ULT is joined and freed */
 #define EXPECT_EXEC_JOIN_FAILURE(ctx)                                                              \
@@ -242,7 +230,8 @@ test__dlck_exec_init__success(void **state)
 	struct dlck_exec *de  = &ctx->exec;
 	int               rc;
 
-	EXPECT_EXEC_INIT_ALLOC(ctx, 2);
+	EXPECT_D_CALLOC(2, sizeof(ABT_thread), ctx->ults);
+	EXPECT_D_CALLOC(2, sizeof(void *), ctx->ult_args);
 	for (int i = 0; i < 2; ++i) {
 		EXPECT_mock_arg_alloc_fn(&ctx->engine, i, &ctx->custom_alloc, DER_SUCCESS,
 					 &ctx->payload[i]);
@@ -311,13 +300,15 @@ test__dlck_exec_init__arg_alloc_failure(void **state)
 	struct dlck_exec *de  = &ctx->exec;
 	int               rc;
 
-	EXPECT_EXEC_INIT_ALLOC(ctx, 2);
+	EXPECT_D_CALLOC(2, sizeof(ABT_thread), ctx->ults);
+	EXPECT_D_CALLOC(2, sizeof(void *), ctx->ult_args);
 	EXPECT_mock_arg_alloc_fn(&ctx->engine, 0, &ctx->custom_alloc, DER_SUCCESS,
 				 &ctx->payload[0]);
 	EXPECT_mock_arg_alloc_fn(&ctx->engine, 1, &ctx->custom_alloc, -DER_IO, NULL);
 	EXPECT_mock_arg_free_fn(&ctx->custom_free, &ctx->payload[0]);
 	EXPECT_mock_arg_free_fn(&ctx->custom_free, NULL);
-	EXPECT_EXEC_FINI_FREE(ctx);
+	expect_value(__wrap_d_free, ptr, ctx->ult_args);
+	expect_value(__wrap_d_free, ptr, ctx->ults);
 
 	rc = dlck_exec_init(&ctx->engine, de);
 
@@ -473,7 +464,8 @@ test__dlck_exec_fini__success(void **state)
 
 	EXPECT_mock_arg_free_fn(&ctx->custom_free, &ctx->payload[0]);
 	EXPECT_mock_arg_free_fn(&ctx->custom_free, &ctx->payload[1]);
-	EXPECT_EXEC_FINI_FREE(ctx);
+	expect_value(__wrap_d_free, ptr, ctx->ult_args);
+	expect_value(__wrap_d_free, ptr, ctx->ults);
 
 	dlck_exec_fini(&ctx->exec);
 	assert_ptr_equal(ctx->exec.ult_args, NULL);
@@ -488,7 +480,8 @@ test__dlck_exec_fini__skips_unjoined(void **state)
 
 	ctx->exec.ults[0] = MOCK_THREAD(0);
 	EXPECT_mock_arg_free_fn(&ctx->custom_free, &ctx->payload[1]);
-	EXPECT_EXEC_FINI_FREE(ctx);
+	expect_value(__wrap_d_free, ptr, ctx->ult_args);
+	expect_value(__wrap_d_free, ptr, ctx->ults);
 
 	dlck_exec_fini(&ctx->exec);
 	assert_ptr_equal(ctx->exec.ult_args, NULL);
@@ -730,12 +723,12 @@ test__dlck_engine_start__success(void **state)
 	for (int i = 0; i <= ctx->args.targets; ++i) {
 		int tgt_id = (i == ctx->args.targets ? -1 : i);
 
-		EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS(i), tgt_id, DER_SUCCESS, MOCK_XSTREAM(i),
+		EXPECT_DLCK_XSTREAM_CREATE(CTX_XSS(i), tgt_id, DER_SUCCESS, MOCK_XSTREAM(i),
 					   MOCK_POOL(i));
 	}
-	EXPECT_DLCK_XSTREAM_INIT(MOCK_XSS(ctx->args.targets), DER_SUCCESS);
+	EXPECT_DLCK_XSTREAM_INIT(CTX_XSS(ctx->args.targets), DER_SUCCESS);
 	for (int i = 0; i < ctx->args.targets; ++i) {
-		EXPECT_DLCK_XSTREAM_INIT(MOCK_XSS(i), DER_SUCCESS);
+		EXPECT_DLCK_XSTREAM_INIT(CTX_XSS(i), DER_SUCCESS);
 	}
 
 	rc = dlck_engine_start(&ctx->engine);
@@ -750,8 +743,8 @@ test__dlck_engine_start__create_failure(void **state)
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS_0, 0, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
-	EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS(1), -1, -DER_NOMEM, ABT_XSTREAM_NULL, ABT_POOL_NULL);
+	EXPECT_DLCK_XSTREAM_CREATE(CTX_XSS_0, 0, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
+	EXPECT_DLCK_XSTREAM_CREATE(CTX_XSS(1), -1, -DER_NOMEM, ABT_XSTREAM_NULL, ABT_POOL_NULL);
 	EXPECT_DLCK_XSTREAM_STOP_ALL_NO_ERROR(ctx->xss, ctx->args.targets);
 
 	rc = dlck_engine_start(&ctx->engine);
@@ -766,8 +759,8 @@ test__dlck_engine_start__sys_init_failure(void **state)
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS_0, -1, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
-	EXPECT_DLCK_XSTREAM_INIT(MOCK_XSS_0, -DER_NOMEM);
+	EXPECT_DLCK_XSTREAM_CREATE(CTX_XSS_0, -1, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
+	EXPECT_DLCK_XSTREAM_INIT(CTX_XSS_0, -DER_NOMEM);
 	EXPECT_DLCK_XSTREAM_STOP_ALL_NO_ERROR(ctx->xss, ctx->args.targets);
 
 	rc = dlck_engine_start(&ctx->engine);
@@ -782,10 +775,10 @@ test__dlck_engine_start__io_init_failure(void **state)
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS_0, 0, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
-	EXPECT_DLCK_XSTREAM_CREATE(MOCK_XSS(1), -1, DER_SUCCESS, MOCK_XSTREAM(1), MOCK_POOL(1));
-	EXPECT_DLCK_XSTREAM_INIT(MOCK_XSS(1), DER_SUCCESS);
-	EXPECT_DLCK_XSTREAM_INIT(MOCK_XSS_0, -DER_NOMEM);
+	EXPECT_DLCK_XSTREAM_CREATE(CTX_XSS_0, 0, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
+	EXPECT_DLCK_XSTREAM_CREATE(CTX_XSS(1), -1, DER_SUCCESS, MOCK_XSTREAM(1), MOCK_POOL(1));
+	EXPECT_DLCK_XSTREAM_INIT(CTX_XSS(1), DER_SUCCESS);
+	EXPECT_DLCK_XSTREAM_INIT(CTX_XSS_0, -DER_NOMEM);
 	EXPECT_DLCK_XSTREAM_STOP_ALL_NO_ERROR(ctx->xss, ctx->args.targets);
 
 	rc = dlck_engine_start(&ctx->engine);
@@ -803,7 +796,7 @@ test__dlck_engine_stop__success(void **state)
 	int            rc;
 
 	for (int i = 0; i <= ctx->args.targets; ++i) {
-		EXPECT_DLCK_XSTREAM_STOP(MOCK_XSS(i), DER_SUCCESS);
+		EXPECT_DLCK_XSTREAM_STOP(CTX_XSS(i), DER_SUCCESS);
 	}
 
 	rc = dlck_engine_stop(&ctx->engine);
@@ -818,8 +811,8 @@ test__dlck_engine_stop__xstream_failure(void **state)
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	EXPECT_DLCK_XSTREAM_STOP(MOCK_XSS_0, DER_SUCCESS);
-	EXPECT_DLCK_XSTREAM_STOP(MOCK_XSS(1), -DER_INVAL);
+	EXPECT_DLCK_XSTREAM_STOP(CTX_XSS_0, DER_SUCCESS);
+	EXPECT_DLCK_XSTREAM_STOP(CTX_XSS(1), -DER_INVAL);
 	EXPECT_DLCK_XSTREAM_STOP_ALL_NO_ERROR(ctx->xss, ctx->args.targets);
 
 	rc = dlck_engine_stop(&ctx->engine);

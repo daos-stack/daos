@@ -316,7 +316,7 @@ exec_one(void *arg)
 }
 
 /**
- * Allocate and populate arguments for an execution stream.
+ * Allocate and populate arguments for a xstream.
  */
 static int
 arg_alloc(struct dlck_engine *engine, int idx, void *input_arg, void **output_arg)
@@ -343,7 +343,7 @@ arg_alloc(struct dlck_engine *engine, int idx, void *input_arg, void **output_ar
 }
 
 /**
- * Free an execution stream's arguments.
+ * Free an execution xstream's arguments.
  */
 static void
 arg_free(void *unused, void **arg)

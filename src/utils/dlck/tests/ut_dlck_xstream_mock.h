@@ -16,13 +16,13 @@
 #define MOCK_THREAD(IDX)   ((ABT_thread)(uintptr_t)(0x3000 + (IDX)))
 #define MOCK_XSTREAM(IDX)  ((ABT_xstream)(uintptr_t)(0x4000 + (IDX)))
 
-#define EXPECT_DLCK_XSTREAM_CREATE(XS, TGT_ID, RC, STREAM, POOL)                                   \
+#define EXPECT_DLCK_XSTREAM_CREATE(XS, TGT_ID, RC, XSTREAM, POOL)                                  \
 	do {                                                                                       \
 		expect_value(dlck_xstream_create, xs, XS);                                         \
 		expect_value(dlck_xstream_create, xs->tgt_id, TGT_ID);                             \
 		will_return(dlck_xstream_create, RC);                                              \
 		if ((RC) == DER_SUCCESS) {                                                         \
-			will_return(dlck_xstream_create, STREAM);                                  \
+			will_return(dlck_xstream_create, XSTREAM);                                 \
 			will_return(dlck_xstream_create, POOL);                                    \
 		}                                                                                  \
 	} while (0)

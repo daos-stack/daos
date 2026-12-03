@@ -174,7 +174,7 @@ __wrap_ABT_xstream_create(ABT_sched sched, ABT_xstream *newxstream)
 {
 	int rc;
 
-	check_expected(sched);
+	check_expected_ptr(sched);
 	assert_non_null(newxstream);
 	rc = mock_type(int);
 	if (rc == ABT_SUCCESS) {
@@ -189,7 +189,7 @@ __wrap_ABT_xstream_get_main_pools(ABT_xstream xstream, int max_pools, ABT_pool *
 {
 	int rc;
 
-	check_expected(xstream);
+	check_expected_ptr(xstream);
 	check_expected(max_pools);
 	assert_non_null(pools);
 	rc = mock_type(int);
