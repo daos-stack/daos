@@ -143,3 +143,13 @@ The helper requires nonzero GPU SEND/RECV counters and, in the GPU-server case,
 nonzero GPU READ/WRITE counters. An old binary ignoring execution options cannot
 silently pass as a GPU implementation. Use `--cpu-binary /path/to/older/smoke`
 to test against the previous CPU implementation (with its matching loader paths).
+
+## GPU-owned RPC development
+
+The `jlo/daos-gpu-client` branch adds a separate owner-stream session API and
+GPU RPC engine under `src/cart/native/gpu/`. Host setup leases fresh endpoints
+and all registrations exclusively to the GPU stream. This is separate from
+the original host-progress adapter above. See `src/client/gpu/README.md` for
+the no-host-progress transport smoke test and the explicitly remaining DAOS
+object, bulk-lease, recovery and DFS work. No device DAOS storage API is
+advertised by that transport test.

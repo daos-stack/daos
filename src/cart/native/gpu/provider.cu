@@ -14,10 +14,12 @@
 #include <climits>
 #include <new>
 extern "C" {
-#include "transport.h"
+#include "../transport.h"
 }
 #include <cuda_runtime.h>
-#include "gpu_state.h"
+#include "../gpu_state.h"
+#include "host.h"
+#include "verbs.cuh"
 #include <doca_dev.h>
 #include <doca_umem.h>
 #include <doca_uar.h>
@@ -27,12 +29,6 @@ extern "C" {
 #include <doca_gpunetio_dev_verbs_twosided.cuh>
 #include <doca_gpunetio_dev_verbs_onesided.cuh>
 #include <infiniband/verbs.h>
-#include <algorithm>
-#include <cerrno>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <climits>
 
 namespace
 {
@@ -157,31 +153,36 @@ drive(doca_gpu_dev_verbs_qp *qp, gpu_work *work, unsigned depth)
 } // namespace
 
 struct crt_native_ep {
-	crt_native_config        config     = {};
-	crt_native_address       local      = {};
-	ibv_context             *ib         = nullptr;
-	doca_verbs_context      *context    = nullptr;
-	doca_verbs_pd           *pd         = nullptr;
-	doca_dev                *dev        = nullptr;
-	doca_gpu                *gpu        = nullptr;
-	doca_uar                *uar        = nullptr;
-	doca_verbs_cq_attr      *cq_attr    = nullptr;
-	doca_verbs_qp_init_attr *qp_init    = nullptr;
-	doca_verbs_qp_attr      *qp_attr    = nullptr;
-	doca_verbs_qp           *qp         = nullptr;
-	doca_verbs_cq           *cq[2]      = {};
-	gpu_buffer               buffers[4] = {}; /* SQ CQ, RQ CQ, QP WQ, QP DBR */
-	doca_gpu_verbs_qp       *exported   = nullptr;
-	doca_gpu_dev_verbs_qp   *device_qp  = nullptr;
-	cudaStream_t             stream     = nullptr;
-	gpu_work                *work = nullptr, *device_work = nullptr;
-	operation               *operations  = nullptr;
-	gpu_operation           *records     = nullptr;
-	unsigned                 outstanding = 0, registrations = 0, reads = 0, read_limit = 1;
-	unsigned                 cursor    = 0;
-	bool                     in_flight = false, closing = false, connected = false;
-	int                      failure = 0;
-	crt_native_stats         stats   = {};
+	crt_native_config         config     = {};
+	crt_native_address        local      = {};
+	ibv_context              *ib         = nullptr;
+	doca_verbs_context       *context    = nullptr;
+	doca_verbs_pd            *pd         = nullptr;
+	doca_dev                 *dev        = nullptr;
+	doca_gpu                 *gpu        = nullptr;
+	doca_uar                 *uar        = nullptr;
+	doca_verbs_cq_attr       *cq_attr    = nullptr;
+	doca_verbs_qp_init_attr  *qp_init    = nullptr;
+	doca_verbs_qp_attr       *qp_attr    = nullptr;
+	doca_verbs_qp            *qp         = nullptr;
+	doca_verbs_cq            *cq[2]      = {};
+	gpu_buffer                buffers[4] = {}; /* SQ CQ, RQ CQ, QP WQ, QP DBR */
+	doca_gpu_verbs_qp        *exported   = nullptr;
+	doca_gpu_dev_verbs_qp    *device_qp  = nullptr;
+	cudaStream_t              stream     = nullptr;
+	gpu_work                 *work = nullptr, *device_work = nullptr;
+	operation                *operations  = nullptr;
+	gpu_operation            *records     = nullptr;
+	unsigned                  outstanding = 0, registrations = 0, reads = 0, read_limit = 1;
+	unsigned                  cursor    = 0;
+	bool                      in_flight = false, closing = false, connected = false;
+	int                       failure      = 0;
+	crt_native_stats          stats        = {};
+	bool                      device_owned = false;
+	cudaStream_t              owner_stream = nullptr;
+	crt_gpu::verbs_transport *device_view  = nullptr;
+	crt_native_mr           **leased_mrs   = nullptr;
+	unsigned                  leased_count = 0;
 };
 struct crt_native_mr {
 	crt_native_ep *owner;
@@ -289,6 +290,8 @@ resources(crt_native_ep *ep)
 static int
 stop(crt_native_ep *ep)
 {
+	if (ep->device_owned)
+		return EBUSY;
 	ep->closing = true;
 	if (ep->stream) {
 		if (cudaStreamQuery(ep->stream) == cudaErrorNotReady)
@@ -573,7 +576,7 @@ reg(crt_native_ep *ep, void *p, size_t size, unsigned access, crt_native_mr **ou
     crt_native_remote_memory *remote)
 {
 	if (!ep || !p || !size || !out || !remote || ep->closing || access & ~3u ||
-	    size > UINTPTR_MAX - reinterpret_cast<uintptr_t>(p))
+	    ep->device_owned || size > UINTPTR_MAX - reinterpret_cast<uintptr_t>(p))
 		return EINVAL;
 	*out    = nullptr;
 	auto *m = new (std::nothrow) crt_native_mr{ep, nullptr, 0, access};
@@ -616,6 +619,8 @@ post(crt_native_ep *ep, crt_native_opcode opcode, crt_native_mr *m, size_t offse
 	    opcode > CRT_NATIVE_WRITE || offset > m->mr->length ||
 	    length > m->mr->length - offset || !length)
 		return EINVAL;
+	if (ep->device_owned)
+		return EBUSY;
 	if (ep->failure)
 		return ep->failure;
 	if (length > DOCA_GPUNETIO_VERBS_MAX_TRANSFER_SIZE)
@@ -678,6 +683,8 @@ progress(crt_native_ep *ep, crt_native_completion *out, unsigned capacity, unsig
 	if (!ep || !count || (capacity && !out))
 		return EINVAL;
 	*count = 0;
+	if (ep->device_owned)
+		return EBUSY;
 	device_guard guard(ep->config.gpu_device);
 	if (guard.error != cudaSuccess)
 		return EIO;
@@ -760,3 +767,93 @@ extern "C" const struct crt_native_ops crt_native_gpunetio_ops = {
     "doca-gpunetio", nullptr, nullptr, nullptr, nullptr, get_stats, capacity, open_ep, address,
     connect_ep,      reg,     dereg,   post,    nullptr, progress,  begin,    quiesce, close_ep,
 };
+
+/* Setup/recovery only. Never called by the steady-state GPU owner. */
+int
+crt_native_gpu_lease_begin(crt_native_ep *ep, crt_native_mr *const *mrs, unsigned count,
+			   cudaStream_t stream, crt_gpu::verbs_transport **out)
+{
+	if (!out)
+		return EINVAL;
+	*out = nullptr;
+	if (!ep || !mrs || !count || count > 4096 || !stream || ep->device_owned || ep->closing ||
+	    ep->failure || !ep->connected || ep->outstanding || ep->in_flight ||
+	    ep->work->sq_cons || ep->work->rq_cons)
+		return EINVAL;
+	device_guard guard(ep->config.gpu_device);
+	if (guard.error != cudaSuccess)
+		return EIO;
+	/* A fresh stream, or an already quiescent caller stream, is required. */
+	if (cudaStreamQuery(stream) != cudaSuccess)
+		return EBUSY;
+	for (unsigned i = 0; i < count; i++) {
+		if (!mrs[i] || mrs[i]->owner != ep || mrs[i]->references)
+			return EINVAL;
+		for (unsigned j = 0; j < i; j++)
+			if (mrs[i] == mrs[j])
+				return EINVAL;
+	}
+	auto **retained = new (std::nothrow) crt_native_mr *[count];
+	if (!retained)
+		return ENOMEM;
+	size_t bytes = sizeof(crt_gpu::verbs_transport) + count * sizeof(crt_gpu::region) +
+		       ep->config.depth * sizeof(crt_gpu::pending);
+	crt_gpu::verbs_transport *view = nullptr;
+	if (cudaMallocManaged(reinterpret_cast<void **>(&view), bytes) != cudaSuccess) {
+		delete[] retained;
+		return ENOMEM;
+	}
+	memset(view, 0, bytes);
+	view->qp           = ep->device_qp;
+	view->regions      = reinterpret_cast<crt_gpu::region *>(view + 1);
+	view->operations   = reinterpret_cast<crt_gpu::pending *>(view->regions + count);
+	view->region_count = count;
+	view->depth        = ep->config.depth;
+	view->read_limit   = ep->read_limit;
+	for (unsigned i = 0; i < count; i++) {
+		retained[i] = mrs[i];
+		mrs[i]->references++;
+		view->regions[i] = {reinterpret_cast<uint64_t>(mrs[i]->mr->addr),
+				    mrs[i]->mr->length, mrs[i]->mr->lkey};
+	}
+	ep->device_owned = true;
+	ep->owner_stream = stream;
+	ep->device_view  = view;
+	ep->leased_mrs   = retained;
+	ep->leased_count = count;
+	*out             = view;
+	return 0;
+}
+int
+crt_native_gpu_lease_end(crt_native_ep *ep)
+{
+	if (!ep || !ep->device_owned)
+		return EINVAL;
+	device_guard guard(ep->config.gpu_device);
+	if (guard.error != cudaSuccess)
+		return EIO;
+	auto rc = cudaStreamQuery(ep->owner_stream);
+	if (rc == cudaErrorNotReady)
+		return EBUSY;
+	if (rc != cudaSuccess || cudaStreamSynchronize(ep->owner_stream) != cudaSuccess)
+		return EIO;
+	/* Keep the lease and MR references on every cleanup failure. stop() may
+	 * partially revoke hardware, so no additional GPU work may be submitted
+	 * after the first lease_end call, even when it returns an error. */
+	ep->device_owned = false;
+	int error        = stop(ep);
+	ep->device_owned = true;
+	if (error)
+		return error;
+	if (ep->device_view && cudaFree(ep->device_view) != cudaSuccess)
+		return EIO;
+	ep->device_view = nullptr;
+	for (unsigned i = 0; i < ep->leased_count; i++)
+		ep->leased_mrs[i]->references--;
+	delete[] ep->leased_mrs;
+	ep->leased_mrs   = nullptr;
+	ep->leased_count = 0;
+	ep->device_owned = false;
+	ep->owner_stream = nullptr;
+	return 0;
+}
