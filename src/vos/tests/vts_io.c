@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2016-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -3057,6 +3057,168 @@ static const struct CMUnitTest iterator_tests[] = {
      NULL},
 };
 
+/** What the filter callback is given as id_agg_write, per level. */
+struct agg_write_info {
+	daos_epoch_t awi_obj;
+	daos_epoch_t awi_dkey;
+	daos_epoch_t awi_akey;
+};
+
+static int
+agg_write_filter_cb(daos_handle_t ih, vos_iter_desc_t *desc, void *cb_arg, unsigned int *acts)
+{
+	struct agg_write_info *info = cb_arg;
+
+	switch (desc->id_type) {
+	case VOS_ITER_OBJ:
+		info->awi_obj = desc->id_agg_write;
+		break;
+	case VOS_ITER_DKEY:
+		info->awi_dkey = desc->id_agg_write;
+		break;
+	case VOS_ITER_AKEY:
+		info->awi_akey = desc->id_agg_write;
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
+static int
+agg_write_pre_cb(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
+		 vos_iter_param_t *param, void *cb_arg, unsigned int *acts)
+{
+	return 0;
+}
+
+static void
+agg_write_iterate(struct io_test_args *arg, uint32_t flags, struct agg_write_info *info)
+{
+	vos_iter_param_t        param   = {0};
+	struct vos_iter_anchors anchors = {0};
+	int                     rc;
+
+	memset(info, 0, sizeof(*info));
+	param.ip_hdl        = arg->ctx.tc_co_hdl;
+	param.ip_flags      = VOS_IT_RECX_VISIBLE | flags;
+	param.ip_epc_expr   = VOS_IT_EPC_RR;
+	param.ip_ih         = DAOS_HDL_INVAL;
+	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
+	param.ip_filter_cb  = agg_write_filter_cb;
+	param.ip_filter_arg = info;
+	rc = vos_iterate(&param, VOS_ITER_OBJ, true, &anchors, agg_write_pre_cb, NULL, info, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/* With VOS_IT_AGG_LAST_WRITE the filter callback gets the epoch of the latest write of the object,
+ * and what the write timestamp cache has for a key, rather than the timestamp of the last write
+ * which needs aggregation: that one is not updated by every write.
+ */
+static void
+iter_agg_last_write_test(void **state)
+{
+	struct io_test_args  *arg = *state;
+	struct agg_write_info info;
+	struct vos_obj_df    *obj_df;
+	struct dtx_handle    *dth;
+	daos_epoch_t          tx_epoch;
+	daos_key_t            dkey;
+	daos_iod_t            iod = {0};
+	daos_recx_t           recx;
+	d_sg_list_t           sgl;
+	d_iov_t               val_iov;
+	char                  buf[16];
+	char                  dkey_buf[UPDATE_DKEY_SIZE];
+	char                  akey_buf[UPDATE_AKEY_SIZE];
+	unsigned long         old_flags = arg->ta_flags;
+	int                   rc;
+
+	arg->ta_flags = 0;
+	test_args_reset(arg, VPOOL_SIZE, 0, VPOOL_SIZE, 0);
+	/* have the timestamp of the writes which need aggregation recorded */
+	vos_hdl2pool(arg->ctx.tc_po_hdl)->vp_feats |= VOS_POOL_FEAT_AGG_OPT;
+
+	arg->oid = gen_oid(arg->otype);
+	vts_key_gen(&dkey_buf[0], arg->dkey_size, true, arg);
+	set_iov(&dkey, &dkey_buf[0], is_daos_obj_type_set(arg->otype, DAOS_OT_DKEY_UINT64));
+	vts_key_gen(&akey_buf[0], arg->akey_size, false, arg);
+	set_iov(&iod.iod_name, &akey_buf[0], is_daos_obj_type_set(arg->otype, DAOS_OT_AKEY_UINT64));
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_size  = 1;
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+	memset(buf, 'x', sizeof(buf));
+	d_iov_set(&val_iov, buf, sizeof(buf));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &val_iov;
+
+	/* an overwrite needs aggregation */
+	recx.rx_idx = 0;
+	recx.rx_nr  = sizeof(buf);
+	rc          = io_test_obj_update(arg, 10, 0, &dkey, &iod, &sgl, NULL, true);
+	assert_rc_equal(rc, 0);
+	rc = io_test_obj_update(arg, 20, 0, &dkey, &iod, &sgl, NULL, true);
+	assert_rc_equal(rc, 0);
+	/* an extent which is neither overlapped nor adjacent does not */
+	recx.rx_idx = 1000;
+	rc          = io_test_obj_update(arg, 30, 0, &dkey, &iod, &sgl, NULL, true);
+	assert_rc_equal(rc, 0);
+
+	agg_write_iterate(arg, 0, &info);
+	assert_int_equal(info.awi_obj, 20);
+	assert_int_equal(info.awi_dkey, 20);
+	assert_int_equal(info.awi_akey, 20);
+
+	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
+	assert_int_equal(info.awi_obj, 30);
+	assert_true(info.awi_dkey == DAOS_EPOCH_MAX);
+	assert_true(info.awi_akey == DAOS_EPOCH_MAX);
+
+	/* A write with DTX is seen by the write timestamp cache of the keys. Its epoch has to be
+	 * above the bound of the container, which is the HLC of the open.
+	 */
+	tx_epoch      = d_hlc_get();
+	arg->ta_flags = TF_ZERO_COPY;
+	recx.rx_idx   = 2000;
+	vts_dtx_begin(&arg->oid, arg->ctx.tc_co_hdl, tx_epoch, 0, &dth);
+	rc = io_test_obj_update(arg, tx_epoch, 0, &dkey, &iod, &sgl, dth, true);
+	assert_rc_equal(rc, 0);
+	vts_dtx_end(dth);
+	arg->ta_flags = 0;
+	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
+	assert_true(info.awi_obj == tx_epoch);
+	assert_true(info.awi_dkey == tx_epoch);
+	assert_true(info.awi_akey == tx_epoch);
+
+	/* A later one without DTX, as of migration, is not: the keys still report the write
+	 * before it, only the object tells. The caller has to know about such writes.
+	 */
+	recx.rx_idx = 3000;
+	rc          = io_test_obj_update(arg, tx_epoch + 1, 0, &dkey, &iod, &sgl, NULL, true);
+	assert_rc_equal(rc, 0);
+	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
+	assert_true(info.awi_obj == tx_epoch + 1);
+	assert_true(info.awi_dkey == tx_epoch);
+	assert_true(info.awi_akey == tx_epoch);
+
+	/* the stored timestamp is still what the iterator gives without the flag */
+	agg_write_iterate(arg, 0, &info);
+	assert_int_equal(info.awi_obj, 20);
+	assert_int_equal(info.awi_akey, 20);
+
+	/* the epoch of the latest write of the object is not known */
+	rc = vos_oi_find(vos_hdl2cont(arg->ctx.tc_co_hdl), arg->oid, &obj_df, NULL);
+	assert_rc_equal(rc, 0);
+	obj_df->vo_max_write = 0;
+	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
+	assert_true(info.awi_obj == DAOS_EPOCH_MAX);
+	obj_df->vo_max_write = tx_epoch + 1;
+
+	arg->ta_flags = old_flags;
+}
+
 static const struct CMUnitTest io_tests[] = {
     {"VOS203: Simple update/fetch/verify test", io_simple_one_key, NULL, NULL},
     {"VOS204: Simple Punch test", io_simple_punch, NULL, NULL},
@@ -3070,6 +3232,7 @@ static const struct CMUnitTest io_tests[] = {
     {"VOS245.1: Object iter test with anchor (for oid)", oid_iter_test_with_anchor,
      oid_iter_test_setup, NULL},
     {"VOS250.0: vos_iterate tests - Check single callback", vos_iterate_test, NULL, NULL},
+    {"VOS250.1: vos_iterate with VOS_IT_AGG_LAST_WRITE", iter_agg_last_write_test, NULL, NULL},
     {"VOS280: Same Obj ID on two containers (obj_cache test)", io_simple_one_key_cross_container,
      NULL, NULL},
     {"VOS281.0: Fetch from non existent object", io_fetch_no_exist_object, NULL, NULL},

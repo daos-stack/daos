@@ -691,6 +691,11 @@ cont_child_alloc_ref(void *co_uuid, unsigned int ksize, void *po_uuid,
 	if (cont == NULL)
 		return -DER_NOMEM;
 
+	/* What was written without DTX before is not known. The write timestamp cache of the keys
+	 * can be older than this container child: it belongs to the xstream.
+	 */
+	cont->sc_ec_nontx_timestamp = d_hlc_get();
+
 	rc = ABT_mutex_create(&cont->sc_open_mutex);
 	if (rc != ABT_SUCCESS) {
 		rc = dss_abterr2der(rc);
@@ -2832,13 +2837,16 @@ ds_cont_eph_report(struct ds_pool *pool)
 		    (min_ec_agg_eph != 0 && ec_eph->cte_last_ec_agg_epoch != 0 &&
 		     min_ec_agg_eph <= ec_eph->cte_last_ec_agg_epoch &&
 		     min_stable_eph <= ec_eph->cte_last_stable_epoch)) {
+			/* The EC aggregation epoch of a target can go back: a scan finds a replica
+			 * to be visited again below it, or a forced scan reports its ranges one by
+			 * one. Only the stable epoch is not expected to.
+			 */
 			if (min_ec_agg_eph > 0 && min_stable_eph > 0 &&
-			    (min_ec_agg_eph < ec_eph->cte_last_ec_agg_epoch ||
-			     min_stable_eph < ec_eph->cte_last_stable_epoch))
-				D_ERROR("ignore for now, min_ec_agg_eph " DF_X64 " < " DF_X64 ", "
-					"or min_stable_eph " DF_X64 " < " DF_X64 ", " DF_UUID "\n",
-					min_ec_agg_eph, ec_eph->cte_last_ec_agg_epoch,
+			    min_stable_eph < ec_eph->cte_last_stable_epoch)
+				D_ERROR("ignore for now, min_stable_eph " DF_X64 " < " DF_X64 ", "
+					"min_ec_agg_eph " DF_X64 "/" DF_X64 ", " DF_UUID "\n",
 					min_stable_eph, ec_eph->cte_last_stable_epoch,
+					min_ec_agg_eph, ec_eph->cte_last_ec_agg_epoch,
 					DP_UUID(ec_eph->cte_cont_uuid));
 			else
 				D_DEBUG(DB_MD,
@@ -2962,4 +2970,11 @@ void
 ds_cont_ec_timestamp_update(struct ds_cont_child *cont)
 {
 	cont->sc_ec_update_timestamp = d_hlc_get();
+}
+
+void
+ds_cont_ec_nontx_timestamp_update(struct ds_cont_child *cont)
+{
+	cont->sc_ec_update_timestamp = d_hlc_get();
+	cont->sc_ec_nontx_timestamp  = cont->sc_ec_update_timestamp;
 }

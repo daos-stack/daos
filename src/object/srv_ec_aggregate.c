@@ -58,6 +58,7 @@
 #include <daos_srv/srv_obj_ec.h>
 #include "obj_ec.h"
 #include "srv_internal.h"
+#include "srv_ec_agg_range.h"
 
 #define EC_AGG_ITERATION_MAX	1024
 #define EC_AGG_PROCESS_CREDITS  128
@@ -135,7 +136,7 @@ struct ec_agg_param {
 	struct ec_agg_pool_info	 ap_pool_info;	 /* pool/cont info            */
 	struct ec_agg_entry	 ap_agg_entry;	 /* entry used for each OID   */
 	daos_epoch_range_t	 ap_epr;	 /* hi/lo extent threshold    */
-	daos_epoch_t		 ap_filter_eph;	 /* Aggregatable filter epoch */
+	struct ec_agg_range      ap_range;       /* Epoch range being processed */
 	daos_epoch_t		 ap_min_unagg_eph; /* minimum unaggregate epoch */
 	/* HLC when this aggregation was set up, i.e. not older than any rebuild finished before
 	 * the engine started, see agg_stripe_has_newer().
@@ -2667,15 +2668,22 @@ agg_filter(daos_handle_t ih, vos_iter_desc_t *desc, void *cb_arg, unsigned int *
 	}
 
 check:
-	if (desc->id_agg_write <= agg_param->ap_filter_eph) {
+	/* An object is left out by the epoch of its latest write, a key of an object which passed
+	 * by the write timestamp cache if that can be relied on, see VOS_IT_AGG_LAST_WRITE.
+	 */
+	if (desc->id_type == VOS_ITER_OBJ
+		? ec_agg_range_skip_obj(&agg_param->ap_range, desc->id_agg_write)
+		: ec_agg_range_skip_key(&agg_param->ap_range, desc->id_agg_write)) {
 		if (desc->id_type == VOS_ITER_OBJ)
-			D_DEBUG(DB_EPC, "Skip oid:"DF_UOID" agg_epoch="DF_X64" filter="DF_X64"\n",
+			D_DEBUG(DB_EPC,
+				"Skip oid:" DF_UOID " last write=" DF_X64 " filter=" DF_X64 "\n",
 				DP_UOID(desc->id_oid), desc->id_agg_write,
-				agg_param->ap_filter_eph);
+				agg_param->ap_range.ar_filter_eph);
 		else
-			D_DEBUG(DB_EPC, "Skip key:"DF_KEY" agg_epoch="DF_X64" filter="DF_X64"\n",
+			D_DEBUG(DB_EPC,
+				"Skip key:" DF_KEY " last write=" DF_X64 " filter=" DF_X64 "\n",
 				DP_KEY(&desc->id_key), desc->id_agg_write,
-				agg_param->ap_filter_eph);
+				agg_param->ap_range.ar_filter_eph);
 		agg_param->ap_credits += EC_AGG_FILTER_CREDITS;
 		*acts = VOS_ITER_CB_SKIP;
 		goto done;
@@ -2970,7 +2978,8 @@ cont_ec_aggregate_cb(struct ds_cont_child *cont, daos_epoch_range_t *epr,
 	struct dtx_id		 dti = { 0 };
 	struct dtx_epoch	 epoch = { 0 };
 	daos_unit_oid_t		 oid = { 0 };
-	uint64_t                  ec_agg_eph;
+	struct ec_agg_range      *range = &ec_agg_param->ap_range;
+	daos_epoch_t              report;
 	int			 blocks = 0;
 	int			 rc = 0;
 
@@ -2991,7 +3000,7 @@ cont_ec_aggregate_cb(struct ds_cont_child *cont, daos_epoch_range_t *epr,
 	if (!cont->sc_ec_agg_eph_valid) {
 		D_DEBUG(DB_EPC, DF_CONT ": pause EC aggregation for sc_ec_agg_eph_boundary.\n",
 			DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid));
-		return 0;
+		return ec_agg_range_no_boundary(flags & VOS_AGG_FL_FORCE_SCAN);
 	}
 
 	if (cont->sc_ec_agg_eph == 0) {
@@ -3001,38 +3010,33 @@ cont_ec_aggregate_cb(struct ds_cont_child *cont, daos_epoch_range_t *epr,
 		cont->sc_ec_agg_eph = cont->sc_ec_agg_eph_boundary;
 	}
 
-	if (cont->sc_ec_update_timestamp == 0) {
-		vos_cont_info_t info;
-
-		/* load the timestamp of the last write that can be aggregated from VOS */
-		vos_cont_query(ec_agg_param->ap_cont_handle, &info);
-		cont->sc_ec_update_timestamp = info.ci_agg_write;
-	}
-
-	ec_agg_eph                     = cont->sc_ec_agg_eph;
+	/* The timestamp which VOS stores for the writes which need aggregation is not used: it is
+	 * not maintained for every write, and zero does not mean "nothing to aggregate".
+	 */
 	ec_agg_param->ap_min_unagg_eph = DAOS_EPOCH_MAX;
-	if (flags & VOS_AGG_FL_FORCE_SCAN) {
-		/** We don't want to use the latest container aggregation epoch for the filter
-		 *  in this case.   We instead use the lower bound of the epoch range.
-		 */
-		ec_agg_param->ap_filter_eph = epr->epr_lo;
-	} else {
-		ec_agg_param->ap_filter_eph = MAX(epr->epr_lo, cont->sc_ec_agg_eph);
-	}
-
-	if (ec_agg_param->ap_filter_eph != 0 &&
-	    ec_agg_param->ap_filter_eph >= cont->sc_ec_update_timestamp) {
+	switch (ec_agg_range_begin(range, epr, flags & VOS_AGG_FL_FORCE_SCAN, cont->sc_ec_agg_eph,
+				   cont->sc_pool->spc_map_version, d_hlc_get(),
+				   cont->sc_ec_nontx_timestamp, &cont->sc_ec_update_timestamp)) {
+	case EC_AGG_RANGE_SKIP:
+		D_DEBUG(DB_EPC,
+			DF_CONT " range " DF_X64 "-" DF_X64 " does not continue " DF_X64 "\n",
+			DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), epr->epr_lo, epr->epr_hi,
+			cont->sc_ec_agg_eph);
+		return 0;
+	case EC_AGG_RANGE_IDLE:
 		D_DEBUG(DB_EPC, DF_CONT " skip EC agg " DF_U64 ">= " DF_U64 "\n",
-			DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), ec_agg_param->ap_filter_eph,
+			DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), range->ar_filter_eph,
 			cont->sc_ec_update_timestamp);
 		goto update_hae;
+	default:
+		break;
 	}
 
 	iter_param.ip_hdl		= cont->sc_hdl;
 	iter_param.ip_epr.epr_lo	= epr->epr_lo;
 	iter_param.ip_epr.epr_hi	= epr->epr_hi;
 	iter_param.ip_epc_expr		= VOS_IT_EPC_RR;
-	iter_param.ip_flags             = VOS_IT_RECX_VISIBLE | VOS_IT_FOR_AGG;
+	iter_param.ip_flags = VOS_IT_RECX_VISIBLE | VOS_IT_FOR_AGG | VOS_IT_AGG_LAST_WRITE;
 	iter_param.ip_recx.rx_idx	= 0ULL;
 	iter_param.ip_recx.rx_nr	= ~PARITY_INDICATOR;
 	iter_param.ip_filter_cb		= agg_filter;
@@ -3098,32 +3102,35 @@ update_hae:
 		/* If pool map updated during this round of aggregation, the sc_ec_agg_eph
 		 * possibly be reset by ds_cont_child_reset_ec_agg_eph_all().
 		 * For that case should not bump local sc_ec_agg_eph and rescan from the reset
-		 * value (sc_ec_agg_eph_boundary).
+		 * value (sc_ec_agg_eph_boundary): end the round, the next one selects its ranges
+		 * by the new epoch.
 		 */
-		if (cont->sc_ec_agg_eph != ec_agg_eph) {
-			D_INFO(DF_CONT " sc_ec_agg_eph changed from " DF_X64 " to " DF_X64
-				       " don't bump EC aggregation epoch",
-			       DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), ec_agg_eph,
-			       cont->sc_ec_agg_eph);
+		rc =
+		    ec_agg_range_end(range, cont->sc_pool->spc_map_version,
+				     ec_agg_param->ap_min_unagg_eph, &cont->sc_ec_agg_eph, &report);
+		if (rc == EC_AGG_RANGE_VOID) {
+			D_INFO(
+			    DF_CONT " sc_ec_agg_eph " DF_X64 " -> " DF_X64 ", map version %u -> %u,"
+				    " don't bump EC aggregation epoch",
+			    DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), range->ar_agg_eph,
+			    cont->sc_ec_agg_eph, range->ar_map_ver, cont->sc_pool->spc_map_version);
 			return rc;
 		}
 
-		/* rescan replicas left for the leader so they keep holding back the boundary */
-		cont->sc_ec_agg_eph =
-		    max(cont->sc_ec_agg_eph, min(epr->epr_hi, ec_agg_param->ap_min_unagg_eph - 1));
 		if (!cont->sc_stopping && cont->sc_query_ec_agg_eph) {
-			uint64_t orig, cur, cur_eph;
+			uint64_t orig, cur;
 
-			cur_eph = min(ec_agg_param->ap_min_unagg_eph, cont->sc_ec_agg_eph);
 			orig = d_hlc2sec(*cont->sc_query_ec_agg_eph);
-			cur     = d_hlc2sec(cur_eph);
-			if (orig && cur > orig && (cur - orig) >= 600)
+			cur  = d_hlc2sec(report);
+			/* a forced scan reports its ranges one by one, from the snapshots */
+			if (orig && cur > orig && (cur - orig) >= 600 &&
+			    !(flags & VOS_AGG_FL_FORCE_SCAN))
 				D_WARN(DF_CONT" Sluggish EC boundary bumping: "
 				       ""DF_U64" -> "DF_U64", gap:"DF_U64"\n",
 				       DP_CONT(cont->sc_pool_uuid, cont->sc_uuid),
 				       orig, cur, cur - orig);
 
-			*cont->sc_query_ec_agg_eph = cur_eph;
+			*cont->sc_query_ec_agg_eph = report;
 		}
 	}
 
