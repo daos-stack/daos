@@ -223,6 +223,12 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 			expSuite:         tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 			expCurveID:       tls.X25519,
 		},
+		"force TLS 1.2 ML-DSA does not work": {
+			genKey:           genMLDSAKeys,
+			clientForceTLS12: true,
+			serverForceTLS12: true,
+			expErr:           errors.New("handshake failed"),
+		},
 		"TLS 1.2 client deprecated ciphersuite": { // pre-2.8.2
 			genKey:           genRSAKeys,
 			clientForceTLS12: true,
