@@ -656,13 +656,14 @@ ivc_on_put(crt_iv_namespace_t ivns, d_sg_list_t *iv_value, void *priv)
 	int			 rc;
 
 	rc = iv_ns_lookup_by_ivns(ivns, &ns);
-	if (rc != 0) {
-		if (ns != NULL)
-			ds_iv_ns_put(ns); /* balance ivc_on_get */
+	if (ns == NULL)
 		return;
-	}
-	D_ASSERT(ns != NULL);
 
+	/*
+	 * If the ns is stopping (-DER_SHUTDOWN), the lookup does not take reference, but the
+	 * one taken by ivc_on_get() keeps the ns and the entry valid. Release the resources
+	 * held since ivc_on_get() in such case too, otherwise they will be leaked.
+	 */
 	D_ASSERT(priv_entry != NULL);
 
 	entry = priv_entry->entry;
@@ -684,7 +685,8 @@ ivc_on_put(crt_iv_namespace_t ivns, d_sg_list_t *iv_value, void *priv)
 
 put:
 	/* one for lookup, the other one for balanced the get */
-	ds_iv_ns_put(ns);
+	if (rc == 0)
+		ds_iv_ns_put(ns);
 	ds_iv_ns_put(ns);
 
 	return;
