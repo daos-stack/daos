@@ -5,6 +5,7 @@
 #ifndef DAOS_GPU_DFS_HOST_H
 #define DAOS_GPU_DFS_HOST_H
 #include <daos_fs.h>
+#include "oid_types.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -14,6 +15,14 @@ extern "C" {
 int
 daos_gpu_dfs_open(dfs_t *, dfs_obj_t *, daos_handle_t *, uint64_t *chunk, uint32_t *readable,
 		  uint32_t *writable);
+/* Setup only. Reserve a new container prefix, independent of the CPU DFS
+ * mount's OID allocator. A failed setup may burn a prefix but never reuses it.
+ * The caller must not duplicate/reinitialize the returned live lease.
+ * Returns positive errno, consistently with libdfs.
+ */
+int
+daos_gpu_dfs_oid_reserve(dfs_t *, uint32_t count, daos_oclass_id_t file_class,
+			 daos_oclass_id_t directory_class, struct dg_oid_lease *);
 #ifdef __cplusplus
 }
 #endif

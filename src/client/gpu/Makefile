@@ -8,7 +8,8 @@ GPU_HEADERS = $(wildcard ../../cart/native/gpu/*.cuh)
 CPU_HEADERS = $(wildcard ../../cart/native/*.h)
 WARN = -std=c++17 -Wall -Wextra -Werror
 .PHONY: test clean
-test: $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer
+test: $(BUILD)/test_oid $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer
+	$(BUILD)/test_oid
 	$(BUILD)/test_dfs
 	$(BUILD)/test_object
 	$(BUILD)/test_queue
@@ -27,7 +28,7 @@ $(BUILD)/wire.o: ../../cart/native/wire.c $(CPU_HEADERS) | $(BUILD)
 $(BUILD)/test_codec: tests/test_codec.cpp $(GPU_HEADERS) $(BUILD)/wire.o | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< $(BUILD)/wire.o -o $@
 clean:
-	rm -f $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/wire.o $(BUILD)/cpu_rpc.o $(BUILD)/cpu_bulk.o $(BUILD)/cpu_proc.o $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer $(BUILD)/cpu_bulk_session.o
+	rm -f $(BUILD)/test_oid $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/wire.o $(BUILD)/cpu_rpc.o $(BUILD)/cpu_bulk.o $(BUILD)/cpu_proc.o $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer $(BUILD)/cpu_bulk_session.o
 
 $(BUILD)/test_rpc: tests/test_rpc.cpp $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
@@ -57,3 +58,6 @@ $(BUILD)/test_object: tests/test_object.cpp tests/object_fixture.h object.cuh ob
 
 $(BUILD)/test_dfs: tests/test_dfs.cpp tests/object_fixture.h dfs.cuh placement.cuh object.cuh object_types.h include/daos_gpu/queue.cuh include/daos_gpu/requests.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
+
+$(BUILD)/test_oid: tests/test_oid.cpp oid.cuh oid_types.h include/daos_gpu/queue.cuh | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(WARN) -pthread $< -o $@

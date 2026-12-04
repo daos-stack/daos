@@ -5,6 +5,7 @@
 #ifndef DAOS_GPU_CLIENT_CUH
 #define DAOS_GPU_CLIENT_CUH
 #include "dfs.cuh"
+#include "oid.cuh"
 #include "../../cart/native/gpu/progress.cuh"
 namespace daos_gpu
 {

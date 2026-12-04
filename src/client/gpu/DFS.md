@@ -154,3 +154,18 @@ all route QPs are revoked. A DFS client used only for control operations may
 pass a null application-buffer list with count zero. The node smoke now checks GPU grow, interior punch,
 shrink and truncate-to-zero through independent CPU libdfs reads. Hardware
 execution remains to be validated on the target node.
+
+## Device object-ID leases
+
+During setup, `daos_gpu_dfs_oid_reserve` obtains a fresh container-allocated
+64-bit prefix, and uses `daos_obj_generate_oid` to resolve the requested file
+and directory classes. Initialize one `oid_allocator` with that lease and a
+zero `next` counter. Device threads call `oid_allocate` concurrently; the shared
+counter assigns distinct low-32-bit suffixes across both object types. The
+high DAOS-owned type/class bits remain unchanged. No CPU request service runs.
+
+IDs are consumed permanently, including failed/canceled creates. Exhaustion
+returns `status::exhausted`, without wrapping. Stop device work before reserving
+and installing a new lease. Never copy/reset a live allocator, persist/replay a
+used lease, or install the same lease in independent allocators. A lease is an
+allocation grant, not proof that its objects exist or have a supported layout.
