@@ -923,6 +923,39 @@ class DmgCommand(DmgCommandBase):
         return self._get_json_result(("pool", "query"), pool=pool,
                                      show_enabled=show_enabled, health_only=health_only)
 
+    def pool_discard(self, pool, ranks, quiesce_sec=None):
+        """Submit an asynchronous discard of all targets on the selected ranks.
+
+        Args:
+            pool (str): Pool UUID or label.
+            ranks (str): Comma-separated engine rank ranges.
+            quiesce_sec (int, optional): Quiescence duration in seconds; 0 disables it.
+                Defaults to None, which uses the dmg default.
+
+        Returns:
+            CmdResult: Command result. Poll pool_query_discard for completion.
+
+        Raises:
+            CommandFailure: if the command fails.
+        """
+        return self._get_result(
+            ("pool", "discard"), pool=pool, ranks=ranks, quiesce_sec=quiesce_sec)
+
+    def pool_query_discard(self, pool, ranks):
+        """Query the per-rank progress of a pool discard.
+
+        Args:
+            pool (str): Pool UUID or label.
+            ranks (str): Comma-separated engine rank ranges.
+
+        Returns:
+            dict: The dmg JSON output, including response.states.
+
+        Raises:
+            CommandFailure: if the command fails.
+        """
+        return self._get_json_result(("pool", "query-discard"), pool=pool, ranks=ranks)
+
     def pool_query_targets(self, pool, rank=None, target_idx=None):
         """Call dmg pool query-targets.
 

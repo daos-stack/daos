@@ -147,6 +147,78 @@ message PoolReintResp {
 	int32 status = 1; // DAOS error code
 }
 
+// PoolDiscardReq starts an admin-initiated discard of DOWN/DOWNOUT ranks, a
+// preparation step before their data-sync reintegration. Always covers all
+// targets of each rank. Asynchronous on the involved ranks; poll the progress
+// with PoolDiscardQuery.
+message PoolDiscardReq {
+	string sys = 1; // DAOS system identifier
+	string id = 2; // uuid or label of the pool
+	repeated uint32 ranks = 3; // ranks to discard
+	repeated uint32 svc_ranks = 4; // List of pool service ranks
+	uint32 quiesce_sec = 5; // seconds to quiesce after the discard (NVMe GC settling)
+}
+
+// PoolDiscardResp returns the acceptance state of the discard request.
+message PoolDiscardResp {
+	message RankResult {
+		enum Outcome {
+			UNKNOWN = 0;
+			ACCEPTED = 1;
+			REUSED = 2;
+			REJECTED = 3;
+			NOT_SENT = 4;
+		}
+		uint32 rank = 1;
+		int32 status = 2;
+		Outcome outcome = 3;
+	}
+	int32 status = 1; // DAOS error code
+	repeated RankResult results = 2;
+}
+
+// PoolDiscardQueryReq requests the per-rank state of the last local discard.
+message PoolDiscardQueryReq {
+	string sys = 1; // DAOS system identifier
+	string id = 2; // uuid or label of the pool
+	repeated uint32 ranks = 3; // ranks to query
+	repeated uint32 svc_ranks = 4; // List of pool service ranks
+}
+
+// PoolDiscardQueryResp returns the per-rank discard progress.
+message PoolDiscardQueryResp {
+	message RankState {
+		// Phase of the local discard flow of one rank. A completed
+		// discard parks in DONE or FAILED until the engine restarts
+		// (back to NEVER) or a new discard starts over. Interpret the state
+		// together with source and map_version, not as completion for the
+		// current exclusion/reintegration cycle.
+		enum Phase {
+			NEVER = 0; // no discard since the engine started
+			DISCARDING = 1; // VOS discard in progress
+			QUIESCING = 2; // discard done, waiting for NVMe GC to settle
+			DONE = 3; // last discard succeeded; done_age_sec is valid
+			FAILED = 4; // last discard failed; status is valid
+		}
+		enum Source {
+			UNKNOWN = 0; // no recorded discard or source unavailable
+			MANUAL = 1; // admin-initiated whole-rank discard
+			AUTOMATIC = 2; // automatic reintegration/extension discard
+		}
+		uint32 rank = 1;
+		int32 query_status = 2;
+		Phase phase = 3;
+		uint64 done_age_sec = 4; // seconds since completion; only valid when phase = DONE
+		int32 status = 5; // DAOS error code; only valid when phase = FAILED
+		// MANUAL: leader validation version; AUTOMATIC: local map snapshot
+		// before starting discard. Zero means unknown, not the current version.
+		uint32 map_version = 6;
+		Source source = 7; // retained through DONE/FAILED
+	}
+	int32 status = 1; // DAOS error code
+	repeated RankState states = 2;
+}
+
 // ListPoolsReq represents a request to list pools on a given DAOS system.
 message ListPoolsReq {
 	string sys = 1; // DAOS system identifier
