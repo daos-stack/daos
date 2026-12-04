@@ -1,5 +1,5 @@
 /**
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -60,11 +60,31 @@ parser(int key, char *arg, struct argp_state *state)
 
 static struct argp argp = {empty_options, parser, NULL /** usage */, doc, children};
 
+/**
+ * Configure what the check command checks. Everything is enabled by default.
+ * Setting an environment variable disables the matching scope.
+ */
+static void
+dlck_env(struct dlck_control *ctrl)
+{
+	/** everything is enabled by default */
+	ctrl->scope.pools      = true;
+	ctrl->scope.containers = true;
+	ctrl->scope.objects    = true;
+
+	d_getenv_bool("DLCK_CHECK_POOLS", &ctrl->scope.pools);
+	d_getenv_bool("DLCK_CHECK_CONTAINERS", &ctrl->scope.containers);
+	d_getenv_bool("DLCK_CHECK_OBJECTS", &ctrl->scope.objects);
+}
+
 void
 dlck_args_parse(int argc, char *argv[], struct dlck_control *ctrl)
 {
-	error_t ret = argp_parse(&argp, argc, argv, ARGP_IN_ORDER, 0, ctrl);
+	error_t ret;
 
+	dlck_env(ctrl);
+
+	ret = argp_parse(&argp, argc, argv, ARGP_IN_ORDER, 0, ctrl);
 	if (ret != 0) {
 		D_ERROR("Parsing arguments failed: %d", ret);
 		exit(ret);
