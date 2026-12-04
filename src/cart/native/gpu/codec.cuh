@@ -106,7 +106,12 @@ envelope(void *buffer, size_t bytes, crt_native_header &h, bool decode)
 	if (c.integer(CRT_NATIVE_WIRE_VERSION, 1) != CRT_NATIVE_WIRE_VERSION)
 		return false;
 	crt_native_header v{};
-	v.type          = static_cast<crt_native_message_type>(c.integer(h.type, 1));
+	// Validate the wire integer before constructing a C++ enum. Casting an
+	// arbitrary byte first makes malformed-frame validation itself undefined.
+	uint64_t          type = c.integer(h.type, 1);
+	if (type != CRT_NATIVE_REQUEST && type != CRT_NATIVE_REPLY && type != CRT_NATIVE_RELEASE)
+		return false;
+	v.type          = static_cast<crt_native_message_type>(type);
 	v.release_count = static_cast<uint16_t>(c.integer(h.release_count, 2));
 	v.request_id    = c.integer(h.request_id, 8);
 	v.opcode        = static_cast<uint32_t>(c.integer(h.opcode, 4));

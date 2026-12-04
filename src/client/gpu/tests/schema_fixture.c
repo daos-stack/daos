@@ -1,0 +1,74 @@
+/*
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+#define D_LOGFAC DD_FAC(object)
+#include <daos/common.h>
+#include "../../../object/gpu/schema.h"
+#include "../../../object/obj_rpc.h"
+#include "../../../cart/native/cart_proc.h"
+#include "schema_fixture.h"
+int
+dg_schema_fixture(uint32_t dk, uint32_t ak, struct dg_object_binding *binding, void **out)
+{
+	struct dg_object_snapshot *s = calloc(1, sizeof(*s));
+	if (!s)
+		return -DER_NOMEM;
+	s->oid.id_pub.lo     = 123;
+	s->oid.id_pub.hi     = 456;
+	s->oid.id_layout_ver = 1;
+	for (unsigned i = 0; i < 16; i++) {
+		s->pool[i]      = i + 1;
+		s->coh[i]       = i + 17;
+		s->container[i] = i + 33;
+	}
+	s->version = 19;
+	s->rank    = 7;
+	s->tag     = 3;
+	s->dlen    = dk;
+	s->alen    = ak;
+	memset(binding, 0, sizeof(*binding));
+	binding->writable = 1;
+	int rc            = dg_object_build(s, DG_FETCH, &binding->fetch);
+	if (!rc)
+		rc = dg_object_build(s, DG_UPDATE, &binding->update);
+	if (rc) {
+		free(s);
+		return rc;
+	}
+	*out = s;
+	return 0;
+}
+void
+dg_schema_fixture_free(void *p)
+{
+	free(p);
+}
+int
+dg_schema_reference(void *p, uint32_t mode, const void *dk, const void *ak, uint64_t bytes,
+		    uint64_t stamp, const uint8_t uuid[16], const void *field, void *out,
+		    size_t cap, size_t *used)
+{
+	return dg_object_reference(p, mode, dk, ak, bytes, stamp, uuid, field, 44, out, cap, used);
+}
+int
+dg_schema_reply(uint32_t mode, int32_t rc, uint32_t version, uint64_t epoch, uint64_t bytes,
+		void *out, size_t capacity, size_t *used)
+{
+	struct obj_rw_v10_out reply = {0};
+	uint64_t              sizes = bytes, data = bytes;
+	uint32_t              nrs = bytes ? 1 : 0;
+	reply.orw_ret             = rc;
+	reply.orw_map_version     = version;
+	reply.orw_epoch           = epoch;
+	if (mode == DG_FETCH) {
+		reply.orw_iod_sizes.ca_count   = 1;
+		reply.orw_iod_sizes.ca_arrays  = &sizes;
+		reply.orw_data_sizes.ca_count  = 1;
+		reply.orw_data_sizes.ca_arrays = &data;
+		reply.orw_nrs.ca_count         = 1;
+		reply.orw_nrs.ca_arrays        = &nrs;
+	}
+	return crt_native_cart_run(CQF_obj_rw_v10.crf_proc_out, &reply, CRT_PROC_ENCODE, out,
+				   capacity, NULL, NULL, used);
+}

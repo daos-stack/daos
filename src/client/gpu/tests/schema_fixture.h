@@ -1,0 +1,23 @@
+/*
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+#ifndef DAOS_GPU_SCHEMA_FIXTURE_H
+#define DAOS_GPU_SCHEMA_FIXTURE_H
+#include "../object_types.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+int
+dg_schema_fixture(uint32_t, uint32_t, struct dg_object_binding *, void **);
+void
+dg_schema_fixture_free(void *);
+int
+dg_schema_reference(void *, uint32_t, const void *, const void *, uint64_t, uint64_t,
+		    const uint8_t[16], const void *, void *, size_t, size_t *);
+int
+dg_schema_reply(uint32_t, int32_t, uint32_t, uint64_t, uint64_t, void *, size_t, size_t *);
+#ifdef __cplusplus
+}
+#endif
+#endif

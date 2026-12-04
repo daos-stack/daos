@@ -2,17 +2,21 @@
 
 Branch: `jlo/daos-gpu-client`, based on `jlo/cart-native-verbs`.
 
-**This branch does not yet provide GPU-native DAOS object or DFS I/O.** It
-implements the device request-queue, native RPC and bulk transport foundation.
-There is no CPU request service and no implicit CPU fallback. A successful
-transport smoke test must not be reported as a successful DAOS storage test.
+This branch implements GPU-owned request queues, native RPC/bulk transport and
+an initial GPU-native single-value DAOS object client. There is no CPU request
+service or implicit CPU fallback. See [OBJECTS.md](OBJECTS.md) for the supported
+object subset, recovery contract and real storage smoke test. DFS I/O remains
+unimplemented. Target-node validation is still required.
 
 ## Code boundaries
 
 | Location | Responsibility |
 | --- | --- |
 | `src/client/gpu/include/daos_gpu/queue.cuh` | Bounded producer lanes, tickets, ownership and completions |
-| `src/client/gpu/include/daos_gpu/requests.cuh` | Object/file request construction; storage dispatch is not implemented |
+| `src/client/gpu/include/daos_gpu/requests.cuh` | Object/file descriptor construction; object subset dispatched by `object.cuh` |
+| `src/client/gpu/object.cuh` | Device object encoding, reply validation, clock and dispatch |
+| `src/client/gpu/client.*` | Object client setup, stream ownership and device progress |
+| `src/object/gpu/` | CPU-only metadata export and real serializer template generation |
 | `src/cart/native/gpu/codec.cuh` | Device-compatible canonical native CaRT envelope/scalar codec |
 | `src/cart/native/gpu/rpc.cuh` | GPU-owned RPC state machine and receive replenishment |
 | `src/cart/native/gpu/bulk.cuh` | Export/import generations, ownership and release acknowledgments |
@@ -28,7 +32,7 @@ transport smoke test must not be reported as a successful DAOS storage test.
 Application threads (or elected warp leaders) own separate submission lanes.
 One device transport owner serializes its QP operations. Separate lanes do not
 imply separate QPs. No CPU thread consumes the lanes in this implementation.
-The lane-to-DAOS request dispatcher is still missing.
+The object dispatcher supports the subset documented in `OBJECTS.md`.
 
 All capacities and control-message slabs are allocated before execution. A
 request retains its payload allocation until its completion is consumed.
@@ -94,26 +98,15 @@ allocator is supplied. Queue storage can instead remain entirely on the GPU.
 
 ## Remaining requested milestones
 
-1. **Validate device bulk on hardware.** Device descriptor imports/exports,
-   release acknowledgments, bounded SGL transfers and completion ownership are
-   implemented. Portable CPU/GPU protocol interoperability tests pass. Test
-   GPUDirect payload visibility, both RDMA directions, faults and teardown on
-   the target node. The higher-level DAOS request dispatcher is still missing.
-2. **Implement the DAOS object protocol.** Port the supported version's actual
-   field schema and reply handling. Export immutable pre-opened object/pool/
-   container metadata, route shards from a consistent pool-map snapshot, and
-   generate unique transaction IDs and valid HLC epochs on the GPU. Validate
-   encoders against real CPU object RPC callbacks, not synthetic messages.
-3. **Implement DAOS recovery semantics.** Handle map changes, redirects,
-   ambiguous updates, resends, transaction restart/commit, checksums and
-   redundancy. Explicit host recovery may refresh setup, but successful
-   steady-state operations must not call a CPU service. Unknown semantics must
-   be rejected before issuing I/O rather than acknowledged as successful.
-4. **Implement pre-opened DFS I/O.** Follow the existing array client's chunk,
+1. **Validate on hardware.** Run the transport and object storage smoke tests on
+   the target node. Verify both RDMA directions, data visibility, faults and
+   teardown before making performance or production-readiness claims.
+2. **Broaden object semantics and recovery.** The current single-shard subset
+   stops on map changes and ambiguous results. Add map refresh, redirects,
+   transaction restart/commit, replay reconciliation, checksums and redundancy
+   with explicit ownership rules and fault-injection tests.
+3. **Implement pre-opened DFS I/O.** Follow the existing array client's chunk,
    dkey, extent and EOF/hole behavior. Preserve file-size, transaction and
    truncation semantics. Host open/lookup is allowed; device data I/O must use
-   the real object client above. Test cross-chunk writes, sparse reads and EOF
+   the real object client. Test cross-chunk writes, sparse reads and EOF
    against CPU libdfs before adding namespace operations.
-
-Object protocol, recovery and DFS milestones remain unimplemented.
-`requests.cuh` constructs descriptors; it does not dispatch storage operations.

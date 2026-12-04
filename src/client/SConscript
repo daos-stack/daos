@@ -15,6 +15,8 @@ def scons():
     SConscript("kv/SConscript")
     SConscript("api/SConscript")
     if prereqs.client_requested():
+        if env.get('CART_NATIVE_GPUNETIO'):
+            SConscript("gpu/SConscript")
         SConscript("dfs/SConscript")
         SConscript("dfuse/SConscript")
         SConscript("serialize/SConscript")

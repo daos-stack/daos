@@ -1,0 +1,166 @@
+/*
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+#define D_LOGFAC DD_FAC(object)
+#include <daos/common.h>
+#include "../obj_rpc.h"
+#include "schema.h"
+#include "../../cart/native/cart_proc.h"
+struct encoding {
+	struct obj_rw_v10_in request;
+	daos_iod_t           iod;
+	crt_bulk_t           token;
+	uint8_t              dkey[64], akey[64], field[44];
+	uint32_t             bulk_offset;
+};
+static void
+put_be(uint8_t *p, uint64_t value, unsigned width)
+{
+	for (unsigned i = 0; i < width; i++)
+		p[width - i - 1] = value >> (i * 8);
+}
+static int
+bulk_field(crt_proc_t proc, crt_proc_op_t op, crt_bulk_t *handle, void *arg)
+{
+	struct encoding *w = arg;
+	if (op == CRT_PROC_FREE)
+		return 0;
+	if (op != CRT_PROC_ENCODE || handle != &w->token)
+		return -DER_INVAL;
+	struct crt_native_proc *cursor = crt_native_cart_cursor(proc);
+	if (!cursor || cursor->offset > UINT32_MAX)
+		return -DER_PROTO;
+	w->bulk_offset = (uint32_t)cursor->offset;
+	return crt_native_proc_raw(cursor, w->field, sizeof(w->field)) ? -DER_TRUNC : 0;
+}
+static int
+encode(void *arg, void *buffer, size_t capacity, size_t *used)
+{
+	struct encoding *source = arg;
+	/* Generated object callbacks can FREE prior fields on an encode error.
+	 * Give them a private heap-owned IOD, not the relocation source's embedded
+	 * IOD; differential probes must be able to restore their source on error. */
+	struct encoding  copy = *source;
+	D_ALLOC_PTR(copy.request.orw_iod_array.oia_iods);
+	if (!copy.request.orw_iod_array.oia_iods)
+		return -DER_NOMEM;
+	*copy.request.orw_iod_array.oia_iods = source->iod;
+	copy.request.orw_bulks.ca_arrays     = &copy.token;
+	copy.bulk_offset                     = UINT32_MAX;
+	int rc = crt_native_cart_run(CQF_obj_rw_v10.crf_proc_in, &copy.request, CRT_PROC_ENCODE,
+				     buffer, capacity, bulk_field, &copy, used);
+	source->bulk_offset = copy.bulk_offset;
+	D_FREE(copy.request.orw_iod_array.oia_iods);
+	return rc;
+}
+static void
+initialize(struct encoding *w, const struct dg_object_snapshot *e, uint32_t mode)
+{
+	memset(w, 0, sizeof(*w));
+	struct obj_rw_v10_in *r = &w->request;
+	r->orw_oid              = e->oid;
+	uuid_copy(r->orw_pool_uuid, e->pool);
+	uuid_copy(r->orw_co_hdl, e->coh);
+	uuid_copy(r->orw_co_uuid, e->container);
+	if (mode == DG_FETCH)
+		r->orw_epoch = DAOS_EPOCH_MAX;
+	r->orw_map_ver     = e->version;
+	r->orw_nr          = 1;
+	r->orw_start_shard = e->oid.id_shard;
+	r->orw_flags       = mode == DG_UPDATE ? ORF_DTX_SYNC : 0;
+	d_iov_set(&r->orw_dkey, w->dkey, e->dlen);
+	d_iov_set(&w->iod.iod_name, w->akey, e->alen);
+	w->iod.iod_type             = DAOS_IOD_SINGLE;
+	w->iod.iod_nr               = 1;
+	w->iod.iod_size             = mode == DG_UPDATE ? 1 : DAOS_REC_ANY;
+	r->orw_iod_array.oia_iod_nr = 1;
+	r->orw_iod_array.oia_iods   = &w->iod;
+	/* A serializer-local identity, never an MR or a handle used for I/O. */
+	w->token               = (crt_bulk_t)&w->token;
+	r->orw_bulks.ca_count  = 1;
+	r->orw_bulks.ca_arrays = &w->token;
+	put_be(w->field, 40, 4);
+	memcpy(w->field + 4, "CRTK", 4);
+	w->field[8]  = 1;
+	w->field[9]  = mode == DG_UPDATE ? CRT_NATIVE_REMOTE_READ : CRT_NATIVE_REMOTE_WRITE;
+	w->field[11] = 1;
+	put_be(w->field + 12, (1ULL << 32) | 1, 8);
+	put_be(w->field + 20, 8, 8);
+	put_be(w->field + 28, 1, 8);
+	put_be(w->field + 36, 1, 4);
+}
+int
+dg_object_build(const struct dg_object_snapshot *e, uint32_t mode, struct dg_object_plan *p)
+{
+	if (!e || !p || (mode != DG_FETCH && mode != DG_UPDATE) || !e->dlen || e->dlen > 64 ||
+	    !e->alen || e->alen > 64 || !e->version || e->rank > 0xffffff || e->tag > 255)
+		return -DER_INVAL;
+	struct encoding w;
+	initialize(&w, e, mode);
+	int rc = dg_plan_init(p, encode, &w);
+	if (rc)
+		return rc;
+	uint32_t bulk_offset = w.bulk_offset;
+#define RECORD(field, width, kind)                                                                 \
+	do {                                                                                       \
+		rc = dg_plan_record(p, encode, &w, (field), (width), (kind));                      \
+		if (rc)                                                                            \
+			return rc;                                                                 \
+	} while (0)
+	RECORD(&w.request.orw_epoch, 8, DG_EPOCH);
+	RECORD(&w.request.orw_epoch_first, 8, DG_EPOCH_FIRST);
+	RECORD(&w.request.orw_dkey_hash, 8, DG_DKEY_HASH);
+	RECORD(w.dkey, e->dlen, DG_DKEY);
+	RECORD(w.akey, e->alen, DG_AKEY);
+	if (mode == DG_UPDATE) {
+		RECORD(&w.iod.iod_size, 8, DG_VALUE_SIZE);
+		RECORD(w.request.orw_dti.dti_uuid, 16, DG_DTI_UUID);
+		RECORD(&w.request.orw_dti.dti_hlc, 8, DG_DTI_HLC);
+	}
+#undef RECORD
+	rc = dg_plan_bulk(p, bulk_offset);
+	if (rc)
+		return rc;
+	p->protocol = DAOS_OBJ_VERSION;
+	p->mode     = mode;
+	p->opcode   = DAOS_RPC_OPCODE(mode == DG_UPDATE ? DAOS_OBJ_RPC_UPDATE : DAOS_OBJ_RPC_FETCH,
+				    DAOS_OBJ_MODULE, DAOS_OBJ_VERSION);
+	p->map_version = e->version;
+	p->rank        = e->rank;
+	p->tag         = e->tag;
+	p->dkey_length = e->dlen;
+	p->akey_length = e->alen;
+	p->abi         = DG_OBJECT_ABI; /* Publish only a complete manifest. */
+	return 0;
+}
+int
+dg_object_reference(const struct dg_object_snapshot *e, uint32_t mode, const void *dk,
+		    const void *ak, uint64_t bytes, uint64_t hlc, const uint8_t uuid[16],
+		    const void *field, uint32_t field_size, void *output, size_t capacity,
+		    size_t *used)
+{
+	if (!e || !dk || !ak || !uuid || !field || !output || !used || field_size != 44 || !bytes ||
+	    bytes > DG_OBJECT_MAX_VALUE || !e->dlen || e->dlen > 64 || !e->alen || e->alen > 64 ||
+	    (mode != DG_UPDATE && mode != DG_FETCH))
+		return -DER_INVAL;
+	struct crt_native_bulk_remote remote;
+	const uint8_t                *prefix = field;
+	if (prefix[0] || prefix[1] || prefix[2] || prefix[3] != 40 ||
+	    crt_native_bulk_unpack((const uint8_t *)field + 4, 40, &remote))
+		return -DER_PROTO;
+	struct encoding w;
+	initialize(&w, e, mode);
+	memcpy(w.dkey, dk, e->dlen);
+	memcpy(w.akey, ak, e->alen);
+	memcpy(w.field, field, 44);
+	w.request.orw_epoch       = mode == DG_FETCH ? DAOS_EPOCH_MAX : hlc;
+	w.request.orw_epoch_first = mode == DG_FETCH ? 0 : hlc;
+	w.request.orw_dkey_hash   = d_hash_murmur64(w.dkey, e->dlen, 5731);
+	if (mode == DG_UPDATE) {
+		w.iod.iod_size = bytes;
+		uuid_copy(w.request.orw_dti.dti_uuid, uuid);
+		w.request.orw_dti.dti_hlc = hlc;
+	}
+	return encode(&w, output, capacity, used);
+}

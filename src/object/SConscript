@@ -20,6 +20,10 @@ def scons():
     dc_obj_tgts = denv.SharedObject(['cli_obj.c', 'cli_shard.c', 'cli_coll.c',
                                      'cli_mod.c', 'cli_ec.c', 'cli_csum.c',
                                      'obj_verify.c'])
+    if env.get('CART_NATIVE_GPUNETIO'):
+        denv.require('mercury', headers_only=True)
+        dc_obj_tgts += denv.SharedObject(['gpu/prepare.c', 'gpu/schema.c',
+                                         '../client/gpu/object_plan.c'])
     libdaos_tgts.extend(dc_obj_tgts + common_tgts)
 
     if not prereqs.server_requested():

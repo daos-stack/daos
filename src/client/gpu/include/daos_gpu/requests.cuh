@@ -7,10 +7,9 @@
 #include "queue.cuh"
 namespace daos_gpu
 {
-/* Request construction only. These helpers do not implement object or DFS
- * dispatch. The device DAOS wire-schema/placement/transaction engine must be
- * implemented before these descriptors can be consumed as storage operations.
- * No CPU service thread is provided or selected as an implicit fallback.
+/* Descriptor construction. client.cuh dispatches supported single-value object
+ * operations on the GPU. DFS descriptors remain unsupported. No CPU request
+ * service is provided or selected as an implicit fallback.
  */
 /* Copy keys into the request, never copy payload bytes. Buffer and handle IDs
  * are published by host setup; their lifetime extends through queue drain.

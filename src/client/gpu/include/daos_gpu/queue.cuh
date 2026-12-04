@@ -17,7 +17,8 @@
  * claims requests in order; completions may arrive out of order. Neither a
  * timeout nor cancellation releases payload memory. Only release() after a
  * completion permits slot reuse. System-scope atomics require coherent memory
- * shared by the host and GPU; the host allocator validates that capability.
+ * shared by the host and GPU. The object factory uses managed storage with
+ * GPU-only concurrent access; host access is restricted to setup/teardown.
  * Do not memcpy queue storage or mutate descriptor fields after publication.
  */
 namespace daos_gpu
@@ -32,7 +33,9 @@ enum class status : int32_t {
 	unsupported = 6,
 	canceled    = 7,
 	exhausted   = 8,
-	backend     = 9
+	backend     = 9,
+	protocol    = 10,
+	recovery    = 11
 };
 enum class opcode : uint32_t { fetch = 1, update = 2, read = 3, write = 4 };
 enum class state : uint32_t { free = 0, ready = 1, active = 2, done = 3 };
@@ -81,10 +84,12 @@ struct request {
 	uint32_t dkey_length, akey_length;
 	uint8_t  dkey[64], akey[64];
 };
+enum result_flags : uint32_t { needs_recovery = 1u, may_have_committed = 2u };
 struct result {
 	status   code;
 	int32_t  backend_rc; /* DAOS: negative DER; DFS: positive errno. */
 	uint64_t bytes;
+	uint32_t flags = 0;
 };
 struct ticket {
 	uint64_t sequence;

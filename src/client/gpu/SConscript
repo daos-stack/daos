@@ -1,0 +1,45 @@
+# (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Experimental GPU-owned DAOS object client; no CPU request service."""
+from os.path import dirname, join
+
+
+def scons():
+    Import('env')
+    denv = env.Clone()
+    denv.d_add_build_rpath()
+    denv.require('mercury', headers_only=True)
+    denv.require('protobufc', headers_only=True)
+    nvcc = denv.WhereIs('nvcc')
+    if not nvcc:
+        raise RuntimeError('GPU object client requires CUDA nvcc')
+    denv.ParseConfig('pkg-config --cflags --libs doca-gpunetio doca-verbs doca-common')
+    denv.AppendUnique(LIBPATH=[join(dirname(dirname(nvcc)), 'lib64')])
+    denv.AppendUnique(LIBS=['daos', 'daos_common', 'cart', 'gurt', 'cudart', 'stdc++'])
+    headers = (Glob('*.h') + Glob('*.cuh') + Glob('include/daos_gpu/*.cuh')
+               + Glob('../../cart/native/gpu/*.cuh') + Glob('../../cart/native/gpu/*.h')
+               + Glob('../../cart/native/*.h'))
+    command = (nvcc + ' -std=c++17 -O2 -gencode=arch=compute_90,code=compute_90 '
+               + '-Xcompiler=-fPIC -DDOCA_ALLOW_EXPERIMENTAL_API '
+               + '$_CPPDEFFLAGS $_CPPINCFLAGS -c $SOURCE -o $TARGET')
+    objects = denv.Command('client.os', 'client.cu', command)
+    Depends(objects, headers)
+    library = denv.d_library('daos_gpu', objects)
+    denv.Install('$PREFIX/lib64/', library)
+    denv.AppendUnique(LIBPATH=[Dir('.')])
+    schema = denv.d_program('gpu_object_schema_test',
+                         ['tests/test_object_schema.cpp', 'tests/schema_fixture.c'])
+    Alias('gpu_object_schema_test', schema)
+    denv.Install('$PREFIX/bin/', schema)
+    smoke_env = denv.Clone()
+    smoke_env.AppendUnique(LIBS=['daos_gpu'])
+    smoke_object = smoke_env.Command('tests/object_smoke.o', 'tests/object_smoke.cu', command)
+    Depends(smoke_object, headers)
+    smoke = smoke_env.d_program('native_gpu_object_smoke', smoke_object)
+    Depends(smoke, library)
+    Alias('native_gpu_object_smoke', smoke)
+    smoke_env.Install('$PREFIX/bin/', smoke)
+
+
+if __name__ == 'SCons.Script':
+    scons()
