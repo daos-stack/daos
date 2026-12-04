@@ -4,7 +4,7 @@
  */
 #ifndef DAOS_GPU_CLIENT_CUH
 #define DAOS_GPU_CLIENT_CUH
-#include "object.cuh"
+#include "dfs.cuh"
 #include "../../cart/native/gpu/progress.cuh"
 namespace daos_gpu
 {
@@ -12,6 +12,7 @@ struct device_client {
 	context                *requests;
 	object_engine          *objects;
 	crt_gpu::session_device transport;
+	dfs_engine             *files = nullptr;
 };
 #if defined(__CUDACC__) || defined(__CUDA__)
 __device__ inline uint64_t
@@ -26,20 +27,30 @@ progress(device_client &c, unsigned budget = 32)
 {
 	if (!c.objects || !c.requests)
 		return status::invalid;
-	auto rc = object_drive(*c.objects, timer_ns(), budget);
-	if (rc != status::ok && rc != status::again)
+	auto rc = c.files ? dfs_drive(*c.files, timer_ns(), budget)
+			  : object_drive(*c.objects, timer_ns(), budget);
+	if (rc != status::ok && rc != status::again) {
+		store(c.requests->accepting, 0);
 		return rc;
+	}
 	auto network = crt_gpu::progress(c.transport, budget);
-	if (network == crt_gpu::error::recovery)
+	if (network == crt_gpu::error::recovery) {
+		store(c.requests->accepting, 0);
 		return object_fail(*c.objects, status::recovery);
-	if (network != crt_gpu::error::ok && network != crt_gpu::error::again)
+	}
+	if (network != crt_gpu::error::ok && network != crt_gpu::error::again) {
+		store(c.requests->accepting, 0);
 		return object_fail(*c.objects, status::protocol);
-	return object_drive(*c.objects, timer_ns(), budget);
+	}
+	return c.files ? dfs_drive(*c.files, timer_ns(), budget)
+		       : object_drive(*c.objects, timer_ns(), budget);
 }
 __device__ inline bool
 idle(const device_client &c)
 {
 	if (!c.objects || c.objects->fault != status::ok || c.objects->pending)
+		return false;
+	if (c.files && c.files->active)
 		return false;
 	for (uint32_t i = 0; i < c.objects->rpc->depth; i++)
 		if (c.objects->calls[i].request_slot)

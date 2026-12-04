@@ -47,7 +47,9 @@ plan_valid(const dg_object_plan &p)
 	    p.opcode != ((4u << 24) | (10u << 16) | (p.mode == DG_FETCH ? 1u : 0u)) ||
 	    !p.map_version || p.rank > 0xffffff || p.tag > 255 || !p.dkey_length ||
 	    p.dkey_length > 64 || !p.akey_length || p.akey_length > 64 || p.size < 8 ||
-	    p.size > DG_OBJECT_TEMPLATE_SIZE || p.patch_count != (p.mode == DG_UPDATE ? 9u : 6u))
+	    p.size > DG_OBJECT_TEMPLATE_SIZE || p.array > 1 ||
+	    (p.array && (p.dkey_length != 8 || p.akey_length != 1)) ||
+	    p.patch_count != (p.mode == DG_UPDATE ? (p.array ? 10u : 9u) : (p.array ? 8u : 6u)))
 		return false;
 	const uint8_t prefix[8] = {'C', 'R', 'T', 'P', 1, 0, 0, 0};
 	for (unsigned i = 0; i < 8; i++)
@@ -56,7 +58,7 @@ plan_valid(const dg_object_plan &p)
 	uint32_t mask = 0;
 	for (uint32_t i = 0; i < p.patch_count; i++) {
 		const auto &v = p.patches[i];
-		if (!v.kind || v.kind > DG_BULK || (mask & (1u << v.kind)))
+		if (!v.kind || v.kind > DG_RECX_LENGTH || (mask & (1u << v.kind)))
 			return false;
 		uint32_t expected = v.kind == DG_DKEY       ? p.dkey_length
 				    : v.kind == DG_AKEY     ? p.akey_length
@@ -75,7 +77,10 @@ plan_valid(const dg_object_plan &p)
 	uint32_t required = (1u << DG_EPOCH) | (1u << DG_EPOCH_FIRST) | (1u << DG_DKEY_HASH) |
 			    (1u << DG_DKEY) | (1u << DG_AKEY) | (1u << DG_BULK);
 	if (p.mode == DG_UPDATE)
-		required |= (1u << DG_VALUE_SIZE) | (1u << DG_DTI_UUID) | (1u << DG_DTI_HLC);
+		required |= (p.array ? 0u : (1u << DG_VALUE_SIZE)) | (1u << DG_DTI_UUID) |
+			    (1u << DG_DTI_HLC);
+	if (p.array)
+		required |= (1u << DG_RECX_OFFSET) | (1u << DG_RECX_LENGTH);
 	return mask == required;
 }
 DG_HD inline bool
@@ -83,8 +88,8 @@ binding_valid(const dg_object_binding &b)
 {
 	return b.writable <= 1 && plan_valid(b.fetch) && plan_valid(b.update) &&
 	       b.fetch.mode == DG_FETCH && b.update.mode == DG_UPDATE &&
-	       b.fetch.rank == b.update.rank && b.fetch.tag == b.update.tag &&
-	       b.fetch.map_version == b.update.map_version &&
+	       b.fetch.array == b.update.array && b.fetch.rank == b.update.rank &&
+	       b.fetch.tag == b.update.tag && b.fetch.map_version == b.update.map_version &&
 	       b.fetch.dkey_length == b.update.dkey_length &&
 	       b.fetch.akey_length == b.update.akey_length;
 }
@@ -156,6 +161,11 @@ object_encode(const dg_object_plan &p, const request &q, uint64_t stamp, const u
 	for (uint32_t i = 8; i < p.size; i++)
 		out[i + 40] = p.bytes[i];
 	uint64_t hash = object_hash(q.dkey, q.dkey_length);
+	if (p.array) {
+		hash = 0;
+		for (unsigned i = 0; i < 8; i++)
+			hash |= uint64_t(q.dkey[i]) << (8 * i);
+	}
 	for (uint32_t i = 0; i < p.patch_count; i++) {
 		const auto &v    = p.patches[i];
 		uint8_t    *dest = out + v.offset + 40;
@@ -174,13 +184,18 @@ object_encode(const dg_object_plan &p, const request &q, uint64_t stamp, const u
 			uint64_t value = v.kind == DG_DKEY_HASH    ? hash
 					 : v.kind == DG_VALUE_SIZE ? q.length
 								   : stamp;
+			if (v.kind == DG_RECX_OFFSET)
+				value = q.record_offset;
+			if (v.kind == DG_RECX_LENGTH)
+				value = q.length;
 			// An independent fetch lets the server choose its latest epoch;
 			// a client-local timestamp could miss another client's future HLC.
 			if (p.mode == DG_FETCH && v.kind == DG_EPOCH)
-				value = UINT64_MAX;
+				value = q.epoch ? q.epoch : UINT64_MAX;
 			if (p.mode == DG_FETCH && v.kind == DG_EPOCH_FIRST)
 				value = 0;
-			if (v.kind == DG_DTI_HLC)
+			if (v.kind == DG_DTI_HLC || v.kind == DG_RECX_OFFSET ||
+			    v.kind == DG_RECX_LENGTH)
 				for (uint32_t b = 0; b < 8; b++)
 					dest[b] = uint8_t(value >>
 							  (b * 8)); // CRT_RAW, little endian only
@@ -211,7 +226,7 @@ scalar_array(crt_gpu::codec &c, unsigned width, uint64_t &value, uint64_t &count
 }
 DG_HD inline bool
 object_decode(void *payload, uint32_t size, uint64_t rpc_id, uint32_t mode, uint64_t capacity,
-	      object_reply &out)
+	      object_reply &out, bool array = false)
 {
 	crt_gpu::codec c(payload, size, true);
 	if (!c.prefix() || c.integer(0, 1) != 1 || c.integer(0, 1) != 0 || c.integer(0, 2) != 24)
@@ -248,10 +263,16 @@ object_decode(void *payload, uint32_t size, uint64_t rpc_id, uint32_t mode, uint
 		return false;
 	if (c.integer(0, 8) || c.integer(0, 8) || !c.finish() || r.backend_rc > 0)
 		return false;
-	if (!r.backend_rc && mode == DG_FETCH &&
-	    (sizes != 1 || data != 1 || nrs != 1 || r.bytes != r.record_size ||
-	     r.bytes > capacity || (r.bytes && !nr)))
-		return false;
+	if (!r.backend_rc && mode == DG_FETCH) {
+		if (sizes != 1 || data != 1 || nrs != 1 || r.bytes > capacity)
+			return false;
+		if (array) {
+			if (r.record_size > 1)
+				return false;
+			r.bytes = capacity; // caller pre-zeroes holes, server skips NULL IOVs
+		} else if (r.bytes != r.record_size || (r.bytes && !nr))
+			return false;
+	}
 	if (!r.backend_rc && mode == DG_UPDATE)
 		r.bytes = capacity;
 	out = r;
@@ -343,7 +364,8 @@ object_drive(object_engine &e, uint64_t timer, uint32_t budget = 32)
 		result       done{status::ok, 0, 0};
 		bool         parsed =
 		    !remote && object_decode(const_cast<uint8_t *>(payload), bytes, task.rpc_id,
-					     task.plan->mode, task.request_slot->req.length, reply);
+					     task.plan->mode, task.request_slot->req.length, reply,
+					     task.plan->array);
 		bool recover = !parsed || !clock_observe(*e.clock, timer, reply.hlc) ||
 			       reply.backend_rc || reply.map_version != task.plan->map_version;
 		if (!parsed)

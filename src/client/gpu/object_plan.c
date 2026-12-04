@@ -23,7 +23,7 @@ dg_plan_init(struct dg_object_plan *p, dg_object_encoder encode, void *arg)
 static int
 add_patch(struct dg_object_plan *p, uint32_t offset, uint32_t width, uint32_t kind)
 {
-	if (!p || !kind || kind > DG_BULK || !width || offset < 8 || offset > p->size ||
+	if (!p || !kind || kind > DG_RECX_LENGTH || !width || offset < 8 || offset > p->size ||
 	    width > p->size - offset || p->patch_count >= DG_OBJECT_PATCHES)
 		return EINVAL;
 	for (uint32_t j = 0; j < p->patch_count; j++) {

@@ -5,8 +5,9 @@ Branch: `jlo/daos-gpu-client`, based on `jlo/cart-native-verbs`.
 This branch implements GPU-owned request queues, native RPC/bulk transport and
 an initial GPU-native single-value DAOS object client. There is no CPU request
 service or implicit CPU fallback. See [OBJECTS.md](OBJECTS.md) for the supported
-object subset, recovery contract and real storage smoke test. DFS I/O remains
-unimplemented. Target-node validation is still required.
+object subset, recovery contract and real storage smoke test. Pre-opened DFS
+positional I/O is implemented in [DFS.md](DFS.md), including sparse reads, EOF
+and chunk splitting. Target-node validation is still required.
 
 ## Code boundaries
 
@@ -14,6 +15,8 @@ unimplemented. Target-node validation is still required.
 | --- | --- |
 | `src/client/gpu/include/daos_gpu/queue.cuh` | Bounded producer lanes, tickets, ownership and completions |
 | `src/client/gpu/include/daos_gpu/requests.cuh` | Object/file descriptor construction; object subset dispatched by `object.cuh` |
+| `src/client/gpu/dfs.cuh` | GPU positional DFS dispatcher, EOF queries and chunk splitting |
+| `src/client/dfs/gpu.c` | CPU-only pre-opened file binding |
 | `src/client/gpu/object.cuh` | Device object encoding, reply validation, clock and dispatch |
 | `src/client/gpu/client.*` | Object client setup, stream ownership and device progress |
 | `src/object/gpu/` | CPU-only metadata export and real serializer template generation |
@@ -105,8 +108,7 @@ allocator is supplied. Queue storage can instead remain entirely on the GPU.
    stops on map changes and ambiguous results. Add map refresh, redirects,
    transaction restart/commit, replay reconciliation, checksums and redundancy
    with explicit ownership rules and fault-injection tests.
-3. **Implement pre-opened DFS I/O.** Follow the existing array client's chunk,
-   dkey, extent and EOF/hole behavior. Preserve file-size, transaction and
-   truncation semantics. Host open/lookup is allowed; device data I/O must use
-   the real object client. Test cross-chunk writes, sparse reads and EOF
-   against CPU libdfs before adding namespace operations.
+3. **Broaden DFS support.** The current dispatcher supports positional I/O on
+   pre-opened S1 byte-array files. Add multi-shard routing, pipelined chunks,
+   GPU truncate/append and namespace operations only with their complete
+   placement, transaction and recovery semantics.

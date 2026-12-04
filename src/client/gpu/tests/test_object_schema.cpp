@@ -2,7 +2,7 @@
  * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
-#include "../object.cuh"
+#include "../dfs.cuh"
 #include "schema_fixture.h"
 #include <cassert>
 #include <cstdio>
@@ -109,6 +109,83 @@ main()
 			assert(!object_decode(wire, uint32_t(n + 24), 124, mode, bytes, out));
 		}
 	}
-	puts("GPU objects: 1536 requests match real CPU v10 serializers; CPU replies decode "
+	{
+		auto &binding = storage->binding;
+		auto  query   = std::make_unique<dg_query_plan>();
+		void *fixture = nullptr;
+		assert(!dg_schema_array_fixture(&binding, query.get(), &fixture));
+		assert(binding_valid(binding) && query_valid(*query, binding));
+		for (uint32_t mode : {uint32_t(DG_FETCH), uint32_t(DG_UPDATE)})
+			for (unsigned i = 0; i < 128; i++) {
+				request q{};
+				q.operation     = mode == DG_FETCH ? opcode::fetch : opcode::update;
+				q.dkey_length   = 8;
+				q.akey_length   = 1;
+				q.akey[0]       = '0';
+				q.length        = 1 + i * 31;
+				q.record_offset = 123 + i * 997;
+				q.epoch         = 0x1000000012345678ULL;
+				uint64_t key    = (uint64_t(i + 1) << 40) | 0x76543210;
+				uint64_t stamp = q.epoch + 1, id = (uint64_t(i + 1) << 32) | 1;
+				for (unsigned b = 0; b < 8; b++)
+					q.dkey[b] = uint8_t(key >> (8 * b));
+				uint8_t                  uuid[16] = {1};
+				crt_gpu::bulk_descriptor d{};
+				d.lease_id    = id;
+				d.count       = 1;
+				d.length      = q.length;
+				d.access      = mode == DG_FETCH ? CRT_NATIVE_REMOTE_WRITE
+								 : CRT_NATIVE_REMOTE_READ;
+				d.segments[0] = {0x123456780000ULL, q.length, 0x987654};
+				uint8_t        bulk[44];
+				crt_gpu::codec packed(bulk, sizeof(bulk), false);
+				assert(crt_gpu::bulk_encode(packed, &d) == crt_gpu::error::ok);
+				size_t   n    = 0;
+				uint32_t used = 0;
+				auto    &cpu  = storage->cpu;
+				auto    &gpu  = storage->gpu;
+				assert(!dg_schema_array_reference(
+				    fixture, mode, key, q.record_offset, q.length, q.epoch, stamp,
+				    uuid, bulk, cpu, sizeof(cpu), &n));
+				if (!i)
+					for (size_t cap = 0; cap < n; cap++) {
+						size_t ignored = 0;
+						assert(dg_schema_array_reference(
+						    fixture, mode, key, q.record_offset, q.length,
+						    q.epoch, stamp, uuid, bulk, gpu, cap,
+						    &ignored));
+					}
+				assert(object_encode(
+				    mode == DG_FETCH ? binding.fetch : binding.update, q, stamp,
+				    uuid, id, 2000000000, d, gpu, sizeof(gpu), used));
+				assert(used == n + 40 && !memcmp(cpu, gpu, 8) &&
+				       !memcmp(cpu + 8, gpu + 48, n - 8));
+			}
+		for (bool empty : {false, true}) {
+			auto  &body = storage->cpu;
+			auto  &wire = storage->gpu;
+			size_t n    = 0;
+			assert(!dg_schema_query_reply(empty ? -1005 : 0, 19, 0x10000000,
+						      empty ? 0 : 7, empty ? 0 : 31, empty ? 0 : 97,
+						      body, sizeof(body), &n));
+			memcpy(wire, body, 8);
+			crt_gpu::codec h(wire + 8, 24, false);
+			h.integer(1, 1);
+			h.integer(0, 1);
+			h.integer(24, 2);
+			h.integer(0x10000001, 8);
+			h.integer(123, 8);
+			h.integer(0, 4);
+			memcpy(wire + 32, body + 8, n - 8);
+			dfs_size_reply r{};
+			assert(query_decode(wire, uint32_t(n + 24), 123, 1024, r));
+			assert(r.rc == (empty ? -1005 : 0) &&
+			       r.size == (empty ? 0 : 6 * 1024 + 128));
+			for (uint32_t cap = 0; cap < n + 24; cap++)
+				assert(!query_decode(wire, cap, 123, 1024, r));
+		}
+		dg_schema_fixture_free(fixture);
+	}
+	puts("GPU objects/DFS: 1792 requests match real CPU v10 serializers; CPU replies decode "
 	     "correctly");
 }

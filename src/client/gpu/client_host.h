@@ -5,6 +5,7 @@
 #ifndef DAOS_GPU_CLIENT_HOST_H
 #define DAOS_GPU_CLIENT_HOST_H
 #include "object_host.h"
+#include "dfs_host.h"
 #include "../../cart/native/gpu/session.h"
 namespace daos_gpu
 {
@@ -26,6 +27,12 @@ int
 client_create(daos_handle_t, const crt_native_config *, const char *local_ipv4, const options &,
 	      cudaStream_t, const crt_gpu::bulk_buffer *, unsigned count, client **out,
 	      device_client *device);
+/* Pre-opened regular byte-array file. CPU setup only; positional read/write
+ * dispatch runs on GPU. Keep dfs/file handles open until destroy succeeds. */
+int
+dfs_client_create(dfs_t *, dfs_obj_t *, const crt_native_config *, const char          *local_ipv4,
+		  const options &, cudaStream_t, const crt_gpu::bulk_buffer *, unsigned count,
+		  client **out, device_client *device);
 /* Stop all queue producers and kernels before calling; EBUSY while owner
  * stream is live. Revokes both QPs before freeing any queue, binding or buffer
  * registration. Failure preserves the handle and all still-owned resources.

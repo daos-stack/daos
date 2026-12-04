@@ -10,7 +10,7 @@
 struct dg_object_snapshot {
 	daos_unit_oid_t oid;
 	uuid_t          pool, coh, container;
-	uint32_t        version, rank, tag, dlen, alen;
+	uint32_t        version, rank, tag, dlen, alen, array;
 };
 int
 dg_object_build(const struct dg_object_snapshot *, uint32_t, struct dg_object_plan *);
@@ -19,4 +19,10 @@ dg_object_reference(const struct dg_object_snapshot *, uint32_t mode, const void
 		    const void *akey, uint64_t bytes, uint64_t hlc, const uint8_t uuid[16],
 		    const void *bulk_field, uint32_t field_size, void *output, size_t capacity,
 		    size_t *used);
+int
+dg_query_build(const struct dg_object_snapshot *, struct dg_query_plan *);
+int
+dg_array_reference(const struct dg_object_snapshot *, uint32_t, uint64_t dkey, uint64_t offset,
+		   uint64_t length, uint64_t epoch, uint64_t stamp, const uint8_t uuid[16],
+		   const void *bulk, void *, size_t, size_t *);
 #endif

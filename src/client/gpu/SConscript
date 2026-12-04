@@ -1,6 +1,6 @@
 # (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Experimental GPU-owned DAOS object client; no CPU request service."""
+"""Experimental GPU-owned DAOS object/DFS client; no CPU request service."""
 from os.path import dirname, join
 
 
@@ -14,8 +14,8 @@ def scons():
     if not nvcc:
         raise RuntimeError('GPU object client requires CUDA nvcc')
     denv.ParseConfig('pkg-config --cflags --libs doca-gpunetio doca-verbs doca-common')
-    denv.AppendUnique(LIBPATH=[join(dirname(dirname(nvcc)), 'lib64')])
-    denv.AppendUnique(LIBS=['daos', 'daos_common', 'cart', 'gurt', 'cudart', 'stdc++'])
+    denv.AppendUnique(LIBPATH=[Dir('../dfs'), join(dirname(dirname(nvcc)), 'lib64')])
+    denv.AppendUnique(LIBS=['dfs', 'daos', 'daos_common', 'cart', 'gurt', 'cudart', 'stdc++'])
     headers = (Glob('*.h') + Glob('*.cuh') + Glob('include/daos_gpu/*.cuh')
                + Glob('../../cart/native/gpu/*.cuh') + Glob('../../cart/native/gpu/*.h')
                + Glob('../../cart/native/*.h'))
@@ -39,6 +39,12 @@ def scons():
     Depends(smoke, library)
     Alias('native_gpu_object_smoke', smoke)
     smoke_env.Install('$PREFIX/bin/', smoke)
+    dfs_object = smoke_env.Command('tests/dfs_smoke.o', 'tests/dfs_smoke.cu', command)
+    Depends(dfs_object, headers)
+    dfs_smoke = smoke_env.d_program('native_gpu_dfs_smoke', dfs_object)
+    Depends(dfs_smoke, library)
+    Alias('native_gpu_dfs_smoke', dfs_smoke)
+    smoke_env.Install('$PREFIX/bin/', dfs_smoke)
 
 
 if __name__ == 'SCons.Script':

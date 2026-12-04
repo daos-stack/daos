@@ -8,8 +8,8 @@
 namespace daos_gpu
 {
 /* Descriptor construction. client.cuh dispatches supported single-value object
- * operations on the GPU. DFS descriptors remain unsupported. No CPU request
- * service is provided or selected as an implicit fallback.
+ * operations on the GPU. DFS clients dispatch positional byte-array I/O via
+ * dfs.cuh. No CPU service is provided or selected as an implicit fallback.
  */
 /* Copy keys into the request, never copy payload bytes. Buffer and handle IDs
  * are published by host setup; their lifetime extends through queue drain.

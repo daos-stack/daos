@@ -8,6 +8,7 @@ extern "C" {
 #include "../../cart/native/transport.h"
 }
 #include <cuda_runtime.h>
+#include <daos_obj.h>
 #include <cerrno>
 #include <cstring>
 #include <new>
@@ -21,6 +22,8 @@ struct client {
 	cudaStream_t      stream = nullptr;
 	int               gpu    = 0;
 	device_client     device{};
+	daos_handle_t     own_object = DAOS_HDL_INVAL;
+	void             *file_slots = nullptr, *file_lanes = nullptr;
 };
 struct setup_state {
 	context           queue;
@@ -28,6 +31,9 @@ struct setup_state {
 	dg_clock          clock;
 	object_engine     engine;
 	uint64_t          gpu_timer;
+	dg_query_plan     query;
+	context           file_queue;
+	dfs_engine        files;
 };
 __global__ static void
 capture_timer(uint64_t *out)
@@ -37,7 +43,8 @@ capture_timer(uint64_t *out)
 }
 static int
 create_impl(client &c, daos_handle_t oh, const crt_native_config &config, const char *local,
-	    const options &o, const crt_gpu::bulk_buffer *buffers, unsigned count)
+	    const options &o, const crt_gpu::bulk_buffer *buffers, unsigned count, uint64_t chunk,
+	    uint32_t readable, uint32_t writable)
 {
 	if (cudaSetDevice(c.gpu) != cudaSuccess || cudaStreamQuery(c.stream) != cudaSuccess)
 		return EINVAL;
@@ -48,8 +55,10 @@ create_impl(client &c, daos_handle_t oh, const crt_native_config &config, const 
 		return ENOTSUP;
 	if (cudaMallocManaged(&c.state, sizeof(setup_state)) != cudaSuccess)
 		return ENOMEM;
-	auto *s = new (c.state) setup_state{};
-	int rc  = daos_gpu_object_prepare(oh, o.dkey_length, o.akey_length, &c.object, &s->binding);
+	auto *s  = new (c.state) setup_state{};
+	int   rc = chunk ? daos_gpu_array_prepare(oh, &c.object, &s->binding, &s->query)
+			 : daos_gpu_object_prepare(oh, o.dkey_length, o.akey_length, &c.object,
+						   &s->binding);
 	if (rc)
 		return rc;
 	crt_gpu::session_device transport{};
@@ -58,18 +67,18 @@ create_impl(client &c, daos_handle_t oh, const crt_native_config &config, const 
 				     &transport);
 	if (rc)
 		return rc;
-	if (cudaMallocManaged(&c.slots, size_t(o.lanes) * o.queue_depth * sizeof(slot)) !=
-		cudaSuccess ||
-	    cudaMallocManaged(&c.lanes, o.lanes * sizeof(lane)) != cudaSuccess ||
+	if (cudaMallocManaged(&c.slots, size_t(chunk ? 1 : o.lanes) * o.queue_depth *
+					    sizeof(slot)) != cudaSuccess ||
+	    cudaMallocManaged(&c.lanes, (chunk ? 1 : o.lanes) * sizeof(lane)) != cudaSuccess ||
 	    cudaMallocManaged(&c.calls, transport.requests->depth * sizeof(object_call)) !=
 		cudaSuccess)
 		return ENOMEM;
-	memset(c.slots, 0, size_t(o.lanes) * o.queue_depth * sizeof(slot));
-	memset(c.lanes, 0, o.lanes * sizeof(lane));
+	memset(c.slots, 0, size_t(chunk ? 1 : o.lanes) * o.queue_depth * sizeof(slot));
+	memset(c.lanes, 0, (chunk ? 1 : o.lanes) * sizeof(lane));
 	memset(c.calls, 0, transport.requests->depth * sizeof(object_call));
 	s->queue = {static_cast<slot *>(c.slots),
 		    static_cast<lane *>(c.lanes),
-		    o.lanes,
+		    chunk ? 1u : o.lanes,
 		    o.queue_depth,
 		    {1}};
 	// Use DAOS's own per-client UUID policy; GPU HLC values distinguish updates.
@@ -103,12 +112,35 @@ create_impl(client &c, daos_handle_t oh, const crt_native_config &config, const 
 	if (!object_engine_valid(s->engine))
 		return EINVAL;
 	c.device = {&s->queue, &s->engine, transport};
+	if (chunk) {
+		if (cudaMallocManaged(&c.file_slots, size_t(o.lanes) * o.queue_depth *
+							 sizeof(slot)) != cudaSuccess ||
+		    cudaMallocManaged(&c.file_lanes, o.lanes * sizeof(lane)) != cudaSuccess)
+			return ENOMEM;
+		memset(c.file_slots, 0, size_t(o.lanes) * o.queue_depth * sizeof(slot));
+		memset(c.file_lanes, 0, o.lanes * sizeof(lane));
+		s->file_queue       = {static_cast<slot *>(c.file_slots),
+				       static_cast<lane *>(c.file_lanes),
+				       o.lanes,
+				       o.queue_depth,
+				       {1}};
+		s->files.queue      = &s->file_queue;
+		s->files.objects    = &s->engine;
+		s->files.query      = &s->query;
+		s->files.chunk_size = chunk;
+		s->files.readable   = readable;
+		s->files.writable   = writable;
+		if (!dfs_valid(s->files))
+			return EINVAL;
+		c.device.requests = &s->file_queue;
+		c.device.files    = &s->files;
+	}
 	return 0;
 }
-int
-client_create(daos_handle_t oh, const crt_native_config *config, const char *local,
+static int
+create_client(daos_handle_t oh, const crt_native_config *config, const char *local,
 	      const options &o, cudaStream_t stream, const crt_gpu::bulk_buffer *buffers,
-	      unsigned count, client **out, device_client *device)
+	      unsigned count, client **out, device_client *device, dfs_t *dfs, dfs_obj_t *file)
 {
 	if (!out || !device)
 		return EINVAL;
@@ -126,9 +158,18 @@ client_create(daos_handle_t oh, const crt_native_config *config, const char *loc
 	auto *c = new (std::nothrow) client;
 	if (!c)
 		return ENOMEM;
-	c->stream = stream;
-	c->gpu    = config->gpu_device;
-	int rc    = create_impl(*c, oh, *config, local, o, buffers, count);
+	c->stream         = stream;
+	c->gpu            = config->gpu_device;
+	uint64_t chunk    = 0;
+	uint32_t readable = 0, writable = 0;
+	int      rc = 0;
+	if (dfs) {
+		rc = daos_gpu_dfs_open(dfs, file, &c->own_object, &chunk, &readable, &writable);
+		oh = c->own_object;
+	}
+	if (!rc)
+		rc = create_impl(*c, oh, *config, local, o, buffers, count, chunk, readable,
+				 writable);
 	if (rc) {
 		if (client_destroy(c))
 			*out = c;
@@ -144,7 +185,8 @@ client_destroy(client *c)
 {
 	if (!c)
 		return 0;
-	if (!c->state && !c->network && !c->object && !c->slots && !c->lanes && !c->calls) {
+	if (!c->state && !c->network && !c->object && !c->slots && !c->lanes && !c->calls &&
+	    !daos_handle_is_valid(c->own_object)) {
 		delete c;
 		return 0;
 	}
@@ -162,7 +204,8 @@ client_destroy(client *c)
 	int rc = crt_gpu::session_destroy(c->network);
 	if (!rc) {
 		c->network = nullptr;
-		for (auto **p : {&c->slots, &c->lanes, &c->calls, &c->state}) {
+		for (auto **p :
+		     {&c->file_slots, &c->file_lanes, &c->slots, &c->lanes, &c->calls, &c->state}) {
 			if (*p && cudaFree(*p) != cudaSuccess) {
 				rc = EIO;
 				break;
@@ -174,7 +217,37 @@ client_destroy(client *c)
 	if (rc)
 		return rc;
 	daos_gpu_object_release(c->object);
+	c->object = nullptr;
+	if (daos_handle_is_valid(c->own_object)) {
+		rc = daos_obj_close(c->own_object, nullptr);
+		if (rc)
+			return rc;
+		c->own_object = DAOS_HDL_INVAL;
+	}
 	delete c;
 	return 0;
+}
+
+int
+client_create(daos_handle_t oh, const crt_native_config *config, const char *local,
+	      const options &o, cudaStream_t stream, const crt_gpu::bulk_buffer *buffers,
+	      unsigned count, client **out, device_client *device)
+{
+	return create_client(oh, config, local, o, stream, buffers, count, out, device, nullptr,
+			     nullptr);
+}
+int
+dfs_client_create(dfs_t *dfs, dfs_obj_t *file, const crt_native_config *config, const char *local,
+		  const options &o, cudaStream_t stream, const crt_gpu::bulk_buffer *buffers,
+		  unsigned count, client **out, device_client *device)
+{
+	if (!out || !device)
+		return EINVAL;
+	*out    = nullptr;
+	*device = {};
+	if (!dfs || !file)
+		return EINVAL;
+	return create_client(DAOS_HDL_INVAL, config, local, o, stream, buffers, count, out, device,
+			     dfs, file);
 }
 } // namespace daos_gpu

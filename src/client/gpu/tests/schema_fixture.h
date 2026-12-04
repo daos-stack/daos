@@ -17,6 +17,14 @@ dg_schema_reference(void *, uint32_t, const void *, const void *, uint64_t, uint
 		    const uint8_t[16], const void *, void *, size_t, size_t *);
 int
 dg_schema_reply(uint32_t, int32_t, uint32_t, uint64_t, uint64_t, void *, size_t, size_t *);
+int
+dg_schema_array_fixture(struct dg_object_binding *, struct dg_query_plan *, void **);
+int
+dg_schema_array_reference(void *, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+			  const uint8_t[16], const void *, void *, size_t, size_t *);
+int
+dg_schema_query_reply(int32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, void *, size_t,
+		      size_t *);
 #ifdef __cplusplus
 }
 #endif

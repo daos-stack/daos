@@ -1,0 +1,222 @@
+/*
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+/* Real DFS interoperability: GPU steady-state I/O, CPU setup and verification. */
+#include "../client.cuh"
+#include "../client_host.h"
+extern "C" {
+#include "../../../cart/native/provider.h"
+#include <daos.h>
+}
+#include <cuda_runtime.h>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+#include <fcntl.h>
+#include <unistd.h>
+using namespace daos_gpu;
+static constexpr unsigned chunk = 4096, write_offset = chunk - 17, write_length = chunk + 113;
+static constexpr unsigned file_size = write_offset + write_length, capacity = chunk * 4;
+__host__ __device__ static uint8_t
+expected(unsigned i)
+{
+	return i < 31 ? 0x41 : i < write_offset ? 0 : uint8_t((i - write_offset) * 13 + 7);
+}
+__device__ static bool
+io(device_client &c, opcode op, uint64_t offset, uint64_t length, uint64_t expected_bytes)
+{
+	ticket t{};
+	if (file_io(*c.requests, 0, op, 0, offset, 0, 0, length, t) != status::ok)
+		return false;
+	result r{};
+	for (;;) {
+		auto rc = poll(*c.requests, t, r);
+		if (rc == status::ok)
+			break;
+		if (rc != status::again)
+			return false;
+		rc = progress(c);
+		if (rc != status::ok && rc != status::again)
+			return false;
+	}
+	return r.code == status::ok && !r.backend_rc && !r.flags && r.bytes == expected_bytes &&
+	       release(*c.requests, t) == status::ok;
+}
+__global__ static void
+exercise(device_client c, uint8_t *buffer, int *result, bool truncated)
+{
+	__shared__ unsigned failure;
+	if (!threadIdx.x)
+		failure = 0;
+	__syncthreads();
+	if (!truncated) {
+		for (unsigned i = threadIdx.x; i < write_length; i += blockDim.x)
+			buffer[i] = uint8_t(i * 13 + 7);
+		__syncthreads();
+		if (!threadIdx.x && !io(c, opcode::write, write_offset, write_length, write_length))
+			failure = 1;
+		__syncthreads();
+	}
+	if (!failure) {
+		for (unsigned i = threadIdx.x; i < capacity; i += blockDim.x)
+			buffer[i] = 0xa5;
+		__syncthreads();
+		unsigned bytes = truncated ? 1024 : file_size;
+		if (!threadIdx.x && !io(c, opcode::read, 0, capacity, bytes))
+			failure = 2;
+		__syncthreads();
+		if (!failure)
+			for (unsigned i = threadIdx.x; i < capacity; i += blockDim.x)
+				if (buffer[i] != (i < bytes ? expected(i) : 0xa5))
+					atomicExch(&failure, 3u);
+		__syncthreads();
+	}
+	if (!threadIdx.x) {
+		while (!failure && !idle(c)) {
+			auto rc = progress(c);
+			if (rc != status::ok && rc != status::again)
+				failure = 4;
+		}
+		*result = int(failure);
+	}
+}
+int
+main(int argc, char **argv)
+{
+	if (argc != 5) {
+		fprintf(stderr, "Usage: %s POOL POSIX_CONTAINER INTERFACE LOCAL_IPV4\n", argv[0]);
+		return 2;
+	}
+	daos_handle_t     poh = DAOS_HDL_INVAL, coh = DAOS_HDL_INVAL;
+	dfs_t            *dfs   = nullptr;
+	dfs_obj_t        *file  = nullptr;
+	client           *owner = nullptr;
+	device_client     gpu{};
+	cudaStream_t      stream = nullptr;
+	uint8_t          *buffer = nullptr;
+	int              *result = nullptr;
+	char             *device = nullptr;
+	crt_native_config config{};
+	char              name[80];
+	snprintf(name, sizeof(name), "gpu-dfs-smoke-%ld", long(getpid()));
+	bool initialized = false, created = false;
+	int  rc = daos_init();
+	if (!rc)
+		initialized = true;
+	if (!rc)
+		rc = daos_pool_connect(argv[1], nullptr, DAOS_PC_RW, &poh, nullptr, nullptr);
+	if (!rc)
+		rc = daos_cont_open(poh, argv[2], DAOS_COO_RW, &coh, nullptr, nullptr);
+	if (!rc)
+		rc = dfs_mount(poh, coh, O_RDWR, &dfs);
+	if (!rc)
+		rc = dfs_open(dfs, nullptr, name, S_IFREG | 0600, O_CREAT | O_EXCL | O_RDWR, OC_S1,
+			      chunk, nullptr, &file);
+	if (!rc)
+		created = true;
+	uint8_t prefix[31];
+	for (auto &b : prefix)
+		b = 0x41;
+	d_iov_t     iov;
+	d_sg_list_t sgl{};
+	d_iov_set(&iov, prefix, sizeof(prefix));
+	sgl.sg_nr   = 1;
+	sgl.sg_iovs = &iov;
+	if (!rc)
+		rc = dfs_write(dfs, file, &sgl, 0, nullptr);
+	const auto *provider = crt_native_provider_find("doca+rc");
+	if (!rc && !provider)
+		rc = ENOTSUP;
+	if (!rc)
+		rc = provider->configure(argv[3], argv[4], nullptr, &config, &device);
+	config.execution  = CRT_NATIVE_EXEC_GPU;
+	config.gpu_device = 0;
+	if (!rc &&
+	    (cudaSetDevice(0) != cudaSuccess ||
+	     cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess ||
+	     cudaMalloc(reinterpret_cast<void **>(&buffer), capacity) != cudaSuccess ||
+	     cudaMallocManaged(reinterpret_cast<void **>(&result), sizeof(*result)) != cudaSuccess))
+		rc = EIO;
+	if (!rc) {
+		crt_gpu::bulk_buffer registered{buffer, capacity, 3};
+		rc = dfs_client_create(dfs, file, &config, argv[4], options{}, stream, &registered,
+				       1, &owner, &gpu);
+	}
+	for (unsigned phase = 0; !rc && phase < 2; phase++) {
+		*result = -1;
+		exercise<<<1, 256, 0, stream>>>(gpu, buffer, result, phase != 0);
+		if (cudaGetLastError() != cudaSuccess ||
+		    cudaStreamSynchronize(stream) != cudaSuccess || *result)
+			rc = EIO;
+		if (rc) {
+			fprintf(stderr, "GPU DFS phase %u failed: %d\n", phase, *result);
+			break;
+		}
+		// These are test verification/control steps between kernels, never a request
+		// service.
+		std::vector<uint8_t> bytes(capacity, 0xa5);
+		d_iov_set(&iov, bytes.data(), bytes.size());
+		daos_size_t got        = 0;
+		rc                     = dfs_read(dfs, file, &sgl, 0, &got, nullptr);
+		unsigned expected_size = phase ? 1024 : file_size;
+		if (!rc && got != expected_size)
+			rc = EIO;
+		for (unsigned i = 0; !rc && i < got; i++)
+			if (bytes[i] != expected(i))
+				rc = EIO;
+		if (!rc && !phase)
+			rc = dfs_punch(dfs, file, 1024, DFS_MAX_FSIZE);
+	}
+	int cleanup = client_destroy(owner);
+	if (cleanup) {
+		fprintf(stderr,
+			"GPU session revocation failed (%d); retaining handles/allocations until "
+			"exit\n",
+			cleanup);
+		return 1;
+	}
+	if (file) {
+		cleanup = dfs_release(file);
+		if (!rc)
+			rc = cleanup;
+	}
+	if (created) {
+		cleanup = dfs_remove(dfs, nullptr, name, false, nullptr);
+		if (!rc)
+			rc = cleanup;
+	}
+	if (dfs) {
+		cleanup = dfs_umount(dfs);
+		if (!rc)
+			rc = cleanup;
+	}
+	if (daos_handle_is_valid(coh)) {
+		cleanup = daos_cont_close(coh, nullptr);
+		if (!rc)
+			rc = cleanup;
+	}
+	if (daos_handle_is_valid(poh)) {
+		cleanup = daos_pool_disconnect(poh, nullptr);
+		if (!rc)
+			rc = cleanup;
+	}
+	if (initialized) {
+		cleanup = daos_fini();
+		if (!rc)
+			rc = cleanup;
+	}
+	if (buffer)
+		cudaFree(buffer);
+	if (result)
+		cudaFree(result);
+	if (stream)
+		cudaStreamDestroy(stream);
+	free(device);
+	if (rc)
+		fprintf(stderr, "GPU DFS smoke failed: %d\n", rc);
+	else
+		puts("GPU DFS cross-chunk write, sparse read, EOF and CPU-truncate "
+		     "interoperability passed");
+	return rc ? 1 : 0;
+}

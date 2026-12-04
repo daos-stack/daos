@@ -1,0 +1,95 @@
+# Experimental GPU-native DFS I/O
+
+`dfs_client_create()` binds a pre-opened regular file to a GPU-owned native
+session. Host setup inspects the real DFS handle, gets its chunk size, opens an
+independent raw object handle, snapshots placement and generates control
+messages through DAOS's v10 serializers. Namespace operations and registration
+remain host setup. Positional file reads and writes run entirely on the GPU;
+there is no CPU request service or implicit fallback.
+
+## Supported file operations
+
+- `file_io(*client.requests, lane, opcode::read /* or write */, 0, file_offset,
+  buffer_id, buffer_offset, length, ticket)` with contiguous registered GPU
+  memory. Zero-length I/O completes without an RPC. Maximum request size: 1 GiB.
+- Files stored as `DAOS_OT_ARRAY_BYTE`, with one shard/one replica (S1). The
+  actual DFS chunk size is respected, including non-power-of-two sizes.
+- Correct libdfs layout: little-endian uint64 dkey `offset / chunk_size + 1`,
+  akey `'0'`, byte ARRAY IOD, chunk-relative record extents. File size follows
+  the highest visible extent; no private size record is introduced.
+- Extending writes, overwrites, sparse holes, empty files, short reads and EOF.
+  Reads query EOF through a device-native object query RPC, pin that server
+  epoch for all chunks, and clear only the requested bytes before EOF. The
+  existing CPU server skips RDMA over holes; those bytes remain zero. Buffer
+  bytes beyond EOF remain untouched.
+- CPU libdfs writes and truncation between GPU operations are observed by fresh
+  size queries. The hardware smoke checks CPU→GPU and GPU→CPU interoperability,
+  including CPU truncation followed by another GPU read on the same client.
+
+The object client's restrictions still apply: protocol v10, little endian, no
+EC, replication, checksums, deduplication, compression or encryption. Snapshot
+mounts, append mode and non-regular files are rejected during setup. File and
+mount handles must stay open, with unchanged chunk configuration, until client
+teardown succeeds. This API does not provide GPU open/lookup, namespace updates,
+append, truncate/punch or fsync. Host libdfs remains responsible for those APIs.
+
+## Ordering, concurrency and errors
+
+One elected GPU thread calls `progress(client)`. Producers have separate lanes;
+the initial DFS dispatcher serializes file operations and issues one chunk at a
+time through a private object queue. Independent clients/sessions may be used
+for independent work. This version makes no performance claim.
+
+Successful completion reports the logical byte count, including zero-filled
+holes, after every chunk's SEND, reply and bulk-release acknowledgment. Writes
+across chunks are independent updates, as with nontransactional libdfs writes;
+the whole file request is not an atomic transaction.
+
+Cancellation before an operation starts performs no I/O. Once a chunk is in
+flight, it drains before cancellation can stop the remaining chunks. Errors
+report a negative DER in `result.backend_rc` and the confirmed prefix in
+`result.bytes`; `partial_io` marks an interrupted request with a completed
+prefix. A failing write may also have modified its
+current chunk: `may_have_committed` must not be interpreted as a safe retry.
+`needs_recovery` stops new submissions after map/clock/backend failures. Only
+the reported prefix is valid after an error; later buffer bytes may be modified.
+
+Timeouts and transport failures retain in-flight request/buffer ownership. They
+do not synthesize completions. Stop producers, return from the GPU kernel on a
+recovery error, synchronize its stream and call `client_destroy()` to revoke
+both QPs before reusing allocations. Do not retry ambiguous writes automatically.
+Clock calibration has the same bounded lifetime as the object client (default
+300 seconds); recreate a quiescent session to refresh clock and placement.
+
+## Build and test
+
+Requirements: Linux, the proprietary DOCA GPUNetIO SDK, CUDA, and a supported
+GPU/RDMA NIC. The DAOS server uses the CPU `doca+rc` provider. Use a disposable
+POSIX container with redundancy factor zero and unsupported features disabled.
+From the repository root:
+
+```sh
+scons -j8 --build-deps=yes CART_NATIVE_GPUNETIO=yes install
+./install/bin/gpu_object_schema_test
+./install/bin/native_gpu_dfs_smoke POOL POSIX_CONTAINER eth1 LOCAL_IPV4
+```
+
+The smoke uses GPU 0. It exclusively creates a uniquely named S1 file, writes a
+CPU prefix, performs a cross-chunk GPU write and sparse GPU read, verifies data
+through CPU libdfs, truncates on the CPU, and verifies the new EOF with a second
+GPU kernel. It removes only the file it created. CPU verification/control work
+happens between kernels; no CPU thread services device requests.
+
+Portable regression tests (no CUDA required):
+
+```sh
+make -C src/client/gpu test BUILD=/tmp/daos-gpu-dfs-tests
+```
+
+They test chunk boundaries, holes, EOF, pinned epochs, permissions, buffer
+bounds, zero-length I/O, cancellation, partial errors and timeout ownership.
+The real-serializer suite compares 1,792 KV/array requests, validates EOF-query
+replies and exercises truncated encoding cleanup. SDK-header CUDA syntax checks
+are possible on macOS, but do not validate NVCC linking, NIC DMA ordering or
+storage execution. Run the real DFS smoke on the target node before relying on
+this experimental client.

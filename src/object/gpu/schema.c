@@ -10,6 +10,7 @@
 struct encoding {
 	struct obj_rw_v10_in request;
 	daos_iod_t           iod;
+	daos_recx_t          recx;
 	crt_bulk_t           token;
 	uint8_t              dkey[64], akey[64], field[44];
 	uint32_t             bulk_offset;
@@ -48,9 +49,19 @@ encode(void *arg, void *buffer, size_t capacity, size_t *used)
 	*copy.request.orw_iod_array.oia_iods = source->iod;
 	copy.request.orw_bulks.ca_arrays     = &copy.token;
 	copy.bulk_offset                     = UINT32_MAX;
+	if (source->iod.iod_recxs) {
+		D_ALLOC_PTR(copy.request.orw_iod_array.oia_iods->iod_recxs);
+		if (!copy.request.orw_iod_array.oia_iods->iod_recxs) {
+			D_FREE(copy.request.orw_iod_array.oia_iods);
+			return -DER_NOMEM;
+		}
+		*copy.request.orw_iod_array.oia_iods->iod_recxs = source->recx;
+	}
 	int rc = crt_native_cart_run(CQF_obj_rw_v10.crf_proc_in, &copy.request, CRT_PROC_ENCODE,
 				     buffer, capacity, bulk_field, &copy, used);
 	source->bulk_offset = copy.bulk_offset;
+	if (copy.request.orw_iod_array.oia_iods)
+		D_FREE(copy.request.orw_iod_array.oia_iods->iod_recxs);
 	D_FREE(copy.request.orw_iod_array.oia_iods);
 	return rc;
 }
@@ -71,9 +82,16 @@ initialize(struct encoding *w, const struct dg_object_snapshot *e, uint32_t mode
 	r->orw_flags       = mode == DG_UPDATE ? ORF_DTX_SYNC : 0;
 	d_iov_set(&r->orw_dkey, w->dkey, e->dlen);
 	d_iov_set(&w->iod.iod_name, w->akey, e->alen);
-	w->iod.iod_type             = DAOS_IOD_SINGLE;
-	w->iod.iod_nr               = 1;
-	w->iod.iod_size             = mode == DG_UPDATE ? 1 : DAOS_REC_ANY;
+	w->iod.iod_type = DAOS_IOD_SINGLE;
+	w->iod.iod_nr   = 1;
+	w->iod.iod_size = mode == DG_UPDATE ? 1 : DAOS_REC_ANY;
+	if (e->array) {
+		w->iod.iod_type  = DAOS_IOD_ARRAY;
+		w->iod.iod_size  = 1;
+		w->recx.rx_nr    = 1;
+		w->iod.iod_recxs = &w->recx;
+		w->akey[0]       = '0';
+	}
 	r->orw_iod_array.oia_iod_nr = 1;
 	r->orw_iod_array.oia_iods   = &w->iod;
 	/* A serializer-local identity, never an MR or a handle used for I/O. */
@@ -114,9 +132,14 @@ dg_object_build(const struct dg_object_snapshot *e, uint32_t mode, struct dg_obj
 	RECORD(w.dkey, e->dlen, DG_DKEY);
 	RECORD(w.akey, e->alen, DG_AKEY);
 	if (mode == DG_UPDATE) {
-		RECORD(&w.iod.iod_size, 8, DG_VALUE_SIZE);
+		if (!e->array)
+			RECORD(&w.iod.iod_size, 8, DG_VALUE_SIZE);
 		RECORD(w.request.orw_dti.dti_uuid, 16, DG_DTI_UUID);
 		RECORD(&w.request.orw_dti.dti_hlc, 8, DG_DTI_HLC);
+	}
+	if (e->array) {
+		RECORD(&w.recx.rx_idx, 8, DG_RECX_OFFSET);
+		RECORD(&w.recx.rx_nr, 8, DG_RECX_LENGTH);
 	}
 #undef RECORD
 	rc = dg_plan_bulk(p, bulk_offset);
@@ -131,6 +154,7 @@ dg_object_build(const struct dg_object_snapshot *e, uint32_t mode, struct dg_obj
 	p->tag         = e->tag;
 	p->dkey_length = e->dlen;
 	p->akey_length = e->alen;
+	p->array       = e->array;
 	p->abi         = DG_OBJECT_ABI; /* Publish only a complete manifest. */
 	return 0;
 }
@@ -140,9 +164,9 @@ dg_object_reference(const struct dg_object_snapshot *e, uint32_t mode, const voi
 		    const void *field, uint32_t field_size, void *output, size_t capacity,
 		    size_t *used)
 {
-	if (!e || !dk || !ak || !uuid || !field || !output || !used || field_size != 44 || !bytes ||
-	    bytes > DG_OBJECT_MAX_VALUE || !e->dlen || e->dlen > 64 || !e->alen || e->alen > 64 ||
-	    (mode != DG_UPDATE && mode != DG_FETCH))
+	if (!e || e->array || !dk || !ak || !uuid || !field || !output || !used ||
+	    field_size != 44 || !bytes || bytes > DG_OBJECT_MAX_VALUE || !e->dlen || e->dlen > 64 ||
+	    !e->alen || e->alen > 64 || (mode != DG_UPDATE && mode != DG_FETCH))
 		return -DER_INVAL;
 	struct crt_native_bulk_remote remote;
 	const uint8_t                *prefix = field;
@@ -163,4 +187,58 @@ dg_object_reference(const struct dg_object_snapshot *e, uint32_t mode, const voi
 		w.request.orw_dti.dti_hlc = hlc;
 	}
 	return encode(&w, output, capacity, used);
+}
+
+int
+dg_array_reference(const struct dg_object_snapshot *e, uint32_t mode, uint64_t dkey,
+		   uint64_t offset, uint64_t length, uint64_t epoch, uint64_t stamp,
+		   const uint8_t uuid[16], const void *bulk, void *out, size_t capacity,
+		   size_t *used)
+{
+	if (!e || !e->array || e->dlen != 8 || e->alen != 1 || !uuid || !bulk || !length ||
+	    offset > UINT64_MAX - length || (mode != DG_UPDATE && mode != DG_FETCH))
+		return -DER_INVAL;
+	struct encoding w;
+	initialize(&w, e, mode);
+	memcpy(w.dkey, &dkey, 8);
+	memcpy(w.field, bulk, 44);
+	w.request.orw_dkey_hash   = dkey;
+	w.request.orw_epoch       = mode == DG_FETCH ? epoch : stamp;
+	w.request.orw_epoch_first = mode == DG_FETCH ? 0 : stamp;
+	w.recx.rx_idx             = offset;
+	w.recx.rx_nr              = length;
+	if (mode == DG_UPDATE) {
+		uuid_copy(w.request.orw_dti.dti_uuid, uuid);
+		w.request.orw_dti.dti_hlc = stamp;
+	}
+	return encode(&w, out, capacity, used);
+}
+int
+dg_query_build(const struct dg_object_snapshot *e, struct dg_query_plan *p)
+{
+	if (!e || !p || !e->array)
+		return -DER_INVAL;
+	struct obj_query_key_v10_in q    = {0};
+	char                        akey = '0';
+	size_t                      n    = 0;
+	q.okqi_oid                       = e->oid;
+	q.okqi_map_ver                   = e->version;
+	q.okqi_epoch                     = DAOS_EPOCH_MAX;
+	q.okqi_api_flags                 = DAOS_GET_DKEY | DAOS_GET_RECX | DAOS_GET_MAX;
+	uuid_copy(q.okqi_pool_uuid, e->pool);
+	uuid_copy(q.okqi_co_hdl, e->coh);
+	uuid_copy(q.okqi_co_uuid, e->container);
+	d_iov_set(&q.okqi_akey, &akey, 1);
+	memset(p, 0, sizeof(*p));
+	int rc = crt_native_cart_run(CQF_obj_query_key_v10.crf_proc_in, &q, CRT_PROC_ENCODE,
+				     p->bytes, sizeof(p->bytes), NULL, NULL, &n);
+	if (rc)
+		return rc;
+	p->opcode      = DAOS_RPC_OPCODE(DAOS_OBJ_RPC_QUERY_KEY, DAOS_OBJ_MODULE, DAOS_OBJ_VERSION);
+	p->map_version = e->version;
+	p->rank        = e->rank;
+	p->tag         = e->tag;
+	p->size        = n;
+	p->abi         = DG_OBJECT_ABI;
+	return 0;
 }

@@ -72,3 +72,45 @@ dg_schema_reply(uint32_t mode, int32_t rc, uint32_t version, uint64_t epoch, uin
 	return crt_native_cart_run(CQF_obj_rw_v10.crf_proc_out, &reply, CRT_PROC_ENCODE, out,
 				   capacity, NULL, NULL, used);
 }
+int
+dg_schema_array_fixture(struct dg_object_binding *binding, struct dg_query_plan *query, void **out)
+{
+	int rc = dg_schema_fixture(8, 1, binding, out);
+	if (rc)
+		return rc;
+	struct dg_object_snapshot *s = *out;
+	s->array                     = 1;
+	rc                           = dg_object_build(s, DG_FETCH, &binding->fetch);
+	if (!rc)
+		rc = dg_object_build(s, DG_UPDATE, &binding->update);
+	if (!rc)
+		rc = dg_query_build(s, query);
+	if (rc) {
+		dg_schema_fixture_free(*out);
+		*out = NULL;
+	}
+	return rc;
+}
+int
+dg_schema_array_reference(void *p, uint32_t mode, uint64_t key, uint64_t offset, uint64_t length,
+			  uint64_t epoch, uint64_t stamp, const uint8_t uuid[16], const void *bulk,
+			  void *out, size_t capacity, size_t *used)
+{
+	return dg_array_reference(p, mode, key, offset, length, epoch, stamp, uuid, bulk, out,
+				  capacity, used);
+}
+int
+dg_schema_query_reply(int32_t rc, uint32_t version, uint64_t epoch, uint64_t key, uint64_t offset,
+		      uint64_t length, void *out, size_t capacity, size_t *used)
+{
+	struct obj_query_key_v10_out q = {0};
+	q.okqo_ret                     = rc;
+	q.okqo_map_version             = version;
+	q.okqo_epoch                   = epoch;
+	if (key)
+		d_iov_set(&q.okqo_dkey, &key, 8);
+	q.okqo_recx.rx_idx = offset;
+	q.okqo_recx.rx_nr  = length;
+	return crt_native_cart_run(CQF_obj_query_key_v10.crf_proc_out, &q, CRT_PROC_ENCODE, out,
+				   capacity, NULL, NULL, used);
+}

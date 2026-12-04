@@ -81,13 +81,14 @@ struct request {
 	uint32_t buffer; /* Registered allocation ID; never an arbitrary pointer. */
 	uint32_t reserved;
 	uint64_t buffer_offset, length, file_offset;
+	uint64_t record_offset, epoch; /* Internal array extent/snapshot; zero for KV requests. */
 	uint32_t dkey_length, akey_length;
 	uint8_t  dkey[64], akey[64];
 };
-enum result_flags : uint32_t { needs_recovery = 1u, may_have_committed = 2u };
+enum result_flags : uint32_t { needs_recovery = 1u, may_have_committed = 2u, partial_io = 4u };
 struct result {
 	status   code;
-	int32_t  backend_rc; /* DAOS: negative DER; DFS: positive errno. */
+	int32_t  backend_rc; /* Device object/DFS I/O: negative DER. */
 	uint64_t bytes;
 	uint32_t flags = 0;
 };
@@ -119,10 +120,11 @@ valid(const context &c, uint32_t l)
 DG_HD inline status
 submit(context &c, uint32_t l, const request &r, ticket &out)
 {
-	if (!valid(c, l) || r.reserved || !r.length || r.dkey_length > sizeof(r.dkey) ||
-	    r.akey_length > sizeof(r.akey) || r.operation < opcode::fetch ||
-	    r.operation > opcode::write || r.buffer_offset > UINT64_MAX - r.length ||
-	    r.file_offset > UINT64_MAX - r.length)
+	if (!valid(c, l) || r.reserved ||
+	    (!r.length && (r.operation == opcode::fetch || r.operation == opcode::update)) ||
+	    r.dkey_length > sizeof(r.dkey) || r.akey_length > sizeof(r.akey) ||
+	    r.operation < opcode::fetch || r.operation > opcode::write ||
+	    r.buffer_offset > UINT64_MAX - r.length || r.file_offset > UINT64_MAX - r.length)
 		return status::invalid;
 	if ((r.operation == opcode::fetch || r.operation == opcode::update) &&
 	    (!r.dkey_length || !r.akey_length))

@@ -15,19 +15,21 @@ struct dg_object_export {
 	struct dg_object_snapshot snapshot;
 };
 static int
-supported(struct dc_object *o)
+supported(struct dc_object *o, bool array)
 {
 	const struct cont_props *p = &o->cob_co->dc_props;
 	if (dc_obj_proto_version != 10 || DAOS_OBJ_VERSION != 10 || o->cob_shards_nr != 1 ||
 	    o->cob_grp_size != 1 || obj_is_ec(o) ||
-	    daos_obj_id2type(o->cob_md.omd_id) != DAOS_OT_MULTI_HASHED || p->dcp_csum_enabled ||
-	    p->dcp_dedup_enabled || p->dcp_compress_enabled || p->dcp_encrypt_enabled)
+	    daos_obj_id2type(o->cob_md.omd_id) !=
+		(array ? DAOS_OT_ARRAY_BYTE : DAOS_OT_MULTI_HASHED) ||
+	    p->dcp_csum_enabled || p->dcp_dedup_enabled || p->dcp_compress_enabled ||
+	    p->dcp_encrypt_enabled)
 		return -DER_NOTSUPPORTED;
 	return 0;
 }
-int
-daos_gpu_object_prepare(daos_handle_t oh, uint32_t dlen, uint32_t alen,
-			struct dg_object_export **out, struct dg_object_binding *binding)
+static int
+prepare(daos_handle_t oh, uint32_t dlen, uint32_t alen, struct dg_object_export **out,
+	struct dg_object_binding *binding, bool array)
 {
 	if (!out || !binding)
 		return -DER_INVAL;
@@ -40,16 +42,17 @@ daos_gpu_object_prepare(daos_handle_t oh, uint32_t dlen, uint32_t alen,
 	D_ALLOC_PTR(e);
 	if (!e)
 		return -DER_NOMEM;
-	e->object        = obj_hdl2ptr(oh);
-	e->snapshot.dlen = dlen;
-	e->snapshot.alen = alen;
+	e->object         = obj_hdl2ptr(oh);
+	e->snapshot.dlen  = dlen;
+	e->snapshot.alen  = alen;
+	e->snapshot.array = array;
 	if (!e->object) {
 		D_FREE(e);
 		return -DER_NO_HDL;
 	}
 	struct dc_object *o = e->object;
 	D_RWLOCK_RDLOCK(&o->cob_lock);
-	int rc = supported(o);
+	int rc = supported(o, array);
 	D_RWLOCK_UNLOCK(&o->cob_lock);
 	if (rc)
 		goto failed;
@@ -60,10 +63,18 @@ daos_gpu_object_prepare(daos_handle_t oh, uint32_t dlen, uint32_t alen,
 	daos_iod_t iod = {0};
 	d_iov_set(&key, dk, dlen);
 	d_iov_set(&iod.iod_name, ak, alen);
-	iod.iod_type = DAOS_IOD_SINGLE;
-	iod.iod_nr   = 1;
-	iod.iod_size = DAOS_REC_ANY;
-	rc           = daos_obj_fetch(oh, DAOS_TX_NONE, 0, &key, 1, &iod, NULL, NULL, NULL);
+	iod.iod_type     = DAOS_IOD_SINGLE;
+	iod.iod_nr       = 1;
+	iod.iod_size     = DAOS_REC_ANY;
+	daos_recx_t recx = {0, 1};
+	if (array) {
+		dk[0]         = 1;
+		ak[0]         = '0';
+		iod.iod_type  = DAOS_IOD_ARRAY;
+		iod.iod_size  = 1;
+		iod.iod_recxs = &recx;
+	}
+	rc = daos_obj_fetch(oh, DAOS_TX_NONE, 0, &key, 1, &iod, NULL, NULL, NULL);
 	if (rc)
 		goto failed;
 	D_RWLOCK_RDLOCK(&o->cob_lock);
@@ -74,7 +85,7 @@ daos_gpu_object_prepare(daos_handle_t oh, uint32_t dlen, uint32_t alen,
 	if (rc)
 		goto failed;
 	D_RWLOCK_RDLOCK(&o->cob_lock);
-	rc = supported(o);
+	rc = supported(o, array);
 	if (!rc &&
 	    (o->cob_version != e->snapshot.version || &o->cob_shards->do_shards[0] != shard ||
 	     shard->do_rebuilding || shard->do_reintegrating))
@@ -151,4 +162,26 @@ uint64_t
 daos_gpu_clock_read(void)
 {
 	return d_hlc_get();
+}
+
+int
+daos_gpu_object_prepare(daos_handle_t oh, uint32_t dk, uint32_t ak, struct dg_object_export **out,
+			struct dg_object_binding *b)
+{
+	return prepare(oh, dk, ak, out, b, false);
+}
+int
+daos_gpu_array_prepare(daos_handle_t oh, struct dg_object_export **out, struct dg_object_binding *b,
+		       struct dg_query_plan *query)
+{
+	if (!query || !out || !b)
+		return -DER_INVAL;
+	int rc = prepare(oh, 8, 1, out, b, true);
+	if (!rc)
+		rc = dg_query_build(&(*out)->snapshot, query);
+	if (rc && *out) {
+		daos_gpu_object_release(*out);
+		*out = NULL;
+	}
+	return rc;
 }

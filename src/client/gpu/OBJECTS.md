@@ -16,7 +16,7 @@ There is no CPU request service or implicit fallback.
 - One `DAOS_IOD_SINGLE` value per request, 1 byte to 1 GiB, in one contiguous
   registered GPU allocation. No record arrays or multi-IOD requests.
 - Fixed dkey and akey lengths chosen at setup, each 1–64 bytes. Key contents may
-  change for every GPU operation. This supports KV values, not DFS file layout.
+  change for every GPU operation. This is the KV interface; see [DFS.md](DFS.md) for byte-array file I/O.
 - Independent operations only. Updates use unique session UUID/HLC DTIs and
   synchronous commit flags. Fetch asks the server for the latest epoch.
 - Little-endian CPU/GPU hosts. The raw DTI representation follows the current
@@ -26,7 +26,7 @@ There is no CPU request service or implicit fallback.
 CPU serializers. Setup discovers typed field relocations and rejects unexpected
 schemas. `object.cuh` applies those relocations directly in the final RPC slab;
 only keys/control metadata are copied. The payload is never staged on the CPU.
-`gpu_object_schema_test` compares 1,536 request encodings with actual CPU
+`gpu_object_schema_test` compares 1,792 KV/array request encodings with actual CPU
 serializers, exercises truncated encode cleanup and decodes CPU-built replies.
 
 ## Device API and ownership
