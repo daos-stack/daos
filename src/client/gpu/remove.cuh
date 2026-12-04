@@ -46,65 +46,23 @@ namespace_remove_start(namespace_engine &e, namespace_handle &parent, uint64_t t
 	if ((q.dkey_length == 1 && q.dkey[0] == '.') ||
 	    (q.dkey_length == 2 && q.dkey[0] == '.' && q.dkey[1] == '.'))
 		return namespace_complete(e, {status::invalid, 0, 0});
-	if (!layout_valid(*e.map) || !directory_plan_valid(*e.directory_plan) ||
+	if (!namespace_mutation_map_valid(e) || !directory_plan_valid(*e.directory_plan) ||
 	    e.transaction_plan->abi != DG_TRANSACTION_ABI)
 		return namespace_complete(e, {status::invalid, 0, 0});
 	if (e.transaction_plan->version != e.map->version ||
 	    e.directory_plan->version != e.map->version)
 		return remove_finish(e, {status::recovery, 0, 0, needs_recovery});
-	// Endpoint indices are placement-local. CPD recovery needs global IDs.
-	for (uint32_t i = 0; i < e.map->target_count; i++) {
-		if (!e.sessions[i].requests)
-			return namespace_complete(e, {status::invalid, 0, 0});
-		for (uint32_t j = 0; j < i; j++)
-			if (e.map->targets[i].id == e.map->targets[j].id ||
-			    (e.map->targets[i].rank == e.map->targets[j].rank &&
-			     e.map->targets[i].tag == e.map->targets[j].tag))
-				return namespace_complete(e, {status::invalid, 0, 0});
-	}
 	auto &s                    = *e.removal;
 	s.parent                   = parent.inode.oid;
 	s.transaction.target_count = s.transaction.op_count = 0;
 	s.transaction.epoch                                 = 0;
 	s.commit                                            = {};
-	auto rc =
-	    layout_place(*e.map, s.parent, e.map->version, s.layout, DG_LAYOUT_TARGETS, s.shards);
+	auto rc = namespace_entry_fetch(e, s.parent, q.dkey, q.dkey_length, 0, s.child,
+					s.parent_shard, s.parent_target);
+	if (rc == status::protocol)
+		return remove_halt(e, rc);
 	if (rc != status::ok)
 		return namespace_complete(e, {rc, 0, 0});
-	s.parent_shard     = placement_group(object_hash(q.dkey, q.dkey_length), s.shards);
-	s.parent_target    = s.layout[s.parent_shard];
-	const auto &source = e.templates[q.dkey_length - 1];
-	e.binding          = source.binding;
-	if (!namespace_rebind_plan(e.binding.fetch, source.fetch, s.parent, s.parent_shard,
-				   e.map->targets[s.parent_target]) ||
-	    !namespace_rebind_plan(e.binding.update, source.update, s.parent, s.parent_shard,
-				   e.map->targets[s.parent_target]))
-		return namespace_complete(e, {status::invalid, 0, 0});
-	auto &base         = *e.object;
-	base.bindings      = &e.binding;
-	base.binding_count = 1;
-	base.rpc           = e.sessions[s.parent_target].requests;
-	if (!object_engine_valid(base) || e.buffer >= base.rpc->bulk->region_count)
-		return namespace_complete(e, {status::invalid, 0, 0});
-	const auto &region = base.rpc->bulk->regions[e.buffer];
-	if (!region.address || region.length < namespace_inode_size || (region.access & 3) != 3)
-		return namespace_complete(e, {status::invalid, 0, 0});
-	auto *bytes = reinterpret_cast<uint8_t *>(uintptr_t(region.address));
-	for (unsigned i = 0; i < namespace_inode_size; i++)
-		bytes[i] = 0;
-	request child{};
-	child.operation   = opcode::fetch;
-	child.length      = namespace_inode_size;
-	child.buffer      = e.buffer;
-	child.dkey_length = q.dkey_length;
-	child.akey_length = 9;
-	for (uint32_t i = 0; i < q.dkey_length; i++)
-		child.dkey[i] = q.dkey[i];
-	const char key[10] = "DFS_INODE";
-	for (unsigned i = 0; i < 9; i++)
-		child.akey[i] = uint8_t(key[i]);
-	if (submit(*base.queue, 0, child, s.child) != status::ok)
-		return remove_halt(e, status::protocol);
 	s.phase = remove_phase::fetch;
 	return status::again;
 }

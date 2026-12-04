@@ -47,6 +47,16 @@ command(namespace_device &d, opcode op, uint32_t parent, const char *name, unsig
 	       wait(d, t, r);
 }
 __device__ static bool
+move(namespace_device &d, uint32_t parent, const char *name, uint32_t length,
+     uint32_t destination_parent, const char *destination, uint32_t destination_length,
+     bool noreplace, result &r)
+{
+	ticket t{};
+	return namespace_rename(*d.engine->queue, 0, parent, name, length, destination_parent,
+				destination, destination_length, noreplace, t) == status::ok &&
+	       wait(d, t, r);
+}
+__device__ static bool
 close_handle(namespace_device &d, uint32_t handle)
 {
 	ticket t{};
@@ -262,6 +272,55 @@ exercise(namespace_device d, names n, int *out, uint8_t *payload)
 		*out = 32;
 		return;
 	}
+	if (!move(d, directory, "child", 5, directory, "renamed", 7, false, r) ||
+	    r.code != status::ok || r.flags || !file_request(d, opcode::read, file, 0, 47, 47)) {
+		*out = 33;
+		return;
+	}
+	if (!command(d, opcode::lookup, directory, "child", 5, 0, r) || r.code != status::backend ||
+	    r.backend_rc != -1005) {
+		*out = 34;
+		return;
+	}
+	if (!move(d, directory, "renamed", 7, directory, "child", 5, false, r) ||
+	    r.code != status::ok) {
+		*out = 35;
+		return;
+	}
+	if (!command(d, opcode::mkdir, directory, "move-dir", 8, 0750, r) || r.code != status::ok) {
+		*out = 36;
+		return;
+	}
+	uint32_t other = uint32_t(r.value);
+	if (!move(d, directory, "move-dir", 8, directory, "moved-dir", 9, false, r) ||
+	    r.code != status::ok || !move(d, directory, "child", 5, other, "moved", 5, true, r) ||
+	    r.code != status::ok || !move(d, other, "moved", 5, directory, "child", 5, true, r) ||
+	    r.code != status::ok || !command(d, opcode::rmdir, directory, "moved-dir", 9, 0, r) ||
+	    r.code != status::ok) {
+		*out = 37;
+		return;
+	}
+	if (!command(d, opcode::create, directory, "clobber", 7, 0600, r) || r.code != status::ok) {
+		*out = 38;
+		return;
+	}
+	uint32_t old_destination = uint32_t(r.value);
+	if (!move(d, directory, "child", 5, directory, "clobber", 7, true, r) ||
+	    r.code != status::backend || r.backend_rc != -1004 || r.flags ||
+	    !move(d, directory, "child", 5, directory, "clobber", 7, false, r) ||
+	    r.code != status::ok) {
+		*out = 39;
+		return;
+	}
+	ticket stale_target{};
+	if (file_control(*d.engine->queue, 0, opcode::stat, old_destination, stale_target) !=
+		status::ok ||
+	    !wait(d, stale_target, r) || r.code != status::stale ||
+	    !move(d, directory, "clobber", 7, directory, "child", 5, false, r) ||
+	    r.code != status::ok) {
+		*out = 40;
+		return;
+	}
 	if (!close_handle(d, file) || !close_handle(d, directory)) {
 		*out = 7;
 		return;
@@ -356,7 +415,7 @@ main(int argc, char **argv)
 		if (bytes[i] != expected)
 			rc = EIO;
 	}
-	for (const char *name : {"empty", "remove"})
+	for (const char *name : {"empty", "remove", "renamed", "move-dir", "moved-dir", "clobber"})
 		if (!rc) {
 			dfs_obj_t *missing = nullptr;
 			int check = dfs_open(dfs, dir, name, 0, O_RDONLY, 0, 0, nullptr, &missing);

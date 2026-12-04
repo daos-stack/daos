@@ -39,6 +39,8 @@ daos_gpu_route_prepare(daos_handle_t, uint32_t, uint32_t, uint32_t array, uint32
 int
 daos_gpu_transaction_plan(daos_handle_t, struct dg_transaction_plan *);
 int
+daos_gpu_akey_plan(daos_handle_t, uint32_t, struct dg_akey_plan *);
+int
 daos_gpu_directory_plan(daos_handle_t, struct dg_directory_plan *);
 int
 daos_gpu_file_plan(daos_handle_t, struct dg_file_plan *);

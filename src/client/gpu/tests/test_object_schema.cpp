@@ -185,9 +185,147 @@ test_remove_schema()
 		}
 	puts("GPU remove: assembled 1/4/128-shard transactions match real CPU CPD serializers");
 }
+static void
+test_akey_schema()
+{
+	auto plan = std::make_unique<dg_akey_plan>();
+	auto cpu = std::make_unique<uint8_t[]>(2048), gpu = std::make_unique<uint8_t[]>(2048);
+	for (unsigned length : {1u, 7u, 128u, 255u}) {
+		void *fixture = nullptr;
+		assert(!dg_schema_akey(length, plan.get(), &fixture));
+		assert(akey_plan_valid(*plan));
+		for (unsigned i = 0; i < 16; i++) {
+			dg_oid  oid{1234 + i, (1ULL << 48) | (65535ULL << 32) | i};
+			uint8_t key[255], anchor[DG_DIRECTORY_ANCHOR_SIZE]{};
+			memset(key, 'a' + i, length);
+			anchor[0]  = 1;
+			anchor[16] = uint8_t(i);
+			dg_layout_target target{7, 3, 23, {0}};
+			size_t           c = 0;
+			uint32_t         g = 0;
+			assert(!dg_schema_akey_reference(fixture, oid, i, key, anchor, 1234567,
+							 cpu.get(), 2048, &c));
+			assert(akey_encode(*plan, oid, i, target, key, anchor, 1234567, 1234568,
+					   123, 2000000000, gpu.get(), 2048, g));
+			assert(g == c + 40 && !memcmp(cpu.get() + 8, gpu.get() + 48, c - 8));
+			if (!i && length == 255)
+				for (uint32_t cap = 0; cap < g; cap++) {
+					uint32_t ignored = 0;
+					assert(!akey_encode(*plan, oid, i, target, key, anchor,
+							    1234567, 1234568, 123, 2000000000,
+							    gpu.get(), cap, ignored));
+				}
+		}
+		dg_schema_fixture_free(fixture);
+	}
+	for (const char *key : {"DFS_INODE", "x:user/test"}) {
+		uint8_t anchor[DG_DIRECTORY_ANCHOR_SIZE]{};
+		anchor[0]    = 3;
+		anchor[16]   = 123;
+		size_t bytes = 0;
+		assert(!dg_schema_akey_reply(key, uint32_t(strlen(key)), anchor, cpu.get(), 2048,
+					     &bytes));
+		memcpy(gpu.get(), cpu.get(), 8);
+		crt_gpu::codec h(gpu.get() + 8, 24, false);
+		h.integer(1, 1);
+		h.integer(0, 1);
+		h.integer(24, 2);
+		h.integer(1234568, 8);
+		h.integer(123, 8);
+		h.integer(0, 4);
+		memcpy(gpu.get() + 32, cpu.get() + 8, bytes - 8);
+		directory_reply reply{};
+		assert(directory_decode(gpu.get(), uint32_t(bytes + 24), 123, reply, true));
+		assert(reply.entry.length == strlen(key) &&
+		       !memcmp(reply.entry.name, key, strlen(key)) &&
+		       !memcmp(reply.anchor, anchor, sizeof(anchor)));
+		for (unsigned cap = 0; cap < bytes + 24; cap++)
+			assert(!directory_decode(gpu.get(), cap, 123, reply, true));
+	}
+	puts("GPU rename: akey requests and raw-key replies match real CPU serializers");
+}
+static void
+test_rename_schema()
+{
+	auto          e   = std::make_unique<namespace_engine>();
+	auto          s   = std::make_unique<namespace_renaming>();
+	auto          r   = std::make_unique<namespace_removal>();
+	auto          map = std::make_unique<dg_layout_map>();
+	auto          q   = std::make_unique<slot>();
+	auto          cpu = std::make_unique<uint8_t[]>(DG_TRANSACTION_FRAME);
+	auto          gpu = std::make_unique<uint8_t[]>(DG_TRANSACTION_FRAME);
+	object_engine base{};
+	dg_clock      clock{0, 0x1000000000000000ULL, 0, 100000000000ULL, 1000000000ULL, {1}};
+	base.clock         = &clock;
+	e->object          = &base;
+	e->renaming        = s.get();
+	e->removal         = r.get();
+	e->map             = map.get();
+	e->active          = q.get();
+	q->req.dkey_length = q->req.akey_length = 255;
+	memset(q->req.dkey, 'a', 255);
+	memset(q->req.destination, 'b', 255);
+	map->abi          = DG_LAYOUT_ABI;
+	map->version      = 19;
+	map->domain_count = 1;
+	dg_transaction_plan plan{};
+	assert(!dg_schema_transaction_plan(&plan));
+	for (unsigned count : {1u, 4u, 128u})
+		for (bool directory : {false, true})
+			for (bool replace : {false, true}) {
+				map->target_count = count;
+				map->domains[0]   = {42, 0, 0, 0, count};
+				for (unsigned i = 0; i < count; i++)
+					map->targets[i] = {7 + i / 4, i % 4, 23 + i * 7, {0}};
+				s->source_parent      = {12, (1ULL << 48) | (65535ULL << 32)};
+				s->destination_parent = {directory ? 12u : 22u,
+							 (1ULL << 48) | (65535ULL << 32)};
+				s->source_oid         = {101, (1ULL << 48) | (65535ULL << 32) |
+								  (directory ? 0 : (13ULL << 56))};
+				s->destination_oid    = {99, s->source_oid.hi};
+				s->destination_exists = replace;
+				s->source_directory = s->destination_directory = directory;
+				namespace_inode inode{};
+				inode.oid        = s->source_oid;
+				inode.mode       = directory ? 0040755 : 0100644;
+				inode.chunk_size = 1048576;
+				inode_encode(inode, s->source_inode);
+				assert(layout_place(*map, s->source_parent, 19, r->layout,
+						    DG_LAYOUT_TARGETS, r->shards) == status::ok);
+				s->source_shard =
+				    placement_group(object_hash(q->req.dkey, 255), count);
+				s->source_target = r->layout[s->source_shard];
+				assert(layout_place(*map, s->destination_parent, 19, r->layout,
+						    DG_LAYOUT_TARGETS, r->shards) == status::ok);
+				s->destination_shard =
+				    placement_group(object_hash(q->req.destination, 255), count);
+				s->destination_target = r->layout[s->destination_shard];
+				if (replace)
+					assert(layout_place(*map, s->destination_oid, 19, r->layout,
+							    DG_LAYOUT_TARGETS,
+							    r->shards) == status::ok);
+				r->transaction.epoch = clock.hlc - 100;
+				assert(rename_assemble(*e, 1));
+				auto &t = r->transaction;
+				t.stamp = clock.last + 1;
+				memset(t.uuid, 1, 16);
+				size_t   c = 0;
+				uint32_t g = 0;
+				assert(!dg_schema_transaction(&plan, &t, cpu.get(),
+							      DG_TRANSACTION_FRAME, &c));
+				assert(tx_encode(plan, t, 123, 2000000000, gpu.get(),
+						 DG_TRANSACTION_FRAME, g));
+				assert(g == c + 40 &&
+				       !memcmp(cpu.get() + 8, gpu.get() + 48, c - 8));
+				assert(g + CRT_NATIVE_HEADER_SIZE <= rename_frame_bound(count));
+			}
+	puts("GPU rename: 1/4/128-shard assemblies match real CPU CPD serializers");
+}
 int
 main()
 {
+	test_akey_schema();
+	test_rename_schema();
 	test_remove_schema();
 	test_transactions();
 	struct scratch {

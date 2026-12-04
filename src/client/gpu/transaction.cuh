@@ -35,10 +35,15 @@ tx_oid(crt_gpu::codec &c, dg_oid oid, uint32_t shard)
 	tx_raw(c, 2, 4); // healthy jump-v2 object layout version
 }
 DG_HD inline bool
+tx_is_read(uint32_t kind)
+{
+	return kind == DG_TX_READ || kind == DG_TX_READ_DKEY;
+}
+DG_HD inline bool
 tx_writes_target(const dg_transaction &t, uint32_t target)
 {
 	for (uint32_t i = 0; i < t.op_count; i++)
-		if (t.ops[i].target == target && t.ops[i].kind != DG_TX_READ)
+		if (t.ops[i].target == target && !tx_is_read(t.ops[i].kind))
 			return true;
 	return false;
 }
@@ -74,16 +79,17 @@ tx_valid(const dg_transaction_plan &p, const dg_transaction &t)
 		uint32_t    type = uint32_t(o.oid.hi >> 56);
 		if ((type != 0 && type != 13) || ((o.oid.hi >> 48) & 255) != 1 ||
 		    ((o.kind == DG_TX_INODE_UPDATE || o.kind == DG_TX_PUNCH_DKEY ||
-		      (o.kind == DG_TX_READ && o.name_length)) &&
+		      o.kind == DG_TX_READ_DKEY || (o.kind == DG_TX_READ && o.name_length)) &&
 		     type != 0))
 			return false;
 		uint32_t groups = uint32_t(o.oid.hi >> 32) & 65535;
 		if (!groups || (groups != 65535 && (groups > DG_MAX_SHARDS || o.shard >= groups)))
 			return false;
-		if (o.kind > DG_TX_PUNCH_DKEY || o.target >= t.target_count ||
+		if (o.kind > DG_TX_READ_DKEY || o.target >= t.target_count ||
 		    o.shard >= DG_MAX_SHARDS || (!o.oid.lo && !o.oid.hi) || o.name_length > 255 ||
 		    (o.kind == DG_TX_PUNCH_OBJECT && o.name_length) ||
-		    ((o.kind == DG_TX_INODE_UPDATE || o.kind == DG_TX_PUNCH_DKEY) &&
+		    ((o.kind == DG_TX_INODE_UPDATE || o.kind == DG_TX_PUNCH_DKEY ||
+		      o.kind == DG_TX_READ_DKEY) &&
 		     !o.name_length))
 			return false;
 		for (uint32_t b = 0; b < o.name_length; b++)
@@ -92,7 +98,7 @@ tx_valid(const dg_transaction_plan &p, const dg_transaction &t)
 		if ((o.name_length == 1 && o.name[0] == '.') ||
 		    (o.name_length == 2 && o.name[0] == '.' && o.name[1] == '.'))
 			return false;
-		if (o.kind == DG_TX_READ) {
+		if (tx_is_read(o.kind)) {
 			if (writing)
 				return false;
 		} else if (!writing) {
@@ -136,7 +142,7 @@ tx_encode(const dg_transaction_plan &p, const dg_transaction &t, uint64_t id, ui
 	uint32_t groups = 0, leader = 0;
 	for (uint32_t i = 0; i < t.target_count; i++)
 		groups += tx_writes_target(t, i);
-	while (t.ops[leader].kind == DG_TX_READ)
+	while (tx_is_read(t.ops[leader].kind))
 		leader++;
 	c.integer(1, 8); // one transaction per CPD
 	c.integer(1, 4); // DCST_HEAD
@@ -175,7 +181,7 @@ tx_encode(const dg_transaction_plan &p, const dg_transaction &t, uint64_t id, ui
 		const auto &o = t.ops[i];
 		bool        inode =
 		    o.kind == DG_TX_INODE_UPDATE || (o.kind == DG_TX_READ && o.name_length);
-		c.integer(o.kind, 2);
+		c.integer(tx_is_read(o.kind) ? 1 : o.kind, 2);
 		c.integer(0, 2); // no EC targets
 		c.integer(inode ? 1 : 0, 4);
 		tx_oid(c, o.oid, o.shard);
@@ -219,8 +225,8 @@ tx_encode(const dg_transaction_plan &p, const dg_transaction &t, uint64_t id, ui
 		uint32_t reads = 0, writes = 0;
 		for (uint32_t i = 0; i < t.op_count; i++)
 			if (t.ops[i].target == target) {
-				reads += t.ops[i].kind == DG_TX_READ;
-				writes += t.ops[i].kind != DG_TX_READ;
+				reads += tx_is_read(t.ops[i].kind);
+				writes += !tx_is_read(t.ops[i].kind);
 			}
 		c.integer(reads, 4);
 		c.integer(writes, 4);

@@ -9,7 +9,7 @@
  * inline DFS inode updates. Read validation must precede mutation in ops[].
  * The owning device state allocates this workspace, never a kernel stack.
  */
-#define DG_TRANSACTION_ABI     1u
+#define DG_TRANSACTION_ABI     2u
 #define DG_TRANSACTION_OPS     272u
 #define DG_TRANSACTION_TARGETS 128u
 #define DG_TRANSACTION_FRAME   65536u
@@ -17,7 +17,8 @@ enum dg_transaction_kind {
 	DG_TX_INODE_UPDATE = 0,
 	DG_TX_READ         = 1,
 	DG_TX_PUNCH_OBJECT = 2,
-	DG_TX_PUNCH_DKEY   = 3
+	DG_TX_PUNCH_DKEY   = 3,
+	DG_TX_READ_DKEY    = 4 /* Internal opcode; wire DCSO_READ with zero IODs. */
 };
 struct dg_transaction_plan {
 	uint32_t abi, version, opcode;

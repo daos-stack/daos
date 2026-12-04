@@ -24,9 +24,10 @@ directory_anchor_valid(const uint8_t *p)
 	return true;
 }
 DG_HD inline bool
-directory_plan_valid(const dg_directory_plan &p)
+directory_shape_valid(const dg_directory_plan &p)
 {
-	if (p.abi != DG_OBJECT_ABI || !p.version || p.opcode != 0x040a0002 || p.size < 8 ||
+	if (p.abi != DG_OBJECT_ABI || !p.version ||
+	    (p.opcode != 0x040a0002 && p.opcode != 0x040a0003) || p.size < 8 ||
 	    p.size > DG_OBJECT_TEMPLATE_SIZE)
 		return false;
 	uint32_t offsets[3] = {p.oid_offset, p.epoch_offset, p.anchor_offset};
@@ -46,12 +47,17 @@ directory_plan_valid(const dg_directory_plan &p)
 	return true;
 }
 DG_HD inline bool
+directory_plan_valid(const dg_directory_plan &p)
+{
+	return p.opcode == 0x040a0002 && directory_shape_valid(p);
+}
+DG_HD inline bool
 directory_encode(const dg_directory_plan &p, dg_oid oid, uint32_t shard,
 		 const dg_layout_target &target, const uint8_t *anchor, uint64_t stamp, uint64_t id,
 		 uint32_t deadline, void *output, uint32_t capacity, uint32_t &used,
 		 uint64_t snapshot_epoch = UINT64_MAX)
 {
-	if (!directory_plan_valid(p) || !directory_anchor_valid(anchor) || !output ||
+	if (!directory_shape_valid(p) || !directory_anchor_valid(anchor) || !output ||
 	    capacity < p.size + 40 || !stamp || !id || !deadline || !snapshot_epoch ||
 	    target.rank > 0xffffff || target.tag > 255)
 		return false;
@@ -88,7 +94,7 @@ struct directory_reply {
 	dg_directory_entry entry{};
 };
 DG_HD inline bool
-directory_decode(void *payload, uint32_t bytes, uint64_t id, directory_reply &r)
+directory_decode(void *payload, uint32_t bytes, uint64_t id, directory_reply &r, bool akeys = false)
 {
 	crt_gpu::codec c(payload, bytes, true);
 	if (!c.prefix() || c.integer(0, 1) != 1 || c.integer(0, 1) || c.integer(0, 2) != 24)
@@ -111,7 +117,7 @@ directory_decode(void *payload, uint32_t bytes, uint64_t id, directory_reply &r)
 		auto *p = c.span(DG_DIRECTORY_ANCHOR_SIZE);
 		if (!p || !directory_anchor_valid(p))
 			return false;
-		if (a == 1)
+		if (a == (akeys ? 2u : 1u))
 			for (unsigned i = 0; i < DG_DIRECTORY_ANCHOR_SIZE; i++)
 				r.anchor[i] = p[i];
 	}
@@ -136,7 +142,7 @@ directory_decode(void *payload, uint32_t bytes, uint64_t id, directory_reply &r)
 			if (used != length || (used && !out))
 				return false;
 			for (unsigned i = 0; i < used; i++) {
-				if (!name[i] || name[i] == '/')
+				if (!akeys && (!name[i] || name[i] == '/'))
 					return false;
 				r.entry.name[i] = char(name[i]);
 			}
@@ -155,8 +161,8 @@ directory_decode(void *payload, uint32_t bytes, uint64_t id, directory_reply &r)
 	if (!r.rc) {
 		if (size != used || (r.count && (!length || length > 255)) || (!nr && r.count))
 			return false;
-		if ((length == 1 && r.entry.name[0] == '.') ||
-		    (length == 2 && r.entry.name[0] == '.' && r.entry.name[1] == '.'))
+		if (!akeys && ((length == 1 && r.entry.name[0] == '.') ||
+			       (length == 2 && r.entry.name[0] == '.' && r.entry.name[1] == '.')))
 			return false;
 		r.entry.length = uint32_t(length);
 	}

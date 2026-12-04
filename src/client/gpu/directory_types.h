@@ -16,4 +16,9 @@ struct dg_directory_plan {
 	uint32_t abi, version, opcode, size, oid_offset, epoch_offset, anchor_offset;
 	uint8_t  bytes[DG_OBJECT_TEMPLATE_SIZE];
 };
+/* Akey enumeration is confined to one named parent dkey/shard. */
+struct dg_akey_plan {
+	struct dg_directory_plan request;
+	uint32_t                 key_offset, key_length;
+};
 #endif

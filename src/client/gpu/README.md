@@ -117,7 +117,7 @@ allocator is supplied. Queue storage can instead remain entirely on the GPU.
    with explicit ownership rules and fault-injection tests.
 3. **Broaden DFS support.** The current dispatcher supports positional I/O on
    pre-opened non-replicated byte-array files. Multi-shard routing is implemented. Add pipelined chunks,
-   atomic GPU append and transactional rename with complete placement and
-   recovery semantics. The namespace factory supports component lookup/create,
-   mkdir, file I/O, readdir/rewind and native transactional unlink/rmdir; see
+   atomic GPU append, xattr migration and ancestry-validated directory moves
+   with complete placement and recovery semantics. The namespace factory supports component lookup/create,
+   mkdir, file I/O, readdir/rewind and native transactional unlink/rmdir/rename; see
    [NAMESPACE.md](NAMESPACE.md) for the supported subset and removal lifetime.

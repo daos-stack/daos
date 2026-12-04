@@ -56,7 +56,8 @@ enum class opcode : uint32_t {
 	readdir   = 13,
 	rewinddir = 14,
 	unlink    = 15,
-	rmdir     = 16
+	rmdir     = 16,
+	rename    = 17
 };
 enum class state : uint32_t { free = 0, ready = 1, active = 2, done = 3 };
 struct atomic32 {
@@ -98,12 +99,16 @@ exchange(atomic32 &a, uint32_t v)
 struct request {
 	opcode   operation;
 	uint32_t handle; /* Immutable context-local host-exported handle index. */
-	uint32_t buffer; /* Registered allocation ID; never an arbitrary pointer. */
+	uint32_t buffer; /* Registered allocation ID, or destination parent for rename. */
 	uint32_t reserved;
 	uint64_t buffer_offset, length, file_offset;
 	uint64_t record_offset, epoch; /* Internal array extent/snapshot; zero for KV requests. */
 	uint32_t dkey_length, akey_length;
-	uint8_t  dkey[255], akey[64];
+	uint8_t  dkey[255];
+	union {
+		uint8_t akey[64];
+		uint8_t destination[255]; /* Rename destination component, akey_length bytes. */
+	};
 };
 enum result_flags : uint32_t {
 	needs_recovery     = 1u,
@@ -148,8 +153,10 @@ submit(context &c, uint32_t l, const request &r, ticket &out)
 {
 	if (!valid(c, l) || r.reserved ||
 	    (!r.length && (r.operation == opcode::fetch || r.operation == opcode::update)) ||
-	    r.dkey_length > sizeof(r.dkey) || r.akey_length > sizeof(r.akey) ||
-	    r.operation < opcode::fetch || r.operation > opcode::rmdir ||
+	    r.dkey_length > sizeof(r.dkey) ||
+	    (r.operation == opcode::rename ? r.akey_length > sizeof(r.destination)
+					   : r.akey_length > sizeof(r.akey)) ||
+	    r.operation < opcode::fetch || r.operation > opcode::rename ||
 	    r.buffer_offset > UINT64_MAX - r.length || r.file_offset > UINT64_MAX - r.length)
 		return status::invalid;
 	if ((r.operation == opcode::fetch || r.operation == opcode::update) &&

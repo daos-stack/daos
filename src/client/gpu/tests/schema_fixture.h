@@ -60,6 +60,13 @@ dg_schema_transaction(const struct dg_transaction_plan *, const struct dg_transa
 int
 dg_schema_transaction_reply(int32_t, uint32_t, uint64_t, int32_t, unsigned, void *, size_t,
 			    size_t *);
+int
+dg_schema_akey(uint32_t, struct dg_akey_plan *, void **);
+int
+dg_schema_akey_reference(void *, struct dg_oid, uint32_t, const uint8_t *, const uint8_t *,
+			 uint64_t, void *, size_t, size_t *);
+int
+dg_schema_akey_reply(const char *, uint32_t, const uint8_t *, void *, size_t, size_t *);
 uint32_t
 dg_schema_group(uint64_t, uint32_t);
 #ifdef __cplusplus

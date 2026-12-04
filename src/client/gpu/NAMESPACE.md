@@ -177,7 +177,7 @@ this namespace owner, consistent with the raw DFS object-removal model.
 
 Placement setup now exports global pool target IDs in private layout ABI 2.
 The CPD assembler translates placement indices into these IDs for dispatch and
-recovery membership. Writable namespace sessions request 4–32 KiB frames,
+recovery membership. Writable namespace sessions now request 8–32 KiB frames for rename,
 sized conservatively for a full 128-shard removal and a 255-byte name. Setup
 fails if the negotiated frame cannot hold that bound; a transaction is never
 split into multiple commits. Read-only sessions retain 4 KiB frames.
@@ -191,6 +191,59 @@ and unlinks a disposable file, removes an empty directory, verifies stale GPU
 handles and checks absence through CPU libdfs after GPU shutdown. Hardware
 execution remains pending.
 
+## Transactional GPU rename
+
+```cpp
+namespace_rename(queue, lane, parent, name, length,
+                 new_parent, new_name, new_length, noreplace, ticket);
+```
+
+The API copies both component names (1–255 bytes) into the queue descriptor.
+It supports regular-file moves across parents, directory renames within one
+parent, replacement of regular files or empty directories of the same type,
+and `noreplace`. Same-path rename succeeds after checking source existence;
+`noreplace` instead reports `-DER_EXIST`. Missing sources, stale handles,
+read-only mounts and incompatible source/destination types fail before mutation.
+
+Source and destination are read at one server-selected epoch. Before a move,
+a device akey enumeration verifies that the complete source entry contains
+only `DFS_INODE`. **Source xattrs or other additional metadata are currently
+unsupported and are rejected rather than discarded.** The inspection uses
+bounded inline replies; oversized keys/backend errors stop before mutation.
+Cross-parent directory moves are also unsupported until ancestry validation
+can prevent cycles. Moving a directory directly into itself is invalid.
+Snapshots, symlinks, exchange and whiteout are not provided.
+
+One CPD commit revalidates the full source and destination dkeys and, for an
+empty-directory replacement, every destination shard's enumeration. It punches
+replacement object shards and the old destination dkey, writes the moved
+88-byte inode, and punches the source dkey. Clearing the destination dkey also
+removes its old xattrs. Source OID, ownership, permissions, object class, chunk
+size and other inode fields are retained; mtime/ctime are updated as in CPU
+DFS. Source data objects are never punched or copied. Open source handles
+remain usable, and their cached inode times are updated after confirmed
+commit. Replaced destination handles become stale only after commit and SEND
+completion. Same-OID aliases are treated as a no-op.
+
+A full-dkey CPD read record protects the akey inspection against concurrent
+metadata changes; there is no success path that silently drops a newly added
+source xattr. Conflicts and ambiguous results stop for explicit recovery
+without automatic replay. Cancellation/timeout use the same ownership rules
+as removal. The generic transaction setup ABI is now 2. Queue/serializer ABI 9
+adds the second name and expands control templates to 1,280 bytes for long
+akey-enumeration requests. Rebuild host and device code together; mixed
+versions of this private experimental API are not supported. Writable sessions request 8–32 KiB frames for the
+conservative rename bound and reject insufficient negotiated capacity.
+
+`test_rename` exercises 1, 4 and 128 targets, cross-parent files, empty-directory
+replacement, long names, source metadata, unsupported xattrs, no-op/exclusive
+cases, replacement handle invalidation, cancellation, stale epochs and timeout
+ownership. Real CPU serializers validate akey requests/replies and the CPD
+assemblies. The GPU smoke moves a file between parents and back, renames a
+directory within its parent, replaces a file and checks that old destination
+handles become stale while the source remains readable. Hardware execution
+and server-side conflict/fault injection remain pending.
+
 ## Compound transaction foundation
 
 `transaction.cuh` implements the device encoder, reply decoder and one-owner
@@ -202,8 +255,8 @@ IDs, read-only flags, per-target dispatch and non-replicated recovery groups
 are transmitted; endpoint indices must never be substituted for global IDs.
 The codec supports at most 272 operations and 128 targets. It rejects bodies
 that exceed the 64 KiB frame limit; it does not split a transaction into
-non-atomic RPCs. Namespace unlink/rmdir now use this transaction path; transactional rename
-is not wired to it yet.
+non-atomic RPCs. Namespace unlink/rmdir and the supported rename subset use
+this transaction path.
 
 Reads must precede mutations and use the same validated snapshot epoch.
 `object_drive` now returns the server-selected epoch to its caller, including
@@ -212,7 +265,8 @@ shared HLC/UUID and submits to the first mutation's target. The caller must
 supply correctly placed, validated objects from the plan's healthy map.
 The generic CPD layer does not perform those reads or assemble filesystem
 semantics. The removal dispatcher supplies lookup and emptiness validation
-and membership for unlink/rmdir; xattr-preserving rename remains separate.
+and membership for unlink/rmdir and rename. Copying source xattrs remains
+unsupported; the rename guard rejects them before mutation.
 
 Queued cancellation can abandon an unsent transaction. Once sent, cancellation
 drains the operation and reports its actual outcome. Reply completion also
@@ -227,13 +281,14 @@ compound requests across 1, 2, 7, 32 and 128 targets and component lengths up to
 255 against real CPU CPD callbacks, checks CPU-generated replies and truncated
 frames, and rejects oversized batches. These checks verify wire representation
 and local lifecycle, **not server-side atomicity or hardware execution**.
-Remaining work includes xattr-preserving rename assembly and hardware tests
-of concurrent updates, conflicts and recovery. The portable tests do not
+Remaining work includes source xattr migration, ancestry-validated directory
+moves and hardware tests of concurrent updates, conflicts and recovery. The portable tests do not
 exercise server-side DTX conflict detection.
 
 ## Still missing
 
-Transactional rename, symlink/path traversal and full
+Source xattr migration, ancestry-validated cross-parent directory moves,
+symlink/path traversal and full
 open flags are not implemented. Balanced DFS mounts and snapshots are rejected.
 The separate positional DFS factory still accepts a pre-opened host file;
 the namespace factory now supports I/O through GPU-opened regular files.

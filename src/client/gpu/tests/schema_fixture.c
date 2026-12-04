@@ -312,12 +312,12 @@ dg_schema_transaction(const struct dg_transaction_plan *p, const struct dg_trans
 			return -DER_INVAL;
 		}
 		struct daos_cpd_sub_req *s = &w->ops[i];
-		s->dcsr_opc                = o->kind;
+		s->dcsr_opc                = o->kind == DG_TX_READ_DKEY ? DCSO_READ : o->kind;
 		s->dcsr_oid.id_pub.lo      = o->oid.lo;
 		s->dcsr_oid.id_pub.hi      = o->oid.hi;
 		s->dcsr_oid.id_shard       = o->shard;
 		s->dcsr_oid.id_layout_ver  = 2;
-		if (!have_leader && o->kind != DG_TX_READ) {
+		if (!have_leader && (o->kind != DG_TX_READ && o->kind != DG_TX_READ_DKEY)) {
 			w->head.dcsh_leader_oid = s->dcsr_oid;
 			have_leader             = true;
 		}
@@ -348,7 +348,7 @@ dg_schema_transaction(const struct dg_transaction_plan *p, const struct dg_trans
 		struct daos_cpd_req_idx *idx = &w->indices[o->target][counts[o->target]++];
 		idx->dcri_shard_off = idx->dcri_shard_id = o->shard;
 		idx->dcri_req_idx                        = i;
-		writes[o->target] += o->kind != DG_TX_READ;
+		writes[o->target] += (o->kind != DG_TX_READ && o->kind != DG_TX_READ_DKEY);
 	}
 	for (uint32_t i = 0; i < t->target_count; i++)
 		m->dm_grp_cnt += !!writes[i];
@@ -421,4 +421,48 @@ dg_schema_directory_epoch_reference(void *p, struct dg_oid id, uint32_t shard,
 				    size_t *used)
 {
 	return dg_directory_reference(p, id, shard, anchor, epoch, out, cap, used);
+}
+int
+dg_schema_akey(uint32_t length, struct dg_akey_plan *out, void **fixture)
+{
+	struct dg_directory_plan directory;
+	int                      rc = dg_schema_directory(&directory, fixture);
+	if (rc)
+		return rc;
+	struct dg_object_snapshot *s = *fixture;
+	s->dlen                      = length;
+	rc                           = dg_akey_build(s, out);
+	if (rc) {
+		dg_schema_fixture_free(*fixture);
+		*fixture = NULL;
+	}
+	return rc;
+}
+int
+dg_schema_akey_reference(void *fixture, struct dg_oid oid, uint32_t shard, const uint8_t *key,
+			 const uint8_t *anchor, uint64_t epoch, void *out, size_t cap, size_t *used)
+{
+	return dg_akey_reference(fixture, oid, shard, key, anchor, epoch, out, cap, used);
+}
+int
+dg_schema_akey_reply(const char *key, uint32_t length, const uint8_t *anchor, void *out, size_t cap,
+		     size_t *used)
+{
+	struct obj_key_enum_v10_out r  = {0};
+	daos_key_desc_t             kd = {0};
+	d_iov_t                     iov;
+	r.oeo_map_version = 19;
+	r.oeo_epoch       = 1234567;
+	r.oeo_num         = key ? 1 : 0;
+	r.oeo_size        = length;
+	memcpy(&r.oeo_akey_anchor, anchor, sizeof(daos_anchor_t));
+	kd.kd_key_len       = length;
+	r.oeo_kds.ca_count  = r.oeo_num;
+	r.oeo_kds.ca_arrays = key ? &kd : NULL;
+	d_iov_set(&iov, (void *)key, length);
+	r.oeo_sgl.sg_nr     = 1;
+	r.oeo_sgl.sg_nr_out = key ? 1 : 0;
+	r.oeo_sgl.sg_iovs   = &iov;
+	return crt_native_cart_run(CQF_obj_key_enum_v10.crf_proc_out, &r, CRT_PROC_ENCODE, out, cap,
+				   NULL, NULL, used);
 }

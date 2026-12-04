@@ -19,6 +19,7 @@ struct session_device;
 #include "namespace_file.cuh"
 #include "directory.cuh"
 #include "remove_types.cuh"
+#include "rename_types.cuh"
 namespace daos_gpu
 {
 constexpr uint32_t namespace_inode_size = 88;
@@ -143,6 +144,37 @@ namespace_rmdir(context &q, uint32_t lane, uint32_t parent, const char *name, ui
 {
 	return namespace_request(q, lane, opcode::rmdir, parent, name, length, 0, out);
 }
+/* Names are copied into the descriptor. noreplace rejects an existing
+ * destination. Source xattrs and cross-parent directory moves are currently
+ * rejected before mutation; file data objects are retained across rename. */
+DG_HD inline status
+namespace_rename(context &q, uint32_t lane, uint32_t parent, const char *name, uint32_t length,
+		 uint32_t new_parent, const char *new_name, uint32_t new_length, bool noreplace,
+		 ticket &out)
+{
+	if (!name || !new_name || !length || length > 255 || !new_length || new_length > 255)
+		return status::invalid;
+	request r{};
+	r.operation   = opcode::rename;
+	r.handle      = parent;
+	r.buffer      = new_parent;
+	r.file_offset = noreplace ? 1 : 0;
+	r.dkey_length = length;
+	r.akey_length = new_length;
+	for (unsigned which = 0; which < 2; which++) {
+		const char *input  = which ? new_name : name;
+		uint32_t    n      = which ? new_length : length;
+		uint8_t    *output = which ? r.destination : r.dkey;
+		for (uint32_t i = 0; i < n; i++) {
+			if (!input[i] || input[i] == '/')
+				return status::invalid;
+			output[i] = uint8_t(input[i]);
+		}
+		if ((n == 1 && input[0] == '.') || (n == 2 && input[0] == '.' && input[1] == '.'))
+			return status::invalid;
+	}
+	return submit(q, lane, r, out);
+}
 DG_HD inline status
 namespace_readdir(context &queue, uint32_t lane, uint32_t directory, uint32_t buffer,
 		  uint64_t offset, uint32_t capacity, ticket &out)
@@ -200,6 +232,8 @@ struct namespace_engine {
 	bool                       directory_active = false;
 	namespace_removal         *removal          = nullptr;
 	const dg_transaction_plan *transaction_plan = nullptr;
+	namespace_renaming        *renaming         = nullptr;
+	const dg_akey_plan        *akey_templates   = nullptr;
 };
 DG_HD inline namespace_handle *
 namespace_find(namespace_engine &e, uint32_t id)
@@ -222,6 +256,8 @@ namespace_complete(namespace_engine &e, result r)
 	}
 	if (e.removal)
 		e.removal->phase = remove_phase::idle;
+	if (e.renaming)
+		e.renaming->phase = rename_phase::idle;
 	e.active       = nullptr;
 	e.child_active = e.inserting = e.file_active = e.directory_active = false;
 	return status::ok;
@@ -231,9 +267,15 @@ namespace_remove_start(namespace_engine &, namespace_handle &, uint64_t);
 DG_HD inline status
 namespace_remove_drive(namespace_engine &, uint64_t, uint32_t);
 DG_HD inline status
+namespace_rename_start(namespace_engine &, namespace_handle &, uint64_t);
+DG_HD inline status
+namespace_rename_drive(namespace_engine &, uint64_t, uint32_t);
+DG_HD inline status
 namespace_drive(namespace_engine &e, uint64_t timer, uint32_t budget = 32)
 {
 	auto &base = *e.object;
+	if (e.renaming && e.renaming->phase != rename_phase::idle)
+		return namespace_rename_drive(e, timer, budget);
 	if (e.removal && e.removal->phase != remove_phase::idle)
 		return namespace_remove_drive(e, timer, budget);
 	if (e.directory_active) {
@@ -340,6 +382,8 @@ namespace_drive(namespace_engine &e, uint64_t timer, uint32_t budget = 32)
 	auto *parent = namespace_find(e, q.handle);
 	if (!parent)
 		return namespace_complete(e, {status::stale, 0, 0});
+	if (q.operation == opcode::rename)
+		return namespace_rename_start(e, *parent, timer);
 	if (q.operation == opcode::unlink || q.operation == opcode::rmdir)
 		return namespace_remove_start(e, *parent, timer);
 	if (q.operation == opcode::readdir || q.operation == opcode::rewinddir) {
@@ -561,5 +605,7 @@ progress(namespace_device &d, unsigned budget = 32)
 }
 #endif
 } // namespace daos_gpu
+#include "metadata.cuh"
 #include "remove.cuh"
+#include "rename.cuh"
 #endif

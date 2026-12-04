@@ -15,8 +15,8 @@ struct namespace_device;
  * generation-tagged handle is 1<<16. Existing container/pool/DFS handles must remain open. The
  * optional buffers/count list supplies registered GPU payloads for I/O through GPU-opened handles.
  * Keep these allocations alive until destruction succeeds. No CPU thread services device requests.
- * Unlink/rmdir execute native CPD transactions and invalidate local victim handles. Writable
- * sessions negotiate space for a full-map removal before enabling submissions.
+ * Rename/unlink/rmdir execute native CPD transactions and invalidate handles to removed or
+ * replaced objects. Writable sessions negotiate space for full-map mutations before submission.
  * Returns errno/DER like client_create. Cleanup failure preserves *out for
  * explicit teardown retry.
  */

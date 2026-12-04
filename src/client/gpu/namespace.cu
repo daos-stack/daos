@@ -15,6 +15,7 @@ struct namespace_state {
 	directory_state     directory{};
 	dg_directory_plan   directory_plan{};
 	namespace_removal   removal{};
+	namespace_renaming  renaming{};
 	dg_transaction_plan transaction_plan{};
 	namespace_route     routes[DG_LAYOUT_TARGETS]{};
 	object_engine       object{};
@@ -31,15 +32,16 @@ struct namespace_client {
 	daos_handle_t            root   = DAOS_HDL_INVAL;
 	namespace_state         *state  = nullptr;
 	crt_gpu::session        *sessions[DG_LAYOUT_TARGETS]{};
-	crt_gpu::session_device *devices   = nullptr;
-	dg_namespace_plan       *templates = nullptr;
-	namespace_handle        *handles   = nullptr;
-	namespace_files         *files     = nullptr;
-	dg_file_plan            *file_plan = nullptr;
-	slot                    *slots     = nullptr;
-	lane                    *lanes     = nullptr;
-	object_call             *calls     = nullptr;
-	void                    *buffer    = nullptr;
+	crt_gpu::session_device *devices        = nullptr;
+	dg_namespace_plan       *templates      = nullptr;
+	dg_akey_plan            *akey_templates = nullptr;
+	namespace_handle        *handles        = nullptr;
+	namespace_files         *files          = nullptr;
+	dg_file_plan            *file_plan      = nullptr;
+	slot                    *slots          = nullptr;
+	lane                    *lanes          = nullptr;
+	object_call             *calls          = nullptr;
+	void                    *buffer         = nullptr;
 };
 int
 namespace_client_destroy(namespace_client *c)
@@ -63,6 +65,7 @@ namespace_client_destroy(namespace_client *c)
 	if (!rc) {
 		void **allocations[] = {reinterpret_cast<void **>(&c->devices),
 					reinterpret_cast<void **>(&c->templates),
+					reinterpret_cast<void **>(&c->akey_templates),
 					reinterpret_cast<void **>(&c->files),
 					reinterpret_cast<void **>(&c->file_plan),
 					reinterpret_cast<void **>(&c->handles),
@@ -142,7 +145,9 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 		return rc;
 	if (c.file_plan->binding.fetch.map_version != s.map.version)
 		return EAGAIN;
-	if (!managed(reinterpret_cast<void **>(&c.templates), 255 * sizeof(*c.templates)) ||
+	if (!managed(reinterpret_cast<void **>(&c.akey_templates),
+		     255 * sizeof(*c.akey_templates)) ||
+	    !managed(reinterpret_cast<void **>(&c.templates), 255 * sizeof(*c.templates)) ||
 	    !managed(reinterpret_cast<void **>(&c.devices),
 		     s.map.target_count * sizeof(*c.devices)) ||
 	    !managed(reinterpret_cast<void **>(&c.handles), handles * sizeof(*c.handles)) ||
@@ -164,6 +169,12 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 			return rc;
 		if (c.templates[i].binding.fetch.map_version != s.map.version)
 			return EAGAIN;
+		rc = daos_gpu_akey_plan(c.root, i + 1, &c.akey_templates[i]);
+		if (rc)
+			return rc;
+		if (!akey_plan_valid(c.akey_templates[i]) ||
+		    c.akey_templates[i].request.version != s.map.version)
+			return EAGAIN;
 	}
 	crt_gpu::bulk_buffer registered[64];
 	for (unsigned i = 0; i < count; i++)
@@ -171,7 +182,7 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 	registered[count]   = {c.buffer, namespace_inode_size, 3};
 	uint32_t frame_size = 4096;
 	if (mount.writable)
-		while (frame_size < remove_frame_bound(s.map.target_count))
+		while (frame_size < rename_frame_bound(s.map.target_count))
 			frame_size *= 2;
 	for (unsigned i = 0; i < s.map.target_count; i++) {
 		rc = crt_gpu::session_create(&config, local, s.map.targets[i].uri, o.depth,
@@ -180,7 +191,7 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 		if (rc)
 			return rc;
 		if (mount.writable &&
-		    c.devices[i].requests->frame_size < remove_frame_bound(s.map.target_count))
+		    c.devices[i].requests->frame_size < rename_frame_bound(s.map.target_count))
 			return EMSGSIZE;
 	}
 	daos_gpu_clock_seed(&s.clock);
@@ -193,6 +204,8 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 			      c.devices[0].requests, &s.clock, c.calls, nullptr, status::ok};
 	auto &e            = s.engine;
 	e.removal          = &s.removal;
+	e.renaming         = &s.renaming;
+	e.akey_templates   = c.akey_templates;
 	e.transaction_plan = &s.transaction_plan;
 	e.directory        = &s.directory;
 	e.directory_plan   = &s.directory_plan;
