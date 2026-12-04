@@ -289,15 +289,16 @@ class FaultInjectionTest:
     @staticmethod
     def _env(name):
         """Return the environment variables for the given fault."""
-        pool_faults = ["ENGINE", "POOL", "CONT_TREE"]
+        # Note some key-words overlap on these lists, so the order of checks matters.
+        pool_faults = ["ENGINE", "POOL", "CONT_TREE", "GC_TREE"]
         cont_faults = ["CONT", "OBJ_ILOG", "DAE", "DBD"]
         env_check_pool_only = {
-            "DLCK_CHECK_NO_CONTAINERS": "1",
-            "DLCK_CHECK_NO_OBJECTS": "1",
+            "DLCK_CHECK_CONTAINERS": "0",
+            "DLCK_CHECK_OBJECTS": "0",
         }
         env_check_cont_only = {
-            "DLCK_CHECK_NO_POOLS": "1",
-            "DLCK_CHECK_NO_OBJECTS": "1",
+            "DLCK_CHECK_POOLS": "0",
+            "DLCK_CHECK_OBJECTS": "0",
         }
         if any(fault in name for fault in pool_faults):
             return env_check_pool_only

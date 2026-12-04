@@ -105,6 +105,11 @@ dlck_args_files_num(struct dlck_args_files *files)
 	return num;
 }
 
+/**
+ * @struct dlck_check_scope
+ *
+ * What the check command checks.
+ */
 struct dlck_check_scope {
 	bool pools;
 	bool containers;

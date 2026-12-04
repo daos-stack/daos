@@ -136,8 +136,12 @@ cont_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 			   ck->ck_status.warnings_num);
 	checker_fi_exit(fi_reenable);
 	/** vos_cont_open_ex() is fully instrumented, so rc is already accounted for in the
-	 * checker's status. */
-	dlck_status_set(&xa->status, &ck->ck_status);
+	 * checker's status if provided. */
+	if (eff_ck == NULL) {
+		dlck_status_set_rc(&xa->status, rc);
+	} else {
+		dlck_status_set(&xa->status, &eff_ck->ck_status);
+	}
 	if (rc == DER_SUCCESS) {
 		objs_process(coh, bndl);
 		(void)vos_cont_close(coh);
@@ -237,8 +241,12 @@ pool_process(struct xstream_arg *xa, struct dlck_file *file, struct checker *ck)
 	checker_fi_exit(fi_reenable);
 	POOL_REPORT_RESULT(main_ck, xa->xs->tgt_id, file->po_uuid, rc, ck->ck_status.warnings_num);
 	/** vos_pool_open_metrics() is fully instrumented, so rc is already accounted for in the
-	 * checker's status. */
-	dlck_status_set(&xa->status, &ck->ck_status);
+	 * checker's status if provided. */
+	if (eff_ck == NULL) {
+		dlck_status_set_rc(&xa->status, rc);
+	} else {
+		dlck_status_set(&xa->status, &eff_ck->ck_status);
+	}
 	if (rc == DER_SUCCESS) {
 		conts_process(xa, poh, ck);
 		(void)vos_pool_close(poh);
