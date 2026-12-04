@@ -83,18 +83,20 @@ fi
 dnf -y --disablerepo \*epel\* install dnf-plugins-core
 dnf -y config-manager --save --setopt=assumeyes=True
 dnf config-manager --save --setopt=install_weak_deps=False
-dnf --disablerepo \*epel\* install epel-release
-if [ -n "$REPO_FILE_URL" ]; then
-    PT_REPO="daos_ci-${DISTRO}${MAJOR_VER}-crb-${REPOSITORY_NAME}"
-    true > "${repos_dir}epel.repo"
-    true > "${repos_dir}epel-modular.repo"
-    sed "s/^mirrorlist_expire=0*/mirrorlist_expire=99999999/" \
-        -i /etc/dnf/dnf.conf
-else
-    PT_REPO=crb
+if [[ $BASE_DISTRO != fedora:* ]]; then
+    dnf --disablerepo \*epel\* install epel-release
+    if [ -n "$REPO_FILE_URL" ]; then
+        PT_REPO="daos_ci-${DISTRO}${MAJOR_VER}-crb-${REPOSITORY_NAME}"
+        true > "${repos_dir}epel.repo"
+        true > "${repos_dir}epel-modular.repo"
+        sed "s/^mirrorlist_expire=0*/mirrorlist_expire=99999999/" \
+            -i /etc/dnf/dnf.conf
+    else
+        PT_REPO=crb
+    fi
+    dnf -y install epel-release
+    dnf config-manager --enable "$PT_REPO"
 fi
-dnf -y install epel-release
-dnf config-manager --enable "$PT_REPO"
 dnf clean all
 
 daos_base="job/daos-stack/job/"
