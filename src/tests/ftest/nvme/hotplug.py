@@ -8,10 +8,8 @@ import time
 from multiprocessing import Queue
 
 from apricot import TestWithServers
-from avocado import fail_on
 from ClusterShell.NodeSet import NodeSet
-from dmg_utils import get_dmg_response, get_storage_query_device_info
-from exception_utils import CommandFailure
+from dmg_utils import get_storage_query_device_info
 from ior_utils import thread_run_ior
 from job_manager_utils import get_job_manager
 from nvme_utils import set_device_faulty
@@ -131,10 +129,9 @@ class NvmeHotplug(TestWithServers):
     def wipe_device_header(self, host, pci_addr):
         """Wipe the start of a kernel-bound NVMe namespace block device.
 
-        Erases any existing SPDK blobstore/SMD metadata header so the device at pci_addr is
-        attached by the kernel nvme driver, is treated as blank/new when it is subsequently
-        rebound to the userspace driver, simulating a real drive replacement without requiring
-        a physical swap.
+        Erase the SPDK blobstore/SMD metadata header while the kernel NVMe driver owns the
+        device. When rebound to the user space driver, it appears as a blank replacement
+        without requiring a physical swap.
 
         Args:
             host (NodeSet): host on which to run the wipe command.
@@ -152,24 +149,23 @@ class NvmeHotplug(TestWithServers):
             self.fail(f"Failed to wipe device {pci_addr} on {host}")
 
     def rebind_device(self, host, pci_addr):
-        """Rebind a hot-plugged NVMe SSD from the kernel driver to the userspace driver.
+        """Rebind a hot-plugged NVMe SSD from the kernel driver to the user space driver.
 
         Args:
             host (str): host on which to issue the dmg storage nvme-rebind command.
             pci_addr (str): PCI address of the device to rebind.
 
         """
-        self.log_step(f"Rebinding device {pci_addr} to the userspace driver on {host}")
+        self.log_step(f"Rebinding device {pci_addr} to the user space driver on {host}")
         self.dmg.hostlist = NodeSet(host)
         try:
-            get_dmg_response(self.dmg.storage_nvme_rebind, pci_address=pci_addr)
+            self.dmg.storage_nvme_rebind(pci_address=pci_addr)
         finally:
             self.dmg.hostlist = NodeSet(self.hostlist_servers[0])
 
-    @fail_on(CommandFailure)
     def test_nvme_online_disk_replug(self):
         """Verify a basic, live NVMe hotplug: with the owning engine kept running throughout,
-        simulate an unplug/re-plug of one of its devices, rebind it to the userspace driver, and
+        simulate an unplug/re-plug of one of its devices, rebind it to the user space driver, and
         verify the engine automatically reattaches it to a 'NORMAL' state on the same rank.
 
         This models a real maintenance scenario, e.g. a drive being reseated or a transient PCI
@@ -183,7 +179,7 @@ class NvmeHotplug(TestWithServers):
             2. Select a device on a rank, with the owning engine left running.
             3. Simulate an unplug of the device via sysfs.
             4. Simulate a re-plug via a PCI bus rescan.
-            5. Rebind the device to the userspace driver with 'dmg storage nvme-rebind'.
+            5. Rebind the device to the user space driver with 'dmg storage nvme-rebind'.
             6. Verify 'dmg storage query list-devices' shows the engine automatically
                reattached the device to the same rank, in a 'NORMAL' state.
 
@@ -192,10 +188,8 @@ class NvmeHotplug(TestWithServers):
         :avocado: tags=nvme,hotplug
         :avocado: tags=NvmeHotplug,test_nvme_online_disk_replug
         """
-        server_manager = self.server_managers[-1]
-        rank_to_host = server_manager.ranks
-        rank = sorted(rank_to_host)[0]
-        host = rank_to_host[rank]
+        host = self.hostlist_servers[0]
+        rank = self.random.choice(self.server_managers[-1].get_host_ranks(NodeSet(host)))
 
         self.log_step(f"Selecting a device on rank {rank}")
         device = self.get_device_by_rank(rank)
@@ -224,7 +218,6 @@ class NvmeHotplug(TestWithServers):
 
         self.log.info("Test passed")
 
-    @fail_on(CommandFailure)
     def test_nvme_online_disk_replacement(self):
         """Verify the full disk-replacement procedure: fault a device during I/O, simulate a
         physical hot-swap, replace the faulty device with the new one, and verify the pool
@@ -247,7 +240,7 @@ class NvmeHotplug(TestWithServers):
             10. Reset the LED state of the replaced device.
 
         :avocado: tags=all,full_regression
-        :avocado: tags=hw,large
+        :avocado: tags=hw,medium
         :avocado: tags=nvme,hotplug
         :avocado: tags=NvmeHotplug,test_nvme_online_disk_replacement
         """
@@ -319,8 +312,7 @@ class NvmeHotplug(TestWithServers):
         new_uuid = new_device['uuid']
 
         self.log_step(f"Replacing device {old_uuid} with {new_uuid}")
-        get_dmg_response(
-            self.dmg.storage_replace_nvme, host=host, old_uuid=old_uuid, new_uuid=new_uuid)
+        self.dmg.storage_replace_nvme(host=host, old_uuid=old_uuid, new_uuid=new_uuid)
         self.pool.wait_for_rebuild_to_start()
         self.pool.wait_for_rebuild_to_end()
 
@@ -334,5 +326,5 @@ class NvmeHotplug(TestWithServers):
             self.fail("Pool usable NVMe space did not increase after device replacement")
 
         self.log_step(f"Resetting the LED state of device {new_uuid}")
-        get_dmg_response(self.dmg.storage_led_identify, reset=True, ids=new_uuid)
+        self.dmg.storage_led_identify(reset=True, ids=new_uuid)
         self.log.info("Test passed")

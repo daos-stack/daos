@@ -24,30 +24,19 @@ server_config:
 
 pool:
   size: 90%
-  svcn: 3
   rebuild_timeout: 120
   pool_query_timeout: 30
 
 container:
   type: POSIX
   properties: cksum:crc16,cksum_size:16384,srv_cksum:on,rd_fac:2
-  file_oclass: EC_16P2GX
-  dir_oclass: EC_16P2GX
 
 ior:
   client_processes:
     np: 48
   test_file: /testFile
-  repetitions: 1
-  dfs_destroy: false
   flags: "-w -F -k -G 1"
   api: DFS
-  dfs_oclass: EC_16P2GX
+  dfs_oclass: EC_4P2GX
   transfer_size: 4000
   block_size: 5000000
-
-aggregation:
-  test_with_aggregation: true
-
-rebuild:
-  test_with_rebuild: true

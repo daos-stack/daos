@@ -367,7 +367,7 @@ class DmgCommand(DmgCommandBase):
     def storage_nvme_rebind(self, pci_address):
         """Get the result of the 'dmg storage nvme-rebind' command.
 
-        Unbind an NVMe SSD from its kernel driver and rebind it to the userspace driver
+        Unbind an NVMe SSD from its kernel driver and rebind it to the user space driver
         on a single host. The target host must be set via the hostlist property before
         calling this method.
 
