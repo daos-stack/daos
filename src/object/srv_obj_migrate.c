@@ -1960,6 +1960,7 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 {
 	struct ds_cont_child    *cont = NULL;
 	daos_handle_t		 oh  = DAOS_HDL_INVAL;
+	bool                     ec_touched = false;
 	int			 rc;
 
 	D_ASSERT(dss_get_module_info()->dmi_xs_id != 0);
@@ -1981,6 +1982,11 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 		D_DEBUG(DB_REBUILD, DF_RB ": fault injected, disable rebuild\n", DP_RB_MPT(tls));
 		D_GOTO(out, rc);
 	}
+
+	/* From here on the EC object can be modified, with or without error. These writes have
+	 * no DTX and are not from a client, so nothing else tells EC aggregation to scan.
+	 */
+	ec_touched = daos_oclass_is_ec(&mrone->mo_oca);
 
 	/* punch the object */
 	if (mrone->mo_obj_punch_eph) {
@@ -2023,8 +2029,11 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 	tls->mpt_size += mrone->mo_size;
 
 out:
-	if (cont != NULL)
+	if (cont != NULL) {
+		if (ec_touched)
+			ds_cont_ec_timestamp_update(cont);
 		ds_cont_child_put(cont);
+	}
 	return rc;
 }
 

@@ -670,7 +670,10 @@ oi_iter_match_probe(struct vos_iterator *iter, daos_anchor_t *anchor, uint32_t f
 
 			feats = dbtree_feats_get(&obj->vo_tree);
 
-			if (!vos_feats_agg_time_get(feats, &desc.id_agg_write)) {
+			if (oiter->oit_flags & VOS_IT_AGG_LAST_WRITE) {
+				desc.id_agg_write =
+				    obj->vo_max_write != 0 ? obj->vo_max_write : DAOS_EPOCH_MAX;
+			} else if (!vos_feats_agg_time_get(feats, &desc.id_agg_write)) {
 				/* Upgrading case, set it to latest known epoch */
 				if (obj->vo_max_write == 0)
 					vos_ilog_last_update(&obj->vo_ilog, VOS_TS_TYPE_OBJ,

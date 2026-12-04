@@ -2832,13 +2832,16 @@ ds_cont_eph_report(struct ds_pool *pool)
 		    (min_ec_agg_eph != 0 && ec_eph->cte_last_ec_agg_epoch != 0 &&
 		     min_ec_agg_eph <= ec_eph->cte_last_ec_agg_epoch &&
 		     min_stable_eph <= ec_eph->cte_last_stable_epoch)) {
+			/* The EC aggregation epoch of a target can go back: a scan finds a replica
+			 * to be visited again below it, or a forced scan reports its ranges one by
+			 * one. Only the stable epoch is not expected to.
+			 */
 			if (min_ec_agg_eph > 0 && min_stable_eph > 0 &&
-			    (min_ec_agg_eph < ec_eph->cte_last_ec_agg_epoch ||
-			     min_stable_eph < ec_eph->cte_last_stable_epoch))
-				D_ERROR("ignore for now, min_ec_agg_eph " DF_X64 " < " DF_X64 ", "
-					"or min_stable_eph " DF_X64 " < " DF_X64 ", " DF_UUID "\n",
-					min_ec_agg_eph, ec_eph->cte_last_ec_agg_epoch,
+			    min_stable_eph < ec_eph->cte_last_stable_epoch)
+				D_ERROR("ignore for now, min_stable_eph " DF_X64 " < " DF_X64 ", "
+					"min_ec_agg_eph " DF_X64 "/" DF_X64 ", " DF_UUID "\n",
 					min_stable_eph, ec_eph->cte_last_stable_epoch,
+					min_ec_agg_eph, ec_eph->cte_last_ec_agg_epoch,
 					DP_UUID(ec_eph->cte_cont_uuid));
 			else
 				D_DEBUG(DB_MD,

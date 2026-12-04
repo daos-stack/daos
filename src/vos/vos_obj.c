@@ -1119,7 +1119,10 @@ key_iter_fetch(struct vos_obj_iter *oiter, vos_iter_entry_t *ent,
 			feats = dbtree_feats_get(&krec->kr_btr);
 		else
 			feats = evt_feats_get(&krec->kr_evt);
-		if (!vos_feats_agg_time_get(feats, &desc.id_agg_write)) {
+		if (oiter->it_flags & VOS_IT_AGG_LAST_WRITE) {
+			/* the write timestamp cache is not updated by a write without DTX */
+			desc.id_agg_write = DAOS_EPOCH_MAX;
+		} else if (!vos_feats_agg_time_get(feats, &desc.id_agg_write)) {
 			if (desc.id_type == VOS_ITER_DKEY)
 				ts_type = VOS_TS_TYPE_DKEY;
 			else

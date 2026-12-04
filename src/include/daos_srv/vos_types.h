@@ -397,8 +397,14 @@ enum {
 	VOS_IT_FOR_AGG = (1 << 9),
 	/** Checking whether the target is aborted or not. */
 	VOS_IT_FOR_CHECK = (1 << 10),
+	/** The filter callback gets the epoch of the latest write of an object as id_agg_write,
+	 *  DAOS_EPOCH_MAX if it is not known, and DAOS_EPOCH_MAX for a key. The timestamp of the
+	 *  writes which need aggregation is not used: it is an approximation, and is not
+	 *  maintained by every version or for every write.
+	 */
+	VOS_IT_AGG_LAST_WRITE = (1 << 11),
 	/** Mask for all flags */
-	VOS_IT_MASK = (1 << 11) - 1,
+	VOS_IT_MASK = (1 << 12) - 1,
 };
 
 typedef struct {
