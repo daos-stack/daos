@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 /**
- * This file is part of CaRT testing: bulk handles on device (GPU) memory.
+ * This file is part of CaRT testing: bulk handles and registered regions on device (GPU)
+ * memory.
  *
  * The tests need memory device support (D_MEM_DEVICE=1), a GPU runtime (CUDA or ROCm) with a
  * device, and a transport that registers device memory (D_PROVIDER, D_INTERFACE, D_DOMAIN).
@@ -175,12 +176,66 @@ test_bulk_device(void **state)
 	assert_int_equal(rc, 0);
 }
 
+/** A device memory region is registered on a context, and serves a bulk handle inside it. */
+static void
+test_mem_region(void **state)
+{
+	crt_mem_handle_t mh = NULL;
+	d_mem_dev_t      mem_dev;
+	d_sg_list_t      sgl;
+	d_iov_t          iov;
+	crt_bulk_t       bulk = CRT_BULK_NULL;
+	void            *buf  = NULL;
+	size_t           len  = 0;
+	int              rc;
+
+	if (!mem_test.ready)
+		skip();
+
+	rc = crt_mem_register(mem_test.buf, MEM_BUF_SIZE, &mem_test.mem_dev, &mh);
+	if (rc == -DER_NOSYS) {
+		print_message("the transport MR cache is disabled, skip\n");
+		skip();
+	}
+	assert_int_equal(rc, 0);
+	assert_non_null(mh);
+
+	rc = crt_mem_query(mh, &buf, &len, &mem_dev);
+	assert_int_equal(rc, 0);
+	assert_ptr_equal(buf, mem_test.buf);
+	assert_int_equal(len, MEM_BUF_SIZE);
+	assert_int_equal(mem_dev.md_type, mem_test.mem_dev.md_type);
+
+	rc = crt_mem_bind(mh, mem_test.ctx);
+	assert_int_equal(rc, 0);
+
+	d_iov_set(&iov, mem_test.buf, MEM_BUF_SIZE / 2);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &iov;
+
+	rc = crt_bulk_create_with_mdev(mem_test.ctx, &sgl, CRT_BULK_RW, &mem_test.mem_dev, &bulk);
+	assert_int_equal(rc, 0);
+	rc = crt_bulk_free(bulk);
+	assert_int_equal(rc, 0);
+
+	/* a region with a reference cannot be deregistered */
+	crt_mem_addref(mh);
+	rc = crt_mem_deregister(mh);
+	assert_int_equal(rc, -DER_BUSY);
+	crt_mem_decref(mh);
+
+	rc = crt_mem_deregister(mh);
+	assert_int_equal(rc, 0);
+}
+
 int
 main(int argc, char **argv)
 {
 	const struct CMUnitTest tests[] = {
 	    cmocka_unit_test(test_mem_device_check),
 	    cmocka_unit_test(test_bulk_device),
+	    cmocka_unit_test(test_mem_region),
 	};
 
 	return cmocka_run_group_tests_name("utest_mem", tests, mem_test_setup, mem_test_teardown);
