@@ -124,10 +124,12 @@ class DlckBasicTest(TestDlck):
         """
         errors = []
         fault_dict = self.params.get("fault_dict", '/run/dlck_test_faults/*')
+        if not fault_dict:
+            self.fail("Missing or empty fault_dict parameter")
         self.log.info("Test log dir %s", self.test_env.log_dir)
         fault_inject_file = os.path.join(self.test_env.log_dir, "fi.yaml")
         self.log.info("Fault injection file: %s", fault_inject_file)
-        self.log.info("Faults: %s", list(fault_dict.keys()))
+        self.log.info("Faults: %s", list(fault_dict[0].keys()))
         tmpfs_mount = "/mnt/dlck_test"
         dmg = self.get_dmg_command()
         pool = self.get_pool()
