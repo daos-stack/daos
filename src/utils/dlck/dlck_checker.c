@@ -115,7 +115,7 @@ dlck_checker_main_init(struct checker *ck)
 	rc_abt = ABT_mutex_create(&dcm->stream_mutex);
 	if (rc_abt != ABT_SUCCESS) {
 		rc = dss_abterr2der(rc_abt);
-		D_ERROR("Cannot create a stream synchronization mutex: " DF_RC "\n", DP_RC(rc));
+		D_ERROR("Cannot create a xstream synchronization mutex: " DF_RC "\n", DP_RC(rc));
 		D_FREE(dcm);
 		return rc;
 	}
