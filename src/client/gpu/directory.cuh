@@ -48,11 +48,12 @@ directory_plan_valid(const dg_directory_plan &p)
 DG_HD inline bool
 directory_encode(const dg_directory_plan &p, dg_oid oid, uint32_t shard,
 		 const dg_layout_target &target, const uint8_t *anchor, uint64_t stamp, uint64_t id,
-		 uint32_t deadline, void *output, uint32_t capacity, uint32_t &used)
+		 uint32_t deadline, void *output, uint32_t capacity, uint32_t &used,
+		 uint64_t snapshot_epoch = UINT64_MAX)
 {
 	if (!directory_plan_valid(p) || !directory_anchor_valid(anchor) || !output ||
-	    capacity < p.size + 40 || !stamp || !id || !deadline || target.rank > 0xffffff ||
-	    target.tag > 255)
+	    capacity < p.size + 40 || !stamp || !id || !deadline || !snapshot_epoch ||
+	    target.rank > 0xffffff || target.tag > 255)
 		return false;
 	auto *out = static_cast<uint8_t *>(output);
 	for (uint32_t i = 0; i < 8; i++)
@@ -75,7 +76,7 @@ directory_encode(const dg_directory_plan &p, dg_oid oid, uint32_t shard,
 	for (unsigned i = 0; i < DG_DIRECTORY_ANCHOR_SIZE; i++)
 		out[p.anchor_offset + 40 + i] = anchor[i];
 	crt_gpu::codec epoch(out + p.epoch_offset + 40, 8, false);
-	epoch.integer(UINT64_MAX, 8);
+	epoch.integer(snapshot_epoch, 8);
 	used = p.size + 40;
 	return h.finish() && epoch.finish();
 }
@@ -172,7 +173,7 @@ struct directory_state {
 	uint32_t                 layout[DG_LAYOUT_TARGETS]{}, shards = 0, capacity = 0, written = 0;
 	crt_gpu::rpc            *rpc   = nullptr;
 	uint32_t                 index = 0;
-	uint64_t                 id = 0, deadline = 0;
+	uint64_t                 id = 0, deadline = 0, epoch = UINT64_MAX;
 	bool                     waiting = false;
 };
 DG_HD inline result
@@ -211,7 +212,8 @@ directory_drive(directory_state &s, uint64_t timer, bool canceled, result &done,
 		bool            parsed =
 		    !remote && directory_decode(const_cast<uint8_t *>(payload), bytes, s.id, reply);
 		bool recover = !parsed || !clock_observe(*s.owner->clock, timer, reply.hlc) ||
-			       reply.rc || reply.version != s.map->version;
+			       reply.rc || reply.version != s.map->version ||
+			       (s.epoch != UINT64_MAX && reply.epoch != s.epoch);
 		if (crt_gpu::release(rpc, s.index, s.id) != crt_gpu::error::ok)
 			return status::recovery;
 		s.waiting = false;
@@ -279,9 +281,10 @@ directory_drive(directory_state &s, uint64_t timer, bool canceled, result &done,
 	if (rc != crt_gpu::error::ok)
 		return status::recovery;
 	s.id = rpc.calls[s.index].id;
-	if (!directory_encode(
-		*s.plan, s.oid, s.cursor.shard, s.map->targets[target], s.cursor.anchor, stamp,
-		s.id, uint32_t(seconds + s.owner->timeout_seconds), payload, capacity, bytes) ||
+	if (!directory_encode(*s.plan, s.oid, s.cursor.shard, s.map->targets[target],
+			      s.cursor.anchor, stamp, s.id,
+			      uint32_t(seconds + s.owner->timeout_seconds), payload, capacity,
+			      bytes, s.epoch) ||
 	    crt_gpu::commit(rpc, s.index, bytes) != crt_gpu::error::ok) {
 		(void)crt_gpu::abandon(rpc, s.index);
 		return status::recovery;

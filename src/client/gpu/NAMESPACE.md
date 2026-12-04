@@ -142,9 +142,54 @@ non-replicated directory/file classes and checksums/compression/dedup/encryption
 disabled, as required by the existing GPU object subset. The smoke creates a
 uniquely named directory and child on the GPU, checks duplicate/missing names,
 then writes/reads the GPU-opened file, checks EOF, resizes/punches it,
-checks paginated/empty-directory enumeration and rewind, and verifies the resulting bytes and size with CPU libdfs. It removes the test
+checks paginated/empty-directory enumeration, rewind, unlink and rmdir,
+and verifies the resulting bytes, size and removed names with CPU libdfs. It removes the test
 directory only after the GPU and all sessions stop. It has not yet been executed on hardware in this workspace.
 CUDA SDK-header syntax checks are not an NVCC build or a NIC/GPU execution test.
+
+## GPU unlink and rmdir
+
+`namespace_unlink(queue, lane, parent, name, length, ticket)` removes a regular
+file. `namespace_rmdir` has the same arguments and removes an empty directory.
+Both operate on a single relative component; root, `.` and `..` cannot be
+removed. Local errors use `status::is_directory`, `status::not_directory` and
+`status::not_empty`. Missing entries return backend `-DER_NONEXIST` and
+read-only mounts return `-DER_NO_PERM` without submitting a mutation.
+
+The device fetches the parent inode entry and pins its server-selected epoch.
+For rmdir it enumerates every logical directory shard at that epoch, stopping
+when a child is found. One CPD request then validates the parent lookup and all
+empty-directory reads, punches every victim object shard, and punches the
+parent dkey. There is no sequence of independent deletes. Concurrent changes
+that conflict with these reads are handled by the normal server DTX checks;
+a backend conflict stops for explicit recovery rather than silently replaying
+or reporting a successful removal.
+
+After a confirmed successful reply and local SEND completion, all local
+handles to the victim become stale. Wrapped generations retire permanently,
+and matching cached file bindings are invalidated. Queued operations using
+old handles consequently fail as stale. Accepted requests retain ownership
+through timeout or transport failure; ambiguous results leave handles intact
+and stop further submissions. Cancellation after submission reports the actual
+commit outcome. Recursive removal and deferred POSIX open-unlink lifetime are
+not provided. External clients' already-open handles are not coordinated by
+this namespace owner, consistent with the raw DFS object-removal model.
+
+Placement setup now exports global pool target IDs in private layout ABI 2.
+The CPD assembler translates placement indices into these IDs for dispatch and
+recovery membership. Writable namespace sessions request 4–32 KiB frames,
+sized conservatively for a full 128-shard removal and a 255-byte name. Setup
+fails if the negotiated frame cannot hold that bound; a transaction is never
+split into multiple commits. Read-only sessions retain 4 KiB frames.
+
+Portable tests cover 1, 4 and 128 shards, last-shard non-emptiness, type errors,
+read-only/missing entries, generation retirement, queued stale-handle I/O,
+cancellation before/after submission, early replies, changed epochs, transport
+timeouts and invalid memberships. Real CPU serializers verify assembled
+removal requests and pinned-epoch enumeration. The hardware smoke also creates
+and unlinks a disposable file, removes an empty directory, verifies stale GPU
+handles and checks absence through CPU libdfs after GPU shutdown. Hardware
+execution remains pending.
 
 ## Compound transaction foundation
 
@@ -157,17 +202,17 @@ IDs, read-only flags, per-target dispatch and non-replicated recovery groups
 are transmitted; endpoint indices must never be substituted for global IDs.
 The codec supports at most 272 operations and 128 targets. It rejects bodies
 that exceed the 64 KiB frame limit; it does not split a transaction into
-non-atomic RPCs. Existing namespace sessions still use 4 KiB frames and are
-not wired to this new transaction path.
+non-atomic RPCs. Namespace unlink/rmdir now use this transaction path; transactional rename
+is not wired to it yet.
 
 Reads must precede mutations and use the same validated snapshot epoch.
 `object_drive` now returns the server-selected epoch to its caller, including
 expected namespace lookup errors. `tx_start` creates a fresh DTI from the
 shared HLC/UUID and submits to the first mutation's target. The caller must
 supply correctly placed, validated objects from the plan's healthy map.
-This layer does not perform those reads, discover membership, implement
-filesystem permissions, copy xattrs, check directory emptiness or assemble
-DFS rename/unlink semantics.
+The generic CPD layer does not perform those reads or assemble filesystem
+semantics. The removal dispatcher supplies lookup and emptiness validation
+and membership for unlink/rmdir; xattr-preserving rename remains separate.
 
 Queued cancellation can abandon an unsent transaction. Once sent, cancellation
 drains the operation and reports its actual outcome. Reply completion also
@@ -182,13 +227,13 @@ compound requests across 1, 2, 7, 32 and 128 targets and component lengths up to
 255 against real CPU CPD callbacks, checks CPU-generated replies and truncated
 frames, and rejects oversized batches. These checks verify wire representation
 and local lifecycle, **not server-side atomicity or hardware execution**.
-The next integration must add coherent-epoch namespace reads, empty-directory
-validation, xattr-preserving rename assembly, handle invalidation after removal
-and hardware tests of concurrent updates, conflicts and recovery.
+Remaining work includes xattr-preserving rename assembly and hardware tests
+of concurrent updates, conflicts and recovery. The portable tests do not
+exercise server-side DTX conflict detection.
 
 ## Still missing
 
-Unlink/rmdir, transactional rename, symlink/path traversal and full
+Transactional rename, symlink/path traversal and full
 open flags are not implemented. Balanced DFS mounts and snapshots are rejected.
 The separate positional DFS factory still accepts a pre-opened host file;
 the namespace factory now supports I/O through GPU-opened regular files.

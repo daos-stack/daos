@@ -47,6 +47,9 @@ int
 dg_schema_directory_reference(void *, struct dg_oid, uint32_t, const uint8_t *, void *, size_t,
 			      size_t *);
 int
+dg_schema_directory_epoch_reference(void *, struct dg_oid, uint32_t, const uint8_t *, uint64_t,
+				    void *, size_t, size_t *);
+int
 dg_schema_directory_reply(int32_t, uint32_t, uint64_t, const uint8_t *, const char *, uint32_t,
 			  void *, size_t, size_t *);
 int

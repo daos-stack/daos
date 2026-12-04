@@ -24,18 +24,21 @@
 namespace daos_gpu
 {
 enum class status : int32_t {
-	ok          = 0,
-	again       = 1,
-	invalid     = 2,
-	stale       = 3,
-	busy        = 4,
-	stopped     = 5,
-	unsupported = 6,
-	canceled    = 7,
-	exhausted   = 8,
-	backend     = 9,
-	protocol    = 10,
-	recovery    = 11
+	ok            = 0,
+	again         = 1,
+	invalid       = 2,
+	stale         = 3,
+	busy          = 4,
+	stopped       = 5,
+	unsupported   = 6,
+	canceled      = 7,
+	exhausted     = 8,
+	backend       = 9,
+	protocol      = 10,
+	recovery      = 11,
+	not_empty     = 12,
+	not_directory = 13,
+	is_directory  = 14
 };
 enum class opcode : uint32_t {
 	fetch     = 1,
@@ -51,7 +54,9 @@ enum class opcode : uint32_t {
 	mkdir     = 11,
 	close     = 12,
 	readdir   = 13,
-	rewinddir = 14
+	rewinddir = 14,
+	unlink    = 15,
+	rmdir     = 16
 };
 enum class state : uint32_t { free = 0, ready = 1, active = 2, done = 3 };
 struct atomic32 {
@@ -144,7 +149,7 @@ submit(context &c, uint32_t l, const request &r, ticket &out)
 	if (!valid(c, l) || r.reserved ||
 	    (!r.length && (r.operation == opcode::fetch || r.operation == opcode::update)) ||
 	    r.dkey_length > sizeof(r.dkey) || r.akey_length > sizeof(r.akey) ||
-	    r.operation < opcode::fetch || r.operation > opcode::rewinddir ||
+	    r.operation < opcode::fetch || r.operation > opcode::rmdir ||
 	    r.buffer_offset > UINT64_MAX - r.length || r.file_offset > UINT64_MAX - r.length)
 		return status::invalid;
 	if ((r.operation == opcode::fetch || r.operation == opcode::update) &&

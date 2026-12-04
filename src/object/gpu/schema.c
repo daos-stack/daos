@@ -459,8 +459,8 @@ dg_directory_build(const struct dg_object_snapshot *s, struct dg_directory_plan 
 }
 int
 dg_directory_reference(const struct dg_object_snapshot *s, struct dg_oid id, uint32_t shard,
-		       const uint8_t anchor[DG_DIRECTORY_ANCHOR_SIZE], void *out, size_t cap,
-		       size_t *used)
+		       const uint8_t anchor[DG_DIRECTORY_ANCHOR_SIZE], uint64_t epoch, void *out,
+		       size_t cap, size_t *used)
 {
 	if (!s || !anchor)
 		return -DER_INVAL;
@@ -468,6 +468,7 @@ dg_directory_reference(const struct dg_object_snapshot *s, struct dg_oid id, uin
 	directory_initialize(&w, s);
 	w.request.oei_oid.id_pub   = (daos_obj_id_t){id.lo, id.hi};
 	w.request.oei_oid.id_shard = shard;
+	w.request.oei_epr.epr_hi   = epoch;
 	memcpy(&w.request.oei_dkey_anchor, anchor, sizeof(daos_anchor_t));
 	return directory_encode(&w, out, cap, used);
 }

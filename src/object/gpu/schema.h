@@ -26,7 +26,7 @@ int
 dg_directory_build(const struct dg_object_snapshot *, struct dg_directory_plan *);
 int
 dg_directory_reference(const struct dg_object_snapshot *, struct dg_oid, uint32_t,
-		       const uint8_t[DG_DIRECTORY_ANCHOR_SIZE], void *, size_t, size_t *);
+		       const uint8_t[DG_DIRECTORY_ANCHOR_SIZE], uint64_t, void *, size_t, size_t *);
 int
 dg_file_build(const struct dg_object_snapshot *, struct dg_file_plan *);
 int

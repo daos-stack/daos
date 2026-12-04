@@ -11,17 +11,19 @@
 namespace daos_gpu
 {
 struct namespace_state {
-	namespace_engine  engine{};
-	directory_state   directory{};
-	dg_directory_plan directory_plan{};
-	namespace_route   routes[DG_LAYOUT_TARGETS]{};
-	object_engine     object{};
-	dg_clock          clock{};
-	dg_layout_map     map{};
-	slot              child_slot{};
-	lane              child_lane{};
-	context           child_queue{};
-	context           queue{};
+	namespace_engine    engine{};
+	directory_state     directory{};
+	dg_directory_plan   directory_plan{};
+	namespace_removal   removal{};
+	dg_transaction_plan transaction_plan{};
+	namespace_route     routes[DG_LAYOUT_TARGETS]{};
+	object_engine       object{};
+	dg_clock            clock{};
+	dg_layout_map       map{};
+	slot                child_slot{};
+	lane                child_lane{};
+	context             child_queue{};
+	context             queue{};
 };
 struct namespace_client {
 	int                      gpu    = 0;
@@ -111,6 +113,11 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 		return rc;
 	if (!directory_plan_valid(s.directory_plan) || s.directory_plan.version != s.map.version)
 		return ENOTSUP;
+	rc = daos_gpu_transaction_plan(c.root, &s.transaction_plan);
+	if (rc)
+		return rc;
+	if (s.transaction_plan.version != s.map.version)
+		return EAGAIN;
 	if (mount.writable) {
 		// Explicit defaults are resolved to the existing DFS class hints.
 		rc = daos_gpu_dfs_oid_reserve(dfs, oid_count, mount.root_object_class,
@@ -161,29 +168,38 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 	crt_gpu::bulk_buffer registered[64];
 	for (unsigned i = 0; i < count; i++)
 		registered[i] = buffers[i];
-	registered[count] = {c.buffer, namespace_inode_size, 3};
+	registered[count]   = {c.buffer, namespace_inode_size, 3};
+	uint32_t frame_size = 4096;
+	if (mount.writable)
+		while (frame_size < remove_frame_bound(s.map.target_count))
+			frame_size *= 2;
 	for (unsigned i = 0; i < s.map.target_count; i++) {
-		rc = crt_gpu::session_create(&config, local, s.map.targets[i].uri, o.depth, 4096,
-					     o.timeout_seconds * 1000, c.stream, registered,
-					     count + 1, &c.sessions[i], &c.devices[i]);
+		rc = crt_gpu::session_create(&config, local, s.map.targets[i].uri, o.depth,
+					     frame_size, o.timeout_seconds * 1000, c.stream,
+					     registered, count + 1, &c.sessions[i], &c.devices[i]);
 		if (rc)
 			return rc;
+		if (mount.writable &&
+		    c.devices[i].requests->frame_size < remove_frame_bound(s.map.target_count))
+			return EMSGSIZE;
 	}
 	daos_gpu_clock_seed(&s.clock);
 	s.clock.max_age_ns = o.clock_lifetime_ns;
 	s.clock.hlc        = daos_gpu_clock_read();
 	// Setup-only timer seed is written by a kernel ordered before user kernels.
-	s.child_queue    = {&s.child_slot, &s.child_lane, 1, 1, {1}};
-	s.queue          = {c.slots, c.lanes, o.lanes, o.queue_depth, {1}};
-	s.object         = {&s.child_queue,        nullptr,  1,       0,       o.timeout_seconds,
-			    c.devices[0].requests, &s.clock, c.calls, nullptr, status::ok};
-	auto &e          = s.engine;
-	e.directory      = &s.directory;
-	e.directory_plan = &s.directory_plan;
-	e.queue          = &s.queue;
-	e.object         = &s.object;
-	e.map            = &s.map;
-	e.templates      = c.templates;
+	s.child_queue      = {&s.child_slot, &s.child_lane, 1, 1, {1}};
+	s.queue            = {c.slots, c.lanes, o.lanes, o.queue_depth, {1}};
+	s.object           = {&s.child_queue,        nullptr,  1,       0,       o.timeout_seconds,
+			      c.devices[0].requests, &s.clock, c.calls, nullptr, status::ok};
+	auto &e            = s.engine;
+	e.removal          = &s.removal;
+	e.transaction_plan = &s.transaction_plan;
+	e.directory        = &s.directory;
+	e.directory_plan   = &s.directory_plan;
+	e.queue            = &s.queue;
+	e.object           = &s.object;
+	e.map              = &s.map;
+	e.templates        = c.templates;
 	for (unsigned i = 0; i < s.map.target_count; i++)
 		s.routes[i].requests = c.devices[i].requests;
 	e.sessions              = s.routes;

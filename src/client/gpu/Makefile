@@ -8,7 +8,8 @@ GPU_HEADERS = $(wildcard ../../cart/native/gpu/*.cuh)
 CPU_HEADERS = $(wildcard ../../cart/native/*.h)
 WARN = -std=c++17 -Wall -Wextra -Werror
 .PHONY: test clean
-test: $(BUILD)/test_transaction $(BUILD)/test_directory $(BUILD)/test_namespace_file $(BUILD)/test_namespace $(BUILD)/test_layout $(BUILD)/test_oid $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer
+test: $(BUILD)/test_remove $(BUILD)/test_transaction $(BUILD)/test_directory $(BUILD)/test_namespace_file $(BUILD)/test_namespace $(BUILD)/test_layout $(BUILD)/test_oid $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer
+	$(BUILD)/test_remove
 	$(BUILD)/test_transaction
 	$(BUILD)/test_directory
 	$(BUILD)/test_namespace_file
@@ -33,7 +34,7 @@ $(BUILD)/wire.o: ../../cart/native/wire.c $(CPU_HEADERS) | $(BUILD)
 $(BUILD)/test_codec: tests/test_codec.cpp $(GPU_HEADERS) $(BUILD)/wire.o | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< $(BUILD)/wire.o -o $@
 clean:
-	rm -f $(BUILD)/test_transaction $(BUILD)/test_directory $(BUILD)/test_namespace_file $(BUILD)/test_namespace $(BUILD)/test_layout $(BUILD)/test_oid $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/wire.o $(BUILD)/cpu_rpc.o $(BUILD)/cpu_bulk.o $(BUILD)/cpu_proc.o $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer $(BUILD)/cpu_bulk_session.o
+	rm -f $(BUILD)/test_remove $(BUILD)/test_transaction $(BUILD)/test_directory $(BUILD)/test_namespace_file $(BUILD)/test_namespace $(BUILD)/test_layout $(BUILD)/test_oid $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/wire.o $(BUILD)/cpu_rpc.o $(BUILD)/cpu_bulk.o $(BUILD)/cpu_proc.o $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer $(BUILD)/cpu_bulk_session.o
 
 $(BUILD)/test_rpc: tests/test_rpc.cpp $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
@@ -70,14 +71,17 @@ $(BUILD)/test_oid: tests/test_oid.cpp oid.cuh oid_types.h include/daos_gpu/queue
 $(BUILD)/test_layout: tests/test_layout.cpp layout.cuh layout_types.h placement.cuh object.cuh object_types.h $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
-$(BUILD)/test_namespace: tests/test_namespace.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh layout_types.h oid.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
+$(BUILD)/test_namespace: tests/test_namespace.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh layout_types.h oid.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
-$(BUILD)/test_namespace_file: tests/test_namespace_file.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh layout_types.h dfs.cuh oid.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
+$(BUILD)/test_namespace_file: tests/test_namespace_file.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh layout_types.h dfs.cuh oid.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
-$(BUILD)/test_directory: tests/test_directory.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
+$(BUILD)/test_directory: tests/test_directory.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
 $(BUILD)/test_transaction: tests/test_transaction.cpp tests/object_fixture.h transaction.cuh transaction_types.h object.cuh $(GPU_HEADERS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
+
+$(BUILD)/test_remove: tests/test_remove.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh namespace_file.cuh layout.cuh layout_types.h $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@

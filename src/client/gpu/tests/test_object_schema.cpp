@@ -131,9 +131,64 @@ test_transactions()
 		}
 	puts("GPU CPD: CPD transactions match real CPU serializers (oversized batches rejected)");
 }
+static void
+test_remove_schema()
+{
+	auto                e     = std::make_unique<namespace_engine>();
+	auto                state = std::make_unique<namespace_removal>();
+	auto                map   = std::make_unique<dg_layout_map>();
+	auto                q     = std::make_unique<slot>();
+	auto                cpu   = std::make_unique<uint8_t[]>(DG_TRANSACTION_FRAME);
+	auto                gpu   = std::make_unique<uint8_t[]>(DG_TRANSACTION_FRAME);
+	dg_transaction_plan plan{};
+	assert(!dg_schema_transaction_plan(&plan));
+	e->map             = map.get();
+	e->removal         = state.get();
+	e->active          = q.get();
+	q->req.dkey_length = 255;
+	memset(q->req.dkey, 'x', 255);
+	map->abi          = DG_LAYOUT_ABI;
+	map->version      = 19;
+	map->domain_count = 1;
+	for (unsigned count : {1u, 4u, 128u})
+		for (bool directory : {false, true}) {
+			map->target_count = count;
+			map->domains[0]   = {42, 0, 0, 0, count};
+			for (unsigned i = 0; i < count; i++) {
+				map->targets[i].id   = 23 + i * 7;
+				map->targets[i].rank = 7 + i / 4;
+				map->targets[i].tag  = i % 4;
+			}
+			state->parent = {12, (1ULL << 48) | (65535ULL << 32)};
+			state->victim = {99, (1ULL << 48) | (65535ULL << 32) |
+						 (directory ? 0 : (13ULL << 56))};
+			assert(layout_place(*map, state->parent, 19, state->layout,
+					    DG_LAYOUT_TARGETS, state->shards) == status::ok);
+			state->parent_shard = placement_group(object_hash(q->req.dkey, 255), count);
+			state->parent_target = state->layout[state->parent_shard];
+			assert(layout_place(*map, state->victim, 19, state->layout,
+					    DG_LAYOUT_TARGETS, state->shards) == status::ok);
+			state->directory = directory;
+			assert(remove_assemble(*e));
+			auto &t = state->transaction;
+			t.stamp = 0x123456789ab0000ULL;
+			t.epoch = t.stamp - 100;
+			memset(t.uuid, 1, 16);
+			size_t   c = 0;
+			uint32_t g = 0;
+			assert(
+			    !dg_schema_transaction(&plan, &t, cpu.get(), DG_TRANSACTION_FRAME, &c));
+			assert(tx_encode(plan, t, 123, 2000000000, gpu.get(), DG_TRANSACTION_FRAME,
+					 g));
+			assert(g == c + 40 && !memcmp(cpu.get() + 8, gpu.get() + 48, c - 8));
+			assert(g + CRT_NATIVE_HEADER_SIZE <= remove_frame_bound(count));
+		}
+	puts("GPU remove: assembled 1/4/128-shard transactions match real CPU CPD serializers");
+}
 int
 main()
 {
+	test_remove_schema();
 	test_transactions();
 	struct scratch {
 		dg_object_binding binding;
@@ -157,7 +212,7 @@ main()
 				binding       = ns->binding;
 				dg_oid           oid{0x1234567890abcdefULL + iteration,
                                            (1ULL << 48) | (65535ULL << 32) | iteration};
-				dg_layout_target target{7, 3, {0}};
+				dg_layout_target target{7, 3, 23, {0}};
 				uint32_t         shard = iteration * 3;
 				assert(namespace_rebind_plan(binding.fetch, ns->fetch, oid, shard,
 							     target));
@@ -206,7 +261,7 @@ main()
 		dg_oid           oid{0x8877665544332200ULL + iteration,
                            (13ULL << 56) | (1ULL << 48) | (65535ULL << 32) | iteration};
 		uint32_t         shard = iteration;
-		dg_layout_target target{7, 3, {0}};
+		dg_layout_target target{7, 3, 23, {0}};
 		auto            &binding = storage->binding;
 		binding                  = file->binding;
 		assert(namespace_rebind_plan(binding.fetch, file->fetch, oid, shard, target));
@@ -273,12 +328,20 @@ main()
 		uint32_t gpu = 0;
 		assert(!dg_schema_directory_reference(directory_fixture, oid, iteration, anchor,
 						      storage->cpu, sizeof(storage->cpu), &cpu));
-		dg_layout_target target{7, 3, {0}};
+		dg_layout_target target{7, 3, 23, {0}};
 		assert(directory_encode(*directory, oid, iteration, target, anchor,
 					0x123456789ab0000ULL, 123, 2000000000, storage->gpu,
 					sizeof(storage->gpu), gpu));
 		assert(gpu == cpu + 40 && !memcmp(storage->cpu, storage->gpu, 8));
 		assert(!memcmp(storage->cpu + 8, storage->gpu + 48, cpu - 8));
+		uint64_t read_epoch = 0x123456789ab0000ULL + iteration;
+		assert(!dg_schema_directory_epoch_reference(directory_fixture, oid, iteration,
+							    anchor, read_epoch, storage->cpu,
+							    sizeof(storage->cpu), &cpu));
+		assert(directory_encode(*directory, oid, iteration, target, anchor, read_epoch + 1,
+					123, 2000000000, storage->gpu, sizeof(storage->gpu), gpu,
+					read_epoch));
+		assert(gpu == cpu + 40 && !memcmp(storage->cpu + 8, storage->gpu + 48, cpu - 8));
 		if (!iteration)
 			for (size_t cap = 0; cap < cpu; cap++) {
 				size_t ignored = 0;

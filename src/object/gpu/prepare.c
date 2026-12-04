@@ -314,6 +314,7 @@ daos_gpu_layout_export(daos_handle_t oh, struct dg_layout_map *m)
 		}
 		m->targets[i].rank = c->co_rank;
 		m->targets[i].tag  = c->co_index;
+		m->targets[i].id   = c->co_id;
 	}
 	/* Warm every target's URI through normal CPU discovery during setup.
 	 * SX spans each healthy target exactly once, with no data modification. */

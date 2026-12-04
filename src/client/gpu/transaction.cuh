@@ -293,7 +293,7 @@ struct transaction_state {
 	crt_gpu::rpc *rpc     = nullptr;
 	dg_clock     *clock   = nullptr;
 	uint32_t      version = 0, index = 0;
-	uint64_t      id = 0, deadline = 0;
+	uint64_t      id = 0, deadline = 0, epoch = 0;
 	bool          active = false;
 };
 DG_HD inline status
@@ -336,6 +336,7 @@ tx_start(transaction_state &s, const dg_transaction_plan &p, dg_transaction &t, 
 	s.index    = index;
 	s.id       = id;
 	s.deadline = timer + timeout;
+	s.epoch    = t.epoch;
 	s.active   = true;
 	return status::ok;
 }
@@ -367,7 +368,7 @@ tx_drive(transaction_state &s, uint64_t timer, bool canceled, result &done, bool
 	transaction_reply reply{};
 	bool parsed  = !remote && tx_decode(const_cast<uint8_t *>(payload), bytes, s.id, reply);
 	bool recover = !parsed || !clock_observe(*s.clock, timer, reply.hlc) ||
-		       reply.version != s.version || reply.rc;
+		       reply.version != s.version || reply.rc || reply.epoch != s.epoch;
 	done = {parsed ? (reply.rc ? status::backend : status::ok) : status::protocol,
 		parsed ? reply.rc : 0, 0};
 	done.epoch = parsed ? reply.epoch : 0;

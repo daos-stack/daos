@@ -18,6 +18,7 @@ struct session_device;
 #include "namespace_types.h"
 #include "namespace_file.cuh"
 #include "directory.cuh"
+#include "remove_types.cuh"
 namespace daos_gpu
 {
 constexpr uint32_t namespace_inode_size = 88;
@@ -92,7 +93,8 @@ namespace_request(context &q, uint32_t lane, opcode op, uint32_t parent, const c
 		  uint32_t length, uint32_t mode, ticket &out)
 {
 	if (!name || !length || length > 255 ||
-	    (op != opcode::lookup && op != opcode::create && op != opcode::mkdir))
+	    (op != opcode::lookup && op != opcode::create && op != opcode::mkdir &&
+	     op != opcode::unlink && op != opcode::rmdir))
 		return status::invalid;
 	request r{};
 	r.operation   = op;
@@ -126,6 +128,21 @@ namespace_mkdir(context &q, uint32_t lane, uint32_t parent, const char *name, ui
 {
 	return namespace_request(q, lane, opcode::mkdir, parent, name, length, mode, out);
 }
+/* Unlink removes a regular file. Rmdir removes an empty directory only.
+ * Both invalidate local handles to the removed object after confirmed commit.
+ * There is no recursive removal or deferred POSIX open-unlink lifetime. */
+DG_HD inline status
+namespace_unlink(context &q, uint32_t lane, uint32_t parent, const char *name, uint32_t length,
+		 ticket &out)
+{
+	return namespace_request(q, lane, opcode::unlink, parent, name, length, 0, out);
+}
+DG_HD inline status
+namespace_rmdir(context &q, uint32_t lane, uint32_t parent, const char *name, uint32_t length,
+		ticket &out)
+{
+	return namespace_request(q, lane, opcode::rmdir, parent, name, length, 0, out);
+}
 DG_HD inline status
 namespace_readdir(context &queue, uint32_t lane, uint32_t directory, uint32_t buffer,
 		  uint64_t offset, uint32_t capacity, ticket &out)
@@ -158,29 +175,31 @@ namespace_close(context &q, uint32_t lane, uint32_t handle, ticket &out)
 	return submit(q, lane, r, out);
 }
 struct namespace_engine {
-	context                 *queue;
-	object_engine           *object;
-	const dg_layout_map     *map;
-	const dg_namespace_plan *templates; // indexed by component length minus one
-	namespace_route         *sessions;
-	namespace_handle        *handles;
-	uint32_t                 handle_count, cursor, buffer, uid, gid;
-	uint64_t                 chunk_size;
-	bool                     writable;
-	oid_allocator            allocator;
-	dg_object_binding        binding;
-	slot                    *active = nullptr;
-	ticket                   child{};
-	bool                     child_active = false, inserting = false;
-	uint32_t                 output_handle = 0;
-	namespace_inode          entry{};
-	namespace_files         *files     = nullptr;
-	const dg_file_plan      *file_plan = nullptr;
-	ticket                   file_ticket{};
-	bool                     file_active      = false;
-	directory_state         *directory        = nullptr;
-	const dg_directory_plan *directory_plan   = nullptr;
-	bool                     directory_active = false;
+	context                   *queue;
+	object_engine             *object;
+	const dg_layout_map       *map;
+	const dg_namespace_plan   *templates; // indexed by component length minus one
+	namespace_route           *sessions;
+	namespace_handle          *handles;
+	uint32_t                   handle_count, cursor, buffer, uid, gid;
+	uint64_t                   chunk_size;
+	bool                       writable;
+	oid_allocator              allocator;
+	dg_object_binding          binding;
+	slot                      *active = nullptr;
+	ticket                     child{};
+	bool                       child_active = false, inserting = false;
+	uint32_t                   output_handle = 0;
+	namespace_inode            entry{};
+	namespace_files           *files     = nullptr;
+	const dg_file_plan        *file_plan = nullptr;
+	ticket                     file_ticket{};
+	bool                       file_active      = false;
+	directory_state           *directory        = nullptr;
+	const dg_directory_plan   *directory_plan   = nullptr;
+	bool                       directory_active = false;
+	namespace_removal         *removal          = nullptr;
+	const dg_transaction_plan *transaction_plan = nullptr;
 };
 DG_HD inline namespace_handle *
 namespace_find(namespace_engine &e, uint32_t id)
@@ -201,14 +220,22 @@ namespace_complete(namespace_engine &e, result r)
 		store(e.queue->accepting, 0);
 		return object_fail(*e.object, status::protocol);
 	}
+	if (e.removal)
+		e.removal->phase = remove_phase::idle;
 	e.active       = nullptr;
 	e.child_active = e.inserting = e.file_active = e.directory_active = false;
 	return status::ok;
 }
 DG_HD inline status
+namespace_remove_start(namespace_engine &, namespace_handle &, uint64_t);
+DG_HD inline status
+namespace_remove_drive(namespace_engine &, uint64_t, uint32_t);
+DG_HD inline status
 namespace_drive(namespace_engine &e, uint64_t timer, uint32_t budget = 32)
 {
 	auto &base = *e.object;
+	if (e.removal && e.removal->phase != remove_phase::idle)
+		return namespace_remove_drive(e, timer, budget);
 	if (e.directory_active) {
 		result r{};
 		bool   finished = false;
@@ -313,6 +340,8 @@ namespace_drive(namespace_engine &e, uint64_t timer, uint32_t budget = 32)
 	auto *parent = namespace_find(e, q.handle);
 	if (!parent)
 		return namespace_complete(e, {status::stale, 0, 0});
+	if (q.operation == opcode::unlink || q.operation == opcode::rmdir)
+		return namespace_remove_start(e, *parent, timer);
 	if (q.operation == opcode::readdir || q.operation == opcode::rewinddir) {
 		if ((parent->inode.mode & 0170000) != 0040000)
 			return namespace_complete(e, {status::invalid, 0, 0});
@@ -532,4 +561,5 @@ progress(namespace_device &d, unsigned budget = 32)
 }
 #endif
 } // namespace daos_gpu
+#include "remove.cuh"
 #endif

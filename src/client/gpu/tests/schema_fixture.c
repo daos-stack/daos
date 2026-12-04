@@ -222,7 +222,7 @@ int
 dg_schema_directory_reference(void *p, struct dg_oid id, uint32_t shard, const uint8_t *anchor,
 			      void *out, size_t cap, size_t *used)
 {
-	return dg_directory_reference(p, id, shard, anchor, out, cap, used);
+	return dg_directory_reference(p, id, shard, anchor, UINT64_MAX, out, cap, used);
 }
 int
 dg_schema_directory_reply(int32_t rc, uint32_t version, uint64_t epoch, const uint8_t *anchor,
@@ -413,4 +413,12 @@ dg_schema_transaction_reply(int32_t rc, uint32_t version, uint64_t epoch, int32_
 		return -DER_INVAL;
 	return crt_native_cart_run(CQF_obj_cpd.crf_proc_out, &r, CRT_PROC_ENCODE, output, capacity,
 				   NULL, NULL, used);
+}
+
+int
+dg_schema_directory_epoch_reference(void *p, struct dg_oid id, uint32_t shard,
+				    const uint8_t *anchor, uint64_t epoch, void *out, size_t cap,
+				    size_t *used)
+{
+	return dg_directory_reference(p, id, shard, anchor, epoch, out, cap, used);
 }

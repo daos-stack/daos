@@ -15,6 +15,7 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <initializer_list>
 #include <unistd.h>
 using namespace daos_gpu;
 struct names {
@@ -199,8 +200,66 @@ exercise(namespace_device d, names n, int *out, uint8_t *payload)
 		*out = 21;
 		return;
 	}
-	if (!close_handle(d, empty)) {
+	if (!command(d, opcode::rmdir, 1u << 16, n.directory, n.length, 0, r) ||
+	    r.code != status::not_empty || r.flags) {
 		*out = 22;
+		return;
+	}
+	if (!command(d, opcode::unlink, directory, "empty", 5, 0, r) ||
+	    r.code != status::is_directory || r.flags) {
+		*out = 23;
+		return;
+	}
+	if (!command(d, opcode::rmdir, directory, "child", 5, 0, r) ||
+	    r.code != status::not_directory || r.flags) {
+		*out = 24;
+		return;
+	}
+	if (!command(d, opcode::create, directory, "remove", 6, 0600, r) || r.code != status::ok) {
+		*out = 25;
+		return;
+	}
+	uint32_t removed = uint32_t(r.value);
+	for (unsigned i = 0; i < 8192; i++)
+		payload[i] = uint8_t(i * 17 + 3);
+	if (!file_request(d, opcode::write, removed, 1048576 + 13, 8192, 8192) ||
+	    !command(d, opcode::lookup, directory, "remove", 6, 0, r) || r.code != status::ok) {
+		*out = 26;
+		return;
+	}
+	uint32_t alias = uint32_t(r.value);
+	if (!command(d, opcode::unlink, directory, "remove", 6, 0, r) || r.code != status::ok ||
+	    r.flags || !r.epoch) {
+		*out = 27;
+		return;
+	}
+	for (uint32_t stale : {removed, alias}) {
+		ticket t{};
+		if (file_control(*d.engine->queue, 0, opcode::stat, stale, t) != status::ok ||
+		    !wait(d, t, r) || r.code != status::stale) {
+			*out = 28;
+			return;
+		}
+	}
+	if (!command(d, opcode::unlink, directory, "remove", 6, 0, r) ||
+	    r.code != status::backend || r.backend_rc != -1005 || r.flags) {
+		*out = 29;
+		return;
+	}
+	if (!command(d, opcode::rmdir, directory, "empty", 5, 0, r) || r.code != status::ok ||
+	    r.flags) {
+		*out = 30;
+		return;
+	}
+	ticket stale_directory{};
+	if (namespace_readdir(*d.engine->queue, 0, empty, 0, 0, 1, stale_directory) != status::ok ||
+	    !wait(d, stale_directory, r) || r.code != status::stale) {
+		*out = 31;
+		return;
+	}
+	if (!command(d, opcode::lookup, directory, "empty", 5, 0, r) || r.code != status::backend ||
+	    r.backend_rc != -1005 || r.flags) {
+		*out = 32;
 		return;
 	}
 	if (!close_handle(d, file) || !close_handle(d, directory)) {
@@ -297,6 +356,15 @@ main(int argc, char **argv)
 		if (bytes[i] != expected)
 			rc = EIO;
 	}
+	for (const char *name : {"empty", "remove"})
+		if (!rc) {
+			dfs_obj_t *missing = nullptr;
+			int check = dfs_open(dfs, dir, name, 0, O_RDONLY, 0, 0, nullptr, &missing);
+			if (missing)
+				dfs_release(missing);
+			if (check != ENOENT)
+				rc = EIO;
+		}
 	if (file)
 		dfs_release(file);
 	if (dir)
@@ -340,7 +408,8 @@ main(int argc, char **argv)
 	if (rc)
 		fprintf(stderr, "GPU namespace smoke failed: %d\n", rc);
 	else
-		puts("GPU namespace and file read/write/resize/punch with CPU DFS verification "
+		puts("GPU namespace, unlink/rmdir and file read/write/resize/punch with CPU DFS "
+		     "verification "
 		     "passed");
 	return rc ? 1 : 0;
 }
