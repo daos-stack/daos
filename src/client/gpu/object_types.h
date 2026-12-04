@@ -11,7 +11,7 @@
  * A binding supports fixed key lengths and one SINGLE IOD, or a byte ARRAY
  * extent, one contiguous registered buffer, v10 and exactly one shard.
  */
-#define DG_OBJECT_ABI           7u
+#define DG_OBJECT_ABI           8u
 #define DG_OBJECT_TEMPLATE_SIZE 1024u
 #define DG_OBJECT_PATCHES       14u
 #define DG_MAX_SHARDS           128u

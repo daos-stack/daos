@@ -197,3 +197,53 @@ dg_schema_file_query(void *p, struct dg_oid id, uint32_t shard, struct dg_query_
 	s.oid.id_shard              = shard;
 	return dg_query_build(&s, out);
 }
+
+int
+dg_schema_directory(struct dg_directory_plan *p, void **out)
+{
+	struct dg_object_binding *binding;
+	D_ALLOC_PTR(binding);
+	if (!binding)
+		return -DER_NOMEM;
+	int rc = dg_schema_fixture(1, 1, binding, out);
+	D_FREE(binding);
+	if (rc)
+		return rc;
+	struct dg_object_snapshot *s = *out;
+	s->oid.id_layout_ver         = 2;
+	rc                           = dg_directory_build(s, p);
+	if (rc) {
+		free(s);
+		*out = NULL;
+	}
+	return rc;
+}
+int
+dg_schema_directory_reference(void *p, struct dg_oid id, uint32_t shard, const uint8_t *anchor,
+			      void *out, size_t cap, size_t *used)
+{
+	return dg_directory_reference(p, id, shard, anchor, out, cap, used);
+}
+int
+dg_schema_directory_reply(int32_t rc, uint32_t version, uint64_t epoch, const uint8_t *anchor,
+			  const char *name, uint32_t length, void *out, size_t cap, size_t *used)
+{
+	struct obj_key_enum_v10_out r  = {0};
+	daos_key_desc_t             kd = {0};
+	d_iov_t                     iov;
+	r.oeo_ret         = rc;
+	r.oeo_map_version = version;
+	r.oeo_epoch       = epoch;
+	r.oeo_num         = name ? 1 : 0;
+	r.oeo_size        = length;
+	memcpy(&r.oeo_dkey_anchor, anchor, sizeof(daos_anchor_t));
+	kd.kd_key_len       = length;
+	r.oeo_kds.ca_count  = r.oeo_num;
+	r.oeo_kds.ca_arrays = name ? &kd : NULL;
+	d_iov_set(&iov, (void *)name, length);
+	r.oeo_sgl.sg_nr     = 1;
+	r.oeo_sgl.sg_nr_out = name ? 1 : 0;
+	r.oeo_sgl.sg_iovs   = &iov;
+	return crt_native_cart_run(CQF_obj_key_enum_v10.crf_proc_out, &r, CRT_PROC_ENCODE, out, cap,
+				   NULL, NULL, used);
+}

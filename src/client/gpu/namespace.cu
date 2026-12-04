@@ -11,15 +11,17 @@
 namespace daos_gpu
 {
 struct namespace_state {
-	namespace_engine engine{};
-	namespace_route  routes[DG_LAYOUT_TARGETS]{};
-	object_engine    object{};
-	dg_clock         clock{};
-	dg_layout_map    map{};
-	slot             child_slot{};
-	lane             child_lane{};
-	context          child_queue{};
-	context          queue{};
+	namespace_engine  engine{};
+	directory_state   directory{};
+	dg_directory_plan directory_plan{};
+	namespace_route   routes[DG_LAYOUT_TARGETS]{};
+	object_engine     object{};
+	dg_clock          clock{};
+	dg_layout_map     map{};
+	slot              child_slot{};
+	lane              child_lane{};
+	context           child_queue{};
+	context           queue{};
 };
 struct namespace_client {
 	int                      gpu    = 0;
@@ -104,6 +106,11 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 		rc = daos_gpu_layout_export(c.root, &s.map);
 	if (rc)
 		return rc;
+	rc = daos_gpu_directory_plan(c.root, &s.directory_plan);
+	if (rc)
+		return rc;
+	if (!directory_plan_valid(s.directory_plan) || s.directory_plan.version != s.map.version)
+		return ENOTSUP;
 	if (mount.writable) {
 		// Explicit defaults are resolved to the existing DFS class hints.
 		rc = daos_gpu_dfs_oid_reserve(dfs, oid_count, mount.root_object_class,
@@ -166,15 +173,17 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 	s.clock.max_age_ns = o.clock_lifetime_ns;
 	s.clock.hlc        = daos_gpu_clock_read();
 	// Setup-only timer seed is written by a kernel ordered before user kernels.
-	s.child_queue = {&s.child_slot, &s.child_lane, 1, 1, {1}};
-	s.queue       = {c.slots, c.lanes, o.lanes, o.queue_depth, {1}};
-	s.object      = {&s.child_queue,        nullptr,  1,       0,       o.timeout_seconds,
-			 c.devices[0].requests, &s.clock, c.calls, nullptr, status::ok};
-	auto &e       = s.engine;
-	e.queue       = &s.queue;
-	e.object      = &s.object;
-	e.map         = &s.map;
-	e.templates   = c.templates;
+	s.child_queue    = {&s.child_slot, &s.child_lane, 1, 1, {1}};
+	s.queue          = {c.slots, c.lanes, o.lanes, o.queue_depth, {1}};
+	s.object         = {&s.child_queue,        nullptr,  1,       0,       o.timeout_seconds,
+			    c.devices[0].requests, &s.clock, c.calls, nullptr, status::ok};
+	auto &e          = s.engine;
+	e.directory      = &s.directory;
+	e.directory_plan = &s.directory_plan;
+	e.queue          = &s.queue;
+	e.object         = &s.object;
+	e.map            = &s.map;
+	e.templates      = c.templates;
 	for (unsigned i = 0; i < s.map.target_count; i++)
 		s.routes[i].requests = c.devices[i].requests;
 	e.sessions              = s.routes;

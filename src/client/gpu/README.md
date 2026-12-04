@@ -17,6 +17,7 @@ is documented in [NAMESPACE.md](NAMESPACE.md). Target-node validation is still r
 | `src/client/gpu/include/daos_gpu/queue.cuh` | Bounded producer lanes, tickets, ownership and completions |
 | `src/client/gpu/include/daos_gpu/requests.cuh` | Object/file descriptor construction; object subset dispatched by `object.cuh` |
 | `src/client/gpu/namespace.*` | GPU namespace operations, file handles and setup |
+| `src/client/gpu/directory.cuh` | GPU directory cursors, inline enumeration and reply validation |
 | `src/client/gpu/namespace_file.cuh` | Bridge from GPU-opened handles to positional DFS I/O |
 | `src/client/gpu/rebind.cuh` | Detached OID/shard and query-template rebinding |
 | `src/client/gpu/layout.cuh` | Dynamic OID placement against a healthy jump-v2 topology |

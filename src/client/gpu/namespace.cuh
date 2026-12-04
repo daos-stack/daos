@@ -17,6 +17,7 @@ struct session_device;
 #endif
 #include "namespace_types.h"
 #include "namespace_file.cuh"
+#include "directory.cuh"
 namespace daos_gpu
 {
 constexpr uint32_t namespace_inode_size = 88;
@@ -79,9 +80,10 @@ inode_encode(const namespace_inode &v, uint8_t *p)
 	inode_store(p + 80, v.hlc, 8);
 }
 struct namespace_handle {
-	namespace_inode inode;
-	uint32_t        generation = 1;
-	bool            occupied   = false;
+	namespace_inode  inode;
+	uint32_t         generation = 1;
+	bool             occupied   = false;
+	directory_cursor directory{};
 };
 /* Namespace requests use the same bounded lanes/ticket ownership protocol.
  * Names are a single relative DFS component, not host pointers. */
@@ -125,6 +127,29 @@ namespace_mkdir(context &q, uint32_t lane, uint32_t parent, const char *name, ui
 	return namespace_request(q, lane, opcode::mkdir, parent, name, length, mode, out);
 }
 DG_HD inline status
+namespace_readdir(context &queue, uint32_t lane, uint32_t directory, uint32_t buffer,
+		  uint64_t offset, uint32_t capacity, ticket &out)
+{
+	if (!capacity || capacity > 1024)
+		return status::invalid;
+	request q{};
+	q.operation     = opcode::readdir;
+	q.handle        = directory;
+	q.buffer        = buffer;
+	q.buffer_offset = offset;
+	q.length        = uint64_t(capacity) * sizeof(dg_directory_entry);
+	q.record_offset = capacity;
+	return submit(queue, lane, q, out);
+}
+DG_HD inline status
+namespace_rewinddir(context &queue, uint32_t lane, uint32_t directory, ticket &out)
+{
+	request q{};
+	q.operation = opcode::rewinddir;
+	q.handle    = directory;
+	return submit(queue, lane, q, out);
+}
+DG_HD inline status
 namespace_close(context &q, uint32_t lane, uint32_t handle, ticket &out)
 {
 	request r{};
@@ -152,7 +177,10 @@ struct namespace_engine {
 	namespace_files         *files     = nullptr;
 	const dg_file_plan      *file_plan = nullptr;
 	ticket                   file_ticket{};
-	bool                     file_active = false;
+	bool                     file_active      = false;
+	directory_state         *directory        = nullptr;
+	const dg_directory_plan *directory_plan   = nullptr;
+	bool                     directory_active = false;
 };
 DG_HD inline namespace_handle *
 namespace_find(namespace_engine &e, uint32_t id)
@@ -166,20 +194,41 @@ namespace_find(namespace_engine &e, uint32_t id)
 DG_HD inline status
 namespace_complete(namespace_engine &e, result r)
 {
-	if (!namespace_file_operation(e.active->req.operation))
+	if (!namespace_file_operation(e.active->req.operation) &&
+	    e.active->req.operation != opcode::readdir)
 		r.bytes = 0;
 	if (complete(*e.active, r) != status::ok) {
 		store(e.queue->accepting, 0);
 		return object_fail(*e.object, status::protocol);
 	}
 	e.active       = nullptr;
-	e.child_active = e.inserting = e.file_active = false;
+	e.child_active = e.inserting = e.file_active = e.directory_active = false;
 	return status::ok;
 }
 DG_HD inline status
 namespace_drive(namespace_engine &e, uint64_t timer, uint32_t budget = 32)
 {
 	auto &base = *e.object;
+	if (e.directory_active) {
+		result r{};
+		bool   finished = false;
+		auto   rc =
+		    directory_drive(*e.directory, timer, load(e.active->cancel) != 0, r, finished);
+		if (finished) {
+			auto *handle = namespace_find(e, e.active->req.handle);
+			if (!handle)
+				return object_fail(base, status::protocol);
+			handle->directory = e.directory->cursor;
+			auto completed    = namespace_complete(e, r);
+			if (completed != status::ok)
+				return completed;
+		}
+		if (rc != status::ok && rc != status::again) {
+			base.fault = status::recovery;
+			store(e.queue->accepting, 0);
+		}
+		return rc;
+	}
 	if (e.file_active) {
 		auto &f = *e.files;
 		if (load(e.active->cancel))
@@ -237,9 +286,10 @@ namespace_drive(namespace_engine &e, uint64_t timer, uint32_t budget = 32)
 						  DG_LAYOUT_TARGETS, count);
 		if (placement != status::ok)
 			return namespace_complete(e, {placement, 0, 0});
-		auto &h    = e.handles[e.output_handle];
-		h.inode    = e.entry;
-		h.occupied = true;
+		auto &h     = e.handles[e.output_handle];
+		h.inode     = e.entry;
+		h.occupied  = true;
+		h.directory = {};
 		result done{status::ok, 0, 0};
 		done.value = (h.generation << 16) | e.output_handle;
 		return namespace_complete(e, done);
@@ -263,6 +313,56 @@ namespace_drive(namespace_engine &e, uint64_t timer, uint32_t budget = 32)
 	auto *parent = namespace_find(e, q.handle);
 	if (!parent)
 		return namespace_complete(e, {status::stale, 0, 0});
+	if (q.operation == opcode::readdir || q.operation == opcode::rewinddir) {
+		if ((parent->inode.mode & 0170000) != 0040000)
+			return namespace_complete(e, {status::invalid, 0, 0});
+		if (q.operation == opcode::rewinddir) {
+			parent->directory = {};
+			return namespace_complete(e, {status::ok, 0, 0});
+		}
+		if (!e.directory || !e.directory_plan || !directory_plan_valid(*e.directory_plan))
+			return namespace_complete(e, {status::unsupported, 0, 0});
+		if (!q.record_offset || q.record_offset > 1024 ||
+		    q.length != q.record_offset * sizeof(dg_directory_entry) ||
+		    q.buffer >= e.buffer)
+			return namespace_complete(e, {status::invalid, 0, 0});
+		auto &bulk = *base.rpc->bulk;
+		if (q.buffer >= bulk.region_count)
+			return namespace_complete(e, {status::invalid, 0, 0});
+		const auto &region = bulk.regions[q.buffer];
+		if (!(region.access & CRT_NATIVE_REMOTE_WRITE) || !region.address ||
+		    q.buffer_offset > region.length || q.length > region.length - q.buffer_offset ||
+		    region.address > UINT64_MAX - q.buffer_offset ||
+		    ((region.address + q.buffer_offset) % alignof(dg_directory_entry)))
+			return namespace_complete(e, {status::invalid, 0, 0});
+		if (e.directory_plan->version != e.map->version ||
+		    (parent->directory.version && parent->directory.version != e.map->version)) {
+			(void)namespace_complete(e, {status::recovery, 0, 0, needs_recovery});
+			base.fault = status::recovery;
+			store(e.queue->accepting, 0);
+			return status::recovery;
+		}
+		auto &d    = *e.directory;
+		d          = directory_state{};
+		d.plan     = e.directory_plan;
+		d.map      = e.map;
+		d.sessions = e.sessions;
+		d.owner    = &base;
+		d.output   = reinterpret_cast<dg_directory_entry *>(
+                    uintptr_t(region.address + q.buffer_offset));
+		d.oid            = parent->inode.oid;
+		d.capacity       = uint32_t(q.record_offset);
+		d.cursor         = parent->directory;
+		d.cursor.version = e.map->version;
+		auto rc = layout_place(*e.map, d.oid, e.map->version, d.layout, DG_LAYOUT_TARGETS,
+				       d.shards);
+		if (rc != status::ok)
+			return namespace_complete(e, {rc, 0, 0});
+		if (d.cursor.shard > d.shards || !directory_anchor_valid(d.cursor.anchor))
+			return namespace_complete(e, {status::protocol, 0, 0});
+		e.directory_active = true;
+		return status::again;
+	}
 	if (namespace_file_operation(q.operation)) {
 		if (!e.files || !e.file_plan)
 			return namespace_complete(e, {status::unsupported, 0, 0});

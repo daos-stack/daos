@@ -1,7 +1,7 @@
 # Experimental GPU namespace client
 
 The namespace client performs **component lookup/open, exclusive file create,
-mkdir and close**, plus positional I/O through those handles, from a GPU-owned request queue against the existing CPU
+mkdir, readdir/rewind and close**, plus positional I/O through those handles, from a GPU-owned request queue against the existing CPU
 DAOS object protocol. It does not use a CPU request service or modify the
 server protocol. This is an initial namespace subset, not the full libdfs API.
 
@@ -74,6 +74,34 @@ Cancellation and partial errors preserve byte counts/flags. Timeout retains
 accepted calls and bulk registrations until explicit recovery revokes the QPs.
 Unsupported/stale maps stop submission; no update is automatically replayed.
 
+## Directory enumeration
+
+`namespace_readdir(queue, lane, directory, buffer, offset, capacity, ticket)`
+writes up to `capacity` `dg_directory_entry` records to an application GPU
+buffer. Capacity is 1–1024, each record is 260 bytes (`length` plus a terminated
+256-byte name), and the destination must be aligned for that type. Completion
+returns the entry count in `result.value`, occupied output bytes in
+`result.bytes`, and `directory_eof` in `result.flags` when all logical shards
+are exhausted. EOF is a normal result flag. Repeated reads at EOF return zero
+entries without another RPC. Unused output records remain untouched.
+
+Each open directory handle owns an independent cursor. Repeated calls page
+through that cursor; `namespace_rewinddir` resets it. Names do not include
+synthetic `.`/`..` entries. Enumeration returns names, not `readdirplus` stat
+records. It follows the existing non-transactional DFS iteration model:
+concurrent namespace changes do not provide a snapshot view or stable ordering.
+Coordinate writers externally when an application needs a fixed listing.
+
+The initial implementation requests one name per native RPC and assembles a
+user page from bounded inline replies. It walks logical shards in order and
+uses their normal dynamic placement. There is no bulk export or CPU request
+service. Request templates and anchor/OID offsets come from the real CPU
+serializer; no host sub-anchor pointers are accepted. A reply is consumed only
+after both reply and SEND completion. Cancellation preserves the last consumed
+cursor, and partial completion reports the number of names actually written.
+Malformed/stalled anchors, map changes and transport errors stop for recovery;
+an uncompleted RPC retains its owning request and output allocation.
+
 ## Dynamic placement
 
 `daos_gpu_layout_export` captures a healthy jump-v2 topology with its original
@@ -96,7 +124,7 @@ All target sessions must be revoked before metadata or registrations are freed.
 Portable state-machine tests cover inode fields, create/lookup/mkdir, expected
 errors, 255-byte names, and handle generations. The serializer suite includes
 256 namespace fetch/insert requests, 384 dynamically rebound file requests,
-and 128 EOF-query templates against actual CPU serializers. The separate
+128 directory-enumeration requests and 128 EOF-query templates against actual CPU serializers. The separate
 `gpu_layout_test` compares 7,680 OIDs across healthy multi-domain topologies
 against the actual CPU jump-v2 implementation.
 
@@ -113,14 +141,14 @@ Use a disposable relaxed-mode POSIX test container with redundancy disabled,
 non-replicated directory/file classes and checksums/compression/dedup/encryption
 disabled, as required by the existing GPU object subset. The smoke creates a
 uniquely named directory and child on the GPU, checks duplicate/missing names,
-then writes/reads the GPU-opened file, checks EOF, resizes/punches it, and
-verifies the resulting bytes and size with CPU libdfs. It removes the test
+then writes/reads the GPU-opened file, checks EOF, resizes/punches it,
+checks paginated/empty-directory enumeration and rewind, and verifies the resulting bytes and size with CPU libdfs. It removes the test
 directory only after the GPU and all sessions stop. It has not yet been executed on hardware in this workspace.
 CUDA SDK-header syntax checks are not an NVCC build or a NIC/GPU execution test.
 
 ## Still missing
 
-Unlink/rmdir, readdir, transactional rename, symlink/path traversal and full
+Unlink/rmdir, transactional rename, symlink/path traversal and full
 open flags are not implemented. Balanced DFS mounts and snapshots are rejected.
 The separate positional DFS factory still accepts a pre-opened host file;
 the namespace factory now supports I/O through GPU-opened regular files.

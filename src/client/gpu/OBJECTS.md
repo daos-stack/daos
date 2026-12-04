@@ -26,7 +26,7 @@ There is no CPU request service or implicit fallback.
 CPU serializers. Setup discovers typed field relocations and rejects unexpected
 schemas. `object.cuh` applies those relocations directly in the final RPC slab;
 only keys/control metadata are copied. The payload is never staged on the CPU.
-`gpu_object_schema_test` compares 2,560 KV/array/punch/namespace request encodings with actual CPU
+`gpu_object_schema_test` compares 2,688 KV/array/punch/namespace/enumeration request encodings with actual CPU
 serializers, exercises truncated encode cleanup and decodes CPU-built replies.
 
 ## Device API and ownership

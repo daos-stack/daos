@@ -137,6 +137,64 @@ main()
 		}
 	}
 	dg_schema_fixture_free(file_fixture);
+	auto  directory         = std::make_unique<dg_directory_plan>();
+	void *directory_fixture = nullptr;
+	assert(!dg_schema_directory(directory.get(), &directory_fixture));
+	assert(directory_plan_valid(*directory));
+	for (unsigned iteration = 0; iteration < 128; iteration++) {
+		dg_oid  oid{0xaabbccddee000000ULL + iteration,
+                           (1ULL << 48) | (65535ULL << 32) | iteration};
+		uint8_t anchor[DG_DIRECTORY_ANCHOR_SIZE]{};
+		anchor[0] = 1;
+		for (unsigned i = 16; i < sizeof(anchor); i++)
+			anchor[i] = uint8_t(i * 3 + iteration);
+		size_t   cpu = 0;
+		uint32_t gpu = 0;
+		assert(!dg_schema_directory_reference(directory_fixture, oid, iteration, anchor,
+						      storage->cpu, sizeof(storage->cpu), &cpu));
+		dg_layout_target target{7, 3, {0}};
+		assert(directory_encode(*directory, oid, iteration, target, anchor,
+					0x123456789ab0000ULL, 123, 2000000000, storage->gpu,
+					sizeof(storage->gpu), gpu));
+		assert(gpu == cpu + 40 && !memcmp(storage->cpu, storage->gpu, 8));
+		assert(!memcmp(storage->cpu + 8, storage->gpu + 48, cpu - 8));
+		if (!iteration)
+			for (size_t cap = 0; cap < cpu; cap++) {
+				size_t ignored = 0;
+				assert(dg_schema_directory_reference(
+					   directory_fixture, oid, iteration, anchor, storage->gpu,
+					   cap, &ignored) != 0);
+			}
+	}
+	for (unsigned length : {0u, 1u, 7u, 255u}) {
+		char name[255];
+		memset(name, 'x', sizeof(name));
+		uint8_t anchor[DG_DIRECTORY_ANCHOR_SIZE]{};
+		anchor[0]  = 3;
+		size_t cpu = 0;
+		assert(!dg_schema_directory_reply(0, 19, 1234, anchor, length ? name : nullptr,
+						  length, storage->cpu, sizeof(storage->cpu),
+						  &cpu));
+		memcpy(storage->gpu, storage->cpu, 8);
+		crt_gpu::codec h(storage->gpu + 8, 24, false);
+		h.integer(1, 1);
+		h.integer(0, 1);
+		h.integer(24, 2);
+		h.integer(1235, 8);
+		h.integer(123, 8);
+		h.integer(0, 4);
+		memcpy(storage->gpu + 32, storage->cpu + 8, cpu - 8);
+		directory_reply decoded{};
+		assert(directory_decode(storage->gpu, uint32_t(cpu + 24), 123, decoded));
+		assert(decoded.count == (length ? 1 : 0) && decoded.entry.length == length &&
+		       decoded.anchor[0] == 3);
+		if (length)
+			assert(!memcmp(decoded.entry.name, name, length) &&
+			       !decoded.entry.name[length]);
+		for (unsigned cap = 0; cap < cpu + 24; cap++)
+			assert(!directory_decode(storage->gpu, cap, 123, decoded));
+	}
+	dg_schema_fixture_free(directory_fixture);
 	unsigned shapes[] = {1, 7, 8, 16, 31, 64};
 	for (unsigned length : shapes) {
 		auto &binding = storage->binding;
@@ -308,6 +366,6 @@ main()
 		}
 		dg_schema_fixture_free(fixture);
 	}
-	puts("GPU objects/DFS: 2560 requests match real CPU v10 serializers; CPU replies decode "
+	puts("GPU objects/DFS: 2688 requests match real CPU v10 serializers; CPU replies decode "
 	     "correctly");
 }

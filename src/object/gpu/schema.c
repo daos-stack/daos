@@ -390,3 +390,84 @@ dg_file_build(const struct dg_object_snapshot *source, struct dg_file_plan *out)
 		out->binding.writable = 1;
 	return rc;
 }
+
+struct directory_encoding {
+	struct obj_key_enum_v10_in request;
+	d_iov_t                    iov;
+	uint8_t                    capacity[255];
+};
+static void
+directory_initialize(struct directory_encoding *w, const struct dg_object_snapshot *s)
+{
+	memset(w, 0, sizeof(*w));
+	struct obj_key_enum_v10_in *r = &w->request;
+	r->oei_oid                    = s->oid;
+	uuid_copy(r->oei_pool_uuid, s->pool);
+	uuid_copy(r->oei_co_hdl, s->coh);
+	uuid_copy(r->oei_co_uuid, s->container);
+	r->oei_epr.epr_hi = DAOS_EPOCH_MAX;
+	r->oei_flags      = ORF_ENUM_WITHOUT_EPR;
+	r->oei_map_ver    = s->version;
+	r->oei_nr         = 1;
+	/* Native IOV capacity equals transmitted length. Advertise the bounded
+	 * name capacity as zero-filled control bytes, just as d_iov_set does for
+	 * the CPU inline enumerate path. No application data is copied here. */
+	d_iov_set(&w->iov, w->capacity, sizeof(w->capacity));
+	r->oei_sgl.sg_nr   = 1;
+	r->oei_sgl.sg_iovs = &w->iov;
+}
+static int
+directory_encode(void *arg, void *out, size_t cap, size_t *used)
+{
+	struct directory_encoding *w = arg;
+	return crt_native_cart_run(CQF_obj_key_enum_v10.crf_proc_in, &w->request, CRT_PROC_ENCODE,
+				   out, cap, NULL, NULL, used);
+}
+int
+dg_directory_build(const struct dg_object_snapshot *s, struct dg_directory_plan *out)
+{
+	_Static_assert(sizeof(daos_anchor_t) == DG_DIRECTORY_ANCHOR_SIZE, "GPU anchor ABI");
+	if (!s || !out || !s->version)
+		return -DER_INVAL;
+	memset(out, 0, sizeof(*out));
+	struct directory_encoding w;
+	directory_initialize(&w, s);
+	struct dg_object_plan *locator;
+	D_ALLOC_PTR(locator);
+	if (!locator)
+		return -DER_NOMEM;
+	int rc = dg_plan_init(locator, directory_encode, &w);
+	if (!rc)
+		rc = dg_plan_locate(locator, directory_encode, &w, &w.request.oei_oid,
+				    sizeof(w.request.oei_oid), &out->oid_offset);
+	if (!rc)
+		rc = dg_plan_locate(locator, directory_encode, &w, &w.request.oei_epr.epr_hi, 8,
+				    &out->epoch_offset);
+	if (!rc)
+		rc = dg_plan_locate(locator, directory_encode, &w, &w.request.oei_dkey_anchor,
+				    sizeof(daos_anchor_t), &out->anchor_offset);
+	if (!rc) {
+		memcpy(out->bytes, locator->bytes, locator->size);
+		out->size    = locator->size;
+		out->version = s->version;
+		out->opcode =
+		    DAOS_RPC_OPCODE(DAOS_OBJ_DKEY_RPC_ENUMERATE, DAOS_OBJ_MODULE, DAOS_OBJ_VERSION);
+		out->abi = DG_OBJECT_ABI;
+	}
+	D_FREE(locator);
+	return rc;
+}
+int
+dg_directory_reference(const struct dg_object_snapshot *s, struct dg_oid id, uint32_t shard,
+		       const uint8_t anchor[DG_DIRECTORY_ANCHOR_SIZE], void *out, size_t cap,
+		       size_t *used)
+{
+	if (!s || !anchor)
+		return -DER_INVAL;
+	struct directory_encoding w;
+	directory_initialize(&w, s);
+	w.request.oei_oid.id_pub   = (daos_obj_id_t){id.lo, id.hi};
+	w.request.oei_oid.id_shard = shard;
+	memcpy(&w.request.oei_dkey_anchor, anchor, sizeof(daos_anchor_t));
+	return directory_encode(&w, out, cap, used);
+}

@@ -7,6 +7,7 @@
 #include "object_types.h"
 #include "layout_types.h"
 #include "namespace_types.h"
+#include "directory_types.h"
 #include <daos_types.h>
 struct dg_object_export;
 #ifdef __cplusplus
@@ -31,6 +32,8 @@ daos_gpu_route_prepare(daos_handle_t, uint32_t, uint32_t, uint32_t array, uint32
 		       uint32_t count, struct dg_object_export **, struct dg_object_binding *,
 		       struct dg_query_plan *);
 /* Setup-only immutable topology and endpoint discovery for dynamic GPU layout. */
+int
+daos_gpu_directory_plan(daos_handle_t, struct dg_directory_plan *);
 int
 daos_gpu_file_plan(daos_handle_t, struct dg_file_plan *);
 int

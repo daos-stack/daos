@@ -7,6 +7,7 @@
 #include <daos/object.h>
 #include "../../client/gpu/object_types.h"
 #include "../../client/gpu/namespace_types.h"
+#include "../../client/gpu/directory_types.h"
 /* CPU-only snapshot. No live object or container pointers enter device data. */
 struct dg_object_snapshot {
 	daos_unit_oid_t oid;
@@ -18,6 +19,11 @@ int
 dg_namespace_reference(const struct dg_object_snapshot *, uint32_t, struct dg_oid, uint32_t,
 		       const void *, uint64_t, const uint8_t[16], const void *, void *, size_t,
 		       size_t *);
+int
+dg_directory_build(const struct dg_object_snapshot *, struct dg_directory_plan *);
+int
+dg_directory_reference(const struct dg_object_snapshot *, struct dg_oid, uint32_t,
+		       const uint8_t[DG_DIRECTORY_ANCHOR_SIZE], void *, size_t, size_t *);
 int
 dg_file_build(const struct dg_object_snapshot *, struct dg_file_plan *);
 int

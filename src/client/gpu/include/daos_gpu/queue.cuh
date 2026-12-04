@@ -38,18 +38,20 @@ enum class status : int32_t {
 	recovery    = 11
 };
 enum class opcode : uint32_t {
-	fetch    = 1,
-	update   = 2,
-	read     = 3,
-	write    = 4,
-	stat     = 5,
-	sync     = 6,
-	punch    = 7,
-	truncate = 8,
-	lookup   = 9,
-	create   = 10,
-	mkdir    = 11,
-	close    = 12
+	fetch     = 1,
+	update    = 2,
+	read      = 3,
+	write     = 4,
+	stat      = 5,
+	sync      = 6,
+	punch     = 7,
+	truncate  = 8,
+	lookup    = 9,
+	create    = 10,
+	mkdir     = 11,
+	close     = 12,
+	readdir   = 13,
+	rewinddir = 14
 };
 enum class state : uint32_t { free = 0, ready = 1, active = 2, done = 3 };
 struct atomic32 {
@@ -98,7 +100,12 @@ struct request {
 	uint32_t dkey_length, akey_length;
 	uint8_t  dkey[255], akey[64];
 };
-enum result_flags : uint32_t { needs_recovery = 1u, may_have_committed = 2u, partial_io = 4u };
+enum result_flags : uint32_t {
+	needs_recovery     = 1u,
+	may_have_committed = 2u,
+	partial_io         = 4u,
+	directory_eof      = 8u
+};
 struct result {
 	status   code;
 	int32_t  backend_rc; /* Device object/DFS I/O: negative DER. */
@@ -137,7 +144,7 @@ submit(context &c, uint32_t l, const request &r, ticket &out)
 	if (!valid(c, l) || r.reserved ||
 	    (!r.length && (r.operation == opcode::fetch || r.operation == opcode::update)) ||
 	    r.dkey_length > sizeof(r.dkey) || r.akey_length > sizeof(r.akey) ||
-	    r.operation < opcode::fetch || r.operation > opcode::close ||
+	    r.operation < opcode::fetch || r.operation > opcode::rewinddir ||
 	    r.buffer_offset > UINT64_MAX - r.length || r.file_offset > UINT64_MAX - r.length)
 		return status::invalid;
 	if ((r.operation == opcode::fetch || r.operation == opcode::update) &&

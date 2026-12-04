@@ -140,6 +140,69 @@ exercise(namespace_device d, names n, int *out, uint8_t *payload)
 		*out = 6;
 		return;
 	}
+	if (!command(d, opcode::mkdir, directory, "empty", 5, 0750, r) || r.code != status::ok) {
+		*out = 14;
+		return;
+	}
+	uint32_t empty = uint32_t(r.value);
+	ticket   listing{};
+	if (namespace_readdir(*d.engine->queue, 0, empty, 0, 0, 2, listing) != status::ok ||
+	    !wait(d, listing, r) || r.code != status::ok || r.value || !(r.flags & directory_eof)) {
+		*out = 15;
+		return;
+	}
+	unsigned seen = 0;
+	bool     eof  = false;
+	for (unsigned page = 0; page < 4 && !eof; page++) {
+		if (namespace_readdir(*d.engine->queue, 0, directory, 0, 0, 1, listing) !=
+			status::ok ||
+		    !wait(d, listing, r) || r.code != status::ok || r.value > 1) {
+			*out = 16;
+			return;
+		}
+		if (r.value) {
+			auto *entry = reinterpret_cast<dg_directory_entry *>(payload);
+			if (entry->length != 5 || entry->name[5]) {
+				*out = 17;
+				return;
+			}
+			unsigned   which   = 0;
+			const char child[] = "child", empty_name[] = "empty";
+			bool       a = true, b = true;
+			for (unsigned i = 0; i < 5; i++) {
+				a &= entry->name[i] == child[i];
+				b &= entry->name[i] == empty_name[i];
+			}
+			if (a)
+				which = 1;
+			else if (b)
+				which = 2;
+			if (!which || (seen & which)) {
+				*out = 18;
+				return;
+			}
+			seen |= which;
+		}
+		eof = (r.flags & directory_eof) != 0;
+	}
+	if (!eof || seen != 3) {
+		*out = 19;
+		return;
+	}
+	if (namespace_rewinddir(*d.engine->queue, 0, directory, listing) != status::ok ||
+	    !wait(d, listing, r) || r.code != status::ok) {
+		*out = 20;
+		return;
+	}
+	if (namespace_readdir(*d.engine->queue, 0, directory, 0, 0, 2, listing) != status::ok ||
+	    !wait(d, listing, r) || r.code != status::ok || r.value != 2) {
+		*out = 21;
+		return;
+	}
+	if (!close_handle(d, empty)) {
+		*out = 22;
+		return;
+	}
 	if (!close_handle(d, file) || !close_handle(d, directory)) {
 		*out = 7;
 		return;
