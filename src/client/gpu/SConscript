@@ -29,6 +29,14 @@ def scons():
     denv.AppendUnique(LIBPATH=[Dir('.')])
     schema = denv.d_program('gpu_object_schema_test',
                          ['tests/test_object_schema.cpp', 'tests/schema_fixture.c'])
+    layout_env = denv.Clone()
+    layout_env.require('isal')
+    layout_env.AppendUnique(LIBS=['isal'])
+    layout_env.AppendUnique(CPPDEFINES=['DG_LAYOUT_REFERENCE'])
+    layout_test = layout_env.d_program('gpu_layout_test',
+                         ['tests/test_layout.cpp', 'tests/layout_fixture.c'])
+    Alias('gpu_layout_test', layout_test)
+    layout_env.Install('$PREFIX/bin/', layout_test)
     Alias('gpu_object_schema_test', schema)
     denv.Install('$PREFIX/bin/', schema)
     smoke_env = denv.Clone()

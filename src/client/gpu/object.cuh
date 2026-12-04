@@ -46,10 +46,10 @@ plan_valid(const dg_object_plan &p)
 	    (p.mode != DG_FETCH && p.mode != DG_UPDATE) ||
 	    p.opcode != ((4u << 24) | (10u << 16) | (p.mode == DG_FETCH ? 1u : 0u)) ||
 	    !p.map_version || p.rank > 0xffffff || p.tag > 255 || !p.dkey_length ||
-	    p.dkey_length > 64 || !p.akey_length || p.akey_length > 64 || p.size < 8 ||
-	    p.size > DG_OBJECT_TEMPLATE_SIZE || p.array > 1 || p.control > 1 ||
+	    p.dkey_length > 255 || !p.akey_length || p.akey_length > 64 || p.size < 8 ||
+	    p.size > DG_OBJECT_TEMPLATE_SIZE || p.array > 2 || p.control > 1 ||
 	    (p.control && (!p.array || p.mode != DG_UPDATE)) ||
-	    (p.array && (p.dkey_length != 8 || p.akey_length != 1)) ||
+	    (p.array == 1 && (p.dkey_length != 8 || p.akey_length != 1)) ||
 	    p.patch_count !=
 		(p.mode == DG_UPDATE ? (p.array ? 10u - p.control : 9u) : (p.array ? 8u : 6u)))
 		return false;
@@ -168,7 +168,7 @@ object_encode_impl(const dg_object_plan &p, const request &q, uint64_t stamp,
 	for (uint32_t i = 8; i < p.size; i++)
 		out[i + 40] = p.bytes[i];
 	uint64_t hash = object_hash(q.dkey, q.dkey_length);
-	if (p.array) {
+	if (p.array == 1) {
 		hash = 0;
 		for (unsigned i = 0; i < 8; i++)
 			hash |= uint64_t(q.dkey[i]) << (8 * i);
@@ -380,8 +380,12 @@ object_drive(object_engine &e, uint64_t timer, uint32_t budget = 32)
 		    !remote && object_decode(const_cast<uint8_t *>(payload), bytes, task.rpc_id,
 					     task.plan->mode, task.request_slot->req.length, reply,
 					     task.plan->array);
+		bool expected = task.plan->array == 2 &&
+				(reply.backend_rc == -1001 || reply.backend_rc == -1004 ||
+				 reply.backend_rc == -1005);
 		bool recover = !parsed || !clock_observe(*e.clock, timer, reply.hlc) ||
-			       reply.backend_rc || reply.map_version != task.plan->map_version;
+			       (reply.backend_rc && !expected) ||
+			       reply.map_version != task.plan->map_version;
 		if (!parsed)
 			done.code = status::protocol;
 		else if (reply.backend_rc) {

@@ -12,7 +12,7 @@ struct encoding {
 	daos_iod_t           iod;
 	daos_recx_t          recx;
 	crt_bulk_t           token;
-	uint8_t              dkey[64], akey[64], field[44];
+	uint8_t              dkey[255], akey[64], field[44];
 	uint32_t             bulk_offset;
 };
 static void
@@ -76,6 +76,7 @@ initialize(struct encoding *w, const struct dg_object_snapshot *e, uint32_t mode
 	uuid_copy(r->orw_co_uuid, e->container);
 	if (mode == DG_FETCH)
 		r->orw_epoch = DAOS_EPOCH_MAX;
+	r->orw_api_flags   = e->api_flags;
 	r->orw_map_ver     = e->version;
 	r->orw_nr          = 1;
 	r->orw_start_shard = e->oid.id_shard;
@@ -117,7 +118,7 @@ int
 dg_object_build(const struct dg_object_snapshot *e, uint32_t mode, struct dg_object_plan *p)
 {
 	if (!e || !p || (e->control && (!e->array || mode != DG_UPDATE)) ||
-	    (mode != DG_FETCH && mode != DG_UPDATE) || !e->dlen || e->dlen > 64 || !e->alen ||
+	    (mode != DG_FETCH && mode != DG_UPDATE) || !e->dlen || e->dlen > 255 || !e->alen ||
 	    e->alen > 64 || !e->version || e->rank > 0xffffff || e->tag > 255)
 		return -DER_INVAL;
 	struct encoding w;
@@ -172,8 +173,8 @@ dg_object_reference(const struct dg_object_snapshot *e, uint32_t mode, const voi
 		    size_t *used)
 {
 	if (!e || e->array || !dk || !ak || !uuid || !field || !output || !used ||
-	    field_size != 44 || !bytes || bytes > DG_OBJECT_MAX_VALUE || !e->dlen || e->dlen > 64 ||
-	    !e->alen || e->alen > 64 || (mode != DG_UPDATE && mode != DG_FETCH))
+	    field_size != 44 || !bytes || bytes > DG_OBJECT_MAX_VALUE || !e->dlen ||
+	    e->dlen > 255 || !e->alen || e->alen > 64 || (mode != DG_UPDATE && mode != DG_FETCH))
 		return -DER_INVAL;
 	struct crt_native_bulk_remote remote;
 	const uint8_t                *prefix = field;
@@ -272,4 +273,62 @@ dg_query_build(const struct dg_object_snapshot *e, struct dg_query_plan *p)
 	p->size        = n;
 	p->abi         = DG_OBJECT_ABI;
 	return 0;
+}
+
+int
+dg_namespace_build(const struct dg_object_snapshot *source, struct dg_namespace_plan *out)
+{
+	if (!source || !out || source->array != 2 || source->alen != 9)
+		return -DER_INVAL;
+	memset(out, 0, sizeof(*out));
+	struct dg_object_snapshot s  = *source;
+	int                       rc = 0;
+	for (uint32_t mode = DG_FETCH; mode <= DG_UPDATE && !rc; mode++) {
+		s.api_flags = mode == DG_FETCH ? DAOS_COND_DKEY_FETCH : DAOS_COND_DKEY_INSERT;
+		struct dg_object_plan *p =
+		    mode == DG_FETCH ? &out->binding.fetch : &out->binding.update;
+		struct dg_rebind_offsets *o = mode == DG_FETCH ? &out->fetch : &out->update;
+		rc                          = dg_object_build(&s, mode, p);
+		if (rc)
+			break;
+		struct encoding w;
+		initialize(&w, &s, mode);
+		rc = dg_plan_locate(p, encode, &w, &w.request.orw_oid, sizeof(w.request.orw_oid),
+				    &o->oid);
+		if (!rc)
+			rc = dg_plan_locate(p, encode, &w, &w.request.orw_start_shard, 4,
+					    &o->start_shard);
+	}
+	if (!rc)
+		out->binding.writable = 1;
+	return rc;
+}
+
+int
+dg_namespace_reference(const struct dg_object_snapshot *source, uint32_t mode, struct dg_oid id,
+		       uint32_t shard, const void *name, uint64_t stamp, const uint8_t uuid[16],
+		       const void *bulk, void *out, size_t capacity, size_t *used)
+{
+	if (!source || source->array != 2 || !name || !uuid || !bulk ||
+	    (mode != DG_FETCH && mode != DG_UPDATE))
+		return -DER_INVAL;
+	struct dg_object_snapshot s = *source;
+	s.oid.id_pub.lo             = id.lo;
+	s.oid.id_pub.hi             = id.hi;
+	s.oid.id_shard              = shard;
+	s.api_flags = mode == DG_FETCH ? DAOS_COND_DKEY_FETCH : DAOS_COND_DKEY_INSERT;
+	struct encoding w;
+	initialize(&w, &s, mode);
+	memcpy(w.dkey, name, s.dlen);
+	memcpy(w.akey, "DFS_INODE", 9);
+	memcpy(w.field, bulk, 44);
+	w.request.orw_dkey_hash   = d_hash_murmur64(name, s.dlen, 5731);
+	w.request.orw_epoch       = mode == DG_FETCH ? DAOS_EPOCH_MAX : stamp;
+	w.request.orw_epoch_first = mode == DG_FETCH ? 0 : stamp;
+	w.recx.rx_nr              = 88;
+	if (mode == DG_UPDATE) {
+		uuid_copy(w.request.orw_dti.dti_uuid, uuid);
+		w.request.orw_dti.dti_hlc = stamp;
+	}
+	return encode(&w, out, capacity, used);
 }

@@ -11,7 +11,7 @@
  * A binding supports fixed key lengths and one SINGLE IOD, or a byte ARRAY
  * extent, one contiguous registered buffer, v10 and exactly one shard.
  */
-#define DG_OBJECT_ABI           5u
+#define DG_OBJECT_ABI           6u
 #define DG_OBJECT_TEMPLATE_SIZE 1024u
 #define DG_OBJECT_PATCHES       14u
 #define DG_MAX_SHARDS           128u
@@ -64,6 +64,9 @@ dg_plan_init(struct dg_object_plan *, dg_object_encoder, void *);
 int
 dg_plan_record(struct dg_object_plan *, dg_object_encoder, void *, void *field, uint32_t width,
 	       uint32_t kind);
+int
+dg_plan_locate(const struct dg_object_plan *, dg_object_encoder, void *, void *field,
+	       uint32_t width, uint32_t *offset);
 int
 dg_plan_bulk(struct dg_object_plan *, uint32_t offset);
 #ifdef __cplusplus

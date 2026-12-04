@@ -8,6 +8,7 @@
 #include <daos/pool.h>
 #include <daos/mgmt.h>
 #include "schema.h"
+#include <daos/placement.h>
 #include "../../client/gpu/object_host.h"
 
 struct dg_object_export {
@@ -239,5 +240,165 @@ daos_gpu_route_prepare(daos_handle_t oh, uint32_t dk, uint32_t ak, uint32_t arra
 		daos_gpu_object_release(*out);
 		*out = NULL;
 	}
+	return rc;
+}
+
+/* Export topology, not an OID->layout cache. Device code places arbitrary
+ * subsequently encountered supported OIDs against this immutable version. */
+static int
+layout_domain_export(const struct pool_domain *root, const struct pool_domain *d, uint32_t fdom,
+		     uint32_t index, struct dg_layout_map *m, uint32_t depth)
+{
+	if (depth > 8 || d->do_comp.co_status != PO_COMP_ST_UPIN || !d->do_target_nr)
+		return -DER_NOTSUPPORTED;
+	struct dg_layout_domain *out = &m->domains[index];
+	out->id                      = d->do_comp.co_id;
+	out->targets                 = d->do_targets - root->do_targets;
+	out->target_count            = d->do_target_nr;
+	if (d->do_comp.co_type == fdom)
+		return 0;
+	if (!d->do_children || !d->do_child_nr ||
+	    d->do_child_nr > DG_LAYOUT_DOMAINS - m->domain_count)
+		return -DER_NOTSUPPORTED;
+	out->children    = m->domain_count;
+	out->child_count = d->do_child_nr;
+	m->domain_count += d->do_child_nr;
+	for (uint32_t i = 0; i < d->do_child_nr; i++) {
+		int rc = layout_domain_export(root, &d->do_children[i], fdom, out->children + i, m,
+					      depth + 1);
+		if (rc)
+			return rc;
+	}
+	return 0;
+}
+int
+daos_gpu_layout_export(daos_handle_t oh, struct dg_layout_map *m)
+{
+	if (!m)
+		return -DER_INVAL;
+	memset(m, 0, sizeof(*m));
+	struct dc_object *o = obj_hdl2ptr(oh);
+	if (!o)
+		return -DER_NO_HDL;
+	struct pl_map *map = pl_map_find(o->cob_pool->dp_pool, o->cob_md.omd_id);
+	int            rc  = -DER_NOTSUPPORTED;
+	if (!map)
+		goto out;
+	if (map->pl_type != PL_TYPE_JUMP_MAP || o->cob_layout_version != 2 ||
+	    (o->cob_md.omd_pda && o->cob_md.omd_pdom_lvl == PO_COMP_TP_PERF))
+		goto out;
+	struct pool_domain *root = NULL;
+	if (pool_map_find_domain(map->pl_poolmap, PO_COMP_TP_ROOT, PO_COMP_ID_ALL, &root) != 1 ||
+	    !root->do_target_nr || root->do_target_nr > DG_LAYOUT_TARGETS)
+		goto out;
+	m->version      = pool_map_get_version(map->pl_poolmap);
+	m->domain_count = 1;
+	m->target_count = root->do_target_nr;
+	uint32_t fdom   = o->cob_md.omd_fdom_lvl;
+	if (!fdom) {
+		struct pl_map_attr attr = {0};
+		rc                      = pl_map_query(o->cob_pool->dp_pool, &attr);
+		if (rc)
+			goto out;
+		fdom = attr.pa_domain;
+	}
+	fdom = pool_map_failure_domain_level(map->pl_poolmap, fdom);
+	rc   = layout_domain_export(root, root, fdom, 0, m, 0);
+	if (rc)
+		goto out;
+	for (uint32_t i = 0; i < m->target_count; i++) {
+		const struct pool_component *c = &root->do_targets[i].ta_comp;
+		if (c->co_status != PO_COMP_ST_UPIN || c->co_rank > 0xffffff) {
+			rc = -DER_NOTSUPPORTED;
+			goto out;
+		}
+		m->targets[i].rank = c->co_rank;
+		m->targets[i].tag  = c->co_index;
+	}
+	/* Warm every target's URI through normal CPU discovery during setup.
+	 * SX spans each healthy target exactly once, with no data modification. */
+	daos_handle_t coh;
+	dc_cont2hdl_noref(o->cob_co, &coh);
+	daos_obj_id_t probe = {0};
+	rc                  = daos_cont_alloc_oids(coh, 1, &probe.lo, NULL);
+	if (!rc)
+		rc = daos_obj_generate_oid(coh, &probe, DAOS_OT_MULTI_HASHED, OC_SX, 0, 0);
+	daos_handle_t warm = DAOS_HDL_INVAL;
+	if (!rc)
+		rc = daos_obj_open(coh, probe, DAOS_OO_RO, &warm, NULL);
+	struct dg_object_binding *binding = NULL;
+	if (!rc) {
+		D_ALLOC_PTR(binding);
+		if (!binding)
+			rc = -DER_NOMEM;
+	}
+	for (uint32_t i = 0; !rc && i < m->target_count; i++) {
+		struct dg_object_export *hold = NULL;
+		rc = prepare(warm, 1, 1, &hold, binding, false, i, m->target_count);
+		if (!rc && binding->fetch.map_version != m->version)
+			rc = -DER_STALE;
+		if (!rc) {
+			bool found = false;
+			for (uint32_t t = 0; t < m->target_count; t++)
+				if (m->targets[t].rank == binding->fetch.rank &&
+				    m->targets[t].tag == binding->fetch.tag) {
+					strcpy(m->targets[t].uri, binding->uri);
+					found = true;
+				}
+			if (!found)
+				rc = -DER_STALE;
+		}
+		daos_gpu_object_release(hold);
+	}
+	D_FREE(binding);
+	if (daos_handle_is_valid(warm)) {
+		int close_rc = daos_obj_close(warm, NULL);
+		if (!rc)
+			rc = close_rc;
+	}
+	if (!rc && dc_pool_get_version(o->cob_pool) != m->version)
+		rc = -DER_STALE;
+	for (uint32_t i = 0; !rc && i < m->target_count; i++)
+		if (!m->targets[i].uri[0])
+			rc = -DER_STALE;
+	if (!rc)
+		m->abi = DG_LAYOUT_ABI;
+out:
+	if (map)
+		pl_map_decref(map);
+	obj_decref(o);
+	if (rc)
+		memset(m, 0, sizeof(*m));
+	return rc;
+}
+
+int
+daos_gpu_namespace_plan(daos_handle_t oh, uint32_t length, struct dg_namespace_plan *out)
+{
+	if (!out || !length || length > 255)
+		return -DER_INVAL;
+	struct dc_object *o = obj_hdl2ptr(oh);
+	if (!o)
+		return -DER_NO_HDL;
+	struct dg_object_snapshot s = {0};
+	D_RWLOCK_RDLOCK(&o->cob_lock);
+	int rc = supported(o, false);
+	if (!rc && o->cob_layout_version != 2)
+		rc = -DER_NOTSUPPORTED;
+	if (!rc) {
+		s.version           = o->cob_version;
+		s.oid.id_pub        = o->cob_md.omd_id;
+		s.oid.id_layout_ver = o->cob_layout_version;
+		s.dlen              = length;
+		s.alen              = 9;
+		s.array             = 2;
+		uuid_copy(s.pool, o->cob_pool->dp_pool);
+		uuid_copy(s.coh, o->cob_co->dc_cont_hdl);
+		uuid_copy(s.container, o->cob_co->dc_uuid);
+	}
+	D_RWLOCK_UNLOCK(&o->cob_lock);
+	if (!rc)
+		rc = dg_namespace_build(&s, out);
+	obj_decref(o);
 	return rc;
 }

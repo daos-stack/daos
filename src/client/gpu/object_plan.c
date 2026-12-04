@@ -36,12 +36,12 @@ add_patch(struct dg_object_plan *p, uint32_t offset, uint32_t width, uint32_t ki
 	return 0;
 }
 int
-dg_plan_record(struct dg_object_plan *p, dg_object_encoder encode, void *arg, void *field,
-	       uint32_t width, uint32_t kind)
+dg_plan_locate(const struct dg_object_plan *p, dg_object_encoder encode, void *arg, void *field,
+	       uint32_t width, uint32_t *offset)
 {
-	uint8_t saved[64], low[DG_OBJECT_TEMPLATE_SIZE], high[DG_OBJECT_TEMPLATE_SIZE];
+	uint8_t saved[255], low[DG_OBJECT_TEMPLATE_SIZE], high[DG_OBJECT_TEMPLATE_SIZE];
 	size_t  nl = 0, nh = 0;
-	if (!p || !encode || !field || !width || width > sizeof(saved) || kind == DG_BULK)
+	if (!p || !encode || !field || !width || width > sizeof(saved) || !offset)
 		return EINVAL;
 	memcpy(saved, field, width);
 	memset(field, 0, width);
@@ -68,7 +68,18 @@ dg_plan_record(struct dg_object_plan *p, dg_object_encoder encode, void *arg, vo
 	}
 	if (changed != width)
 		return EPROTO;
-	return add_patch(p, start, width, kind);
+	*offset = start;
+	return 0;
+}
+int
+dg_plan_record(struct dg_object_plan *p, dg_object_encoder encode, void *arg, void *field,
+	       uint32_t width, uint32_t kind)
+{
+	uint32_t offset;
+	if (kind == DG_BULK)
+		return EINVAL;
+	int rc = dg_plan_locate(p, encode, arg, field, width, &offset);
+	return rc ? rc : add_patch(p, offset, width, kind);
 }
 int
 dg_plan_bulk(struct dg_object_plan *p, uint32_t offset)
