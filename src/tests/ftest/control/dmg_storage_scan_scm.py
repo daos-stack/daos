@@ -1,6 +1,6 @@
 """
   (C) Copyright 2020-2022 Intel Corporation.
-  (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+  (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 """
@@ -39,6 +39,15 @@ class DmgStorageScanSCMTest(ControlTestBase):
 
         """
         errors = []
+
+        if "scm_namespaces" not in storage_dict:
+            # Verify that there are no SCM namespaces to check.
+            ls_cmd = f"ls {os.path.join(os.sep, 'dev', 'pmem*')}"
+            result = run_remote(self.log, self.hostlist_servers, ls_cmd)
+            if result.failed_hosts != self.hostlist_servers:
+                errors.append(
+                    f"SCM namespaces found under /dev on {result.passed_hosts} when none expected!")
+            return errors
 
         for scm_namespace in storage_dict["scm_namespaces"]:
             # Verify that all namespaces exist under /dev.
