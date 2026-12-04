@@ -41,6 +41,10 @@ class DmgStorageScanSCMTest(ControlTestBase):
         errors = []
 
         if "scm_namespaces" not in storage_dict:
+            errors.append("SCM namespaces not found in dmg storage scan storage dictionary")
+            return errors
+
+        if not storage_dict["scm_namespaces"]:
             # Verify that there are no SCM namespaces to check.
             ls_cmd = f"ls {os.path.join(os.sep, 'dev', 'pmem*')}"
             result = run_remote(self.log, self.hostlist_servers, ls_cmd)
