@@ -146,7 +146,7 @@ class PoolMembershipTest(IorTestBase):
         repair_reports = wait_for_check_complete(dmg_command)
         if not repair_reports:
             self.fail("Checker repair report not found!")
-        orphan_rank = repair_reports[0]["rank"]
+        rank = repair_reports[0]["rank"]
         pool_uuid = repair_reports[0]["pool_uuid"]
         action_message = repair_reports[0]["act_msgs"][0]
         query_msg = repair_reports[0]["msg"]
