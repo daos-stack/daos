@@ -110,5 +110,5 @@ allocator is supplied. Queue storage can instead remain entirely on the GPU.
    with explicit ownership rules and fault-injection tests.
 3. **Broaden DFS support.** The current dispatcher supports positional I/O on
    pre-opened non-replicated byte-array files. Multi-shard routing is implemented. Add pipelined chunks,
-   GPU truncate/append and namespace operations only with their complete
+   atomic GPU append and namespace operations only with their complete
    placement, transaction and recovery semantics.

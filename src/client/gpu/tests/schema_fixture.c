@@ -83,6 +83,11 @@ dg_schema_array_fixture(struct dg_object_binding *binding, struct dg_query_plan 
 	rc                           = dg_object_build(s, DG_FETCH, &binding->fetch);
 	if (!rc)
 		rc = dg_object_build(s, DG_UPDATE, &binding->update);
+	if (!rc) {
+		s->control = 1;
+		rc         = dg_object_build(s, DG_UPDATE, &binding->punch);
+		s->control = 0;
+	}
 	if (!rc)
 		rc = dg_query_build(s, query);
 	if (rc) {

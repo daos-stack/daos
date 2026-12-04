@@ -67,5 +67,28 @@ file_control(context &c, uint32_t lane_id, opcode op, uint32_t file, ticket &t)
 	r.handle    = file;
 	return submit(c, lane_id, r, t);
 }
+/* CPU dfs_punch semantics: a range reaching EOF truncates to its start.
+ * UINT64_MAX length is the explicit truncate form. */
+DG_HD inline status
+file_resize(context &c, uint32_t lane_id, uint32_t file, uint64_t size, ticket &t)
+{
+	request r{};
+	r.operation   = opcode::truncate;
+	r.handle      = file;
+	r.file_offset = size;
+	return submit(c, lane_id, r, t);
+}
+DG_HD inline status
+file_punch(context &c, uint32_t lane_id, uint32_t file, uint64_t offset, uint64_t length, ticket &t)
+{
+	if (length == UINT64_MAX)
+		return file_resize(c, lane_id, file, offset, t);
+	request r{};
+	r.operation   = opcode::punch;
+	r.handle      = file;
+	r.file_offset = offset;
+	r.length      = length > UINT64_MAX - offset ? UINT64_MAX - offset : length;
+	return submit(c, lane_id, r, t);
+}
 } // namespace daos_gpu
 #endif

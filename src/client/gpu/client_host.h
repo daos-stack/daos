@@ -28,7 +28,8 @@ client_create(daos_handle_t, const crt_native_config *, const char *local_ipv4, 
 	      cudaStream_t, const crt_gpu::bulk_buffer *, unsigned count, client **out,
 	      device_client *device);
 /* Pre-opened regular byte-array file. CPU setup only; positional read/write
- * dispatch runs on GPU. Keep dfs/file handles open until destroy succeeds. */
+ * dispatch runs on GPU. Keep dfs/file handles open until destroy succeeds.
+ * A control-only DFS client may pass nullptr buffers with count zero. */
 int
 dfs_client_create(dfs_t *, dfs_obj_t *, const crt_native_config *, const char          *local_ipv4,
 		  const options &, cudaStream_t, const crt_gpu::bulk_buffer *, unsigned count,

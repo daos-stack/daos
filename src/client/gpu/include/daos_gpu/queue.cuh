@@ -37,7 +37,16 @@ enum class status : int32_t {
 	protocol    = 10,
 	recovery    = 11
 };
-enum class opcode : uint32_t { fetch = 1, update = 2, read = 3, write = 4, stat = 5, sync = 6 };
+enum class opcode : uint32_t {
+	fetch    = 1,
+	update   = 2,
+	read     = 3,
+	write    = 4,
+	stat     = 5,
+	sync     = 6,
+	punch    = 7,
+	truncate = 8
+};
 enum class state : uint32_t { free = 0, ready = 1, active = 2, done = 3 };
 struct atomic32 {
 	alignas(4) uint32_t value;
@@ -124,7 +133,7 @@ submit(context &c, uint32_t l, const request &r, ticket &out)
 	if (!valid(c, l) || r.reserved ||
 	    (!r.length && (r.operation == opcode::fetch || r.operation == opcode::update)) ||
 	    r.dkey_length > sizeof(r.dkey) || r.akey_length > sizeof(r.akey) ||
-	    r.operation < opcode::fetch || r.operation > opcode::sync ||
+	    r.operation < opcode::fetch || r.operation > opcode::truncate ||
 	    r.buffer_offset > UINT64_MAX - r.length || r.file_offset > UINT64_MAX - r.length)
 		return status::invalid;
 	if ((r.operation == opcode::fetch || r.operation == opcode::update) &&

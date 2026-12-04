@@ -121,7 +121,7 @@ main()
 		void *fixture = nullptr;
 		assert(!dg_schema_array_fixture(&binding, query.get(), &fixture));
 		assert(binding_valid(binding) && query_valid(*query, binding));
-		for (uint32_t mode : {uint32_t(DG_FETCH), uint32_t(DG_UPDATE)})
+		for (uint32_t mode : {uint32_t(DG_FETCH), uint32_t(DG_UPDATE), uint32_t(DG_PUNCH)})
 			for (unsigned i = 0; i < 128; i++) {
 				request q{};
 				q.operation     = mode == DG_FETCH ? opcode::fetch : opcode::update;
@@ -161,9 +161,11 @@ main()
 						    q.epoch, stamp, uuid, bulk, gpu, cap,
 						    &ignored));
 					}
-				assert(object_encode(
-				    mode == DG_FETCH ? binding.fetch : binding.update, q, stamp,
-				    uuid, id, 2000000000, d, gpu, sizeof(gpu), used));
+				assert(object_encode(mode == DG_FETCH   ? binding.fetch
+						     : mode == DG_PUNCH ? binding.punch
+									: binding.update,
+						     q, stamp, uuid, id, 2000000000, d, gpu,
+						     sizeof(gpu), used));
 				assert(used == n + 40 && !memcmp(cpu, gpu, 8) &&
 				       !memcmp(cpu + 8, gpu + 48, n - 8));
 			}
@@ -193,6 +195,6 @@ main()
 		}
 		dg_schema_fixture_free(fixture);
 	}
-	puts("GPU objects/DFS: 1792 requests match real CPU v10 serializers; CPU replies decode "
+	puts("GPU objects/DFS: 1920 requests match real CPU v10 serializers; CPU replies decode "
 	     "correctly");
 }

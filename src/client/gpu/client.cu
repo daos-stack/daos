@@ -27,7 +27,8 @@ struct client {
 	void             *file_slots = nullptr, *file_lanes = nullptr;
 	void    *route_devices = nullptr, *route_engines = nullptr, *route_queries = nullptr;
 	client  *children[DG_MAX_SHARDS]{};
-	uint32_t child_count = 0;
+	uint32_t child_count    = 0;
+	void    *control_buffer = nullptr;
 };
 struct setup_state {
 	context           queue;
@@ -125,17 +126,18 @@ create_impl(client &c, daos_handle_t oh, const crt_native_config &config, const 
 			return ENOMEM;
 		memset(c.file_slots, 0, size_t(o.lanes) * o.queue_depth * sizeof(slot));
 		memset(c.file_lanes, 0, o.lanes * sizeof(lane));
-		s->file_queue       = {static_cast<slot *>(c.file_slots),
-				       static_cast<lane *>(c.file_lanes),
-				       o.lanes,
-				       o.queue_depth,
-				       {1}};
-		s->files.queue      = &s->file_queue;
-		s->files.objects    = &s->engine;
-		s->files.query      = &s->query;
-		s->files.chunk_size = chunk;
-		s->files.readable   = readable;
-		s->files.writable   = writable;
+		s->file_queue           = {static_cast<slot *>(c.file_slots),
+					   static_cast<lane *>(c.file_lanes),
+					   o.lanes,
+					   o.queue_depth,
+					   {1}};
+		s->files.queue          = &s->file_queue;
+		s->files.objects        = &s->engine;
+		s->files.query          = &s->query;
+		s->files.chunk_size     = chunk;
+		s->files.readable       = readable;
+		s->files.writable       = writable;
+		s->files.scratch_buffer = count - 1;
 		if (!dfs_valid(s->files))
 			return EINVAL;
 		c.device.requests = &s->file_queue;
@@ -152,10 +154,10 @@ create_client(daos_handle_t oh, const crt_native_config *config, const char *loc
 		return EINVAL;
 	*out    = nullptr;
 	*device = {};
-	if (!config || config->execution != CRT_NATIVE_EXEC_GPU || !local || !stream || !buffers ||
-	    !count || count > 64 || !o.lanes || o.lanes > 1024 || !o.queue_depth ||
-	    o.queue_depth > 1024 || !o.depth || o.depth > 8192 || !o.timeout_seconds ||
-	    o.timeout_seconds > 3600 || !o.clock_lifetime_ns ||
+	if (!config || config->execution != CRT_NATIVE_EXEC_GPU || !local || !stream ||
+	    (count && !buffers) || (!dfs && !count) || count > 64 || !o.lanes || o.lanes > 1024 ||
+	    !o.queue_depth || o.queue_depth > 1024 || !o.depth || o.depth > 8192 ||
+	    !o.timeout_seconds || o.timeout_seconds > 3600 || !o.clock_lifetime_ns ||
 	    o.clock_lifetime_ns > 3600ULL * 1000000000)
 		return EINVAL;
 	int previous;
@@ -164,14 +166,36 @@ create_client(daos_handle_t oh, const crt_native_config *config, const char *loc
 	auto *c = new (std::nothrow) client;
 	if (!c)
 		return ENOMEM;
-	c->stream         = stream;
-	c->gpu            = config->gpu_device;
+	c->stream = stream;
+	c->gpu    = config->gpu_device;
+	if (cudaSetDevice(c->gpu) != cudaSuccess || cudaStreamQuery(stream) != cudaSuccess) {
+		delete c;
+		(void)cudaSetDevice(previous);
+		return EINVAL;
+	}
 	uint64_t chunk    = 0;
 	uint32_t readable = 0, writable = 0;
 	int      rc = 0;
 	if (dfs) {
 		rc = daos_gpu_dfs_open(dfs, file, &c->own_object, &chunk, &readable, &writable);
 		oh = c->own_object;
+	}
+	crt_gpu::bulk_buffer        registered[64];
+	const crt_gpu::bulk_buffer *wire_buffers = buffers;
+	unsigned                    wire_count   = count;
+	if (!rc && dfs) {
+		if (count >= 64)
+			rc = EINVAL;
+		else if (cudaSetDevice(c->gpu) != cudaSuccess ||
+			 cudaMalloc(&c->control_buffer, 1) != cudaSuccess)
+			rc = ENOMEM;
+		else {
+			for (unsigned i = 0; i < count; i++)
+				registered[i] = buffers[i];
+			registered[count] = {c->control_buffer, 1, 3};
+			wire_buffers      = registered;
+			wire_count        = count + 1;
+		}
 	}
 	uint32_t routes = 0;
 	if (!rc)
@@ -188,8 +212,8 @@ create_client(daos_handle_t oh, const crt_native_config *config, const char *loc
 			part->stream                  = stream;
 			c->children[c->child_count++] = part;
 		}
-		rc = create_impl(*part, oh, *config, local, o, buffers, count, chunk, readable,
-				 writable, i, routes);
+		rc = create_impl(*part, oh, *config, local, o, wire_buffers, wire_count, chunk,
+				 readable, writable, i, routes);
 		if (!rc && i &&
 		    static_cast<setup_state *>(part->state)->binding.fetch.map_version !=
 			static_cast<setup_state *>(c->state)->binding.fetch.map_version)
@@ -262,7 +286,7 @@ client_destroy(client *c)
 	if (!c)
 		return 0;
 	if (!c->state && !c->network && !c->object && !c->slots && !c->lanes && !c->calls &&
-	    !daos_handle_is_valid(c->own_object)) {
+	    !daos_handle_is_valid(c->own_object) && !c->control_buffer) {
 		delete c;
 		return 0;
 	}
@@ -290,8 +314,8 @@ client_destroy(client *c)
 	if (!rc) {
 		c->network = nullptr;
 		for (auto **p :
-		     {&c->route_devices, &c->route_engines, &c->route_queries, &c->file_slots,
-		      &c->file_lanes, &c->slots, &c->lanes, &c->calls, &c->state}) {
+		     {&c->control_buffer, &c->route_devices, &c->route_engines, &c->route_queries,
+		      &c->file_slots, &c->file_lanes, &c->slots, &c->lanes, &c->calls, &c->state}) {
 			if (*p && cudaFree(*p) != cudaSuccess) {
 				rc = EIO;
 				break;

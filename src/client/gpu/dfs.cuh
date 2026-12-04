@@ -129,7 +129,19 @@ query_decode(void *data, uint32_t bytes, uint64_t id, uint64_t chunk, dfs_size_r
 	result = r;
 	return true;
 }
-enum class dfs_phase : uint32_t { idle, start, query_start, query, zero, next, child };
+enum class dfs_phase : uint32_t {
+	idle,
+	start,
+	query_start,
+	query,
+	zero,
+	next,
+	resize_next,
+	tail_read,
+	tail_write,
+	finish_control,
+	child
+};
 struct dfs_engine {
 	context             *queue;
 	object_engine       *objects; // private one-lane child queue, same GPU-owned session
@@ -146,6 +158,13 @@ struct dfs_engine {
 	const dg_query_plan *queries     = nullptr;
 	uint32_t             shard_count = 1, query_cursor = 0;
 	uint64_t             file_size = 0, max_epoch = 0;
+	uint32_t             scratch_buffer = UINT32_MAX;
+	uint64_t             io_start = 0, resize_to = 0;
+	bool                 resizing = false, mutated = false, count_child = true;
+	dfs_phase            resume          = dfs_phase::next;
+	opcode               child_operation = opcode::fetch;
+	uint64_t             shard_sizes[DG_MAX_SHARDS]{};
+	bool                 metadata_requery = false, zero_epoch_written = false;
 };
 DG_HD inline bool
 dfs_select(dfs_engine &e, uint32_t index)
@@ -161,6 +180,14 @@ dfs_select(dfs_engine &e, uint32_t index)
 DG_HD inline bool
 dfs_valid(const dfs_engine &e)
 {
+	if (e.scratch_buffer != UINT32_MAX) {
+		if (!e.objects || !e.objects->rpc || !e.objects->rpc->bulk ||
+		    e.scratch_buffer >= e.objects->rpc->bulk->region_count)
+			return false;
+		const auto &region = e.objects->rpc->bulk->regions[e.scratch_buffer];
+		if (!region.address || !region.length || (region.access & 3) != 3)
+			return false;
+	}
 	if (!e.query)
 		return false;
 	if (!e.shard_count || e.shard_count > DG_MAX_SHARDS ||
@@ -183,7 +210,21 @@ dfs_valid(const dfs_engine &e)
 DG_HD inline status
 dfs_finish(dfs_engine &e, result r)
 {
-	r.bytes = e.finished;
+	r.bytes = e.active->req.operation == opcode::truncate ? 0 : e.finished;
+	if (e.active->req.operation == opcode::punch) {
+		const auto &q    = e.active->req;
+		uint64_t logical = q.file_offset >= e.file_size ? 0 : e.file_size - q.file_offset;
+		if (logical > q.length)
+			logical = q.length;
+		if (r.bytes > logical)
+			r.bytes = logical;
+	}
+	if (e.resizing && r.code == status::ok && !(r.flags & needs_recovery))
+		r.value = e.resize_to;
+	if ((e.active->req.operation == opcode::truncate ||
+	     e.active->req.operation == opcode::punch) &&
+	    e.mutated && (r.code != status::ok || r.flags))
+		r.flags |= partial_io | may_have_committed;
 	if (e.active->req.operation == opcode::stat) {
 		r.value = e.file_size;
 		r.epoch = e.max_epoch;
@@ -216,7 +257,7 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 		if (rc == status::ok) {
 			(void)release(*base.queue, e.child);
 			if (r.code != status::ok || r.flags) {
-				if (r.code == status::ok)
+				if (r.code == status::ok && e.count_child)
 					e.finished += r.bytes;
 				(void)dfs_finish(e, r);
 				if (base.fault != status::ok)
@@ -225,8 +266,11 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 			}
 			if (r.bytes != e.chunk_bytes)
 				return dfs_fail(e, status::protocol);
-			e.finished += r.bytes;
-			e.phase = dfs_phase::next;
+			if (e.count_child)
+				e.finished += r.bytes;
+			if (e.child_operation != opcode::fetch)
+				e.mutated = true;
+			e.phase = e.resume;
 		} else if (rc != status::again)
 			return dfs_fail(e, status::protocol);
 	}
@@ -247,10 +291,16 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 		}
 		if (!e.active)
 			return status::ok;
+		e.metadata_requery = e.zero_epoch_written = false;
+		for (uint32_t i = 0; i < e.shard_count; i++)
+			e.shard_sizes[i] = 0;
 		e.query_cursor = 0;
 		e.file_size    = 0;
 		e.max_epoch    = 0;
 		e.total        = e.active->req.length;
+		e.io_start     = e.active->req.file_offset;
+		e.resizing = e.mutated = false;
+		e.count_child          = true;
 		e.finished = e.zeroed = e.epoch = 0;
 		e.phase                         = dfs_phase::start;
 	}
@@ -261,7 +311,16 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 		if (q.operation == opcode::sync) {
 			return dfs_finish(e, {q.handle ? status::unsupported : status::ok, 0, 0});
 		}
-		if (q.operation == opcode::stat) {
+		if (q.operation == opcode::truncate || q.operation == opcode::punch) {
+			if (q.handle || !e.writable || e.scratch_buffer >= rpc.bulk->region_count ||
+			    !plan_valid(base.bindings[0].punch))
+				return dfs_finish(e, {status::unsupported, 0, 0});
+			if (q.operation == opcode::punch && !q.length)
+				return dfs_finish(e, {status::ok, 0, 0});
+			e.phase = dfs_phase::query_start;
+			if (dfs_select(e, 0))
+				return status::again;
+		} else if (q.operation == opcode::stat) {
 			if (q.handle)
 				return dfs_finish(e, {status::unsupported, 0, 0});
 			e.phase = dfs_phase::query_start;
@@ -277,7 +336,8 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 			auto &leases = *rpc.bulk;
 			if (q.length > DG_OBJECT_MAX_VALUE ||
 			    q.file_offset > UINT64_MAX - q.length ||
-			    q.buffer >= leases.region_count)
+			    q.buffer >= (e.scratch_buffer == UINT32_MAX ? leases.region_count
+									: e.scratch_buffer))
 				return dfs_finish(e, {status::invalid, 0, 0});
 			const auto &region = leases.regions[q.buffer];
 			uint32_t    access = q.operation == opcode::read ? CRT_NATIVE_REMOTE_WRITE
@@ -341,6 +401,18 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 			store(e.queue->accepting, 0);
 			return dfs_fail(e, status::recovery);
 		}
+		if (e.metadata_requery) {
+			if (reply.size >= e.shard_sizes[e.query_cursor]) {
+				(void)dfs_finish(e, {status::recovery, 0, 0, needs_recovery});
+				return dfs_fail(e, status::recovery);
+			}
+			e.shard_sizes[e.query_cursor] = reply.size;
+			e.metadata_requery            = false;
+			e.epoch                       = 0;
+			e.phase                       = dfs_phase::resize_next;
+			return status::again;
+		}
+		e.shard_sizes[e.query_cursor] = reply.size;
 		if (e.epoch && e.epoch != reply.epoch)
 			return dfs_fail(e, status::protocol);
 		e.epoch = reply.epoch;
@@ -355,11 +427,25 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 		}
 		if (q.operation == opcode::stat)
 			return dfs_finish(e, {status::ok, 0, 0});
-		e.total = q.file_offset >= e.file_size ? 0
-						       : (e.file_size - q.file_offset < q.length
-							      ? e.file_size - q.file_offset
-							      : q.length);
-		e.phase = dfs_phase::zero;
+		if (q.operation == opcode::truncate || q.operation == opcode::punch) {
+			if (q.operation == opcode::punch && q.file_offset >= e.file_size)
+				return dfs_finish(e, {status::ok, 0, 0});
+			e.resizing = q.operation == opcode::truncate ||
+				     q.length >= e.file_size - q.file_offset;
+			e.resize_to = q.file_offset;
+			e.io_start  = q.file_offset;
+			e.total     = q.file_offset < e.file_size ? e.file_size - q.file_offset : 0;
+			if (!e.resizing && q.length < e.total)
+				e.total = q.length;
+			e.phase = e.resizing ? dfs_phase::resize_next : dfs_phase::next;
+		} else {
+			e.total = q.file_offset >= e.file_size
+				      ? 0
+				      : (e.file_size - q.file_offset < q.length
+					     ? e.file_size - q.file_offset
+					     : q.length);
+			e.phase = dfs_phase::zero;
+		}
 	}
 	if (e.phase == dfs_phase::zero) {
 		if (load(e.active->cancel))
@@ -384,15 +470,18 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 		if (load(e.active->cancel))
 			return dfs_finish(e, {status::canceled, 0, 0});
 		uint64_t key = 0, record = 0;
-		if (!dfs_extent(e.chunk_size, q.file_offset + e.finished, e.total - e.finished, key,
+		if (!dfs_extent(e.chunk_size, e.io_start + e.finished, e.total - e.finished, key,
 				record, e.chunk_bytes))
 			return dfs_finish(e, {status::invalid, 0, 0});
 		uint32_t group = placement_group(key, e.shard_count);
 		if (dfs_select(e, group))
 			return status::again;
 		request child{};
-		child.operation     = q.operation == opcode::write ? opcode::update : opcode::fetch;
-		child.buffer        = q.buffer;
+		child.operation = q.operation == opcode::truncate || q.operation == opcode::punch
+				      ? opcode::punch
+				  : q.operation == opcode::write ? opcode::update
+								 : opcode::fetch;
+		child.buffer    = q.buffer;
 		child.buffer_offset = q.buffer_offset + e.finished;
 		child.length        = e.chunk_bytes;
 		child.record_offset = record;
@@ -407,8 +496,106 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 			return rc;
 		if (rc != status::ok)
 			return dfs_fail(e, status::protocol);
-		e.phase = dfs_phase::child;
+		e.child_operation = child.operation;
+		e.count_child     = true;
+		e.resume          = dfs_phase::next;
+		e.phase           = dfs_phase::child;
 	}
+	if (e.phase == dfs_phase::resize_next) {
+		if (load(e.active->cancel))
+			return dfs_finish(e, {status::canceled, 0, 0});
+		uint32_t group = e.shard_count;
+		uint64_t high  = e.resize_to;
+		for (uint32_t i = 0; i < e.shard_count; i++)
+			if (e.shard_sizes[i] > high) {
+				high  = e.shard_sizes[i];
+				group = i;
+			}
+		if (group == e.shard_count) {
+			e.finished = e.total;
+			if (e.resize_to) {
+				e.phase = dfs_phase::tail_read;
+				return status::again;
+			}
+			if (e.zero_epoch_written)
+				return dfs_finish(e, {status::ok, 0, 0});
+			group = placement_group(1, e.shard_count);
+		}
+		if (dfs_select(e, group))
+			return status::again;
+		request child{};
+		child.operation   = opcode::punch;
+		child.dkey_length = 8;
+		child.akey_length = 1;
+		child.akey[0]     = '0';
+		uint64_t key      = 1;
+		if (high > e.resize_to) {
+			key            = (high - 1) / e.chunk_size + 1;
+			uint64_t begin = (key - 1) * e.chunk_size;
+			if (begin < e.resize_to)
+				begin = e.resize_to;
+			if (high - begin > DG_OBJECT_MAX_VALUE)
+				begin = high - DG_OBJECT_MAX_VALUE;
+			child.record_offset = begin - (key - 1) * e.chunk_size;
+			child.length        = high - begin;
+			e.query_cursor      = group;
+			e.metadata_requery  = true;
+			e.epoch             = 0;
+			e.resume            = dfs_phase::query_start;
+		} else {
+			child.record_offset = 0;
+			child.length =
+			    e.chunk_size < DG_OBJECT_MAX_VALUE ? e.chunk_size : DG_OBJECT_MAX_VALUE;
+			e.zero_epoch_written = true;
+			e.resume             = dfs_phase::finish_control;
+		}
+		for (unsigned i = 0; i < 8; i++)
+			child.dkey[i] = uint8_t(key >> (8 * i));
+		auto rc = submit(*base.queue, 0, child, e.child);
+		if (rc == status::again)
+			return rc;
+		if (rc != status::ok)
+			return dfs_fail(e, status::protocol);
+		e.chunk_bytes     = child.length;
+		e.count_child     = false;
+		e.child_operation = child.operation;
+		e.phase           = dfs_phase::child;
+	}
+	if (e.phase == dfs_phase::tail_read || e.phase == dfs_phase::tail_write) {
+		if (load(e.active->cancel))
+			return dfs_finish(e, {status::canceled, 0, 0});
+		uint64_t key = 0, record = 0, length = 0;
+		if (!dfs_extent(e.chunk_size, e.resize_to - 1, 1, key, record, length))
+			return dfs_fail(e, status::protocol);
+		if (dfs_select(e, placement_group(key, e.shard_count)))
+			return status::again;
+		request child{};
+		bool    read        = e.phase == dfs_phase::tail_read;
+		child.operation     = read ? opcode::fetch : opcode::update;
+		child.buffer        = e.scratch_buffer;
+		child.length        = 1;
+		child.record_offset = record;
+		child.dkey_length   = 8;
+		child.akey_length   = 1;
+		child.akey[0]       = '0';
+		for (unsigned i = 0; i < 8; i++)
+			child.dkey[i] = uint8_t(key >> (8 * i));
+		if (read)
+			*reinterpret_cast<uint8_t *>(
+			    uintptr_t(rpc.bulk->regions[e.scratch_buffer].address)) = 0;
+		auto rc = submit(*base.queue, 0, child, e.child);
+		if (rc == status::again)
+			return rc;
+		if (rc != status::ok)
+			return dfs_fail(e, status::protocol);
+		e.chunk_bytes     = 1;
+		e.count_child     = false;
+		e.child_operation = child.operation;
+		e.resume          = read ? dfs_phase::tail_write : dfs_phase::finish_control;
+		e.phase           = dfs_phase::child;
+	}
+	if (e.phase == dfs_phase::finish_control)
+		return dfs_finish(e, {status::ok, 0, 0});
 	auto rc = object_drive(base, timer, budget);
 	if (rc != status::ok && rc != status::again) {
 		// object_drive may have safely completed a failed child before
@@ -417,7 +604,7 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 		result r{};
 		if (e.phase == dfs_phase::child && poll(*base.queue, e.child, r) == status::ok) {
 			(void)release(*base.queue, e.child);
-			if (r.code == status::ok)
+			if (r.code == status::ok && e.count_child)
 				e.finished += r.bytes;
 			(void)dfs_finish(e, r);
 		}

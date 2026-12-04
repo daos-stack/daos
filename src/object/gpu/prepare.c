@@ -135,6 +135,11 @@ prepare(daos_handle_t oh, uint32_t dlen, uint32_t alen, struct dg_object_export 
 	rc = dg_object_build(&e->snapshot, DG_FETCH, &binding->fetch);
 	if (!rc)
 		rc = dg_object_build(&e->snapshot, DG_UPDATE, &binding->update);
+	if (!rc && array) {
+		e->snapshot.control = 1;
+		rc                  = dg_object_build(&e->snapshot, DG_UPDATE, &binding->punch);
+		e->snapshot.control = 0;
+	}
 	if (rc > 0)
 		rc = d_errno2der(rc);
 	if (rc)

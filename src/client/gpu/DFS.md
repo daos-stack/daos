@@ -32,7 +32,7 @@ EC, replication, checksums, deduplication, compression or encryption. Snapshot
 mounts, append mode and non-regular files are rejected during setup. File and
 mount handles must stay open, with unchanged chunk configuration, until client
 teardown succeeds. This API does not provide GPU open/lookup, namespace updates,
-append, truncate/punch or a filesystem-wide fsync. Host libdfs remains responsible for those APIs.
+append or a filesystem-wide fsync. Host libdfs remains responsible for those APIs.
 
 ## Ordering, concurrency and errors
 
@@ -89,7 +89,7 @@ make -C src/client/gpu test BUILD=/tmp/daos-gpu-dfs-tests
 
 They test chunk boundaries, holes, EOF, pinned epochs, permissions, buffer
 bounds, zero-length I/O, cancellation, partial errors and timeout ownership.
-The real-serializer suite compares 1,792 KV/array requests, validates EOF-query
+The real-serializer suite compares 1,920 KV/array/punch requests, validates EOF-query
 replies and exercises truncated encoding cleanup. SDK-header CUDA syntax checks
 are possible on macOS, but do not validate NVCC linking, NIC DMA ordering or
 storage execution. Run the real DFS smoke on the target node before relying on
@@ -122,3 +122,35 @@ barrier for this client. It completes after prior file operations; each write
 already requests synchronous DTX commit. Like the current CPU `dfs_sync`, it
 adds no filesystem-wide flush or snapshot operation. It is not a distributed
 barrier for other clients. Both operations require no application data buffer.
+
+## GPU truncate and range punch
+
+`file_resize(queue, lane, 0, new_size, ticket)` changes the size of the bound
+file. `file_punch(queue, lane, 0, offset, length, ticket)` follows **libdfs**
+semantics: a range reaching EOF shrinks the file to `offset`; an interior range
+becomes a sparse hole. `UINT64_MAX` length selects the explicit truncate form.
+This differs from a POSIX `FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE` operation.
+
+Shrink queries the highest visible extent on each shard, punches the relevant
+chunk tail, then re-queries that shard. It skips unallocated chunks instead of
+walking a potentially enormous sparse address range. The last retained byte
+is read into an internal registered GPU byte and rewritten unchanged; a hole
+there becomes a zero byte, preserving the exact requested EOF. Growth creates
+only this final zero/retained byte. Empty truncation preserves a dkey-1 epoch.
+Pure punches have no bulk handle and perform no payload DMA.
+
+Resize completion reports zero `result.bytes` and the new size in
+`result.value`. Range punch reports the affected logical range before EOF.
+Cancellation/errors after a metadata update set `partial_io` and
+`may_have_committed`; no rollback or automatic replay is performed. Accepted
+RPCs still drain before their ownership is released. Concurrent writers must
+be excluded by the application during resize/punch, as these are independent
+multi-RPC operations rather than a distributed transaction. A re-query that
+does not decrease the shard's EOF stops for explicit recovery.
+
+The factory reserves one registered byte for control I/O, leaving at most 63
+application buffer registrations. This byte remains private and live until
+all route QPs are revoked. A DFS client used only for control operations may
+pass a null application-buffer list with count zero. The node smoke now checks GPU grow, interior punch,
+shrink and truncate-to-zero through independent CPU libdfs reads. Hardware
+execution remains to be validated on the target node.

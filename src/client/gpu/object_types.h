@@ -11,12 +11,12 @@
  * A binding supports fixed key lengths and one SINGLE IOD, or a byte ARRAY
  * extent, one contiguous registered buffer, v10 and exactly one shard.
  */
-#define DG_OBJECT_ABI           4u
+#define DG_OBJECT_ABI           5u
 #define DG_OBJECT_TEMPLATE_SIZE 1024u
 #define DG_OBJECT_PATCHES       14u
 #define DG_MAX_SHARDS           128u
 #define DG_OBJECT_MAX_VALUE     (1ULL << 30)
-enum dg_object_mode { DG_FETCH = 1, DG_UPDATE = 2 };
+enum dg_object_mode { DG_FETCH = 1, DG_UPDATE = 2, DG_PUNCH = 3 };
 enum dg_patch_kind {
 	DG_EPOCH = 1,
 	DG_EPOCH_FIRST,
@@ -35,13 +35,13 @@ struct dg_patch {
 };
 struct dg_object_plan {
 	uint32_t        abi, protocol, mode, opcode, map_version, rank, tag;
-	uint32_t        dkey_length, akey_length, size, patch_count, array;
+	uint32_t        dkey_length, akey_length, size, patch_count, array, control;
 	struct dg_patch patches[DG_OBJECT_PATCHES];
 	uint8_t         bytes[DG_OBJECT_TEMPLATE_SIZE]; /* CRTP prefix + generated body */
 };
 struct dg_object_binding {
 	uint32_t              writable;
-	struct dg_object_plan fetch, update;
+	struct dg_object_plan fetch, update, punch;
 	char                  uri[256];
 };
 struct dg_query_plan {

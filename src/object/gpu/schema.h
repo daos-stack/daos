@@ -10,7 +10,7 @@
 struct dg_object_snapshot {
 	daos_unit_oid_t oid;
 	uuid_t          pool, coh, container;
-	uint32_t        version, rank, tag, dlen, alen, array;
+	uint32_t        version, rank, tag, dlen, alen, array, control;
 };
 int
 dg_object_build(const struct dg_object_snapshot *, uint32_t, struct dg_object_plan *);

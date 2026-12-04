@@ -105,6 +105,49 @@ exercise(device_client c, uint8_t *buffer, int *result, bool truncated)
 		*result = int(failure);
 	}
 }
+__device__ static bool
+resize_control(device_client &c, bool punch, uint64_t size, uint64_t length = 0)
+{
+	ticket t{};
+	auto   rc = punch ? file_punch(*c.requests, 0, 0, size, length, t)
+			  : file_resize(*c.requests, 0, 0, size, t);
+	if (rc != status::ok)
+		return false;
+	result r{};
+	for (;;) {
+		rc = poll(*c.requests, t, r);
+		if (rc == status::ok)
+			break;
+		if (rc != status::again)
+			return false;
+		rc = progress(c);
+		if (rc != status::ok && rc != status::again)
+			return false;
+	}
+	return r.code == status::ok && !r.flags && !r.backend_rc &&
+	       release(*c.requests, t) == status::ok;
+}
+__global__ static void
+resize_exercise(device_client c, uint8_t *buffer, int *result, unsigned phase)
+{
+	if (threadIdx.x || blockIdx.x)
+		return;
+	bool     ok = phase == 0 ? resize_control(c, false, 5000) && resize_control(c, true, 0, 16)
+				 : resize_control(c, false, phase == 1 ? 17 : 0);
+	unsigned bytes = phase == 0 ? 5000 : phase == 1 ? 17 : 0;
+	for (unsigned i = 0; i < capacity; i++)
+		buffer[i] = 0xa5;
+	ok = ok && io(c, opcode::read, 0, capacity, bytes) && control(c, opcode::stat, bytes);
+	for (unsigned i = 0; ok && i < capacity; i++)
+		if (buffer[i] != (i >= bytes ? 0xa5 : i >= 16 && i < 31 ? 0x41 : 0))
+			ok = false;
+	while (ok && !idle(c)) {
+		auto rc = progress(c);
+		if (rc != status::ok && rc != status::again)
+			ok = false;
+	}
+	*result = ok ? 0 : 1;
+}
 int
 main(int argc, char **argv)
 {
@@ -194,6 +237,26 @@ main(int argc, char **argv)
 				rc = EIO;
 		if (!rc && !phase)
 			rc = dfs_punch(dfs, file, 1024, DFS_MAX_FSIZE);
+	}
+	for (unsigned phase = 0; !rc && phase < 3; phase++) {
+		*result = -1;
+		resize_exercise<<<1, 1, 0, stream>>>(gpu, buffer, result, phase);
+		if (cudaGetLastError() != cudaSuccess ||
+		    cudaStreamSynchronize(stream) != cudaSuccess || *result)
+			rc = EIO;
+		std::vector<uint8_t> bytes(capacity, 0xa5);
+		d_iov_set(&iov, bytes.data(), bytes.size());
+		daos_size_t got = 0;
+		if (!rc)
+			rc = dfs_read(dfs, file, &sgl, 0, &got, nullptr);
+		unsigned expected_size = phase == 0 ? 5000 : phase == 1 ? 17 : 0;
+		if (!rc && got != expected_size)
+			rc = EIO;
+		for (unsigned i = 0; !rc && i < got; i++)
+			if (bytes[i] != (i >= 16 && i < 31 ? 0x41 : 0))
+				rc = EIO;
+		if (rc)
+			fprintf(stderr, "GPU resize/punch phase %u failed\n", phase);
 	}
 	int cleanup = client_destroy(owner);
 	if (cleanup) {

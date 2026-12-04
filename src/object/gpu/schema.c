@@ -98,6 +98,11 @@ initialize(struct encoding *w, const struct dg_object_snapshot *e, uint32_t mode
 	w->token               = (crt_bulk_t)&w->token;
 	r->orw_bulks.ca_count  = 1;
 	r->orw_bulks.ca_arrays = &w->token;
+	if (e->control) {
+		w->iod.iod_size        = 0;
+		r->orw_bulks.ca_count  = 0;
+		r->orw_bulks.ca_arrays = NULL;
+	}
 	put_be(w->field, 40, 4);
 	memcpy(w->field + 4, "CRTK", 4);
 	w->field[8]  = 1;
@@ -111,8 +116,9 @@ initialize(struct encoding *w, const struct dg_object_snapshot *e, uint32_t mode
 int
 dg_object_build(const struct dg_object_snapshot *e, uint32_t mode, struct dg_object_plan *p)
 {
-	if (!e || !p || (mode != DG_FETCH && mode != DG_UPDATE) || !e->dlen || e->dlen > 64 ||
-	    !e->alen || e->alen > 64 || !e->version || e->rank > 0xffffff || e->tag > 255)
+	if (!e || !p || (e->control && (!e->array || mode != DG_UPDATE)) ||
+	    (mode != DG_FETCH && mode != DG_UPDATE) || !e->dlen || e->dlen > 64 || !e->alen ||
+	    e->alen > 64 || !e->version || e->rank > 0xffffff || e->tag > 255)
 		return -DER_INVAL;
 	struct encoding w;
 	initialize(&w, e, mode);
@@ -142,7 +148,7 @@ dg_object_build(const struct dg_object_snapshot *e, uint32_t mode, struct dg_obj
 		RECORD(&w.recx.rx_nr, 8, DG_RECX_LENGTH);
 	}
 #undef RECORD
-	rc = dg_plan_bulk(p, bulk_offset);
+	rc = e->control ? 0 : dg_plan_bulk(p, bulk_offset);
 	if (rc)
 		return rc;
 	p->protocol = DAOS_OBJ_VERSION;
@@ -155,6 +161,7 @@ dg_object_build(const struct dg_object_snapshot *e, uint32_t mode, struct dg_obj
 	p->dkey_length = e->dlen;
 	p->akey_length = e->alen;
 	p->array       = e->array;
+	p->control     = e->control;
 	p->abi         = DG_OBJECT_ABI; /* Publish only a complete manifest. */
 	return 0;
 }
@@ -196,10 +203,16 @@ dg_array_reference(const struct dg_object_snapshot *e, uint32_t mode, uint64_t d
 		   size_t *used)
 {
 	if (!e || !e->array || e->dlen != 8 || e->alen != 1 || !uuid || !bulk || !length ||
-	    offset > UINT64_MAX - length || (mode != DG_UPDATE && mode != DG_FETCH))
+	    offset > UINT64_MAX - length ||
+	    (mode != DG_UPDATE && mode != DG_FETCH && mode != DG_PUNCH))
 		return -DER_INVAL;
+	struct dg_object_snapshot snapshot = *e;
+	if (mode == DG_PUNCH) {
+		snapshot.control = 1;
+		mode             = DG_UPDATE;
+	}
 	struct encoding w;
-	initialize(&w, e, mode);
+	initialize(&w, &snapshot, mode);
 	memcpy(w.dkey, &dkey, 8);
 	memcpy(w.field, bulk, 44);
 	w.request.orw_dkey_hash   = dkey;

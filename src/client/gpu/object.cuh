@@ -47,9 +47,11 @@ plan_valid(const dg_object_plan &p)
 	    p.opcode != ((4u << 24) | (10u << 16) | (p.mode == DG_FETCH ? 1u : 0u)) ||
 	    !p.map_version || p.rank > 0xffffff || p.tag > 255 || !p.dkey_length ||
 	    p.dkey_length > 64 || !p.akey_length || p.akey_length > 64 || p.size < 8 ||
-	    p.size > DG_OBJECT_TEMPLATE_SIZE || p.array > 1 ||
+	    p.size > DG_OBJECT_TEMPLATE_SIZE || p.array > 1 || p.control > 1 ||
+	    (p.control && (!p.array || p.mode != DG_UPDATE)) ||
 	    (p.array && (p.dkey_length != 8 || p.akey_length != 1)) ||
-	    p.patch_count != (p.mode == DG_UPDATE ? (p.array ? 10u : 9u) : (p.array ? 8u : 6u)))
+	    p.patch_count !=
+		(p.mode == DG_UPDATE ? (p.array ? 10u - p.control : 9u) : (p.array ? 8u : 6u)))
 		return false;
 	const uint8_t prefix[8] = {'C', 'R', 'T', 'P', 1, 0, 0, 0};
 	for (unsigned i = 0; i < 8; i++)
@@ -75,7 +77,7 @@ plan_valid(const dg_object_plan &p)
 		mask |= 1u << v.kind;
 	}
 	uint32_t required = (1u << DG_EPOCH) | (1u << DG_EPOCH_FIRST) | (1u << DG_DKEY_HASH) |
-			    (1u << DG_DKEY) | (1u << DG_AKEY) | (1u << DG_BULK);
+			    (1u << DG_DKEY) | (1u << DG_AKEY) | (p.control ? 0u : (1u << DG_BULK));
 	if (p.mode == DG_UPDATE)
 		required |= (p.array ? 0u : (1u << DG_VALUE_SIZE)) | (1u << DG_DTI_UUID) |
 			    (1u << DG_DTI_HLC);
@@ -86,6 +88,10 @@ plan_valid(const dg_object_plan &p)
 DG_HD inline bool
 binding_valid(const dg_object_binding &b)
 {
+	if (b.punch.abi && (!plan_valid(b.punch) || !b.punch.control ||
+			    b.punch.map_version != b.fetch.map_version ||
+			    b.punch.rank != b.fetch.rank || b.punch.tag != b.fetch.tag))
+		return false;
 	return b.writable <= 1 && plan_valid(b.fetch) && plan_valid(b.update) &&
 	       b.fetch.mode == DG_FETCH && b.update.mode == DG_UPDATE &&
 	       b.fetch.array == b.update.array && b.fetch.rank == b.update.rank &&
@@ -132,17 +138,18 @@ clock_observe(dg_clock &c, uint64_t timer, uint64_t remote)
  * the native RPC engine). Key lengths are fixed by setup; key bytes are dynamic.
  */
 DG_HD inline bool
-object_encode(const dg_object_plan &p, const request &q, uint64_t stamp, const uint8_t uuid[16],
-	      uint64_t rpc_id, uint32_t deadline, const crt_gpu::bulk_descriptor &descriptor,
-	      void *output, uint32_t capacity, uint32_t &used)
+object_encode_impl(const dg_object_plan &p, const request &q, uint64_t stamp,
+		   const uint8_t uuid[16], uint64_t rpc_id, uint32_t deadline,
+		   const crt_gpu::bulk_descriptor *descriptor, void *output, uint32_t capacity,
+		   uint32_t &used)
 {
 	if (!plan_valid(p) || !output || !uuid || !stamp || !rpc_id || !deadline ||
 	    capacity < p.size + 40 || q.dkey_length != p.dkey_length ||
 	    q.akey_length != p.akey_length || !q.length || q.length > DG_OBJECT_MAX_VALUE ||
-	    descriptor.count != 1 || descriptor.length != q.length ||
-	    !crt_gpu::bulk_valid(descriptor) ||
-	    descriptor.access !=
-		(p.mode == DG_UPDATE ? CRT_NATIVE_REMOTE_READ : CRT_NATIVE_REMOTE_WRITE))
+	    (!p.control && (!descriptor || descriptor->count != 1 ||
+			    descriptor->length != q.length || !crt_gpu::bulk_valid(*descriptor) ||
+			    descriptor->access != (p.mode == DG_UPDATE ? CRT_NATIVE_REMOTE_READ
+								       : CRT_NATIVE_REMOTE_WRITE))))
 		return false;
 	auto *out = static_cast<uint8_t *>(output);
 	for (uint32_t i = 0; i < 8; i++)
@@ -177,7 +184,7 @@ object_encode(const dg_object_plan &p, const request &q, uint64_t stamp, const u
 				dest[b] = source[b];
 		} else if (v.kind == DG_BULK) {
 			crt_gpu::codec field(dest, v.width, false);
-			if (crt_gpu::bulk_encode(field, &descriptor) != crt_gpu::error::ok ||
+			if (crt_gpu::bulk_encode(field, descriptor) != crt_gpu::error::ok ||
 			    field.position != v.width)
 				return false;
 		} else {
@@ -209,6 +216,13 @@ object_encode(const dg_object_plan &p, const request &q, uint64_t stamp, const u
 	}
 	used = p.size + 40;
 	return header.finish();
+}
+DG_HD inline bool
+object_encode(const dg_object_plan &p, const request &q, uint64_t stamp, const uint8_t uuid[16],
+	      uint64_t id, uint32_t deadline, const crt_gpu::bulk_descriptor &d, void *out,
+	      uint32_t capacity, uint32_t &used)
+{
+	return object_encode_impl(p, q, stamp, uuid, id, deadline, &d, out, capacity, used);
 }
 struct object_reply {
 	int32_t  backend_rc;
@@ -406,12 +420,14 @@ object_drive(object_engine &e, uint64_t timer, uint32_t budget = 32)
 		if (load(owner.cancel))
 			rejected = status::canceled;
 		else if (q.handle >= e.binding_count ||
-			 (q.operation != opcode::fetch && q.operation != opcode::update))
+			 (q.operation != opcode::fetch && q.operation != opcode::update &&
+			  q.operation != opcode::punch))
 			rejected = status::unsupported;
 		else {
 			const auto &b = e.bindings[q.handle];
-			if ((q.operation == opcode::update && !b.writable) ||
+			if ((q.operation != opcode::fetch && !b.writable) ||
 			    q.length > DG_OBJECT_MAX_VALUE ||
+			    (q.operation == opcode::punch && !plan_valid(b.punch)) ||
 			    q.dkey_length != b.fetch.dkey_length ||
 			    q.akey_length != b.fetch.akey_length)
 				rejected = status::unsupported;
@@ -422,7 +438,9 @@ object_drive(object_engine &e, uint64_t timer, uint32_t budget = 32)
 			continue;
 		}
 		const auto &b     = e.bindings[q.handle];
-		const auto &plan  = q.operation == opcode::update ? b.update : b.fetch;
+		const auto &plan  = q.operation == opcode::punch    ? b.punch
+				    : q.operation == opcode::update ? b.update
+								    : b.fetch;
 		uint32_t    index = 0, capacity = 0;
 		uint8_t    *payload = nullptr;
 		auto        rc = crt_gpu::reserve(*e.rpc, plan.opcode, index, payload, capacity);
@@ -436,34 +454,38 @@ object_drive(object_engine &e, uint64_t timer, uint32_t budget = 32)
 			(void)crt_gpu::abandon(*e.rpc, index);
 			return object_fail(e, status::recovery);
 		}
-		crt_gpu::buffer_slice slice{q.buffer, q.buffer_offset, q.length};
-		uint64_t              lease = 0;
-		rc                          = crt_gpu::export_begin(*e.rpc->bulk, &slice, 1,
-                                           q.operation == opcode::update ? CRT_NATIVE_REMOTE_READ
-												  : CRT_NATIVE_REMOTE_WRITE,
-								    lease);
-		if (rc != crt_gpu::error::ok) {
-			(void)crt_gpu::abandon(*e.rpc, index);
-			if (rc == crt_gpu::error::again)
-				return status::again;
-			if (rc == crt_gpu::error::recovery)
-				return object_fail(e, status::recovery);
-			(void)complete(owner, {status::invalid, 0, 0});
-			e.pending = nullptr;
-			continue;
-		}
-		if (crt_gpu::attach_export(*e.rpc, index, lease) != crt_gpu::error::ok) {
-			(void)crt_gpu::export_abort(*e.rpc->bulk, lease);
-			(void)crt_gpu::abandon(*e.rpc, index);
-			return object_fail(e, status::protocol);
+		uint64_t                        lease      = 0;
+		const crt_gpu::bulk_descriptor *descriptor = nullptr;
+		if (!plan.control) {
+			crt_gpu::buffer_slice slice{q.buffer, q.buffer_offset, q.length};
+			rc = crt_gpu::export_begin(*e.rpc->bulk, &slice, 1,
+						   q.operation == opcode::update
+						       ? CRT_NATIVE_REMOTE_READ
+						       : CRT_NATIVE_REMOTE_WRITE,
+						   lease);
+			if (rc != crt_gpu::error::ok) {
+				(void)crt_gpu::abandon(*e.rpc, index);
+				if (rc == crt_gpu::error::again)
+					return status::again;
+				if (rc == crt_gpu::error::recovery)
+					return object_fail(e, status::recovery);
+				(void)complete(owner, {status::invalid, 0, 0});
+				e.pending = nullptr;
+				continue;
+			}
+			if (crt_gpu::attach_export(*e.rpc, index, lease) != crt_gpu::error::ok) {
+				(void)crt_gpu::export_abort(*e.rpc->bulk, lease);
+				(void)crt_gpu::abandon(*e.rpc, index);
+				return object_fail(e, status::protocol);
+			}
+			descriptor = &crt_gpu::find_export(*e.rpc->bulk, lease)->descriptor;
 		}
 		uint64_t unix_seconds = stamp / 16 / 1000000000ULL + 1609459200ULL;
 		uint32_t used         = 0;
 		if (unix_seconds > UINT32_MAX - e.timeout_seconds ||
-		    !object_encode(plan, q, stamp, e.clock->uuid, e.rpc->calls[index].id,
-				   uint32_t(unix_seconds + e.timeout_seconds),
-				   crt_gpu::find_export(*e.rpc->bulk, lease)->descriptor, payload,
-				   capacity, used) ||
+		    !object_encode_impl(plan, q, stamp, e.clock->uuid, e.rpc->calls[index].id,
+					uint32_t(unix_seconds + e.timeout_seconds), descriptor,
+					payload, capacity, used) ||
 		    crt_gpu::commit(*e.rpc, index, used) != crt_gpu::error::ok) {
 			(void)crt_gpu::abandon(*e.rpc, index);
 			return object_fail(e, status::protocol);
