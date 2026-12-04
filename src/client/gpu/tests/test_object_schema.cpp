@@ -187,6 +187,7 @@ main()
 			assert(query_decode(wire, uint32_t(n + 24), 123, 1024, r));
 			assert(r.rc == (empty ? -1005 : 0) &&
 			       r.size == (empty ? 0 : 6 * 1024 + 128));
+			assert(r.max_epoch == 0xfffffff);
 			for (uint32_t cap = 0; cap < n + 24; cap++)
 				assert(!query_decode(wire, cap, 123, 1024, r));
 		}

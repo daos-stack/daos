@@ -54,5 +54,18 @@ file_io(context &c, uint32_t lane_id, opcode op, uint32_t file, uint64_t file_of
 	r.file_offset   = file_offset;
 	return submit(c, lane_id, r, t);
 }
+/* File stat returns size/max modification epoch in result.value/result.epoch.
+ * Sync is the libdfs-compatible completion barrier for this client: preceding
+ * independent updates already requested synchronous DTX commit. */
+DG_HD inline status
+file_control(context &c, uint32_t lane_id, opcode op, uint32_t file, ticket &t)
+{
+	if (op != opcode::stat && op != opcode::sync)
+		return status::invalid;
+	request r{};
+	r.operation = op;
+	r.handle    = file;
+	return submit(c, lane_id, r, t);
+}
 } // namespace daos_gpu
 #endif

@@ -360,6 +360,23 @@ main()
 		}
 		assert(visited == 15);
 	}
+	{
+		dfs_fixture f;
+		ticket      id{};
+		assert(file_control(f.file_queue, 0, opcode::stat, 0, id) == status::ok);
+		f.drive();
+		f.send_current();
+		f.query_reply(45);
+		f.drive();
+		result r{};
+		assert(poll(f.file_queue, id, r) == status::ok && r.code == status::ok &&
+		       r.value == 45 && !r.bytes);
+		assert(release(f.file_queue, id) == status::ok);
+		assert(file_control(f.file_queue, 0, opcode::sync, 0, id) == status::ok);
+		f.drive();
+		assert(poll(f.file_queue, id, r) == status::ok && r.code == status::ok && !r.bytes);
+		assert(f.calls[0].state == crt_gpu::call_state::free);
+	}
 	puts("GPU DFS: chunk splitting, sparse holes, pinned epochs, EOF, cancellation, partial "
 	     "errors and timeout ownership passed");
 }

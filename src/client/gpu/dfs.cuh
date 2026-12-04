@@ -66,7 +66,7 @@ query_encode(const dg_query_plan &p, uint64_t stamp, uint64_t id, uint32_t deadl
 struct dfs_size_reply {
 	int32_t  rc;
 	uint32_t version;
-	uint64_t hlc, epoch, size;
+	uint64_t hlc, epoch, size, max_epoch;
 };
 DG_HD inline bool
 query_decode(void *data, uint32_t bytes, uint64_t id, uint64_t chunk, dfs_size_reply &result)
@@ -105,8 +105,8 @@ query_decode(void *data, uint32_t bytes, uint64_t id, uint64_t chunk, dfs_size_r
 	uint64_t off = c.integer(0, 8), length = c.integer(0, 8);
 	for (unsigned i = 0; i < 4; i++)
 		if (c.integer(0, 8))
-			return false; // reserved EC recxs
-	(void)c.integer(0, 8);        // max write epoch
+			return false;  // reserved EC recxs
+	r.max_epoch = c.integer(0, 8); // max write epoch
 	(void)c.integer(0, 8);
 	(void)c.integer(0, 4); // enqueue id, software version
 	if (c.integer(0, 4))
@@ -145,7 +145,7 @@ struct dfs_engine {
 	object_engine      **shards      = nullptr;
 	const dg_query_plan *queries     = nullptr;
 	uint32_t             shard_count = 1, query_cursor = 0;
-	uint64_t             file_size = 0;
+	uint64_t             file_size = 0, max_epoch = 0;
 };
 DG_HD inline bool
 dfs_select(dfs_engine &e, uint32_t index)
@@ -184,6 +184,10 @@ DG_HD inline status
 dfs_finish(dfs_engine &e, result r)
 {
 	r.bytes = e.finished;
+	if (e.active->req.operation == opcode::stat) {
+		r.value = e.file_size;
+		r.epoch = e.max_epoch;
+	}
 	if (e.finished && e.finished < e.total)
 		r.flags |= partial_io;
 	if (complete(*e.active, r) != status::ok)
@@ -245,6 +249,7 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 			return status::ok;
 		e.query_cursor = 0;
 		e.file_size    = 0;
+		e.max_epoch    = 0;
 		e.total        = e.active->req.length;
 		e.finished = e.zeroed = e.epoch = 0;
 		e.phase                         = dfs_phase::start;
@@ -253,27 +258,40 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 	if (e.phase == dfs_phase::start) {
 		if (load(e.active->cancel))
 			return dfs_finish(e, {status::canceled, 0, 0});
-		if (q.handle || (q.operation != opcode::read && q.operation != opcode::write) ||
-		    (q.operation == opcode::read ? !e.readable : !e.writable))
-			return dfs_finish(e, {status::unsupported, 0, 0});
-		if (!q.length)
-			return dfs_finish(e, {status::ok, 0, 0});
-		auto &leases = *rpc.bulk;
-		if (q.length > DG_OBJECT_MAX_VALUE || q.file_offset > UINT64_MAX - q.length ||
-		    q.buffer >= leases.region_count)
-			return dfs_finish(e, {status::invalid, 0, 0});
-		const auto &region = leases.regions[q.buffer];
-		uint32_t    access =
-                    q.operation == opcode::read ? CRT_NATIVE_REMOTE_WRITE : CRT_NATIVE_REMOTE_READ;
-		if (q.buffer_offset > region.length || q.length > region.length - q.buffer_offset ||
-		    !(region.access & access))
-			return dfs_finish(e, {status::invalid, 0, 0});
-		if (q.operation == opcode::write)
-			e.phase = dfs_phase::next;
-		else {
+		if (q.operation == opcode::sync) {
+			return dfs_finish(e, {q.handle ? status::unsupported : status::ok, 0, 0});
+		}
+		if (q.operation == opcode::stat) {
+			if (q.handle)
+				return dfs_finish(e, {status::unsupported, 0, 0});
 			e.phase = dfs_phase::query_start;
 			if (dfs_select(e, 0))
 				return status::again;
+		} else {
+			if (q.handle ||
+			    (q.operation != opcode::read && q.operation != opcode::write) ||
+			    (q.operation == opcode::read ? !e.readable : !e.writable))
+				return dfs_finish(e, {status::unsupported, 0, 0});
+			if (!q.length)
+				return dfs_finish(e, {status::ok, 0, 0});
+			auto &leases = *rpc.bulk;
+			if (q.length > DG_OBJECT_MAX_VALUE ||
+			    q.file_offset > UINT64_MAX - q.length ||
+			    q.buffer >= leases.region_count)
+				return dfs_finish(e, {status::invalid, 0, 0});
+			const auto &region = leases.regions[q.buffer];
+			uint32_t    access = q.operation == opcode::read ? CRT_NATIVE_REMOTE_WRITE
+									 : CRT_NATIVE_REMOTE_READ;
+			if (q.buffer_offset > region.length ||
+			    q.length > region.length - q.buffer_offset || !(region.access & access))
+				return dfs_finish(e, {status::invalid, 0, 0});
+			if (q.operation == opcode::write)
+				e.phase = dfs_phase::next;
+			else {
+				e.phase = dfs_phase::query_start;
+				if (dfs_select(e, 0))
+					return status::again;
+			}
 		}
 	}
 	if (e.phase == dfs_phase::query_start) {
@@ -326,6 +344,8 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 		if (e.epoch && e.epoch != reply.epoch)
 			return dfs_fail(e, status::protocol);
 		e.epoch = reply.epoch;
+		if (reply.max_epoch > e.max_epoch)
+			e.max_epoch = reply.max_epoch;
 		if (reply.size > e.file_size)
 			e.file_size = reply.size;
 		if (++e.query_cursor < e.shard_count) {
@@ -333,6 +353,8 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 			e.phase = dfs_phase::query_start;
 			return status::again;
 		}
+		if (q.operation == opcode::stat)
+			return dfs_finish(e, {status::ok, 0, 0});
 		e.total = q.file_offset >= e.file_size ? 0
 						       : (e.file_size - q.file_offset < q.length
 							      ? e.file_size - q.file_offset

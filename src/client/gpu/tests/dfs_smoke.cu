@@ -44,6 +44,27 @@ io(device_client &c, opcode op, uint64_t offset, uint64_t length, uint64_t expec
 	return r.code == status::ok && !r.backend_rc && !r.flags && r.bytes == expected_bytes &&
 	       release(*c.requests, t) == status::ok;
 }
+__device__ static bool
+control(device_client &c, opcode op, uint64_t size)
+{
+	ticket t{};
+	if (file_control(*c.requests, 0, op, 0, t) != status::ok)
+		return false;
+	result r{};
+	for (;;) {
+		auto rc = poll(*c.requests, t, r);
+		if (rc == status::ok)
+			break;
+		if (rc != status::again)
+			return false;
+		rc = progress(c);
+		if (rc != status::ok && rc != status::again)
+			return false;
+	}
+	return r.code == status::ok && !r.backend_rc && !r.flags && !r.bytes &&
+	       (op != opcode::stat || (r.value == size && r.epoch)) &&
+	       release(*c.requests, t) == status::ok;
+}
 __global__ static void
 exercise(device_client c, uint8_t *buffer, int *result, bool truncated)
 {
@@ -64,7 +85,9 @@ exercise(device_client c, uint8_t *buffer, int *result, bool truncated)
 			buffer[i] = 0xa5;
 		__syncthreads();
 		unsigned bytes = truncated ? 1024 : file_size;
-		if (!threadIdx.x && !io(c, opcode::read, 0, capacity, bytes))
+		if (!threadIdx.x &&
+		    (!io(c, opcode::read, 0, capacity, bytes) || !control(c, opcode::stat, bytes) ||
+		     !control(c, opcode::sync, 0)))
 			failure = 2;
 		__syncthreads();
 		if (!failure)

@@ -32,7 +32,7 @@ EC, replication, checksums, deduplication, compression or encryption. Snapshot
 mounts, append mode and non-regular files are rejected during setup. File and
 mount handles must stay open, with unchanged chunk configuration, until client
 teardown succeeds. This API does not provide GPU open/lookup, namespace updates,
-append, truncate/punch or fsync. Host libdfs remains responsible for those APIs.
+append, truncate/punch or a filesystem-wide fsync. Host libdfs remains responsible for those APIs.
 
 ## Ordering, concurrency and errors
 
@@ -109,3 +109,16 @@ lookup/open/create still needs device object-placement generation from an
 exported pool map, OID allocation, directory inode encoding and DAOS transaction
 support. Full GPU namespace APIs and atomic append are not implemented by this
 routing change. The existing pre-opened file API restrictions above still apply.
+
+## File status and completion barrier
+
+`file_control(queue, lane, opcode::stat, 0, ticket)` queries all file shards at
+one epoch. Completion returns the byte-array size in `result.value` and the
+maximum modification epoch in `result.epoch`, matching `daos_array_stat`.
+This does not fetch POSIX directory inode attributes such as uid, gid or mode.
+
+`file_control(queue, lane, opcode::sync, 0, ticket)` is an ordered completion
+barrier for this client. It completes after prior file operations; each write
+already requests synchronous DTX commit. Like the current CPU `dfs_sync`, it
+adds no filesystem-wide flush or snapshot operation. It is not a distributed
+barrier for other clients. Both operations require no application data buffer.

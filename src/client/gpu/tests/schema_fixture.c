@@ -107,6 +107,7 @@ dg_schema_query_reply(int32_t rc, uint32_t version, uint64_t epoch, uint64_t key
 	q.okqo_ret                     = rc;
 	q.okqo_map_version             = version;
 	q.okqo_epoch                   = epoch;
+	q.okqo_max_epoch               = epoch - 1;
 	if (key)
 		d_iov_set(&q.okqo_dkey, &key, 8);
 	q.okqo_recx.rx_idx = offset;
