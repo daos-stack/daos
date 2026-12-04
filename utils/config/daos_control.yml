@@ -30,6 +30,13 @@
 #  # to true. Not recommended for production configurations.
 #  allow_insecure: false
 #
+#  # Require TLS 1.2 for all control plane communications.
+#  #
+#  # TLS 1.3 is used by default and enables post-quantum encryption algorithms.
+#  # TLS 1.2 is required for interoperability with DAOS 2.8 components. If any
+#  # control plane component requires TLS 1.2, all of them must.
+#  force_tls_12: false
+#
 #  # Custom CA Root certificate for generated certs
 #  ca_cert: /etc/daos/certs/daosCA.crt
 #  # Admin certificate for use in TLS handshakes

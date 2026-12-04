@@ -12,6 +12,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	crand "crypto/rand"
 	"crypto/rsa"
 	mrand "math/rand"
@@ -122,6 +123,15 @@ func TestSecurity_TokenSigner_Sign_Verify(t *testing.T) {
 				return &pub, &priv
 			},
 			expVerifyErr: errors.New("invalid"),
+		},
+		"ml-dsa": {
+			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
+				priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return priv.PublicKey(), priv
+			},
 		},
 		"unsupported": {
 			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
