@@ -8,6 +8,7 @@
 #include "layout_types.h"
 #include "namespace_types.h"
 #include "directory_types.h"
+#include "transaction_types.h"
 #include <daos_types.h>
 struct dg_object_export;
 #ifdef __cplusplus
@@ -32,6 +33,11 @@ daos_gpu_route_prepare(daos_handle_t, uint32_t, uint32_t, uint32_t array, uint32
 		       uint32_t count, struct dg_object_export **, struct dg_object_binding *,
 		       struct dg_query_plan *);
 /* Setup-only immutable topology and endpoint discovery for dynamic GPU layout. */
+/* Detached CPD identity for a future device namespace transaction. The caller
+ * must supply validated placements and read epochs; this does not implement
+ * DFS rename/unlink semantics or transaction replay. */
+int
+daos_gpu_transaction_plan(daos_handle_t, struct dg_transaction_plan *);
 int
 daos_gpu_directory_plan(daos_handle_t, struct dg_directory_plan *);
 int

@@ -471,3 +471,42 @@ dg_directory_reference(const struct dg_object_snapshot *s, struct dg_oid id, uin
 	memcpy(&w.request.oei_dkey_anchor, anchor, sizeof(daos_anchor_t));
 	return directory_encode(&w, out, cap, used);
 }
+
+/* The CPD subset transmits raw structures. Reject any CPU ABI drift at build
+ * time; test_object_schema additionally compares every encoded byte against
+ * the real CPD callback, including dispatch and recovery memberships. */
+_Static_assert(sizeof(daos_unit_oid_t) == 24, "GPU CPD unit OID ABI");
+_Static_assert(offsetof(daos_unit_oid_t, id_shard) == 16 &&
+		   offsetof(daos_unit_oid_t, id_layout_ver) == 20,
+	       "GPU CPD OID offsets");
+_Static_assert(offsetof(struct daos_shard_tgt, st_tgt_id) == 12 &&
+		   offsetof(struct daos_shard_tgt, st_tgt_idx) == 16,
+	       "GPU CPD target offsets");
+_Static_assert(sizeof(struct dtx_epoch) == 24, "GPU CPD epoch ABI");
+_Static_assert(sizeof(struct dtx_memberships) == 16, "GPU CPD membership ABI");
+_Static_assert(sizeof(struct daos_shard_tgt) == 20, "GPU CPD target ABI");
+_Static_assert(sizeof(struct daos_cpd_req_idx) == 16, "GPU CPD dispatch ABI");
+_Static_assert(DCSO_UPDATE == 0 && DCSO_READ == 1 && DCSO_PUNCH_OBJ == 2 && DCSO_PUNCH_DKEY == 3 &&
+		   DAOS_IOD_ARRAY == 2,
+	       "GPU CPD operation ABI");
+_Static_assert(DAOS_RPC_OPCODE(DAOS_OBJ_RPC_CPD, DAOS_OBJ_MODULE, DAOS_OBJ_VERSION) == 0x040a0012,
+	       "GPU CPD protocol ABI");
+int
+dg_transaction_build(const struct dg_object_snapshot *s, struct dg_transaction_plan *p)
+{
+	if (!s || !p || !s->version)
+		return -DER_INVAL;
+	if (s->oid.id_layout_ver != 2)
+		return -DER_NOTSUPPORTED;
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+	return -DER_NOTSUPPORTED;
+#endif
+	memset(p, 0, sizeof(*p));
+	p->abi     = DG_TRANSACTION_ABI;
+	p->version = s->version;
+	p->opcode  = DAOS_RPC_OPCODE(DAOS_OBJ_RPC_CPD, DAOS_OBJ_MODULE, DAOS_OBJ_VERSION);
+	uuid_copy(p->pool, s->pool);
+	uuid_copy(p->coh, s->coh);
+	uuid_copy(p->container, s->container);
+	return 0;
+}

@@ -1,0 +1,44 @@
+/*
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+#ifndef DAOS_GPU_TRANSACTION_TYPES_H
+#define DAOS_GPU_TRANSACTION_TYPES_H
+#include "oid_types.h"
+/* Private subset of object CPD: healthy, non-replicated objects, no checksums,
+ * inline DFS inode updates. Read validation must precede mutation in ops[].
+ * The owning device state allocates this workspace, never a kernel stack.
+ */
+#define DG_TRANSACTION_ABI     1u
+#define DG_TRANSACTION_OPS     272u
+#define DG_TRANSACTION_TARGETS 128u
+#define DG_TRANSACTION_FRAME   65536u
+enum dg_transaction_kind {
+	DG_TX_INODE_UPDATE = 0,
+	DG_TX_READ         = 1,
+	DG_TX_PUNCH_OBJECT = 2,
+	DG_TX_PUNCH_DKEY   = 3
+};
+struct dg_transaction_plan {
+	uint32_t abi, version, opcode;
+	uint8_t  pool[16], coh[16], container[16];
+};
+struct dg_transaction_target {
+	uint32_t id, rank, tag;
+};
+struct dg_transaction_op {
+	struct dg_oid oid;
+	uint32_t      kind, target, shard, name_length;
+	uint8_t       name[255], inode[88];
+};
+struct dg_transaction {
+	uint8_t                      uuid[16];
+	uint64_t                     stamp, epoch;
+	uint32_t                     target_count, op_count;
+	/* Target zero owns the first mutation and is the transaction leader.
+	 * IDs are global pool component IDs, never indices into a placement map.
+	 */
+	struct dg_transaction_target targets[DG_TRANSACTION_TARGETS];
+	struct dg_transaction_op     ops[DG_TRANSACTION_OPS];
+};
+#endif

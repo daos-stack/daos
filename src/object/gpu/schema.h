@@ -8,6 +8,7 @@
 #include "../../client/gpu/object_types.h"
 #include "../../client/gpu/namespace_types.h"
 #include "../../client/gpu/directory_types.h"
+#include "../../client/gpu/transaction_types.h"
 /* CPU-only snapshot. No live object or container pointers enter device data. */
 struct dg_object_snapshot {
 	daos_unit_oid_t oid;
@@ -15,6 +16,8 @@ struct dg_object_snapshot {
 	uint64_t        api_flags;
 	uint32_t        version, rank, tag, dlen, alen, array, control;
 };
+int
+dg_transaction_build(const struct dg_object_snapshot *, struct dg_transaction_plan *);
 int
 dg_namespace_reference(const struct dg_object_snapshot *, uint32_t, struct dg_oid, uint32_t,
 		       const void *, uint64_t, const uint8_t[16], const void *, void *, size_t,

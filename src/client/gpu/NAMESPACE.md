@@ -146,6 +146,46 @@ checks paginated/empty-directory enumeration and rewind, and verifies the result
 directory only after the GPU and all sessions stop. It has not yet been executed on hardware in this workspace.
 CUDA SDK-header syntax checks are not an NVCC build or a NIC/GPU execution test.
 
+## Compound transaction foundation
+
+`transaction.cuh` implements the device encoder, reply decoder and one-owner
+RPC lifecycle for the existing CPU object CPD protocol. The host-only
+`daos_gpu_transaction_plan` exports pool/container identities and map version.
+The GPU emits read-validation records, inline 88-byte inode updates, object
+punches and dkey punches in one transaction. Explicit participant global target
+IDs, read-only flags, per-target dispatch and non-replicated recovery groups
+are transmitted; endpoint indices must never be substituted for global IDs.
+The codec supports at most 272 operations and 128 targets. It rejects bodies
+that exceed the 64 KiB frame limit; it does not split a transaction into
+non-atomic RPCs. Existing namespace sessions still use 4 KiB frames and are
+not wired to this new transaction path.
+
+Reads must precede mutations and use the same validated snapshot epoch.
+`object_drive` now returns the server-selected epoch to its caller, including
+expected namespace lookup errors. `tx_start` creates a fresh DTI from the
+shared HLC/UUID and submits to the first mutation's target. The caller must
+supply correctly placed, validated objects from the plan's healthy map.
+This layer does not perform those reads, discover membership, implement
+filesystem permissions, copy xattrs, check directory emptiness or assemble
+DFS rename/unlink semantics.
+
+Queued cancellation can abandon an unsent transaction. Once sent, cancellation
+drains the operation and reports its actual outcome. Reply completion also
+requires local SEND completion. A timeout or broken transport retains the RPC
+slot until explicit session revocation. Malformed replies, stale maps and
+backend errors stop the session for recovery, with `may_have_committed` set;
+there is no automatic replay or transaction restart. The request owner must
+honor `finished=false` and retain its storage during recovery.
+
+Portable tests cover ownership and error cases. The serializer test compares
+compound requests across 1, 2, 7, 32 and 128 targets and component lengths up to
+255 against real CPU CPD callbacks, checks CPU-generated replies and truncated
+frames, and rejects oversized batches. These checks verify wire representation
+and local lifecycle, **not server-side atomicity or hardware execution**.
+The next integration must add coherent-epoch namespace reads, empty-directory
+validation, xattr-preserving rename assembly, handle invalidation after removal
+and hardware tests of concurrent updates, conflicts and recovery.
+
 ## Still missing
 
 Unlink/rmdir, transactional rename, symlink/path traversal and full

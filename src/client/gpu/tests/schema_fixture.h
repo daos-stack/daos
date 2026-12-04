@@ -7,6 +7,7 @@
 #include "../object_types.h"
 #include "../namespace_types.h"
 #include "../directory_types.h"
+#include "../transaction_types.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -48,6 +49,14 @@ dg_schema_directory_reference(void *, struct dg_oid, uint32_t, const uint8_t *, 
 int
 dg_schema_directory_reply(int32_t, uint32_t, uint64_t, const uint8_t *, const char *, uint32_t,
 			  void *, size_t, size_t *);
+int
+dg_schema_transaction_plan(struct dg_transaction_plan *);
+int
+dg_schema_transaction(const struct dg_transaction_plan *, const struct dg_transaction *, void *,
+		      size_t, size_t *);
+int
+dg_schema_transaction_reply(int32_t, uint32_t, uint64_t, int32_t, unsigned, void *, size_t,
+			    size_t *);
 uint32_t
 dg_schema_group(uint64_t, uint32_t);
 #ifdef __cplusplus

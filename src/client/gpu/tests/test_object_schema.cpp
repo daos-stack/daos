@@ -4,6 +4,7 @@
  */
 #include "../dfs.cuh"
 #include "../namespace.cuh"
+#include "../transaction.cuh"
 #include "schema_fixture.h"
 #include <cassert>
 #include <cstdio>
@@ -11,9 +12,129 @@
 #include <initializer_list>
 #include <memory>
 using namespace daos_gpu;
+static void
+test_transactions()
+{
+	auto                t   = std::make_unique<dg_transaction>();
+	auto                cpu = std::make_unique<uint8_t[]>(256 * 1024);
+	auto                gpu = std::make_unique<uint8_t[]>(DG_TRANSACTION_FRAME + 40);
+	dg_transaction_plan p{};
+	assert(!dg_schema_transaction_plan(&p));
+	for (unsigned targets : {1u, 2u, 7u, 32u, 128u})
+		for (unsigned length : {1u, 7u, 88u, 255u})
+			for (unsigned shape = 0; shape < 3; shape++) {
+				*t       = {};
+				t->stamp = 0x123456789ab0000ULL;
+				t->epoch = t->stamp - 100;
+				for (unsigned i = 0; i < 16; i++)
+					t->uuid[i] = uint8_t(i + 11);
+				t->target_count = targets;
+				for (unsigned i = 0; i < targets; i++)
+					t->targets[i] = {23 + i * 7, 9 + i / 4, i % 4};
+				// Reads first, then mutations. Include both inode and object-wide
+				// validation, read-only participants, replacement object punches,
+				// dkey punches and inline inode updates in the same transaction.
+				for (unsigned i = 0; i < targets; i++) {
+					auto &o = t->ops[t->op_count++];
+					o.kind  = DG_TX_READ;
+					o.oid = {1234567 + i, (1ULL << 48) | (65535ULL << 32) | i};
+					o.target      = i;
+					o.shard       = i;
+					o.name_length = i % 2 ? 0 : length;
+					memset(o.name, 'r' + i % 7, o.name_length);
+				}
+				unsigned writes = shape == 2 ? 1 : targets;
+				for (unsigned i = 0; i < writes; i++) {
+					auto &o = t->ops[t->op_count++];
+					o.kind =
+					    shape == 0 ? DG_TX_PUNCH_OBJECT : DG_TX_INODE_UPDATE;
+					o.oid = {999999 + i, (1ULL << 48) | (65535ULL << 32) | i};
+					o.target      = i;
+					o.shard       = i;
+					o.name_length = shape == 0 ? 0 : length;
+					memset(o.name, 'w' - i % 7, o.name_length);
+					for (unsigned b = 0; b < sizeof(o.inode); b++)
+						o.inode[b] = uint8_t(b + i);
+				}
+				auto &o       = t->ops[t->op_count++];
+				o.kind        = DG_TX_PUNCH_DKEY;
+				o.oid         = {888888, (1ULL << 48) | (65535ULL << 32)};
+				o.target      = 0;
+				o.name_length = length;
+				memset(o.name, 's', length);
+				size_t   n = 0;
+				uint32_t m = 0;
+				assert(tx_valid(p, *t));
+				int rc =
+				    dg_schema_transaction(&p, t.get(), cpu.get(), 256 * 1024, &n);
+				if (rc)
+					fprintf(
+					    stderr,
+					    "CPD reference rc=%d targets=%u length=%u shape=%u\n",
+					    rc, targets, length, shape);
+				assert(!rc);
+				if (n + 40 > DG_TRANSACTION_FRAME - CRT_NATIVE_HEADER_SIZE) {
+					assert(!tx_encode(p, *t, 123, 2000000000, gpu.get(),
+							  DG_TRANSACTION_FRAME + 40, m));
+					assert(!m);
+					continue;
+				}
+				assert(tx_encode(p, *t, 123, 2000000000, gpu.get(),
+						 DG_TRANSACTION_FRAME + 40, m));
+				assert(m == n + 40 && !memcmp(cpu.get(), gpu.get(), 8));
+				if (memcmp(cpu.get() + 8, gpu.get() + 48, n - 8)) {
+					for (unsigned j = 8; j < n; j++)
+						if (cpu[j] != gpu[j + 40]) {
+							fprintf(stderr,
+								"CPD mismatch targets=%u name=%u "
+								"shape=%u byte=%u CPU=%u GPU=%u\n",
+								targets, length, shape, j,
+								unsigned(cpu[j]),
+								unsigned(gpu[j + 40]));
+							break;
+						}
+					assert(false);
+				}
+				// Every truncation must fail without an accepted transaction
+				// length.
+				if (targets == 1 && length == 1 && shape == 1)
+					for (uint32_t cap = 0; cap < m; cap++) {
+						uint32_t ignored = 55;
+						assert(!tx_encode(p, *t, 123, 2000000000, gpu.get(),
+								  cap, ignored));
+						assert(!ignored);
+					}
+			}
+	for (int32_t top : {0, -1009})
+		for (int32_t sub : {0, -2021}) {
+			size_t bytes = 0;
+			assert(!dg_schema_transaction_reply(top, 19, 1234567, sub, top ? 0 : 1,
+							    cpu.get(), DG_TRANSACTION_FRAME,
+							    &bytes));
+			memcpy(gpu.get(), cpu.get(), 8);
+			crt_gpu::codec h(gpu.get() + 8, 24, false);
+			h.integer(1, 1);
+			h.integer(0, 1);
+			h.integer(24, 2);
+			h.integer(t->stamp + 1, 8);
+			h.integer(123, 8);
+			h.integer(0, 4);
+			memcpy(gpu.get() + 32, cpu.get() + 8, bytes - 8);
+			transaction_reply r{};
+			assert(tx_decode(gpu.get(), uint32_t(bytes + 24), 123, r));
+			assert(r.rc == (top ? top : sub) && r.version == 19);
+			if (!top)
+				assert(r.epoch == 1234567);
+			for (uint32_t cap = 0; cap < bytes + 24; cap++)
+				assert(!tx_decode(gpu.get(), cap, 123, r));
+			assert(!tx_decode(gpu.get(), uint32_t(bytes + 24), 124, r));
+		}
+	puts("GPU CPD: CPD transactions match real CPU serializers (oversized batches rejected)");
+}
 int
 main()
 {
+	test_transactions();
 	struct scratch {
 		dg_object_binding binding;
 		uint8_t           cpu[1024], gpu[2048];

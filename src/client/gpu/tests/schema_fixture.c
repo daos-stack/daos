@@ -247,3 +247,170 @@ dg_schema_directory_reply(int32_t rc, uint32_t version, uint64_t epoch, const ui
 	return crt_native_cart_run(CQF_obj_key_enum_v10.crf_proc_out, &r, CRT_PROC_ENCODE, out, cap,
 				   NULL, NULL, used);
 }
+
+/* Build a real CPU CPD request with detached OIDs. The callback, not the GPU
+ * codec, decides every scalar, raw struct, IOD and SGL wire representation. */
+int
+dg_schema_transaction_plan(struct dg_transaction_plan *p)
+{
+	struct dg_object_snapshot s = {0};
+	s.version                   = 19;
+	s.oid.id_layout_ver         = 2;
+	for (unsigned i = 0; i < 16; i++) {
+		s.pool[i]      = i + 1;
+		s.coh[i]       = i + 17;
+		s.container[i] = i + 33;
+	}
+	return dg_transaction_build(&s, p);
+}
+int
+dg_schema_transaction(const struct dg_transaction_plan *p, const struct dg_transaction *t,
+		      void *output, size_t capacity, size_t *used)
+{
+	struct work {
+		struct obj_cpd_in        request;
+		struct daos_cpd_sg       scatter[4];
+		struct daos_cpd_sub_head head;
+		struct daos_cpd_sub_req  ops[DG_TRANSACTION_OPS];
+		struct daos_cpd_disp_ent dispatch[DG_TRANSACTION_TARGETS];
+		struct daos_cpd_req_idx  indices[DG_TRANSACTION_TARGETS][DG_TRANSACTION_OPS];
+		struct daos_shard_tgt    targets[DG_TRANSACTION_TARGETS];
+		daos_iod_t               iods[DG_TRANSACTION_OPS];
+		daos_recx_t              recxs[DG_TRANSACTION_OPS];
+		d_sg_list_t              sgls[DG_TRANSACTION_OPS];
+		d_iov_t                  iovs[DG_TRANSACTION_OPS];
+		_Alignas(8) uint8_t membership[16 + DG_TRANSACTION_TARGETS * 20];
+		uint8_t encoded[512 * 1024];
+	};
+	if (!p || !t || !output || !used || !t->target_count ||
+	    t->target_count > DG_TRANSACTION_TARGETS || !t->op_count ||
+	    t->op_count > DG_TRANSACTION_OPS)
+		return -DER_INVAL;
+	struct work *w = calloc(1, sizeof(*w));
+	if (!w)
+		return -DER_NOMEM;
+	struct obj_cpd_in *r = &w->request;
+	uuid_copy(r->oci_pool_uuid, p->pool);
+	uuid_copy(r->oci_co_hdl, p->coh);
+	uuid_copy(r->oci_co_uuid, p->container);
+	r->oci_map_ver = p->version;
+	r->oci_flags   = ORF_LEADER | ORF_DTX_SYNC;
+	uuid_copy(w->head.dcsh_xid.dti_uuid, t->uuid);
+	w->head.dcsh_xid.dti_hlc                = t->stamp;
+	w->head.dcsh_epoch.oe_value             = t->epoch;
+	w->head.dcsh_epoch.oe_first             = t->epoch;
+	struct dtx_memberships *m               = (void *)w->membership;
+	w->head.dcsh_mbs                        = m;
+	m->dm_tgt_cnt                           = t->target_count;
+	uint32_t counts[DG_TRANSACTION_TARGETS] = {0};
+	uint32_t writes[DG_TRANSACTION_TARGETS] = {0};
+	bool     have_leader                    = false;
+	for (uint32_t i = 0; i < t->op_count; i++) {
+		const struct dg_transaction_op *o = &t->ops[i];
+		if (o->target >= t->target_count || o->name_length > 255) {
+			free(w);
+			return -DER_INVAL;
+		}
+		struct daos_cpd_sub_req *s = &w->ops[i];
+		s->dcsr_opc                = o->kind;
+		s->dcsr_oid.id_pub.lo      = o->oid.lo;
+		s->dcsr_oid.id_pub.hi      = o->oid.hi;
+		s->dcsr_oid.id_shard       = o->shard;
+		s->dcsr_oid.id_layout_ver  = 2;
+		if (!have_leader && o->kind != DG_TX_READ) {
+			w->head.dcsh_leader_oid = s->dcsr_oid;
+			have_leader             = true;
+		}
+		d_iov_set(&s->dcsr_dkey, (void *)o->name, o->name_length);
+		s->dcsr_dkey_hash =
+		    o->name_length ? d_hash_murmur64(o->name, o->name_length, 5731) : 0;
+		if (o->kind == DG_TX_INODE_UPDATE || (o->kind == DG_TX_READ && o->name_length)) {
+			s->dcsr_nr      = 1;
+			daos_iod_t *iod = &w->iods[i];
+			d_iov_set(&iod->iod_name, "DFS_INODE", 9);
+			iod->iod_type     = DAOS_IOD_ARRAY;
+			iod->iod_size     = 1;
+			iod->iod_nr       = 1;
+			iod->iod_recxs    = &w->recxs[i];
+			w->recxs[i].rx_nr = 88;
+			if (o->kind == DG_TX_READ)
+				s->dcsr_read.dcr_iods = iod;
+			else {
+				s->dcsr_update.dcu_iod_array.oia_iod_nr = 1;
+				s->dcsr_update.dcu_iod_array.oia_iods   = iod;
+				s->dcsr_update.dcu_start_shard          = o->shard;
+				s->dcsr_update.dcu_sgls                 = &w->sgls[i];
+				w->sgls[i].sg_nr = w->sgls[i].sg_nr_out = 1;
+				w->sgls[i].sg_iovs                      = &w->iovs[i];
+				d_iov_set(&w->iovs[i], (void *)o->inode, 88);
+			}
+		}
+		struct daos_cpd_req_idx *idx = &w->indices[o->target][counts[o->target]++];
+		idx->dcri_shard_off = idx->dcri_shard_id = o->shard;
+		idx->dcri_req_idx                        = i;
+		writes[o->target] += o->kind != DG_TX_READ;
+	}
+	for (uint32_t i = 0; i < t->target_count; i++)
+		m->dm_grp_cnt += !!writes[i];
+	m->dm_flags     = DMF_CONTAIN_LEADER | (m->dm_grp_cnt == 1 ? DMF_SRDG_REP : 0);
+	m->dm_data_size = t->target_count * sizeof(struct dtx_daos_target);
+	for (uint32_t i = 0; i < t->target_count; i++) {
+		m->dm_tgts[i].ddt_id          = t->targets[i].id;
+		m->dm_tgts[i].ddt_flags       = writes[i] ? 0 : DTF_RDONLY;
+		w->dispatch[i].dcde_write_cnt = writes[i];
+		w->dispatch[i].dcde_read_cnt  = counts[i] - writes[i];
+		w->dispatch[i].dcde_reqs      = w->indices[i];
+		w->targets[i].st_rank         = t->targets[i].rank;
+		w->targets[i].st_tgt_id       = t->targets[i].id;
+		w->targets[i].st_tgt_idx      = t->targets[i].tag;
+	}
+	if (m->dm_grp_cnt > 1)
+		for (uint32_t i = 0; i < t->target_count; i++)
+			if (writes[i]) {
+				struct dtx_redundancy_group *g =
+				    (void *)(m->dm_data + m->dm_data_size);
+				g->drg_tgt_cnt = g->drg_redundancy = 1;
+				g->drg_ids[0]                      = t->targets[i].id;
+				m->dm_data_size += sizeof(*g) + sizeof(uint32_t);
+			}
+	w->scatter[0] =
+	    (struct daos_cpd_sg){.dcs_type = DCST_HEAD, .dcs_nr = 1, .dcs_buf = &w->head};
+	w->scatter[1] = (struct daos_cpd_sg){
+	    .dcs_type = DCST_REQ_SRV, .dcs_nr = t->op_count, .dcs_buf = w->ops};
+	w->scatter[2] = (struct daos_cpd_sg){
+	    .dcs_type = DCST_ENT, .dcs_nr = t->target_count, .dcs_buf = w->dispatch};
+	w->scatter[3] = (struct daos_cpd_sg){
+	    .dcs_type = DCST_TGT, .dcs_nr = t->target_count, .dcs_buf = w->targets};
+	r->oci_sub_heads.ca_count = r->oci_sub_reqs.ca_count = 1;
+	r->oci_disp_ents.ca_count = r->oci_disp_tgts.ca_count = 1;
+	r->oci_sub_heads.ca_arrays                            = &w->scatter[0];
+	r->oci_sub_reqs.ca_arrays                             = &w->scatter[1];
+	r->oci_disp_ents.ca_arrays                            = &w->scatter[2];
+	r->oci_disp_tgts.ca_arrays                            = &w->scatter[3];
+	size_t bytes                                          = 0;
+	int    rc = crt_native_cart_run(CQF_obj_cpd.crf_proc_in, r, CRT_PROC_ENCODE, w->encoded,
+					sizeof(w->encoded), NULL, NULL, &bytes);
+	if (!rc && bytes > capacity)
+		rc = -DER_TRUNC;
+	if (!rc) {
+		memcpy(output, w->encoded, bytes);
+		*used = bytes;
+	}
+	free(w);
+	return rc;
+}
+int
+dg_schema_transaction_reply(int32_t rc, uint32_t version, uint64_t epoch, int32_t sub,
+			    unsigned count, void *output, size_t capacity, size_t *used)
+{
+	struct obj_cpd_out r      = {0};
+	r.oco_ret                 = rc;
+	r.oco_map_version         = version;
+	r.oco_sub_epochs.ca_count = r.oco_sub_rets.ca_count = count;
+	r.oco_sub_epochs.ca_arrays                          = &epoch;
+	r.oco_sub_rets.ca_arrays                            = &sub;
+	if (count > 1)
+		return -DER_INVAL;
+	return crt_native_cart_run(CQF_obj_cpd.crf_proc_out, &r, CRT_PROC_ENCODE, output, capacity,
+				   NULL, NULL, used);
+}

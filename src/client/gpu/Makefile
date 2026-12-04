@@ -8,7 +8,8 @@ GPU_HEADERS = $(wildcard ../../cart/native/gpu/*.cuh)
 CPU_HEADERS = $(wildcard ../../cart/native/*.h)
 WARN = -std=c++17 -Wall -Wextra -Werror
 .PHONY: test clean
-test: $(BUILD)/test_directory $(BUILD)/test_namespace_file $(BUILD)/test_namespace $(BUILD)/test_layout $(BUILD)/test_oid $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer
+test: $(BUILD)/test_transaction $(BUILD)/test_directory $(BUILD)/test_namespace_file $(BUILD)/test_namespace $(BUILD)/test_layout $(BUILD)/test_oid $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer
+	$(BUILD)/test_transaction
 	$(BUILD)/test_directory
 	$(BUILD)/test_namespace_file
 	$(BUILD)/test_namespace
@@ -32,7 +33,7 @@ $(BUILD)/wire.o: ../../cart/native/wire.c $(CPU_HEADERS) | $(BUILD)
 $(BUILD)/test_codec: tests/test_codec.cpp $(GPU_HEADERS) $(BUILD)/wire.o | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< $(BUILD)/wire.o -o $@
 clean:
-	rm -f $(BUILD)/test_directory $(BUILD)/test_namespace_file $(BUILD)/test_namespace $(BUILD)/test_layout $(BUILD)/test_oid $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/wire.o $(BUILD)/cpu_rpc.o $(BUILD)/cpu_bulk.o $(BUILD)/cpu_proc.o $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer $(BUILD)/cpu_bulk_session.o
+	rm -f $(BUILD)/test_transaction $(BUILD)/test_directory $(BUILD)/test_namespace_file $(BUILD)/test_namespace $(BUILD)/test_layout $(BUILD)/test_oid $(BUILD)/test_dfs $(BUILD)/test_object $(BUILD)/test_queue $(BUILD)/test_codec $(BUILD)/test_rpc $(BUILD)/test_cpu_peer $(BUILD)/wire.o $(BUILD)/cpu_rpc.o $(BUILD)/cpu_bulk.o $(BUILD)/cpu_proc.o $(BUILD)/test_bulk $(BUILD)/test_rpc_bulk $(BUILD)/test_bulk_peer $(BUILD)/cpu_bulk_session.o
 
 $(BUILD)/test_rpc: tests/test_rpc.cpp $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
@@ -76,4 +77,7 @@ $(BUILD)/test_namespace_file: tests/test_namespace_file.cpp tests/namespace_fixt
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
 $(BUILD)/test_directory: tests/test_directory.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
+
+$(BUILD)/test_transaction: tests/test_transaction.cpp tests/object_fixture.h transaction.cuh transaction_types.h object.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@

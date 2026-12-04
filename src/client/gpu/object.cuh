@@ -393,6 +393,7 @@ object_drive(object_engine &e, uint64_t timer, uint32_t budget = 32)
 			done.backend_rc = reply.backend_rc;
 		} else
 			done.bytes = reply.bytes;
+		done.epoch = parsed ? reply.epoch : 0;
 		if (recover) {
 			done.flags |= needs_recovery;
 			if (task.plan->mode == DG_UPDATE && (!parsed || reply.backend_rc))
