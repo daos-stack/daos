@@ -104,11 +104,11 @@ allocator is supplied. Queue storage can instead remain entirely on the GPU.
 1. **Validate on hardware.** Run the transport and object storage smoke tests on
    the target node. Verify both RDMA directions, data visibility, faults and
    teardown before making performance or production-readiness claims.
-2. **Broaden object semantics and recovery.** The current single-shard subset
+2. **Broaden object semantics and recovery.** The current non-replicated subset
    stops on map changes and ambiguous results. Add map refresh, redirects,
    transaction restart/commit, replay reconciliation, checksums and redundancy
    with explicit ownership rules and fault-injection tests.
 3. **Broaden DFS support.** The current dispatcher supports positional I/O on
-   pre-opened S1 byte-array files. Add multi-shard routing, pipelined chunks,
+   pre-opened non-replicated byte-array files. Multi-shard routing is implemented. Add pipelined chunks,
    GPU truncate/append and namespace operations only with their complete
    placement, transaction and recovery semantics.

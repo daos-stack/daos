@@ -12,6 +12,7 @@ extern "C" {
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 using namespace daos_gpu;
 static constexpr unsigned value_size = 1u << 20, iterations = 32;
@@ -86,8 +87,9 @@ exercise(device_client c, uint8_t *buffer, int *out)
 int
 main(int argc, char **argv)
 {
-	if (argc != 5) {
-		fprintf(stderr, "Usage: %s POOL CONTAINER INTERFACE LOCAL_IPV4\n", argv[0]);
+	if ((argc != 5 && argc != 6) ||
+	    (argc == 6 && strcmp(argv[5], "S1") && strcmp(argv[5], "SX"))) {
+		fprintf(stderr, "Usage: %s POOL CONTAINER INTERFACE LOCAL_IPV4 [S1|SX]\n", argv[0]);
 		return 2;
 	}
 	daos_handle_t     poh = DAOS_HDL_INVAL, coh = DAOS_HDL_INVAL, oh = DAOS_HDL_INVAL;
@@ -110,7 +112,9 @@ main(int argc, char **argv)
 	if (!rc)
 		rc = daos_cont_alloc_oids(coh, 1, &oid.lo, nullptr);
 	if (!rc)
-		rc = daos_obj_generate_oid(coh, &oid, DAOS_OT_MULTI_HASHED, OC_S1, 0, 0);
+		rc = daos_obj_generate_oid(coh, &oid, DAOS_OT_MULTI_HASHED,
+					   argc == 6 && !strcmp(argv[5], "S1") ? OC_S1 : OC_SX, 0,
+					   0);
 	if (!rc)
 		rc = daos_obj_open(coh, oid, DAOS_OO_RW, &oh, nullptr);
 	if (!rc)

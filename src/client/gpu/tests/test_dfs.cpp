@@ -4,6 +4,8 @@
  */
 #include "object_fixture.h"
 #include "../dfs.cuh"
+#include <memory>
+#include <vector>
 static dg_object_plan
 array_plan(uint32_t mode)
 {
@@ -36,12 +38,13 @@ struct dfs_fixture : fixture {
 	dfs_engine    file{};
 	dfs_fixture()
 	{
-		binding.fetch     = array_plan(DG_FETCH);
-		binding.update    = array_plan(DG_UPDATE);
-		query.abi         = DG_OBJECT_ABI;
-		query.opcode      = 0x040a0009;
-		query.map_version = 7;
-		query.size        = 8;
+		binding.fetch      = array_plan(DG_FETCH);
+		binding.update     = array_plan(DG_UPDATE);
+		query.abi          = DG_OBJECT_ABI;
+		query.opcode       = 0x040a0009;
+		query.map_version  = 7;
+		query.size         = 16;
+		query.epoch_offset = 8;
 		memcpy(query.bytes, "CRTP\1\0\0\0", 8);
 		file.queue      = &file_queue;
 		file.objects    = &engine;
@@ -58,8 +61,9 @@ struct dfs_fixture : fixture {
 		return id;
 	}
 	void
-	query_reply(uint64_t size)
+	query_reply(uint64_t size, dfs_engine *logical = nullptr)
 	{
+		auto          &state = logical ? *logical : file;
 		uint8_t        body[512]{};
 		crt_gpu::codec c(body, sizeof(body), false);
 		c.prefix();
@@ -67,11 +71,11 @@ struct dfs_fixture : fixture {
 		c.integer(0, 1);
 		c.integer(24, 2);
 		c.integer(clock.last + 1, 8);
-		c.integer(file.query_id, 8);
+		c.integer(state.query_id, 8);
 		c.integer(0, 4);
 		c.integer(size ? 0 : uint32_t(-1005), 4);
 		c.integer(7, 4);
-		c.integer(clock.last, 8);
+		c.integer(state.epoch ? state.epoch : clock.last, 8);
 		c.integer(0, 8);
 		c.integer(size ? 8 : 0, 8);
 		if (size) {
@@ -87,7 +91,7 @@ struct dfs_fixture : fixture {
 			c.integer(0, 8); // EC recxs, max epoch, comm_out
 		crt_native_header h{};
 		h.type         = CRT_NATIVE_REPLY;
-		h.request_id   = file.query_id;
+		h.request_id   = state.query_id;
 		h.opcode       = query.opcode;
 		h.payload_size = uint32_t(c.position);
 		assert(crt_gpu::envelope(rx, 1024, h, false));
@@ -257,6 +261,104 @@ main()
 		assert(poll(f.file_queue, id, r) == status::ok && r.code == status::ok &&
 		       r.bytes == 0);
 		assert(f.calls[0].state == crt_gpu::call_state::free);
+	}
+	{
+		std::vector<std::unique_ptr<dfs_fixture>> peers;
+		object_engine                            *engines[4];
+		dg_query_plan                             queries[4];
+		for (unsigned i = 0; i < 4; i++) {
+			peers.emplace_back(std::make_unique<dfs_fixture>());
+			auto &p             = *peers.back();
+			p.binding.fetch.tag = p.binding.update.tag = i;
+			p.query.tag                                = i;
+			engines[i]                                 = &p.engine;
+			queries[i]                                 = p.query;
+		}
+		auto &root    = *peers[0];
+		auto &e       = root.file;
+		e.shards      = engines;
+		e.queries     = queries;
+		e.shard_count = 4;
+		for (auto &p : peers)
+			p->regions[0].address = reinterpret_cast<uintptr_t>(root.memory);
+		auto     id         = root.issue_file(opcode::read, 0, 64);
+		unsigned query_seen = 0, chunk_seen = 0;
+		for (unsigned step = 0; step < 150; step++) {
+			auto rc = dfs_drive(e, 1);
+			assert(rc == status::ok || rc == status::again);
+			result r{};
+			if (poll(root.file_queue, id, r) == status::ok)
+				break;
+			unsigned selected = 0;
+			while (selected < 4 && e.objects != engines[selected])
+				selected++;
+			assert(selected < 4);
+			auto &p = *peers[selected];
+			if (e.phase == dfs_phase::query &&
+			    p.calls[0].state == crt_gpu::call_state::queued) {
+				uint64_t high = 0;
+				for (uint64_t key = 1; key <= 4; key++)
+					if (placement_group(key, 4) == selected)
+						high = key * 16;
+				p.send_current();
+				p.query_reply(high, &e);
+				query_seen++;
+			} else if (e.phase == dfs_phase::child &&
+				   p.calls[0].state == crt_gpu::call_state::queued) {
+				auto &q = p.tasks[0].request_slot->req;
+				assert(placement_group(q.buffer_offset / 16 + 1, 4) == selected &&
+				       q.epoch == e.epoch);
+				p.send_current();
+				p.reply();
+				p.sent();
+				chunk_seen++;
+			}
+		}
+		result r{};
+		assert(poll(root.file_queue, id, r) == status::ok && r.bytes == 64 &&
+		       r.code == status::ok);
+		assert(query_seen == 4 && chunk_seen == 4);
+	}
+	{
+		std::vector<std::unique_ptr<fixture>> peers;
+		object_engine                        *engines[4];
+		for (unsigned i = 0; i < 4; i++) {
+			peers.emplace_back(std::make_unique<fixture>());
+			engines[i] = &peers.back()->engine;
+		}
+		slot          slots[2]{};
+		lane          lanes[1]{};
+		context       queue{slots, lanes, 1, 2, {1}};
+		object_router router{&queue, engines, 4, 0, nullptr, {}, 0};
+		unsigned      visited = 0;
+		for (unsigned n = 0; n < 128; n++) {
+			uint8_t key[16] = {uint8_t(n)}, akey[16] = {1};
+			ticket  id{};
+			assert(object_io(queue, 0, opcode::update, 0, key, 16, akey, 16, 0, 0, 32,
+					 id) == status::ok);
+			for (unsigned step = 0; step < 12; step++) {
+				auto rc = route_drive(router, 1);
+				assert(rc == status::ok || rc == status::again);
+				result r{};
+				if (poll(queue, id, r) == status::ok) {
+					assert(r.code == status::ok && r.bytes == 32);
+					break;
+				}
+				unsigned selected = placement_group(object_hash(key, 16), 4);
+				assert(router.selected == selected);
+				visited |= 1u << selected;
+				auto &p = *peers[selected];
+				if (p.calls[0].state == crt_gpu::call_state::queued) {
+					p.send();
+					p.reply();
+					p.sent();
+				}
+			}
+			result r{};
+			assert(poll(queue, id, r) == status::ok);
+			assert(release(queue, id) == status::ok);
+		}
+		assert(visited == 15);
 	}
 	puts("GPU DFS: chunk splitting, sparse holes, pinned epochs, EOF, cancellation, partial "
 	     "errors and timeout ownership passed");

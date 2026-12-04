@@ -4,7 +4,7 @@
  */
 #ifndef DAOS_GPU_DFS_CUH
 #define DAOS_GPU_DFS_CUH
-#include "object.cuh"
+#include "placement.cuh"
 namespace daos_gpu
 {
 /* Match dc_array's byte-array layout: dkey = offset/chunk + 1 (native u64),
@@ -26,7 +26,8 @@ DG_HD inline bool
 query_valid(const dg_query_plan &p, const dg_object_binding &b)
 {
 	if (p.abi != DG_OBJECT_ABI || p.opcode != 0x040a0009 || p.size < 8 ||
-	    p.size > DG_OBJECT_TEMPLATE_SIZE || p.map_version != b.fetch.map_version ||
+	    p.size > DG_OBJECT_TEMPLATE_SIZE || p.epoch_offset < 8 || p.epoch_offset > p.size ||
+	    p.size - p.epoch_offset < 8 || p.map_version != b.fetch.map_version ||
 	    p.rank != b.fetch.rank || p.tag != b.fetch.tag || !b.fetch.array)
 		return false;
 	const uint8_t prefix[8] = {'C', 'R', 'T', 'P', 1, 0, 0, 0};
@@ -37,7 +38,7 @@ query_valid(const dg_query_plan &p, const dg_object_binding &b)
 }
 DG_HD inline bool
 query_encode(const dg_query_plan &p, uint64_t stamp, uint64_t id, uint32_t deadline, void *output,
-	     uint32_t capacity, uint32_t &used)
+	     uint32_t capacity, uint32_t &used, uint64_t epoch = 0)
 {
 	if (!output || !stamp || !id || !deadline || capacity < p.size + 40)
 		return false;
@@ -57,6 +58,8 @@ query_encode(const dg_query_plan &p, uint64_t stamp, uint64_t id, uint32_t deadl
 	h.integer(deadline, 4);
 	for (uint32_t i = 8; i < p.size; i++)
 		out[i + 40] = p.bytes[i];
+	crt_gpu::codec field(out + p.epoch_offset + 40, 8, false);
+	field.integer(epoch ? epoch : UINT64_MAX, 8);
 	used = p.size + 40;
 	return h.finish();
 }
@@ -126,7 +129,7 @@ query_decode(void *data, uint32_t bytes, uint64_t id, uint64_t chunk, dfs_size_r
 	result = r;
 	return true;
 }
-enum class dfs_phase : uint32_t { idle, start, query, zero, next, child };
+enum class dfs_phase : uint32_t { idle, start, query_start, query, zero, next, child };
 struct dfs_engine {
 	context             *queue;
 	object_engine       *objects; // private one-lane child queue, same GPU-owned session
@@ -139,10 +142,37 @@ struct dfs_engine {
 	uint32_t             query_index;
 	uint64_t             query_id, deadline_ns;
 	ticket               child;
+	object_engine      **shards      = nullptr;
+	const dg_query_plan *queries     = nullptr;
+	uint32_t             shard_count = 1, query_cursor = 0;
+	uint64_t             file_size = 0;
 };
+DG_HD inline bool
+dfs_select(dfs_engine &e, uint32_t index)
+{
+	if (!e.shards)
+		return false;
+	auto *selected = e.shards[index];
+	bool  changed  = e.objects != selected;
+	e.objects      = selected;
+	e.query        = e.queries + index;
+	return changed;
+}
 DG_HD inline bool
 dfs_valid(const dfs_engine &e)
 {
+	if (!e.query)
+		return false;
+	if (!e.shard_count || e.shard_count > DG_MAX_SHARDS ||
+	    (e.shard_count > 1 && (!e.shards || !e.queries)))
+		return false;
+	if (e.shards)
+		for (uint32_t i = 0; i < e.shard_count; i++) {
+			if (!e.shards[i] || !object_engine_valid(*e.shards[i]) ||
+			    !query_valid(e.queries[i], e.shards[i]->bindings[0]) ||
+			    e.queries[i].map_version != e.query->map_version)
+				return false;
+		}
 	return e.queue && valid(*e.queue, 0) && e.objects && object_engine_valid(*e.objects) &&
 	       e.objects->binding_count == 1 && e.query &&
 	       query_valid(*e.query, e.objects->bindings[0]) && e.chunk_size && e.readable <= 1 &&
@@ -213,7 +243,9 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 		}
 		if (!e.active)
 			return status::ok;
-		e.total    = e.active->req.length;
+		e.query_cursor = 0;
+		e.file_size    = 0;
+		e.total        = e.active->req.length;
 		e.finished = e.zeroed = e.epoch = 0;
 		e.phase                         = dfs_phase::start;
 	}
@@ -239,30 +271,34 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 		if (q.operation == opcode::write)
 			e.phase = dfs_phase::next;
 		else {
-			uint8_t *payload  = nullptr;
-			uint32_t capacity = 0;
-			auto     rc = crt_gpu::reserve(rpc, e.query->opcode, e.query_index, payload,
-						       capacity);
-			if (rc == crt_gpu::error::again)
+			e.phase = dfs_phase::query_start;
+			if (dfs_select(e, 0))
 				return status::again;
-			if (rc != crt_gpu::error::ok)
-				return dfs_fail(e, status::protocol);
-			uint64_t stamp = 0;
-			uint32_t used  = 0;
-			if (!clock_stamp(*base.clock, timer, stamp) ||
-			    timer > UINT64_MAX - uint64_t(base.timeout_seconds) * 1000000000ULL)
-				return dfs_fail(e, status::recovery);
-			e.query_id = rpc.calls[e.query_index].id;
-			uint64_t deadline =
-			    stamp / 16 / 1000000000ULL + 1609459200ULL + base.timeout_seconds;
-			if (deadline > UINT32_MAX ||
-			    !query_encode(*e.query, stamp, e.query_id, uint32_t(deadline), payload,
-					  capacity, used) ||
-			    crt_gpu::commit(rpc, e.query_index, used) != crt_gpu::error::ok)
-				return dfs_fail(e, status::protocol);
-			e.deadline_ns = timer + uint64_t(base.timeout_seconds) * 1000000000ULL;
-			e.phase       = dfs_phase::query;
 		}
+	}
+	if (e.phase == dfs_phase::query_start) {
+		uint8_t *payload  = nullptr;
+		uint32_t capacity = 0;
+		auto rc = crt_gpu::reserve(rpc, e.query->opcode, e.query_index, payload, capacity);
+		if (rc == crt_gpu::error::again)
+			return status::again;
+		if (rc != crt_gpu::error::ok)
+			return dfs_fail(e, status::protocol);
+		uint64_t stamp = 0;
+		uint32_t used  = 0;
+		if (!clock_stamp(*base.clock, timer, stamp) ||
+		    timer > UINT64_MAX - uint64_t(base.timeout_seconds) * 1000000000ULL)
+			return dfs_fail(e, status::recovery);
+		e.query_id = rpc.calls[e.query_index].id;
+		uint64_t deadline =
+		    stamp / 16 / 1000000000ULL + 1609459200ULL + base.timeout_seconds;
+		if (deadline > UINT32_MAX ||
+		    !query_encode(*e.query, stamp, e.query_id, uint32_t(deadline), payload,
+				  capacity, used, e.epoch) ||
+		    crt_gpu::commit(rpc, e.query_index, used) != crt_gpu::error::ok)
+			return dfs_fail(e, status::protocol);
+		e.deadline_ns = timer + uint64_t(base.timeout_seconds) * 1000000000ULL;
+		e.phase       = dfs_phase::query;
 	}
 	if (e.phase == dfs_phase::query) {
 		const uint8_t *payload = nullptr;
@@ -287,11 +323,20 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 			store(e.queue->accepting, 0);
 			return dfs_fail(e, status::recovery);
 		}
+		if (e.epoch && e.epoch != reply.epoch)
+			return dfs_fail(e, status::protocol);
 		e.epoch = reply.epoch;
-		e.total = q.file_offset >= reply.size
-			      ? 0
-			      : (reply.size - q.file_offset < q.length ? reply.size - q.file_offset
-								       : q.length);
+		if (reply.size > e.file_size)
+			e.file_size = reply.size;
+		if (++e.query_cursor < e.shard_count) {
+			(void)dfs_select(e, e.query_cursor);
+			e.phase = dfs_phase::query_start;
+			return status::again;
+		}
+		e.total = q.file_offset >= e.file_size ? 0
+						       : (e.file_size - q.file_offset < q.length
+							      ? e.file_size - q.file_offset
+							      : q.length);
 		e.phase = dfs_phase::zero;
 	}
 	if (e.phase == dfs_phase::zero) {
@@ -320,6 +365,9 @@ dfs_drive(dfs_engine &e, uint64_t timer, uint32_t budget = 32)
 		if (!dfs_extent(e.chunk_size, q.file_offset + e.finished, e.total - e.finished, key,
 				record, e.chunk_bytes))
 			return dfs_finish(e, {status::invalid, 0, 0});
+		uint32_t group = placement_group(key, e.shard_count);
+		if (dfs_select(e, group))
+			return status::again;
 		request child{};
 		child.operation     = q.operation == opcode::write ? opcode::update : opcode::fetch;
 		child.buffer        = q.buffer;

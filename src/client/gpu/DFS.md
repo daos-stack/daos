@@ -12,14 +12,15 @@ there is no CPU request service or implicit fallback.
 - `file_io(*client.requests, lane, opcode::read /* or write */, 0, file_offset,
   buffer_id, buffer_offset, length, ticket)` with contiguous registered GPU
   memory. Zero-length I/O completes without an RPC. Maximum request size: 1 GiB.
-- Files stored as `DAOS_OT_ARRAY_BYTE`, with one shard/one replica (S1). The
+- Files stored as `DAOS_OT_ARRAY_BYTE`, with up to 128 non-replicated shards
+  (S1 through SX). The
   actual DFS chunk size is respected, including non-power-of-two sizes.
 - Correct libdfs layout: little-endian uint64 dkey `offset / chunk_size + 1`,
   akey `'0'`, byte ARRAY IOD, chunk-relative record extents. File size follows
   the highest visible extent; no private size record is introduced.
 - Extending writes, overwrites, sparse holes, empty files, short reads and EOF.
-  Reads query EOF through a device-native object query RPC, pin that server
-  epoch for all chunks, and clear only the requested bytes before EOF. The
+  Reads query EOF on every shard through device-native object query RPCs,
+  pin the first server epoch across all size queries and chunks, and clear only the requested bytes before EOF. The
   existing CPU server skips RDMA over holes; those bytes remain zero. Buffer
   bytes beyond EOF remain untouched.
 - CPU libdfs writes and truncation between GPU operations are observed by fresh
@@ -71,10 +72,10 @@ From the repository root:
 ```sh
 scons -j8 --build-deps=yes CART_NATIVE_GPUNETIO=yes install
 ./install/bin/gpu_object_schema_test
-./install/bin/native_gpu_dfs_smoke POOL POSIX_CONTAINER eth1 LOCAL_IPV4
+./install/bin/native_gpu_dfs_smoke POOL POSIX_CONTAINER eth1 LOCAL_IPV4 SX
 ```
 
-The smoke uses GPU 0. It exclusively creates a uniquely named S1 file, writes a
+The smoke uses GPU 0. It exclusively creates a uniquely named SX file, writes a
 CPU prefix, performs a cross-chunk GPU write and sparse GPU read, verifies data
 through CPU libdfs, truncates on the CPU, and verifies the new EOF with a second
 GPU kernel. It removes only the file it created. CPU verification/control work
@@ -93,3 +94,18 @@ replies and exercises truncated encoding cleanup. SDK-header CUDA syntax checks
 are possible on macOS, but do not validate NVCC linking, NIC DMA ordering or
 storage execution. Run the real DFS smoke on the target node before relying on
 this experimental client.
+
+## Multi-shard routing
+
+Setup snapshots every healthy non-replicated shard and prepares a separate
+GPU-owned session, registration set and private object queue for each route.
+The device uses DAOS's jump hash on the integer chunk key to select a route.
+The same routing is available for hashed KV objects using their Murmur dkey
+hash. All exported routes must have the same map version; changes still stop
+for explicit recovery. Replication and EC remain unsupported.
+
+This is placement for objects already opened during CPU setup. Dynamic GPU
+lookup/open/create still needs device object-placement generation from an
+exported pool map, OID allocation, directory inode encoding and DAOS transaction
+support. Full GPU namespace APIs and atomic append are not implemented by this
+routing change. The existing pre-opened file API restrictions above still apply.

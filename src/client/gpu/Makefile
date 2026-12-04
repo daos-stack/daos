@@ -55,5 +55,5 @@ $(BUILD)/test_bulk_peer: tests/test_bulk_peer.cpp $(GPU_HEADERS) $(BUILD)/cpu_bu
 $(BUILD)/test_object: tests/test_object.cpp tests/object_fixture.h object.cuh object_types.h include/daos_gpu/queue.cuh include/daos_gpu/requests.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
-$(BUILD)/test_dfs: tests/test_dfs.cpp tests/object_fixture.h dfs.cuh object.cuh object_types.h include/daos_gpu/queue.cuh include/daos_gpu/requests.cuh $(GPU_HEADERS) | $(BUILD)
+$(BUILD)/test_dfs: tests/test_dfs.cpp tests/object_fixture.h dfs.cuh placement.cuh object.cuh object_types.h include/daos_gpu/queue.cuh include/daos_gpu/requests.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@

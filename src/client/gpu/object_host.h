@@ -22,6 +22,12 @@ daos_gpu_object_prepare(daos_handle_t, uint32_t dkey_length, uint32_t akey_lengt
 int
 daos_gpu_array_prepare(daos_handle_t, struct dg_object_export **, struct dg_object_binding *,
 		       struct dg_query_plan *);
+int
+daos_gpu_layout_count(daos_handle_t, uint32_t array, uint32_t *count);
+int
+daos_gpu_route_prepare(daos_handle_t, uint32_t, uint32_t, uint32_t array, uint32_t index,
+		       uint32_t count, struct dg_object_export **, struct dg_object_binding *,
+		       struct dg_query_plan *);
 void
 daos_gpu_object_release(struct dg_object_export *);
 void

@@ -25,6 +25,8 @@ dg_schema_array_reference(void *, uint32_t, uint64_t, uint64_t, uint64_t, uint64
 int
 dg_schema_query_reply(int32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, void *, size_t,
 		      size_t *);
+uint32_t
+dg_schema_group(uint64_t, uint32_t);
 #ifdef __cplusplus
 }
 #endif

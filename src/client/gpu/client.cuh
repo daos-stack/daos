@@ -9,10 +9,13 @@
 namespace daos_gpu
 {
 struct device_client {
-	context                *requests;
-	object_engine          *objects;
-	crt_gpu::session_device transport;
-	dfs_engine             *files = nullptr;
+	context                 *requests;
+	object_engine           *objects;
+	crt_gpu::session_device  transport;
+	dfs_engine              *files       = nullptr;
+	crt_gpu::session_device *routes      = nullptr;
+	uint32_t                 route_count = 1;
+	object_router           *router      = nullptr;
 };
 #if defined(__CUDACC__) || defined(__CUDA__)
 __device__ inline uint64_t
@@ -23,32 +26,42 @@ timer_ns()
 	return value;
 }
 __device__ inline status
+drive(device_client &c, uint64_t timer, unsigned budget)
+{
+	if (c.files)
+		return dfs_drive(*c.files, timer, budget);
+	if (c.router)
+		return route_drive(*c.router, timer, budget);
+	return object_drive(*c.objects, timer, budget);
+}
+__device__ inline status
 progress(device_client &c, unsigned budget = 32)
 {
 	if (!c.objects || !c.requests)
 		return status::invalid;
-	auto rc = c.files ? dfs_drive(*c.files, timer_ns(), budget)
-			  : object_drive(*c.objects, timer_ns(), budget);
+	auto rc = drive(c, timer_ns(), budget);
 	if (rc != status::ok && rc != status::again) {
 		store(c.requests->accepting, 0);
 		return rc;
 	}
-	auto network = crt_gpu::progress(c.transport, budget);
-	if (network == crt_gpu::error::recovery) {
-		store(c.requests->accepting, 0);
-		return object_fail(*c.objects, status::recovery);
+	for (uint32_t i = 0; i < c.route_count; i++) {
+		auto &transport = c.routes ? c.routes[i] : c.transport;
+		auto  network   = crt_gpu::progress(transport, budget);
+		if (network != crt_gpu::error::ok && network != crt_gpu::error::again) {
+			store(c.requests->accepting, 0);
+			if (c.files)
+				return dfs_fail(*c.files, status::recovery);
+			return object_fail(*c.objects, status::recovery);
+		}
 	}
-	if (network != crt_gpu::error::ok && network != crt_gpu::error::again) {
-		store(c.requests->accepting, 0);
-		return object_fail(*c.objects, status::protocol);
-	}
-	return c.files ? dfs_drive(*c.files, timer_ns(), budget)
-		       : object_drive(*c.objects, timer_ns(), budget);
+	return drive(c, timer_ns(), budget);
 }
 __device__ inline bool
 idle(const device_client &c)
 {
 	if (!c.objects || c.objects->fault != status::ok || c.objects->pending)
+		return false;
+	if (c.router && c.router->active)
 		return false;
 	if (c.files && c.files->active)
 		return false;
@@ -62,7 +75,10 @@ idle(const device_client &c)
 			if (p == uint32_t(state::ready) || p == uint32_t(state::active))
 				return false;
 		}
-	return crt_gpu::idle(c.transport);
+	for (uint32_t i = 0; i < c.route_count; i++)
+		if (!crt_gpu::idle(c.routes ? c.routes[i] : c.transport))
+			return false;
+	return true;
 }
 #endif
 } // namespace daos_gpu

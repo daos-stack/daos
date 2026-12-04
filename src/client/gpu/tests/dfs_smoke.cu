@@ -12,6 +12,7 @@ extern "C" {
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 #include <fcntl.h>
 #include <unistd.h>
@@ -84,8 +85,10 @@ exercise(device_client c, uint8_t *buffer, int *result, bool truncated)
 int
 main(int argc, char **argv)
 {
-	if (argc != 5) {
-		fprintf(stderr, "Usage: %s POOL POSIX_CONTAINER INTERFACE LOCAL_IPV4\n", argv[0]);
+	if ((argc != 5 && argc != 6) ||
+	    (argc == 6 && strcmp(argv[5], "S1") && strcmp(argv[5], "SX"))) {
+		fprintf(stderr, "Usage: %s POOL POSIX_CONTAINER INTERFACE LOCAL_IPV4 [S1|SX]\n",
+			argv[0]);
 		return 2;
 	}
 	daos_handle_t     poh = DAOS_HDL_INVAL, coh = DAOS_HDL_INVAL;
@@ -111,8 +114,9 @@ main(int argc, char **argv)
 	if (!rc)
 		rc = dfs_mount(poh, coh, O_RDWR, &dfs);
 	if (!rc)
-		rc = dfs_open(dfs, nullptr, name, S_IFREG | 0600, O_CREAT | O_EXCL | O_RDWR, OC_S1,
-			      chunk, nullptr, &file);
+		rc = dfs_open(dfs, nullptr, name, S_IFREG | 0600, O_CREAT | O_EXCL | O_RDWR,
+			      argc == 6 && !strcmp(argv[5], "S1") ? OC_S1 : OC_SX, chunk, nullptr,
+			      &file);
 	if (!rc)
 		created = true;
 	uint8_t prefix[31];

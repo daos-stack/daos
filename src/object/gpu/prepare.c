@@ -18,8 +18,9 @@ static int
 supported(struct dc_object *o, bool array)
 {
 	const struct cont_props *p = &o->cob_co->dc_props;
-	if (dc_obj_proto_version != 10 || DAOS_OBJ_VERSION != 10 || o->cob_shards_nr != 1 ||
-	    o->cob_grp_size != 1 || obj_is_ec(o) ||
+	if (dc_obj_proto_version != 10 || DAOS_OBJ_VERSION != 10 ||
+	    (!o->cob_shards_nr || o->cob_shards_nr > DG_MAX_SHARDS) || o->cob_grp_size != 1 ||
+	    obj_is_ec(o) ||
 	    daos_obj_id2type(o->cob_md.omd_id) !=
 		(array ? DAOS_OT_ARRAY_BYTE : DAOS_OT_MULTI_HASHED) ||
 	    p->dcp_csum_enabled || p->dcp_dedup_enabled || p->dcp_compress_enabled ||
@@ -29,7 +30,7 @@ supported(struct dc_object *o, bool array)
 }
 static int
 prepare(daos_handle_t oh, uint32_t dlen, uint32_t alen, struct dg_object_export **out,
-	struct dg_object_binding *binding, bool array)
+	struct dg_object_binding *binding, bool array, uint32_t index, uint32_t routes)
 {
 	if (!out || !binding)
 		return -DER_INVAL;
@@ -53,6 +54,8 @@ prepare(daos_handle_t oh, uint32_t dlen, uint32_t alen, struct dg_object_export 
 	struct dc_object *o = e->object;
 	D_RWLOCK_RDLOCK(&o->cob_lock);
 	int rc = supported(o, array);
+	if (!rc && (o->cob_shards_nr != routes || index >= routes))
+		rc = -DER_STALE;
 	D_RWLOCK_UNLOCK(&o->cob_lock);
 	if (rc)
 		goto failed;
@@ -74,6 +77,20 @@ prepare(daos_handle_t oh, uint32_t dlen, uint32_t alen, struct dg_object_export 
 		iod.iod_size  = 1;
 		iod.iod_recxs = &recx;
 	}
+	bool found = false;
+	for (uint64_t probe = 1; probe <= 1048576; probe++) {
+		for (uint32_t b = 0; b < dlen; b++)
+			dk[b] = b < 8 ? (uint8_t)(probe >> (8 * b)) : 0;
+		uint64_t hash = array ? probe : d_hash_murmur64(dk, dlen, 5731);
+		if (d_hash_jump(hash, routes) == index) {
+			found = true;
+			break;
+		}
+	}
+	if (!found) {
+		rc = -DER_NOTSUPPORTED;
+		goto failed;
+	}
 	rc = daos_obj_fetch(oh, DAOS_TX_NONE, 0, &key, 1, &iod, NULL, NULL, NULL);
 	if (rc)
 		goto failed;
@@ -81,14 +98,14 @@ prepare(daos_handle_t oh, uint32_t dlen, uint32_t alen, struct dg_object_export 
 	e->snapshot.version = o->cob_version;
 	D_RWLOCK_UNLOCK(&o->cob_lock);
 	struct dc_obj_shard *shard = NULL;
-	rc                         = obj_shard_open(o, 0, e->snapshot.version, &shard);
+	rc                         = obj_shard_open(o, index, e->snapshot.version, &shard);
 	if (rc)
 		goto failed;
 	D_RWLOCK_RDLOCK(&o->cob_lock);
 	rc = supported(o, array);
 	if (!rc &&
-	    (o->cob_version != e->snapshot.version || &o->cob_shards->do_shards[0] != shard ||
-	     shard->do_rebuilding || shard->do_reintegrating))
+	    (o->cob_version != e->snapshot.version || &o->cob_shards->do_shards[index] != shard ||
+	     o->cob_shards_nr != routes || shard->do_rebuilding || shard->do_reintegrating))
 		rc = -DER_STALE;
 	if (!rc) {
 		e->snapshot.oid  = shard->do_id;
@@ -168,7 +185,7 @@ int
 daos_gpu_object_prepare(daos_handle_t oh, uint32_t dk, uint32_t ak, struct dg_object_export **out,
 			struct dg_object_binding *b)
 {
-	return prepare(oh, dk, ak, out, b, false);
+	return prepare(oh, dk, ak, out, b, false, 0, 1);
 }
 int
 daos_gpu_array_prepare(daos_handle_t oh, struct dg_object_export **out, struct dg_object_binding *b,
@@ -176,8 +193,42 @@ daos_gpu_array_prepare(daos_handle_t oh, struct dg_object_export **out, struct d
 {
 	if (!query || !out || !b)
 		return -DER_INVAL;
-	int rc = prepare(oh, 8, 1, out, b, true);
+	int rc = prepare(oh, 8, 1, out, b, true, 0, 1);
 	if (!rc)
+		rc = dg_query_build(&(*out)->snapshot, query);
+	if (rc && *out) {
+		daos_gpu_object_release(*out);
+		*out = NULL;
+	}
+	return rc;
+}
+
+int
+daos_gpu_layout_count(daos_handle_t oh, uint32_t array, uint32_t *count)
+{
+	if (!count)
+		return -DER_INVAL;
+	struct dc_object *o = obj_hdl2ptr(oh);
+	if (!o)
+		return -DER_NO_HDL;
+	D_RWLOCK_RDLOCK(&o->cob_lock);
+	int rc = supported(o, array != 0);
+	if (!rc)
+		*count = o->cob_shards_nr;
+	D_RWLOCK_UNLOCK(&o->cob_lock);
+	obj_decref(o);
+	return rc;
+}
+int
+daos_gpu_route_prepare(daos_handle_t oh, uint32_t dk, uint32_t ak, uint32_t array, uint32_t index,
+		       uint32_t count, struct dg_object_export **out,
+		       struct dg_object_binding *binding, struct dg_query_plan *query)
+{
+	if (!out || !binding || (array && !query))
+		return -DER_INVAL;
+	int rc =
+	    prepare(oh, array ? 8 : dk, array ? 1 : ak, out, binding, array != 0, index, count);
+	if (!rc && array)
 		rc = dg_query_build(&(*out)->snapshot, query);
 	if (rc && *out) {
 		daos_gpu_object_release(*out);

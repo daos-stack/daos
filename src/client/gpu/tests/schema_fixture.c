@@ -114,3 +114,9 @@ dg_schema_query_reply(int32_t rc, uint32_t version, uint64_t epoch, uint64_t key
 	return crt_native_cart_run(CQF_obj_query_key_v10.crf_proc_out, &q, CRT_PROC_ENCODE, out,
 				   capacity, NULL, NULL, used);
 }
+
+uint32_t
+dg_schema_group(uint64_t hash, uint32_t count)
+{
+	return d_hash_jump(hash, count);
+}

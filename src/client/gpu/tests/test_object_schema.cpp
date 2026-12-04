@@ -17,7 +17,13 @@ main()
 		dg_object_binding binding;
 		uint8_t           cpu[1024], gpu[2048];
 	};
-	auto     storage  = std::make_unique<scratch>();
+	auto     storage = std::make_unique<scratch>();
+	uint64_t hash    = 0x123456789abcdef0ULL;
+	for (uint32_t count = 1; count <= DG_MAX_SHARDS; count++)
+		for (unsigned i = 0; i < 1000; i++) {
+			hash = hash * 2862933555777941757ULL + 1;
+			assert(placement_group(hash, count) == dg_schema_group(hash, count));
+		}
 	unsigned shapes[] = {1, 7, 8, 16, 31, 64};
 	for (unsigned length : shapes) {
 		auto &binding = storage->binding;

@@ -10,8 +10,8 @@ There is no CPU request service or implicit fallback.
 
 ## Supported subset
 
-- Object protocol v10; one pre-opened `DAOS_OT_MULTI_HASHED` S1 object per client.
-- Exactly one shard and one replica; no EC, checksums, deduplication, compression
+- Object protocol v10; one pre-opened `DAOS_OT_MULTI_HASHED` object per client.
+- Up to 128 non-replicated shards; no EC, checksums, deduplication, compression
   or encryption. Setup rejects those container/object configurations.
 - One `DAOS_IOD_SINGLE` value per request, 1 byte to 1 GiB, in one contiguous
   registered GPU allocation. No record arrays or multi-IOD requests.
@@ -75,7 +75,7 @@ scons -j8 --build-deps=yes CART_NATIVE_GPUNETIO=yes install
 ./install/bin/native_gpu_object_smoke POOL CONTAINER eth1 LOCAL_IPV4
 ```
 
-The storage smoke selects GPU 0. It allocates a new S1 object, runs 32 update/fetch
+The storage smoke selects GPU 0. It allocates a new SX object, runs 32 update/fetch
 cycles of one MiB with different keys and patterns entirely on the GPU, then
 independently verifies the final value through the CPU object API. It punches
 only its newly allocated object during cleanup. The CPU waits for the kernel;

@@ -234,6 +234,24 @@ dg_query_build(const struct dg_object_snapshot *e, struct dg_query_plan *p)
 				     p->bytes, sizeof(p->bytes), NULL, NULL, &n);
 	if (rc)
 		return rc;
+	uint8_t probe[DG_OBJECT_TEMPLATE_SIZE];
+	size_t  probe_size = 0;
+	q.okqi_epoch       = 0;
+	rc = crt_native_cart_run(CQF_obj_query_key_v10.crf_proc_in, &q, CRT_PROC_ENCODE, probe,
+				 sizeof(probe), NULL, NULL, &probe_size);
+	if (rc || probe_size != n)
+		return rc ? rc : -DER_PROTO;
+	uint32_t changed = 0;
+	for (uint32_t i = 0; i < n; i++)
+		if (probe[i] != p->bytes[i]) {
+			if (!changed)
+				p->epoch_offset = i;
+			if (i != p->epoch_offset + changed || probe[i] || p->bytes[i] != 255)
+				return -DER_PROTO;
+			changed++;
+		}
+	if (changed != 8 || p->epoch_offset < 8)
+		return -DER_PROTO;
 	p->opcode      = DAOS_RPC_OPCODE(DAOS_OBJ_RPC_QUERY_KEY, DAOS_OBJ_MODULE, DAOS_OBJ_VERSION);
 	p->map_version = e->version;
 	p->rank        = e->rank;

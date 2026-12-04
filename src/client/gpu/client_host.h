@@ -17,8 +17,8 @@ struct options {
 	uint64_t clock_lifetime_ns = 300ULL * 1000000000;
 };
 /* Setup may execute CPU DAOS APIs, then CPU involvement ends until teardown or
- * explicit recovery. Exactly one open S1/MULTI_HASHED object per client in this
- * initial factory. Keep pool/container handles and CUDA payload allocations
+ * explicit recovery. One pre-opened MULTI_HASHED object with up to DG_MAX_SHARDS
+ * non-replicated shards per client. Keep pool/container handles and CUDA payload allocations
  * alive until destroy succeeds. The stream exclusively owns client progress.
  * Returns positive errno (transport/CUDA setup) or negative DER (DAOS setup).
  * On partial cleanup error, *out retains a handle even on a failed create.
