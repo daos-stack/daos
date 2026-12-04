@@ -56,7 +56,7 @@ range_cb(struct shard *sh, daos_epoch_t lo, daos_epoch_t hi, bool force_scan, da
 	if (!sh->sh_valid)
 		return ec_agg_range_no_boundary(force_scan);
 
-	switch (ec_agg_range_begin(&ar, &epr, force_scan, sh->sh_agg_eph, sh->sh_map_ver, now,
+	switch (ec_agg_range_begin(&ar, &epr, force_scan, sh->sh_agg_eph, sh->sh_map_ver, now, 0,
 				   &sh->sh_update_ts)) {
 	case EC_AGG_RANGE_SKIP:
 		return 0;
@@ -340,7 +340,8 @@ object_filter(void **state)
 	daos_epoch_t        ts  = 300;
 
 	/* incremental scan: everything at or below the aggregation epoch was processed */
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, &ts), EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 0, &ts),
+			 EC_AGG_RANGE_SCAN);
 	assert_true(ec_agg_range_skip_obj(&ar, 100));
 	assert_false(ec_agg_range_skip_obj(&ar, 101));
 	/* not known */
@@ -349,19 +350,85 @@ object_filter(void **state)
 
 	/* same if the range starts right above the aggregation epoch, i.e. after a snapshot */
 	epr.epr_lo = 101;
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, &ts), EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 0, &ts),
+			 EC_AGG_RANGE_SCAN);
 	assert_true(ec_agg_range_skip_obj(&ar, 100));
 	assert_false(ec_agg_range_skip_obj(&ar, 101));
 
 	/* forced scan: the aggregation epoch does not count, the lower bound is inclusive */
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 420, &ts), EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 420, 0, &ts),
+			 EC_AGG_RANGE_SCAN);
 	assert_true(ec_agg_range_skip_obj(&ar, 100));
 	assert_false(ec_agg_range_skip_obj(&ar, 101));
 	assert_false(ec_agg_range_skip_obj(&ar, 150));
 
 	epr.epr_lo = 0;
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 420, &ts), EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 420, 0, &ts),
+			 EC_AGG_RANGE_SCAN);
 	assert_false(ec_agg_range_skip_obj(&ar, 1));
+}
+
+/* Which keys of an object which passed a range leaves out, by the write timestamp cache. */
+static void
+key_filter(void **state)
+{
+	struct ec_agg_range ar;
+	daos_epoch_range_t  epr = {.epr_lo = 0, .epr_hi = 150};
+	daos_epoch_t        ts  = 300;
+
+	/* no write without DTX since the container child was created at 50, which the aggregation
+	 * epoch passed: as for an object, but for a miss of the cache
+	 */
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 50, &ts),
+			 EC_AGG_RANGE_SCAN);
+	assert_true(ec_agg_range_skip_key(&ar, 100));
+	assert_false(ec_agg_range_skip_key(&ar, 101));
+	assert_false(ec_agg_range_skip_key(&ar, DAOS_EPOCH_MAX));
+
+	/* The container child was created at 110, the aggregation epoch did not reach it. The cache
+	 * is of the xstream and can be older than the child: an entry for a write before a
+	 * migration which the child does not know about.
+	 */
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 110, &ts),
+			 EC_AGG_RANGE_SCAN);
+	assert_false(ec_agg_range_skip_key(&ar, 90));
+	/* not known at all */
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 0, &ts),
+			 EC_AGG_RANGE_SCAN);
+	assert_false(ec_agg_range_skip_key(&ar, 90));
+
+	/* a migration wrote at 110, above the aggregation epoch: the cache may have an older write
+	 * for the key of what was migrated
+	 */
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 110, &ts),
+			 EC_AGG_RANGE_SCAN);
+	assert_false(ec_agg_range_skip_key(&ar, 90));
+	assert_false(ec_agg_range_skip_key(&ar, 100));
+	/* the object filter does not depend on it */
+	assert_true(ec_agg_range_skip_obj(&ar, 100));
+
+	/* the aggregation epoch reached it: everything written by then was visited */
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 110, 5, 420, 110, &ts),
+			 EC_AGG_RANGE_SCAN);
+	assert_true(ec_agg_range_skip_key(&ar, 90));
+	assert_true(ec_agg_range_skip_key(&ar, 110));
+	assert_false(ec_agg_range_skip_key(&ar, 111));
+
+	/* forced scan: by the lower bound of the range, which is inclusive */
+	epr.epr_lo = 101;
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 420, 50, &ts),
+			 EC_AGG_RANGE_SCAN);
+	assert_true(ec_agg_range_skip_key(&ar, 100));
+	assert_false(ec_agg_range_skip_key(&ar, 101));
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 420, 110, &ts),
+			 EC_AGG_RANGE_SCAN);
+	assert_false(ec_agg_range_skip_key(&ar, 100));
+
+	/* a range which is left to a later round */
+	epr.epr_lo = 102;
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 50, &ts),
+			 EC_AGG_RANGE_SKIP);
+	assert_false(ec_agg_range_skip_key(&ar, 90));
 }
 
 /* A forced scan of a range in which nothing was written is idle, and is done. It does not move
@@ -398,6 +465,7 @@ main(int argc, char **argv)
 	    cmocka_unit_test(map_update_during_busy_retry),
 	    cmocka_unit_test(no_boundary),
 	    cmocka_unit_test(object_filter),
+	    cmocka_unit_test(key_filter),
 	    cmocka_unit_test(forced_scan_idle),
 	};
 

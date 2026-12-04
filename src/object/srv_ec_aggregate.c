@@ -2668,14 +2668,22 @@ agg_filter(daos_handle_t ih, vos_iter_desc_t *desc, void *cb_arg, unsigned int *
 	}
 
 check:
-	/* Only an object can be left out, by the epoch of its latest write. No key of an object
-	 * which passed is left out, see VOS_IT_AGG_LAST_WRITE.
+	/* An object is left out by the epoch of its latest write, a key of an object which passed
+	 * by the write timestamp cache if that can be relied on, see VOS_IT_AGG_LAST_WRITE.
 	 */
-	if (desc->id_type == VOS_ITER_OBJ &&
-	    ec_agg_range_skip_obj(&agg_param->ap_range, desc->id_agg_write)) {
-		D_DEBUG(DB_EPC, "Skip oid:" DF_UOID " last write=" DF_X64 " filter=" DF_X64 "\n",
-			DP_UOID(desc->id_oid), desc->id_agg_write,
-			agg_param->ap_range.ar_filter_eph);
+	if (desc->id_type == VOS_ITER_OBJ
+		? ec_agg_range_skip_obj(&agg_param->ap_range, desc->id_agg_write)
+		: ec_agg_range_skip_key(&agg_param->ap_range, desc->id_agg_write)) {
+		if (desc->id_type == VOS_ITER_OBJ)
+			D_DEBUG(DB_EPC,
+				"Skip oid:" DF_UOID " last write=" DF_X64 " filter=" DF_X64 "\n",
+				DP_UOID(desc->id_oid), desc->id_agg_write,
+				agg_param->ap_range.ar_filter_eph);
+		else
+			D_DEBUG(DB_EPC,
+				"Skip key:" DF_KEY " last write=" DF_X64 " filter=" DF_X64 "\n",
+				DP_KEY(&desc->id_key), desc->id_agg_write,
+				agg_param->ap_range.ar_filter_eph);
 		agg_param->ap_credits += EC_AGG_FILTER_CREDITS;
 		*acts = VOS_ITER_CB_SKIP;
 		goto done;
@@ -3008,7 +3016,7 @@ cont_ec_aggregate_cb(struct ds_cont_child *cont, daos_epoch_range_t *epr,
 	ec_agg_param->ap_min_unagg_eph = DAOS_EPOCH_MAX;
 	switch (ec_agg_range_begin(range, epr, flags & VOS_AGG_FL_FORCE_SCAN, cont->sc_ec_agg_eph,
 				   cont->sc_pool->spc_map_version, d_hlc_get(),
-				   &cont->sc_ec_update_timestamp)) {
+				   cont->sc_ec_nontx_timestamp, &cont->sc_ec_update_timestamp)) {
 	case EC_AGG_RANGE_SKIP:
 		D_DEBUG(DB_EPC,
 			DF_CONT " range " DF_X64 "-" DF_X64 " does not continue " DF_X64 "\n",

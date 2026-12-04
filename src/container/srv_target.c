@@ -691,6 +691,11 @@ cont_child_alloc_ref(void *co_uuid, unsigned int ksize, void *po_uuid,
 	if (cont == NULL)
 		return -DER_NOMEM;
 
+	/* What was written without DTX before is not known. The write timestamp cache of the keys
+	 * can be older than this container child: it belongs to the xstream.
+	 */
+	cont->sc_ec_nontx_timestamp = d_hlc_get();
+
 	rc = ABT_mutex_create(&cont->sc_open_mutex);
 	if (rc != ABT_SUCCESS) {
 		rc = dss_abterr2der(rc);
@@ -2965,4 +2970,11 @@ void
 ds_cont_ec_timestamp_update(struct ds_cont_child *cont)
 {
 	cont->sc_ec_update_timestamp = d_hlc_get();
+}
+
+void
+ds_cont_ec_nontx_timestamp_update(struct ds_cont_child *cont)
+{
+	cont->sc_ec_update_timestamp = d_hlc_get();
+	cont->sc_ec_nontx_timestamp  = cont->sc_ec_update_timestamp;
 }

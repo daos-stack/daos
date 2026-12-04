@@ -2031,7 +2031,7 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 out:
 	if (cont != NULL) {
 		if (ec_touched)
-			ds_cont_ec_timestamp_update(cont);
+			ds_cont_ec_nontx_timestamp_update(cont);
 		ds_cont_child_put(cont);
 	}
 	return rc;

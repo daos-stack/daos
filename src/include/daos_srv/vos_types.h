@@ -397,10 +397,10 @@ enum {
 	VOS_IT_FOR_AGG = (1 << 9),
 	/** Checking whether the target is aborted or not. */
 	VOS_IT_FOR_CHECK = (1 << 10),
-	/** The filter callback gets the epoch of the latest write of an object as id_agg_write,
-	 *  DAOS_EPOCH_MAX if it is not known, and DAOS_EPOCH_MAX for a key. The timestamp of the
-	 *  writes which need aggregation is not used: it is an approximation, and is not
-	 *  maintained by every version or for every write.
+	/** The filter callback gets the epoch of the latest write as id_agg_write, rather than the
+	 *  stored timestamp of the writes which need aggregation, which is not maintained for
+	 *  every write. Object: vo_max_write. Key: the write timestamp cache, which a write
+	 *  without DTX does not update. DAOS_EPOCH_MAX if it is not known.
 	 */
 	VOS_IT_AGG_LAST_WRITE = (1 << 11),
 	/** Mask for all flags */

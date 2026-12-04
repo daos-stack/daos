@@ -49,6 +49,8 @@ struct ec_agg_range {
 	bool         ar_force;
 	/** Nothing to do for an object which was last written at or below this epoch. */
 	daos_epoch_t ar_filter_eph;
+	/** The write timestamp cache of the keys can be relied on, see ec_agg_range_skip_key(). */
+	bool         ar_key_filter;
 };
 
 /**
@@ -64,6 +66,20 @@ ec_agg_range_skip_obj(const struct ec_agg_range *ar, daos_epoch_t last_write)
 }
 
 /**
+ * A key of an object which passed is left out by its last write in the write timestamp cache.
+ *
+ * The cache does not see a write without DTX (migration), so it is only relied on once what was
+ * processed covers the last of those writes, see ar_key_filter.
+ *
+ * \param[in] last_write	What the cache has for the key, DAOS_EPOCH_MAX on a miss.
+ */
+static inline bool
+ec_agg_range_skip_key(const struct ec_agg_range *ar, daos_epoch_t last_write)
+{
+	return ar->ar_key_filter && last_write != 0 && last_write <= ar->ar_filter_eph;
+}
+
+/**
  * Start a range.
  *
  * \param[in] epr		The range, the lower bound is inclusive.
@@ -72,12 +88,15 @@ ec_agg_range_skip_obj(const struct ec_agg_range *ar, daos_epoch_t last_write)
  * \param[in] agg_eph		EC aggregation epoch of the shard.
  * \param[in] map_ver		Pool map version of the target.
  * \param[in] now		Current HLC.
+ * \param[in] nontx_ts		Timestamp of the last update without DTX of the container shard,
+ *				or of the creation of the container child if that is later. Zero
+ *				if it is not known.
  * \param[in,out] update_ts	Timestamp of the last update of the container shard, kept in
  *				memory only.
  */
 static inline enum ec_agg_range_act
 ec_agg_range_begin(struct ec_agg_range *ar, const daos_epoch_range_t *epr, bool force_scan,
-		   daos_epoch_t agg_eph, uint32_t map_ver, daos_epoch_t now,
+		   daos_epoch_t agg_eph, uint32_t map_ver, daos_epoch_t now, daos_epoch_t nontx_ts,
 		   daos_epoch_t *update_ts)
 {
 	/* Not known after a restart. Whatever was written before is older than now, and is not
@@ -91,6 +110,7 @@ ec_agg_range_begin(struct ec_agg_range *ar, const daos_epoch_range_t *epr, bool 
 	ar->ar_map_ver    = map_ver;
 	ar->ar_force      = force_scan;
 	ar->ar_filter_eph = 0;
+	ar->ar_key_filter = false;
 
 	/* Only a range which continues what was processed can move the aggregation epoch. The
 	 * range before this one was not completed, or the epoch was reset: an incremental scan
@@ -107,6 +127,8 @@ ec_agg_range_begin(struct ec_agg_range *ar, const daos_epoch_range_t *epr, bool 
 
 	if (ar->ar_filter_eph != 0 && ar->ar_filter_eph >= *update_ts)
 		return EC_AGG_RANGE_IDLE;
+
+	ar->ar_key_filter = nontx_ts != 0 && ar->ar_filter_eph >= nontx_ts;
 
 	return EC_AGG_RANGE_SCAN;
 }

@@ -3112,8 +3112,8 @@ agg_write_iterate(struct io_test_args *arg, uint32_t flags, struct agg_write_inf
 }
 
 /* With VOS_IT_AGG_LAST_WRITE the filter callback gets the epoch of the latest write of the object,
- * and nothing which allows to leave a key out, rather than the timestamp of the last write which
- * needs aggregation: that one is not updated by every write.
+ * and what the write timestamp cache has for a key, rather than the timestamp of the last write
+ * which needs aggregation: that one is not updated by every write.
  */
 static void
 iter_agg_last_write_test(void **state)
@@ -3121,6 +3121,8 @@ iter_agg_last_write_test(void **state)
 	struct io_test_args  *arg = *state;
 	struct agg_write_info info;
 	struct vos_obj_df    *obj_df;
+	struct dtx_handle    *dth;
+	daos_epoch_t          tx_epoch;
 	daos_key_t            dkey;
 	daos_iod_t            iod = {0};
 	daos_recx_t           recx;
@@ -3174,13 +3176,45 @@ iter_agg_last_write_test(void **state)
 	assert_true(info.awi_dkey == DAOS_EPOCH_MAX);
 	assert_true(info.awi_akey == DAOS_EPOCH_MAX);
 
+	/* A write with DTX is seen by the write timestamp cache of the keys. Its epoch has to be
+	 * above the bound of the container, which is the HLC of the open.
+	 */
+	tx_epoch      = d_hlc_get();
+	arg->ta_flags = TF_ZERO_COPY;
+	recx.rx_idx   = 2000;
+	vts_dtx_begin(&arg->oid, arg->ctx.tc_co_hdl, tx_epoch, 0, &dth);
+	rc = io_test_obj_update(arg, tx_epoch, 0, &dkey, &iod, &sgl, dth, true);
+	assert_rc_equal(rc, 0);
+	vts_dtx_end(dth);
+	arg->ta_flags = 0;
+	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
+	assert_true(info.awi_obj == tx_epoch);
+	assert_true(info.awi_dkey == tx_epoch);
+	assert_true(info.awi_akey == tx_epoch);
+
+	/* A later one without DTX, as of migration, is not: the keys still report the write
+	 * before it, only the object tells. The caller has to know about such writes.
+	 */
+	recx.rx_idx = 3000;
+	rc          = io_test_obj_update(arg, tx_epoch + 1, 0, &dkey, &iod, &sgl, NULL, true);
+	assert_rc_equal(rc, 0);
+	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
+	assert_true(info.awi_obj == tx_epoch + 1);
+	assert_true(info.awi_dkey == tx_epoch);
+	assert_true(info.awi_akey == tx_epoch);
+
+	/* the stored timestamp is still what the iterator gives without the flag */
+	agg_write_iterate(arg, 0, &info);
+	assert_int_equal(info.awi_obj, 20);
+	assert_int_equal(info.awi_akey, 20);
+
 	/* the epoch of the latest write of the object is not known */
 	rc = vos_oi_find(vos_hdl2cont(arg->ctx.tc_co_hdl), arg->oid, &obj_df, NULL);
 	assert_rc_equal(rc, 0);
 	obj_df->vo_max_write = 0;
 	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
 	assert_true(info.awi_obj == DAOS_EPOCH_MAX);
-	obj_df->vo_max_write = 30;
+	obj_df->vo_max_write = tx_epoch + 1;
 
 	arg->ta_flags = old_flags;
 }
