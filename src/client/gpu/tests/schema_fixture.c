@@ -126,3 +126,32 @@ dg_schema_group(uint64_t hash, uint32_t count)
 {
 	return d_hash_jump(hash, count);
 }
+
+int
+dg_schema_namespace(uint32_t length, struct dg_namespace_plan *p, void **out)
+{
+	struct dg_object_binding *binding;
+	D_ALLOC_PTR(binding);
+	if (!binding)
+		return -DER_NOMEM;
+	int rc = dg_schema_fixture(length, 9, binding, out);
+	D_FREE(binding);
+	if (rc)
+		return rc;
+	struct dg_object_snapshot *s = *out;
+	s->array                     = 2;
+	s->oid.id_layout_ver         = 2;
+	rc                           = dg_namespace_build(s, p);
+	if (rc) {
+		free(s);
+		*out = NULL;
+	}
+	return rc;
+}
+int
+dg_schema_namespace_reference(void *p, uint32_t mode, struct dg_oid id, uint32_t shard,
+			      const void *name, uint64_t stamp, const uint8_t uuid[16],
+			      const void *bulk, void *out, size_t cap, size_t *used)
+{
+	return dg_namespace_reference(p, mode, id, shard, name, stamp, uuid, bulk, out, cap, used);
+}

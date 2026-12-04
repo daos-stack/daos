@@ -23,6 +23,7 @@ def scons():
                + '-Xcompiler=-fPIC -DDOCA_ALLOW_EXPERIMENTAL_API '
                + '$_CPPDEFFLAGS $_CPPINCFLAGS -c $SOURCE -o $TARGET')
     objects = denv.Command('client.os', 'client.cu', command)
+    objects += denv.Command('namespace.os', 'namespace.cu', command)
     Depends(objects, headers)
     library = denv.d_library('daos_gpu', objects)
     denv.Install('$PREFIX/lib64/', library)
@@ -53,6 +54,12 @@ def scons():
     Depends(dfs_smoke, library)
     Alias('native_gpu_dfs_smoke', dfs_smoke)
     smoke_env.Install('$PREFIX/bin/', dfs_smoke)
+    ns_object = smoke_env.Command('tests/namespace_smoke.o', 'tests/namespace_smoke.cu', command)
+    Depends(ns_object, headers)
+    ns_smoke = smoke_env.d_program('native_gpu_namespace_smoke', ns_object)
+    Depends(ns_smoke, library)
+    Alias('native_gpu_namespace_smoke', ns_smoke)
+    smoke_env.Install('$PREFIX/bin/', ns_smoke)
 
 
 if __name__ == 'SCons.Script':

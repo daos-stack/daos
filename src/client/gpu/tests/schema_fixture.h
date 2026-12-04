@@ -5,6 +5,7 @@
 #ifndef DAOS_GPU_SCHEMA_FIXTURE_H
 #define DAOS_GPU_SCHEMA_FIXTURE_H
 #include "../object_types.h"
+#include "../namespace_types.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -25,6 +26,11 @@ dg_schema_array_reference(void *, uint32_t, uint64_t, uint64_t, uint64_t, uint64
 int
 dg_schema_query_reply(int32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, void *, size_t,
 		      size_t *);
+int
+dg_schema_namespace(uint32_t, struct dg_namespace_plan *, void **);
+int
+dg_schema_namespace_reference(void *, uint32_t, struct dg_oid, uint32_t, const void *, uint64_t,
+			      const uint8_t[16], const void *, void *, size_t, size_t *);
 uint32_t
 dg_schema_group(uint64_t, uint32_t);
 #ifdef __cplusplus

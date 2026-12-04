@@ -6,6 +6,7 @@
 #define DAOS_GPU_DFS_HOST_H
 #include <daos_fs.h>
 #include "oid_types.h"
+#include "namespace_types.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,6 +21,8 @@ daos_gpu_dfs_open(dfs_t *, dfs_obj_t *, daos_handle_t *, uint64_t *chunk, uint32
  * The caller must not duplicate/reinitialize the returned live lease.
  * Returns positive errno, consistently with libdfs.
  */
+int
+daos_gpu_dfs_namespace_open(dfs_t *, daos_handle_t *, struct dg_namespace_mount *);
 int
 daos_gpu_dfs_oid_reserve(dfs_t *, uint32_t count, daos_oclass_id_t file_class,
 			 daos_oclass_id_t directory_class, struct dg_oid_lease *);

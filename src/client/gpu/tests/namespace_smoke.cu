@@ -1,0 +1,209 @@
+/*
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+/* GPU-only namespace requests against a normal CPU DAOS server. */
+#include "../namespace.cuh"
+#include "../namespace_host.h"
+extern "C" {
+#include "../../../cart/native/provider.h"
+#include <daos.h>
+}
+#include <cuda_runtime.h>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
+using namespace daos_gpu;
+struct names {
+	char     directory[64];
+	unsigned length;
+};
+__device__ static bool
+wait(namespace_device &d, ticket t, result &out)
+{
+	auto &q = *d.engine->queue;
+	for (;;) {
+		auto rc = poll(q, t, out);
+		if (rc == status::ok)
+			return release(q, t) == status::ok;
+		if (rc != status::again)
+			return false;
+		rc = progress(d);
+		if (rc != status::ok && rc != status::again)
+			return false;
+	}
+}
+__device__ static bool
+command(namespace_device &d, opcode op, uint32_t parent, const char *name, unsigned length,
+	unsigned mode, result &r)
+{
+	ticket t{};
+	return namespace_request(*d.engine->queue, 0, op, parent, name, length, mode, t) ==
+		   status::ok &&
+	       wait(d, t, r);
+}
+__device__ static bool
+close_handle(namespace_device &d, uint32_t handle)
+{
+	ticket t{};
+	result r{};
+	return namespace_close(*d.engine->queue, 0, handle, t) == status::ok && wait(d, t, r) &&
+	       r.code == status::ok;
+}
+__global__ static void
+exercise(namespace_device d, names n, int *out)
+{
+	if (threadIdx.x || blockIdx.x)
+		return;
+	result r{};
+	if (!command(d, opcode::mkdir, 1u << 16, n.directory, n.length, 0750, r) ||
+	    r.code != status::ok) {
+		*out = 1;
+		return;
+	}
+	uint32_t directory = uint32_t(r.value);
+	if (!command(d, opcode::create, directory, "child", 5, 0600, r) || r.code != status::ok) {
+		*out = 2;
+		return;
+	}
+	uint32_t file = uint32_t(r.value);
+	if (!close_handle(d, file)) {
+		*out = 3;
+		return;
+	}
+	if (!command(d, opcode::lookup, directory, "child", 5, 0, r) || r.code != status::ok) {
+		*out = 4;
+		return;
+	}
+	file = uint32_t(r.value);
+	if (!command(d, opcode::create, directory, "child", 5, 0600, r) ||
+	    r.code != status::backend || r.backend_rc != -1004 || r.flags) {
+		*out = 5;
+		return;
+	}
+	if (!command(d, opcode::lookup, directory, "missing", 7, 0, r) ||
+	    r.code != status::backend || r.backend_rc != -1005 || r.flags) {
+		*out = 6;
+		return;
+	}
+	if (!close_handle(d, file) || !close_handle(d, directory)) {
+		*out = 7;
+		return;
+	}
+	*out = 0;
+}
+int
+main(int argc, char **argv)
+{
+	if (argc != 5) {
+		fprintf(stderr, "usage: %s POOL POSIX_CONTAINER IFACE LOCAL_IPV4\n", argv[0]);
+		return 2;
+	}
+	daos_handle_t     poh = DAOS_HDL_INVAL, coh = DAOS_HDL_INVAL;
+	dfs_t            *dfs = nullptr;
+	dfs_obj_t        *dir = nullptr, *file = nullptr;
+	namespace_client *owner = nullptr;
+	namespace_device  gpu{};
+	crt_native_config config{};
+	char             *device      = nullptr;
+	cudaStream_t      stream      = nullptr;
+	int              *result      = nullptr;
+	int               rc          = daos_init();
+	bool              initialized = !rc;
+	if (!rc)
+		rc = daos_pool_connect(argv[1], nullptr, DAOS_PC_RW, &poh, nullptr, nullptr);
+	if (!rc)
+		rc = daos_cont_open(poh, argv[2], DAOS_COO_RW, &coh, nullptr, nullptr);
+	if (!rc)
+		rc = dfs_mount(poh, coh, O_RDWR, &dfs);
+	auto *provider = crt_native_provider_find("doca+rc");
+	if (!rc && !provider)
+		rc = ENOTSUP;
+	if (!rc)
+		rc = provider->configure(argv[3], argv[4], nullptr, &config, &device);
+	config.execution  = CRT_NATIVE_EXEC_GPU;
+	config.gpu_device = 0;
+	if (!rc &&
+	    (cudaSetDevice(0) != cudaSuccess ||
+	     cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess ||
+	     cudaMallocManaged(reinterpret_cast<void **>(&result), sizeof(*result)) != cudaSuccess))
+		rc = EIO;
+	if (!rc)
+		rc = namespace_client_create(dfs, &config, argv[4], options{}, stream, 16, 1024,
+					     &owner, &gpu);
+	names n{};
+	snprintf(n.directory, sizeof(n.directory), "gpu-namespace-%ld", long(getpid()));
+	n.length = unsigned(strlen(n.directory));
+	if (!rc) {
+		*result = -1;
+		exercise<<<1, 1, 0, stream>>>(gpu, n, result);
+		if (cudaGetLastError() != cudaSuccess ||
+		    cudaStreamSynchronize(stream) != cudaSuccess || *result) {
+			fprintf(stderr, "namespace GPU phase failed at stage %d\n", *result);
+			rc = EIO;
+		}
+	}
+	int cleanup = namespace_client_destroy(owner);
+	if (cleanup) {
+		fprintf(stderr,
+			"namespace QP revocation failed: %d; retaining resources until exit\n",
+			cleanup);
+		return 1;
+	}
+	// CPU verification begins only after the GPU stream and sessions stop.
+	if (!rc)
+		rc = dfs_open(dfs, nullptr, n.directory, S_IFDIR, O_RDONLY, 0, 0, nullptr, &dir);
+	if (!rc)
+		rc = dfs_open(dfs, dir, "child", S_IFREG, O_RDONLY, 0, 0, nullptr, &file);
+	daos_size_t size = 0;
+	if (!rc)
+		rc = dfs_get_size(dfs, file, &size);
+	if (!rc && size)
+		rc = EIO;
+	if (file)
+		dfs_release(file);
+	if (dir)
+		dfs_release(dir);
+	if (dfs) {
+		if (!rc) {
+			cleanup = dfs_remove(dfs, nullptr, n.directory, true, nullptr);
+			if (!rc)
+				rc = cleanup;
+		} else {
+			fprintf(stderr,
+				"test namespace, if created, retained as %s for inspection\n",
+				n.directory);
+		}
+		cleanup = dfs_umount(dfs);
+		if (!rc)
+			rc = cleanup;
+	}
+	if (daos_handle_is_valid(coh)) {
+		cleanup = daos_cont_close(coh, nullptr);
+		if (!rc)
+			rc = cleanup;
+	}
+	if (daos_handle_is_valid(poh)) {
+		cleanup = daos_pool_disconnect(poh, nullptr);
+		if (!rc)
+			rc = cleanup;
+	}
+	if (initialized) {
+		cleanup = daos_fini();
+		if (!rc)
+			rc = cleanup;
+	}
+	if (result)
+		cudaFree(result);
+	if (stream)
+		cudaStreamDestroy(stream);
+	free(device);
+	if (rc)
+		fprintf(stderr, "GPU namespace smoke failed: %d\n", rc);
+	else
+		puts("GPU mkdir/create/lookup/close and CPU DFS lookup verification passed");
+	return rc ? 1 : 0;
+}

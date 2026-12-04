@@ -89,7 +89,7 @@ make -C src/client/gpu test BUILD=/tmp/daos-gpu-dfs-tests
 
 They test chunk boundaries, holes, EOF, pinned epochs, permissions, buffer
 bounds, zero-length I/O, cancellation, partial errors and timeout ownership.
-The real-serializer suite compares 1,920 KV/array/punch requests, validates EOF-query
+The real-serializer suite compares 2,176 KV/array/punch/namespace requests, validates EOF-query
 replies and exercises truncated encoding cleanup. SDK-header CUDA syntax checks
 are possible on macOS, but do not validate NVCC linking, NIC DMA ordering or
 storage execution. Run the real DFS smoke on the target node before relying on
@@ -169,3 +169,6 @@ returns `status::exhausted`, without wrapping. Stop device work before reserving
 and installing a new lease. Never copy/reset a live allocator, persist/replay a
 used lease, or install the same lease in independent allocators. A lease is an
 allocation grant, not proof that its objects exist or have a supported layout.
+
+GPU component namespace operations and dynamic OID placement are documented
+in [NAMESPACE.md](NAMESPACE.md), including the currently unsupported APIs.

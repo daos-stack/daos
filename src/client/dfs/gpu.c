@@ -57,3 +57,34 @@ daos_gpu_dfs_open(dfs_t *dfs, dfs_obj_t *obj, daos_handle_t *out, uint64_t *chun
 	rc = daos_obj_open(dfs->coh, obj->oid, *writable ? DAOS_OO_RW : DAOS_OO_RO, out, NULL);
 	return daos_der2errno(rc);
 }
+
+int
+daos_gpu_dfs_namespace_open(dfs_t *dfs, daos_handle_t *oh, struct dg_namespace_mount *out)
+{
+	if (!oh || !out)
+		return EINVAL;
+	*oh = DAOS_HDL_INVAL;
+	memset(out, 0, sizeof(*out));
+	if (!dfs || !dfs->mounted)
+		return EINVAL;
+	const uint16_t endian = 1;
+	if (END_IDX != 88 || sizeof(mode_t) != 4 || sizeof(daos_oclass_id_t) != 4 ||
+	    sizeof(uid_t) != 4 || sizeof(gid_t) != 4 || *(const uint8_t *)&endian != 1)
+		return ENOTSUP;
+	if (dfs->layout_v != DFS_LAYOUT_VERSION || dfs->use_dtx || daos_handle_is_valid(dfs->th))
+		return ENOTSUP;
+	int rc = daos_obj_open(dfs->coh, dfs->root.oid,
+			       dfs->amode == O_RDWR ? DAOS_OO_RW : DAOS_OO_RO, oh, NULL);
+	if (rc)
+		return daos_der2errno(rc);
+	out->root              = (struct dg_oid){dfs->root.oid.lo, dfs->root.oid.hi};
+	out->root_mode         = dfs->root.mode;
+	out->root_object_class = dfs->root.d.oclass;
+	out->root_uid          = dfs->root_stbuf.st_uid;
+	out->root_gid          = dfs->root_stbuf.st_gid;
+	out->uid               = geteuid();
+	out->gid               = getegid();
+	out->chunk_size = dfs->root.d.chunk_size ? dfs->root.d.chunk_size : dfs->attr.da_chunk_size;
+	out->writable   = dfs->amode == O_RDWR;
+	return 0;
+}

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include "../dfs.cuh"
+#include "../namespace.cuh"
 #include "schema_fixture.h"
 #include <cassert>
 #include <cstdio>
@@ -24,6 +25,57 @@ main()
 			hash = hash * 2862933555777941757ULL + 1;
 			assert(placement_group(hash, count) == dg_schema_group(hash, count));
 		}
+	auto ns = std::make_unique<dg_namespace_plan>();
+	for (uint32_t length : {1u, 7u, 8u, 31u, 64u, 127u, 254u, 255u}) {
+		void *fixture = nullptr;
+		assert(!dg_schema_namespace(length, ns.get(), &fixture));
+		assert(binding_valid(ns->binding));
+		for (auto mode : {DG_FETCH, DG_UPDATE}) {
+			for (unsigned iteration = 0; iteration < 16; iteration++) {
+				auto &binding = storage->binding;
+				binding       = ns->binding;
+				dg_oid           oid{0x1234567890abcdefULL + iteration,
+                                           (1ULL << 48) | (65535ULL << 32) | iteration};
+				dg_layout_target target{7, 3, {0}};
+				uint32_t         shard = iteration * 3;
+				assert(namespace_rebind_plan(binding.fetch, ns->fetch, oid, shard,
+							     target));
+				assert(namespace_rebind_plan(binding.update, ns->update, oid, shard,
+							     target));
+				request q{};
+				q.dkey_length = length;
+				q.akey_length = 9;
+				q.length      = 88;
+				for (uint32_t b = 0; b < length; b++)
+					q.dkey[b] = uint8_t(b + iteration);
+				memcpy(q.akey, "DFS_INODE", 9);
+				uint8_t                  uuid[16] = {1};
+				crt_gpu::bulk_descriptor d{};
+				d.lease_id    = (1ULL << 32) | 1;
+				d.count       = 1;
+				d.length      = 88;
+				d.access      = mode == DG_UPDATE ? CRT_NATIVE_REMOTE_READ
+								  : CRT_NATIVE_REMOTE_WRITE;
+				d.segments[0] = {0x123456780000ULL, 88, 123};
+				uint8_t        field[44];
+				crt_gpu::codec packed(field, 44, false);
+				assert(crt_gpu::bulk_encode(packed, &d) == crt_gpu::error::ok);
+				uint64_t stamp = 0x123456789ab0000ULL + iteration;
+				size_t   cpu   = 0;
+				uint32_t gpu   = 0;
+				assert(!dg_schema_namespace_reference(
+				    fixture, mode, oid, shard, q.dkey, stamp, uuid, field,
+				    storage->cpu, sizeof(storage->cpu), &cpu));
+				const auto &p = mode == DG_UPDATE ? binding.update : binding.fetch;
+				assert(object_encode(p, q, stamp, uuid, (1ULL << 32) | 1,
+						     2000000000, d, storage->gpu,
+						     sizeof(storage->gpu), gpu));
+				assert(gpu == cpu + 40 && !memcmp(storage->cpu, storage->gpu, 8));
+				assert(!memcmp(storage->cpu + 8, storage->gpu + 48, cpu - 8));
+			}
+		}
+		dg_schema_fixture_free(fixture);
+	}
 	unsigned shapes[] = {1, 7, 8, 16, 31, 64};
 	for (unsigned length : shapes) {
 		auto &binding = storage->binding;
@@ -195,6 +247,6 @@ main()
 		}
 		dg_schema_fixture_free(fixture);
 	}
-	puts("GPU objects/DFS: 1920 requests match real CPU v10 serializers; CPU replies decode "
+	puts("GPU objects/DFS: 2176 requests match real CPU v10 serializers; CPU replies decode "
 	     "correctly");
 }
