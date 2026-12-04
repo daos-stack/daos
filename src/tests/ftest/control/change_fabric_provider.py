@@ -204,9 +204,9 @@ class ChangeFabricProvider(IorTestBase):
 
         clients_using_provider, engines_using_provider = self._parse_attachinfo(new_provider)
 
-        if clients_using_provider != len(self.hostlist_clients):
+        if clients_using_provider != len(self.agent_managers[0].hosts):
             self.fail(f"Some DAOS clients not using provider {new_provider}: "
-                      f"want {len(self.hostlist_clients)} found {clients_using_provider}")
+                      f"want {len(self.agent_managers[0].hosts)} found {clients_using_provider}")
         if engines_using_provider != self.server_managers[0].engines:
             self.fail(f"Some DAOS engines not using provider {new_provider}: "
                       f"want {self.server_managers[0].engines} found {engines_using_provider}")
@@ -266,9 +266,9 @@ class ChangeFabricProvider(IorTestBase):
 
         clients_using_provider, engines_using_provider = self._parse_attachinfo(new_provider)
 
-        if clients_using_provider != len(self.hostlist_clients):
+        if clients_using_provider != len(self.agent_managers[0].hosts):
             self.fail(f"Some DAOS clients not using provider {new_provider}: "
-                      f"want {len(self.hostlist_clients)} found {clients_using_provider}")
+                      f"want {len(self.agent_managers[0].hosts)} found {clients_using_provider}")
         if engines_using_provider != self.server_managers[0].engines:
             self.fail(f"Some DAOS engines not using provider {new_provider}: "
                       f"want {self.server_managers[0].engines} found {engines_using_provider}")
@@ -303,9 +303,9 @@ class ChangeFabricProvider(IorTestBase):
 
         clients_using_provider, engines_using_provider = self._parse_attachinfo(original_provider)
 
-        if clients_using_provider != len(self.hostlist_clients):
+        if clients_using_provider != len(self.agent_managers[0].hosts):
             self.fail(f"Some DAOS clients not using provider {original_provider}: "
-                      f"want {len(self.hostlist_clients)} found {clients_using_provider}")
+                      f"want {len(self.agent_managers[0].hosts)} found {clients_using_provider}")
         if engines_using_provider != self.server_managers[0].engines:
             self.fail(f"Some DAOS engines not using provider {original_provider}: "
                       f"want {self.server_managers[0].engines} found {engines_using_provider}")
