@@ -14,6 +14,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,12 +28,12 @@ import (
 	"github.com/daos-stack/daos/src/control/common/proto/ctl"
 	ctlpb "github.com/daos-stack/daos/src/control/common/proto/ctl"
 	"github.com/daos-stack/daos/src/control/common/test"
-	"github.com/daos-stack/daos/src/control/events"
 	"github.com/daos-stack/daos/src/control/lib/control"
 	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/lib/ranklist"
 	"github.com/daos-stack/daos/src/control/logging"
 	"github.com/daos-stack/daos/src/control/provider/system"
+	sysprov "github.com/daos-stack/daos/src/control/provider/system"
 	"github.com/daos-stack/daos/src/control/server/config"
 	"github.com/daos-stack/daos/src/control/server/engine"
 	"github.com/daos-stack/daos/src/control/server/storage"
@@ -1259,6 +1260,10 @@ func TestServer_CtlSvc_StorageScan(t *testing.T) {
 		smbc            *scm.MockBackendConfig
 		tierCfgs        storage.TierConfigs
 		enginesNotReady bool
+		smsc            *system.MockSysConfig
+		targetCount     int
+		ctrlMdPath      string
+		memPageSize     uint64 // Reported by the engine when it is ready: 0 if it did not
 		disableHPs      bool
 		noSrvCfg        bool
 		nilReq          bool
@@ -1679,6 +1684,125 @@ func TestServer_CtlSvc_StorageScan(t *testing.T) {
 				SysMemInfo: control.MockPBSysMemInfo(),
 			},
 		},
+		"ram class scm and nvme with all roles in cfg; usage requested; engine not ready": {
+			tierCfgs: storage.TierConfigs{
+				storage.NewTierConfig().
+					WithStorageClass(storage.ClassRam.String()).
+					WithScmMountPoint("/mnt/daos0").
+					WithScmRamdiskSize(64),
+				storage.NewTierConfig().
+					WithStorageClass(storage.ClassNvme.String()).
+					WithBdevDeviceList(ctrlr.PciAddr).
+					WithBdevDeviceRoles(storage.BdevRoleAll),
+			},
+			targetCount: 5,
+			ctrlMdPath:  "/var/daos/control_meta",
+			memPageSize: 0,
+			smsc: &system.MockSysConfig{
+				GetfsUsageResps: []system.GetfsUsageRetval{
+					{Total: 64 * humanize.GiByte, Avail: 64 * humanize.GiByte},
+				},
+			},
+			smbc: &scm.MockBackendConfig{
+				GetModulesErr: errors.New("scm discover failed"),
+			},
+			req: &ctlpb.StorageScanReq{
+				Scm: &ctlpb.ScanScmReq{
+					Usage: true,
+				},
+			},
+			enginesNotReady: true,
+			// An engine which is not ready did not report its page size yet: it has no
+			// usable space and must not make the scan fail.
+			expResp: &ctlpb.StorageScanResp{
+				Scm: &ctlpb.ScanScmResp{
+					Namespaces: proto.ScmNamespaces{
+						func() *ctlpb.ScmNamespace {
+							ns := proto.MockScmNamespaceRamdisk(0)
+							ns.Mount.Rank = uint32(ranklist.NilRank)
+							return ns
+						}(),
+					},
+					State: new(ctlpb.ResponseState),
+				},
+				SysMemInfo: control.MockPBSysMemInfo(),
+			},
+		},
+		"ram class scm and nvme with all roles in cfg; usage requested; engine ready without page size": {
+			tierCfgs: storage.TierConfigs{
+				storage.NewTierConfig().
+					WithStorageClass(storage.ClassRam.String()).
+					WithScmMountPoint("/mnt/daos0").
+					WithScmRamdiskSize(64),
+				storage.NewTierConfig().
+					WithStorageClass(storage.ClassNvme.String()).
+					WithBdevDeviceList(ctrlr.PciAddr).
+					WithBdevDeviceRoles(storage.BdevRoleAll),
+			},
+			targetCount: 5,
+			ctrlMdPath:  "/var/daos/control_meta",
+			memPageSize: 0,
+			smsc: &system.MockSysConfig{
+				GetfsUsageResps: []system.GetfsUsageRetval{
+					{Total: 64 * humanize.GiByte, Avail: 64 * humanize.GiByte},
+				},
+			},
+			smbc: &scm.MockBackendConfig{
+				GetModulesErr: errors.New("scm discover failed"),
+			},
+			req: &ctlpb.StorageScanReq{
+				Scm: &ctlpb.ScanScmReq{
+					Usage: true,
+				},
+			},
+			expErr: errors.New("adjust SCM usable size: engine 0 did not report the page size"),
+		},
+		"ram class scm and nvme with all roles in cfg; usage requested; engine ready with page size": {
+			tierCfgs: storage.TierConfigs{
+				storage.NewTierConfig().
+					WithStorageClass(storage.ClassRam.String()).
+					WithScmMountPoint("/mnt/daos0").
+					WithScmRamdiskSize(64),
+				storage.NewTierConfig().
+					WithStorageClass(storage.ClassNvme.String()).
+					WithBdevDeviceList(ctrlr.PciAddr).
+					WithBdevDeviceRoles(storage.BdevRoleAll),
+			},
+			targetCount: 5,
+			ctrlMdPath:  "/var/daos/control_meta",
+			memPageSize: 16 * humanize.MiByte,
+			smsc: &system.MockSysConfig{
+				GetfsUsageResps: []system.GetfsUsageRetval{
+					{Total: 64 * humanize.GiByte, Avail: 64 * humanize.GiByte},
+				},
+			},
+			smbc: &scm.MockBackendConfig{
+				GetModulesErr: errors.New("scm discover failed"),
+			},
+			req: &ctlpb.StorageScanReq{
+				Scm: &ctlpb.ScanScmReq{
+					Usage: true,
+				},
+			},
+			expResp: &ctlpb.StorageScanResp{
+				Scm: &ctlpb.ScanScmResp{
+					Namespaces: proto.ScmNamespaces{
+						func() *ctlpb.ScmNamespace {
+							ns := proto.MockScmNamespaceRamdisk(0)
+							ns.Size = 64 * humanize.GiByte
+							ns.Mount.TotalBytes = 64 * humanize.GiByte
+							ns.Mount.AvailBytes = 64 * humanize.GiByte
+							// 63 GiB once the RDB is removed, aligned down to
+							// 806 pages of 16 MiB for each of the 5 targets
+							ns.Mount.UsableBytes = 806 * 5 * 16 * humanize.MiByte
+							return ns
+						}(),
+					},
+					State: new(ctlpb.ResponseState),
+				},
+				SysMemInfo: control.MockPBSysMemInfo(),
+			},
+		},
 		"dcpm class scm in cfg; usage requested": {
 			tierCfgs: storage.TierConfigs{
 				storage.NewTierConfig().
@@ -1784,15 +1908,24 @@ func TestServer_CtlSvc_StorageScan(t *testing.T) {
 			defer test.ShowBufferOnFailure(t, buf)
 
 			engineCfg := engine.MockConfig().WithStorage(tc.tierCfgs...)
+			if tc.targetCount > 0 {
+				engineCfg.WithTargetCount(tc.targetCount)
+			}
+			if tc.ctrlMdPath != "" {
+				engineCfg.WithStorageControlMetadataPath(tc.ctrlMdPath)
+			}
 			engineCfgs := []*engine.Config{engineCfg}
 			sCfg := config.DefaultServer().WithEngines(engineCfgs...).
 				WithDisableHugepages(tc.disableHPs)
 
 			var cs *ControlService
 			if tc.enginesNotReady {
-				cs = mockControlService(t, log, sCfg, nil, tc.smbc, nil, true)
+				cs = mockControlService(t, log, sCfg, nil, tc.smbc, tc.smsc, true)
 			} else {
-				cs = mockControlService(t, log, sCfg, nil, tc.smbc, nil)
+				cs = mockControlService(t, log, sCfg, nil, tc.smbc, tc.smsc)
+			}
+			for _, ei := range cs.harness.Instances() {
+				ei.(*EngineInstance).setMemPageSize(tc.memPageSize)
 			}
 
 			scanBdevs = func(_ context.Context, c *ControlService, _ *ctlpb.ScanNvmeReq, _ []*ctlpb.ScmNamespace) (*ctlpb.ScanNvmeResp, error) {
@@ -2604,9 +2737,10 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 			sysProv := system.NewMockSysProvider(log, smsc)
 			mounter := mount.NewProvider(log, sysProv)
 			scmProv := scm.NewProvider(&scm.ProviderConfig{
-				Log:     log,
-				Sys:     sysProv,
-				Mounter: mounter,
+				Log:       log,
+				Sys:       sysProv,
+				Mounter:   mounter,
+				KernelCfg: system.KernelConfig{},
 			})
 			bdevProv := bdev.NewMockProvider(log, nil)
 			if tc.getSysMemInfo == nil {
@@ -2620,13 +2754,10 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 			mscs := NewMockStorageControlService(log, config.Engines, sysProv, scmProv,
 				bdevProv, tc.getSysMemInfo)
 
-			ctxEvt, cancelEvtCtx := context.WithCancel(context.Background())
-			t.Cleanup(cancelEvtCtx)
-
 			cs := &ControlService{
 				StorageControlService: *mscs,
 				harness:               &EngineHarness{log: log},
-				events:                events.NewPubSub(ctxEvt, log),
+				events:                nil, // No event processing needed for this unit test
 				srvCfg:                config,
 			}
 
@@ -2779,6 +2910,294 @@ func TestServer_CtlSvc_StorageFormat(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// mockFormatMetadataEngine is a minimal Engine double used to exercise
+// ControlService.formatMetadata() in isolation.
+type mockFormatMetadataEngine struct {
+	MockInstance
+	idx      uint32
+	provider *storage.Provider
+}
+
+func (m *mockFormatMetadataEngine) Index() uint32 {
+	return m.idx
+}
+
+func (m *mockFormatMetadataEngine) GetStorage() *storage.Provider {
+	return m.provider
+}
+
+func newMockFormatMetadataEngine(log logging.Logger, idx uint32, mdPath string, superblockMissing bool) *mockFormatMetadataEngine {
+	cfg := &storage.Config{ControlMetadata: storage.ControlMetadata{Path: mdPath}}
+	sysProv := sysprov.NewMockSysProvider(log, nil)
+	storProv := storage.MockProvider(log, int(idx), cfg, sysProv, nil, nil, nil)
+
+	if mdPath != "" {
+		superblockPath := filepath.Join(storProv.ControlMetadataEnginePath(), "superblock")
+		if superblockMissing {
+			sysProv = sysprov.NewMockSysProvider(log, &sysprov.MockSysConfig{
+				ReadFileErrors: map[string]error{superblockPath: os.ErrNotExist},
+			})
+		} else {
+			sysProv = sysprov.NewMockSysProvider(log, &sysprov.MockSysConfig{
+				ReadFileResults: map[string][]byte{superblockPath: []byte("x")},
+			})
+		}
+		storProv = storage.MockProvider(log, int(idx), cfg, sysProv, nil, nil, nil)
+	}
+
+	return &mockFormatMetadataEngine{
+		MockInstance: *NewMockInstance(&MockInstanceConfig{Index: idx}),
+		idx:          idx,
+		provider:     storProv,
+	}
+}
+
+func TestServer_CtlSvc_formatMetadata(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mdPathConfigured    bool
+		hostNeedsFormat     bool // ControlMetadataNeedsFormat() return value
+		reformat            bool
+		engineMissing       map[uint32]bool
+		expMdFormatted      bool
+		expFullFormatLog    bool
+		expFormattedEngines []uint
+	}{
+		"legacy PMem mode: no control metadata path configured": {
+			mdPathConfigured: false,
+			engineMissing:    map[uint32]bool{0: false, 1: false},
+			expMdFormatted:   false,
+		},
+		"host-level format needed (root or daos_control missing) formats all engines": {
+			mdPathConfigured: true,
+			hostNeedsFormat:  true,
+			engineMissing:    map[uint32]bool{0: false, 1: false},
+			expMdFormatted:   true,
+			expFullFormatLog: true,
+		},
+		"reformat requested formats all engines even if none report missing": {
+			mdPathConfigured: true,
+			reformat:         true,
+			engineMissing:    map[uint32]bool{0: false, 1: false},
+			expMdFormatted:   true,
+			expFullFormatLog: true,
+		},
+		"single engine missing superblock is (re)formatted without --replace": {
+			mdPathConfigured:    true,
+			engineMissing:       map[uint32]bool{0: false, 1: true},
+			expMdFormatted:      true,
+			expFormattedEngines: []uint{1},
+		},
+		"both engines missing superblock are (re)formatted without --replace": {
+			mdPathConfigured:    true,
+			engineMissing:       map[uint32]bool{0: true, 1: true},
+			expMdFormatted:      true,
+			expFormattedEngines: []uint{0, 1},
+		},
+		"no engines missing and no reformat requested: no format needed": {
+			mdPathConfigured: true,
+			engineMissing:    map[uint32]bool{0: false, 1: false},
+			expMdFormatted:   false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			mdPath := ""
+			if tc.mdPathConfigured {
+				mdPath = "/mnt/control_metadata"
+			}
+
+			cs := &ControlService{
+				StorageControlService: StorageControlService{
+					log: log,
+					storage: storage.MockProvider(log, 0, &storage.Config{
+						ControlMetadata: storage.ControlMetadata{Path: mdPath},
+					}, nil, nil, nil, &storage.MockMetadataProvider{
+						NeedsFormatRes: tc.hostNeedsFormat,
+					}),
+				},
+			}
+
+			var instances []Engine
+			for _, idx := range []uint32{0, 1} {
+				instances = append(instances,
+					newMockFormatMetadataEngine(log, idx, mdPath, tc.engineMissing[idx]))
+			}
+
+			mdFormatted, err := cs.formatMetadata(instances, tc.reformat)
+			if err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+			test.AssertEqual(t, tc.expMdFormatted, mdFormatted, "mdFormatted mismatch")
+
+			if tc.expFullFormatLog {
+				test.AssertTrue(t,
+					strings.Contains(buf.String(), "formatting control metadata storage (all engines)"),
+					"expected full (all engines) format log message, got: "+buf.String())
+			} else if len(tc.expFormattedEngines) > 0 {
+				expMsg := fmt.Sprintf("formatting control metadata storage for engines %v",
+					tc.expFormattedEngines)
+				test.AssertTrue(t, strings.Contains(buf.String(), expMsg),
+					fmt.Sprintf("expected log message %q, got: %s", expMsg, buf.String()))
+			}
+		})
+	}
+}
+
+func Test_notifyStorageReady(t *testing.T) {
+	for name, tc := range map[string]struct {
+		awaitingFormat bool
+		skipped        bool
+		replace        bool
+		rank           uint32
+		expNotifyCalls int
+		expReplaceRank *ranklist.Rank
+	}{
+		"not awaiting format - no notification": {
+			awaitingFormat: false,
+			replace:        false,
+			expNotifyCalls: 0,
+		},
+		"not awaiting format and skipped - no notification, debug log": {
+			awaitingFormat: false,
+			skipped:        true,
+			replace:        false,
+			expNotifyCalls: 0,
+		},
+		"awaiting format - standard join": {
+			awaitingFormat: true,
+			replace:        false,
+			expNotifyCalls: 1,
+			expReplaceRank: nil,
+		},
+		"awaiting format - replace with NilRank (auto-detect)": {
+			awaitingFormat: true,
+			replace:        true,
+			rank:           uint32(ranklist.NilRank),
+			expNotifyCalls: 1,
+			expReplaceRank: func() *ranklist.Rank { r := ranklist.NilRank; return &r }(),
+		},
+		"awaiting format - replace with explicit rank 5": {
+			awaitingFormat: true,
+			replace:        true,
+			rank:           5,
+			expNotifyCalls: 1,
+			expReplaceRank: func() *ranklist.Rank { r := ranklist.Rank(5); return &r }(),
+		},
+		"awaiting format - replace with explicit rank 0": {
+			awaitingFormat: true,
+			replace:        true,
+			rank:           0,
+			expNotifyCalls: 1,
+			expReplaceRank: func() *ranklist.Rank { r := ranklist.Rank(0); return &r }(),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			// Track NotifyStorageReady calls and parameters
+			notifyCalls := 0
+			var capturedRank *ranklist.Rank
+
+			// Create a mock engine that tracks NotifyStorageReady calls
+			mockEngine := &struct {
+				MockInstance
+				awaitingFormat bool
+			}{
+				MockInstance: MockInstance{
+					cfg: MockInstanceConfig{
+						Index: 0,
+					},
+				},
+				awaitingFormat: tc.awaitingFormat,
+			}
+
+			// Override the isAwaitingFormat method
+			mockIsAwaitingFormat := func() bool {
+				return mockEngine.awaitingFormat
+			}
+			_ = mockIsAwaitingFormat
+
+			// Override NotifyStorageReady to capture calls
+			mockNotifyStorageReady := func(rank *ranklist.Rank) {
+				notifyCalls++
+				capturedRank = rank
+			}
+			_ = mockNotifyStorageReady
+
+			// Create a custom engine interface with overridden methods
+			engine := &testNotifyEngine{
+				MockInstance:         mockEngine.MockInstance,
+				isAwaitingFormatFn:   mockIsAwaitingFormat,
+				notifyStorageReadyFn: mockNotifyStorageReady,
+			}
+
+			req := &ctlpb.StorageFormatReq{
+				Replace: tc.replace,
+				Rank:    tc.rank,
+			}
+
+			// Call the function under test
+			notifyStorageReady(log, req, engine, tc.skipped)
+
+			// Verify number of NotifyStorageReady calls
+			test.AssertEqual(t, tc.expNotifyCalls, notifyCalls,
+				"unexpected number of NotifyStorageReady calls")
+
+			if !tc.awaitingFormat {
+				if tc.skipped {
+					test.AssertTrue(t,
+						strings.Contains(buf.String(), fmt.Sprintf("instance %d already formatted", engine.Index())),
+						"expected debug log for skipped instance, got: "+buf.String())
+				} else {
+					test.AssertTrue(t,
+						strings.Contains(buf.String(), fmt.Sprintf("instance %d not awaiting format", engine.Index())),
+						"expected error log for instance not awaiting format, got: "+buf.String())
+				}
+			}
+
+			if tc.expNotifyCalls == 0 {
+				return
+			}
+
+			// Verify the rank parameter passed to NotifyStorageReady
+			if tc.expReplaceRank == nil {
+				test.AssertTrue(t, capturedRank == nil,
+					"expected nil rank for standard join")
+			} else {
+				test.AssertTrue(t, capturedRank != nil,
+					"expected non-nil rank for replace mode")
+				test.AssertEqual(t, *tc.expReplaceRank, *capturedRank,
+					"rank mismatch in NotifyStorageReady call")
+			}
+		})
+	}
+}
+
+// testNotifyEngine is a test helper that allows overriding specific methods
+type testNotifyEngine struct {
+	MockInstance
+	isAwaitingFormatFn   func() bool
+	notifyStorageReadyFn func(*ranklist.Rank)
+}
+
+func (e *testNotifyEngine) isAwaitingFormat() bool {
+	if e.isAwaitingFormatFn != nil {
+		return e.isAwaitingFormatFn()
+	}
+	return e.MockInstance.isAwaitingFormat()
+}
+
+func (e *testNotifyEngine) NotifyStorageReady(rank *ranklist.Rank) {
+	if e.notifyStorageReadyFn != nil {
+		e.notifyStorageReadyFn(rank)
+	} else {
+		e.MockInstance.NotifyStorageReady(rank)
 	}
 }
 
@@ -4042,21 +4461,29 @@ func TestServer_getRdbSize(t *testing.T) {
 }
 
 func TestServer_CtlSvc_adjustScmSize(t *testing.T) {
+	// Page size of the memory files of the VOS targets of an engine with the metadata on SSD.
+	const mdOnSsdPageSize uint64 = 16 * humanize.MiByte
+
 	type EngineConfig struct {
 		mdCap       string
 		ctrlMdPath  string
 		mountPoints []string
+		targetCount int
+		memPageSize uint64 // Reported by the engine when it is ready
+		notStarted  bool   // The engine is not started, so not ready
 	}
 
 	type dataInput struct {
-		configs  []*EngineConfig
-		response *ctlpb.ScanScmResp
+		configs     []*EngineConfig
+		response    *ctlpb.ScanScmResp
+		noInstances bool
 	}
 
 	type expectedOutput struct {
 		availableBytes []uint64
 		usableBytes    []uint64
 		message        string
+		err            error
 	}
 
 	for name, tc := range map[string]struct {
@@ -4214,6 +4641,8 @@ func TestServer_CtlSvc_adjustScmSize(t *testing.T) {
 						mdCap:       "DAOS_MD_CAP=1024",
 						ctrlMdPath:  "/mnt",
 						mountPoints: []string{"/mnt", "/opt"},
+						targetCount: 1,
+						memPageSize: mdOnSsdPageSize,
 					},
 				},
 				response: &ctlpb.ScanScmResp{
@@ -4241,9 +4670,365 @@ func TestServer_CtlSvc_adjustScmSize(t *testing.T) {
 					uint64(32) * humanize.GiByte,
 				},
 				usableBytes: []uint64{
-					uint64(64)*humanize.GiByte - 1024*humanize.MiByte - mdDaosScmBytes - mdFsScmBytes,
-					uint64(32)*humanize.GiByte - 1024*humanize.MiByte - mdFsScmBytes,
+					uint64(64)*humanize.GiByte - 1024*humanize.MiByte - mdDaosScmBytes,
+					uint64(32)*humanize.GiByte - 1024*humanize.MiByte,
 				},
+			},
+		},
+		// room      = 64 GiB (avail bytes) - 1 GiB (RDB) - 16 MiB (control plane metadata)
+		//             - 1 MiB (file system metadata) = 16510720 pages of 4 KiB (memPageSize)
+		// left over = 16510720 pages % 3 targets = 1 page
+		// usable    = room: a PMem engine is not aligned, the page left over is not removed
+		"PMem with 3 targets filling the room": {
+			input: dataInput{
+				configs: []*EngineConfig{
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						mountPoints: []string{"/mnt/daos0"},
+						targetCount: 3,
+						memPageSize: 4 * humanize.KiByte,
+					},
+				},
+				response: &ctlpb.ScanScmResp{
+					Namespaces: []*ctlpb.ScmNamespace{
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos0",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+					},
+				},
+			},
+			output: expectedOutput{
+				availableBytes: []uint64{uint64(64) * humanize.GiByte},
+				usableBytes: []uint64{
+					uint64(64)*humanize.GiByte - 1024*humanize.MiByte - mdDaosScmBytes - mdFsScmBytes,
+				},
+			},
+		},
+		// room       = 64 GiB (avail bytes) - 1 GiB (RDB) = 4032 pages of 16 MiB (mdOnSsdPageSize)
+		// per target = 4032 pages / 5 targets = 806 pages
+		// left over  = 4032 pages % 5 targets = 2 pages
+		// usable     = 806 pages * 5 targets = 4030 pages
+		"MD-on-SSD with 5 targets not filling the room": {
+			input: dataInput{
+				configs: []*EngineConfig{
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/var/daos/control_meta",
+						mountPoints: []string{"/mnt/daos0"},
+						targetCount: 5,
+						memPageSize: mdOnSsdPageSize,
+					},
+				},
+				response: &ctlpb.ScanScmResp{
+					Namespaces: []*ctlpb.ScmNamespace{
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos0",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+					},
+				},
+			},
+			output: expectedOutput{
+				availableBytes: []uint64{uint64(64) * humanize.GiByte},
+				usableBytes:    []uint64{806 * 5 * mdOnSsdPageSize},
+			},
+		},
+		// room       = 64 GiB (avail bytes) - 1 GiB (RDB) = 4032 pages of 16 MiB (mdOnSsdPageSize)
+		// per target = 4032 pages / 3 targets = 1344 pages
+		// left over  = 4032 pages % 3 targets = 0 page
+		// usable     = 1344 pages * 3 targets = 4032 pages
+		"MD-on-SSD with 3 targets filling the room": {
+			input: dataInput{
+				configs: []*EngineConfig{
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/var/daos/control_meta",
+						mountPoints: []string{"/mnt/daos0"},
+						targetCount: 3,
+						memPageSize: mdOnSsdPageSize,
+					},
+				},
+				response: &ctlpb.ScanScmResp{
+					Namespaces: []*ctlpb.ScmNamespace{
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos0",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+					},
+				},
+			},
+			output: expectedOutput{
+				availableBytes: []uint64{uint64(64) * humanize.GiByte},
+				usableBytes:    []uint64{4032 * mdOnSsdPageSize},
+			},
+		},
+		// room       = 64 GiB (avail bytes) - 1 GiB (RDB) - 16 MiB (control plane metadata)
+		//            = 4031 pages of 16 MiB (mdOnSsdPageSize)
+		// per target = 4031 pages / 4 targets = 1007 pages
+		// left over  = 4031 pages % 4 targets = 3 pages
+		// usable     = 1007 pages * 4 targets = 4028 pages
+		"MD-on-SSD not filling the room with 4 targets and the control metadata on the RAM disk": {
+			input: dataInput{
+				configs: []*EngineConfig{
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/mnt",
+						mountPoints: []string{"/mnt"},
+						targetCount: 4,
+						memPageSize: mdOnSsdPageSize,
+					},
+				},
+				response: &ctlpb.ScanScmResp{
+					Namespaces: []*ctlpb.ScmNamespace{
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+					},
+				},
+			},
+			output: expectedOutput{
+				availableBytes: []uint64{uint64(64) * humanize.GiByte},
+				usableBytes:    []uint64{1007 * 4 * mdOnSsdPageSize},
+			},
+		},
+		// Engine 0:
+		// - room       = 64 GiB (avail bytes) - 1 GiB (RDB) = 4032 pages of 16 MiB (mdOnSsdPageSize)
+		// - per target = 4032 pages / 5 targets = 806 pages
+		// - left over  = 4032 pages % 5 targets = 2 pages
+		// - usable     = 806 pages * 5 targets = 4030 pages
+		// Engine 1:
+		// - room       = 64 GiB (avail bytes) - 1 GiB (RDB) = 1008 pages of 64 MiB (4 * mdOnSsdPageSize)
+		// - per target = 1008 pages / 5 targets = 201 pages
+		// - left over  = 1008 pages % 5 targets = 3 pages
+		// - usable     = 201 pages * 5 targets = 1005 pages
+		"MD-on-SSD with two engines of different page sizes not filling the room": {
+			input: dataInput{
+				configs: []*EngineConfig{
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/var/daos/control_meta",
+						mountPoints: []string{"/mnt/daos0"},
+						targetCount: 5,
+						memPageSize: mdOnSsdPageSize,
+					},
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/var/daos/control_meta",
+						mountPoints: []string{"/mnt/daos1"},
+						targetCount: 5,
+						memPageSize: 4 * mdOnSsdPageSize,
+					},
+				},
+				response: &ctlpb.ScanScmResp{
+					Namespaces: []*ctlpb.ScmNamespace{
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos0",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos1",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+					},
+				},
+			},
+			output: expectedOutput{
+				availableBytes: []uint64{
+					uint64(64) * humanize.GiByte,
+					uint64(64) * humanize.GiByte,
+				},
+				usableBytes: []uint64{
+					806 * 5 * mdOnSsdPageSize,
+					201 * 5 * 4 * mdOnSsdPageSize,
+				},
+			},
+		},
+		"MD-on-SSD engine not ready: no usable size": {
+			input: dataInput{
+				configs: []*EngineConfig{
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/var/daos/control_meta",
+						mountPoints: []string{"/mnt/daos0"},
+						targetCount: 3,
+						memPageSize: mdOnSsdPageSize,
+						notStarted:  true,
+					},
+				},
+				response: &ctlpb.ScanScmResp{
+					Namespaces: []*ctlpb.ScmNamespace{
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos0",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+					},
+				},
+			},
+			output: expectedOutput{
+				availableBytes: []uint64{uint64(64) * humanize.GiByte},
+				usableBytes:    []uint64{0},
+				message: `Adjusting usable size to 0 Bytes of mount point "/mnt/daos0": ` +
+					"engine 0 is not ready",
+			},
+		},
+		// Engine 0 is not ready: the page size it kept from its last run is not used.
+		// Engine 1:
+		// - room       = 64 GiB (avail bytes) - 1 GiB (RDB) = 4032 pages of 16 MiB (mdOnSsdPageSize)
+		// - per target = 4032 pages / 5 targets = 806 pages
+		// - usable     = 806 pages * 5 targets = 4030 pages
+		"MD-on-SSD with one engine not ready: only the other one is aligned": {
+			input: dataInput{
+				configs: []*EngineConfig{
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/var/daos/control_meta",
+						mountPoints: []string{"/mnt/daos0"},
+						targetCount: 5,
+						memPageSize: mdOnSsdPageSize,
+						notStarted:  true,
+					},
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/var/daos/control_meta",
+						mountPoints: []string{"/mnt/daos1"},
+						targetCount: 5,
+						memPageSize: mdOnSsdPageSize,
+					},
+				},
+				response: &ctlpb.ScanScmResp{
+					Namespaces: []*ctlpb.ScmNamespace{
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos0",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos1",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+					},
+				},
+			},
+			output: expectedOutput{
+				availableBytes: []uint64{
+					uint64(64) * humanize.GiByte,
+					uint64(64) * humanize.GiByte,
+				},
+				usableBytes: []uint64{
+					0,
+					806 * 5 * mdOnSsdPageSize,
+				},
+				message: `Adjusting usable size to 0 Bytes of mount point "/mnt/daos0": ` +
+					"engine 0 is not ready",
+			},
+		},
+		"MD-on-SSD engine which did not report its page size": {
+			input: dataInput{
+				configs: []*EngineConfig{
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/var/daos/control_meta",
+						mountPoints: []string{"/mnt/daos0"},
+						targetCount: 3,
+						memPageSize: 0,
+					},
+				},
+				response: &ctlpb.ScanScmResp{
+					Namespaces: []*ctlpb.ScmNamespace{
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos0",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+					},
+				},
+			},
+			output: expectedOutput{
+				err: errors.New("engine 0 did not report the page size"),
+			},
+		},
+		"MD-on-SSD engine without target": {
+			input: dataInput{
+				configs: []*EngineConfig{
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/var/daos/control_meta",
+						mountPoints: []string{"/mnt/daos0"},
+						memPageSize: mdOnSsdPageSize,
+					},
+				},
+				response: &ctlpb.ScanScmResp{
+					Namespaces: []*ctlpb.ScmNamespace{
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos0",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+					},
+				},
+			},
+			output: expectedOutput{
+				err: errors.New("engine 0: invalid target count 0"),
+			},
+		},
+		"MD-on-SSD engine without instance": {
+			input: dataInput{
+				configs: []*EngineConfig{
+					{
+						mdCap:       "DAOS_MD_CAP=1024",
+						ctrlMdPath:  "/var/daos/control_meta",
+						mountPoints: []string{"/mnt/daos0"},
+						targetCount: 3,
+						memPageSize: mdOnSsdPageSize,
+					},
+				},
+				response: &ctlpb.ScanScmResp{
+					Namespaces: []*ctlpb.ScmNamespace{
+						{
+							Mount: &ctlpb.ScmNamespace_Mount{
+								Path:       "/mnt/daos0",
+								AvailBytes: uint64(64) * humanize.GiByte,
+								Class:      storage.ClassRam.String(),
+							},
+						},
+					},
+				},
+				noInstances: true,
+			},
+			output: expectedOutput{
+				err: errors.New("no instance of engine 0"),
 			},
 		},
 	} {
@@ -4255,6 +5040,9 @@ func TestServer_CtlSvc_adjustScmSize(t *testing.T) {
 			for _, cfg := range tc.input.configs {
 				engineCfg := engine.MockConfig()
 				engineCfg.WithEnvVars(cfg.mdCap)
+				if cfg.targetCount > 0 {
+					engineCfg.WithTargetCount(cfg.targetCount)
+				}
 
 				var storagesCfg []*storage.TierConfig
 				for _, mountPoint := range cfg.mountPoints {
@@ -4277,9 +5065,24 @@ func TestServer_CtlSvc_adjustScmSize(t *testing.T) {
 				enginesCfg = append(enginesCfg, engineCfg)
 			}
 			serverCfg := config.DefaultServer().WithEngines(enginesCfg...)
-			cs := mockControlService(t, log, serverCfg, nil, nil, nil)
+			notStarted := make([]bool, len(tc.input.configs))
+			for idx, cfg := range tc.input.configs {
+				notStarted[idx] = cfg.notStarted
+			}
+			cs := mockControlService(t, log, serverCfg, nil, nil, nil, notStarted...)
 
-			cs.adjustScmSize(tc.input.response)
+			if tc.input.noInstances {
+				cs.harness.instances = nil
+			}
+			for idx, ei := range cs.harness.Instances() {
+				ei.(*EngineInstance).setMemPageSize(tc.input.configs[idx].memPageSize)
+			}
+
+			err := cs.adjustScmSize(tc.input.response)
+			test.CmpErr(t, tc.output.err, err)
+			if tc.output.err != nil {
+				return
+			}
 
 			for index, namespace := range tc.input.response.Namespaces {
 				test.AssertEqual(t, tc.output.availableBytes[index], namespace.GetMount().GetAvailBytes(),
@@ -4374,5 +5177,235 @@ func TestServer_CtlSvc_getEngineCfgFromScmNsp(t *testing.T) {
 				strings.Contains(err.Error(), tc.output.msg),
 				fmt.Sprintf("missing message: %q", tc.output.msg))
 		})
+	}
+}
+
+// TestStorageFormat_isAwaitingFormat_GuardsNotifyStorageReady verifies that the
+// isAwaitingFormat() check in StorageFormat() prevents NotifyStorageReady() from
+// being called on engines that are not awaiting format.
+func TestStorageFormat_isAwaitingFormat_GuardsNotifyStorageReady(t *testing.T) {
+	for name, tc := range map[string]struct {
+		engine0AwaitingFormat bool
+		engine1AwaitingFormat bool
+		expNotifyCalls        int
+		replace               bool
+	}{
+		"both awaiting format - both notified": {
+			engine0AwaitingFormat: true,
+			engine1AwaitingFormat: true,
+			expNotifyCalls:        2,
+			replace:               true,
+		},
+		"engine 0 not awaiting - only engine 1 notified": {
+			engine0AwaitingFormat: false,
+			engine1AwaitingFormat: true,
+			expNotifyCalls:        1,
+			replace:               true,
+		},
+		"engine 1 not awaiting - only engine 0 notified": {
+			engine0AwaitingFormat: true,
+			engine1AwaitingFormat: false,
+			expNotifyCalls:        1,
+			replace:               true,
+		},
+		"neither awaiting - none notified": {
+			engine0AwaitingFormat: false,
+			engine1AwaitingFormat: false,
+			expNotifyCalls:        0,
+			replace:               true,
+		},
+		"standard format - both awaiting": {
+			engine0AwaitingFormat: true,
+			engine1AwaitingFormat: true,
+			expNotifyCalls:        2,
+			replace:               false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			notifyChan := make(chan int, 2)
+			var notifyMu sync.Mutex
+			notifyCallCount := 0
+
+			engines := []*mockEngineWithNotify{
+				newMockEngineWithNotify(0, tc.engine0AwaitingFormat, notifyChan, &notifyMu, &notifyCallCount),
+				newMockEngineWithNotify(1, tc.engine1AwaitingFormat, notifyChan, &notifyMu, &notifyCallCount),
+			}
+
+			cfg := config.DefaultServer()
+			for i := 0; i < 2; i++ {
+				engineCfg := engine.MockConfig().
+					WithStorage(
+						storage.NewTierConfig().
+							WithStorageClass("dcpm").
+							WithScmMountPoint(fmt.Sprintf("/mnt/daos%d", i)).
+							WithScmDeviceList(fmt.Sprintf("/dev/pmem%d", i)),
+						storage.NewTierConfig().
+							WithStorageClass("nvme").
+							WithBdevDeviceList(test.MockPCIAddr(int32(i))),
+					)
+				cfg.Engines = append(cfg.Engines, engineCfg)
+			}
+
+			cs := &ControlService{
+				StorageControlService: StorageControlService{
+					log: log,
+				},
+				harness: &EngineHarness{
+					log:       log,
+					instances: []Engine{engines[0], engines[1]},
+				},
+				events: nil,
+				srvCfg: cfg,
+			}
+
+			req := &ctlpb.StorageFormatReq{
+				Reformat: false,
+				Replace:  tc.replace,
+			}
+
+			ctx, cancel := context.WithTimeout(test.Context(t), 2*time.Second)
+			defer cancel()
+
+			_, err := cs.StorageFormat(ctx, req)
+
+			// StorageFormat should succeed with proper mocks
+			if err != nil {
+				t.Fatalf("unexpected error from StorageFormat: %v", err)
+			}
+
+			timeout := time.After(500 * time.Millisecond)
+			receivedCalls := 0
+
+			for receivedCalls < tc.expNotifyCalls {
+				select {
+				case engineIdx := <-notifyChan:
+					receivedCalls++
+					t.Logf("received NotifyStorageReady call for engine %d (call %d/%d)",
+						engineIdx, receivedCalls, tc.expNotifyCalls)
+				case <-timeout:
+					t.Fatalf("timeout waiting for NotifyStorageReady calls: got %d, expected %d",
+						receivedCalls, tc.expNotifyCalls)
+				}
+			}
+
+			select {
+			case engineIdx := <-notifyChan:
+				t.Fatalf("unexpected NotifyStorageReady call for engine %d (expected %d calls total)",
+					engineIdx, tc.expNotifyCalls)
+			case <-time.After(100 * time.Millisecond):
+			}
+
+			notifyMu.Lock()
+			actualCalls := notifyCallCount
+			notifyMu.Unlock()
+
+			test.AssertEqual(t, tc.expNotifyCalls, actualCalls,
+				"NotifyStorageReady call count mismatch")
+
+			t.Logf("✓ Verified: %d NotifyStorageReady calls (engine0 awaiting=%v, engine1 awaiting=%v)",
+				actualCalls, tc.engine0AwaitingFormat, tc.engine1AwaitingFormat)
+		})
+	}
+}
+
+type mockEngineWithNotify struct {
+	MockInstance
+	idx              uint32
+	awaitingFormat   bool
+	notifyChan       chan int
+	notifyMu         *sync.Mutex
+	notifyCallCount  *int
+	storageReady     chan struct{}
+	storageReadyOnce sync.Once
+}
+
+func newMockEngineWithNotify(idx int, awaitingFormat bool, notifyChan chan int, notifyMu *sync.Mutex, notifyCallCount *int) *mockEngineWithNotify {
+	m := &mockEngineWithNotify{
+		MockInstance:    *NewMockInstance(nil),
+		idx:             uint32(idx),
+		awaitingFormat:  awaitingFormat,
+		notifyChan:      notifyChan,
+		notifyMu:        notifyMu,
+		notifyCallCount: notifyCallCount,
+		storageReady:    make(chan struct{}),
+	}
+	m.cfg.Index = uint32(idx)
+	return m
+}
+
+func (m *mockEngineWithNotify) Index() uint32 {
+	return m.idx
+}
+
+func (m *mockEngineWithNotify) isAwaitingFormat() bool {
+	return m.awaitingFormat
+}
+
+func (m *mockEngineWithNotify) NotifyStorageReady(_ *ranklist.Rank) {
+	m.notifyMu.Lock()
+	*m.notifyCallCount++
+	m.notifyMu.Unlock()
+
+	select {
+	case m.notifyChan <- int(m.idx):
+	default:
+	}
+
+	m.storageReadyOnce.Do(func() {
+		close(m.storageReady)
+	})
+}
+
+func (m *mockEngineWithNotify) StorageFormatSCM(_ context.Context, _ bool) *ctlpb.ScmMountResult {
+	if m.awaitingFormat {
+		return &ctlpb.ScmMountResult{
+			Instanceidx: m.idx,
+			Mntpoint:    fmt.Sprintf("/mnt/daos%d", m.idx),
+			State:       &ctlpb.ResponseState{Status: ctlpb.ResponseStatus_CTL_SUCCESS},
+		}
+	}
+
+	return &ctlpb.ScmMountResult{
+		Instanceidx: m.idx,
+		Mntpoint:    fmt.Sprintf("/mnt/daos%d", m.idx),
+		State: &ctlpb.ResponseState{
+			Status: ctlpb.ResponseStatus_CTL_SUCCESS,
+			Info:   "SCM is already formatted",
+		},
+	}
+}
+
+func (m *mockEngineWithNotify) GetStorage() *storage.Provider {
+	// Create a minimal mock provider with necessary components
+	cfg := engine.MockConfig().WithStorage(
+		storage.NewTierConfig().
+			WithStorageClass("dcpm").
+			WithScmMountPoint(fmt.Sprintf("/mnt/daos%d", m.idx)).
+			WithScmDeviceList(fmt.Sprintf("/dev/pmem%d", m.idx)),
+	)
+
+	// Create logger for mock sys provider
+	log := logging.NewCommandLineLogger()
+
+	// Create minimal mock sys and SCM providers needed for formatMetadata
+	sysProv := system.NewMockSysProvider(log, nil)
+	mounter := mount.NewProvider(log, sysProv)
+	scmProv := scm.NewProvider(&scm.ProviderConfig{
+		Log:     log,
+		Sys:     sysProv,
+		Mounter: mounter,
+	})
+
+	// Return minimal mock provider
+	return storage.MockProvider(log, int(m.idx), &cfg.Storage, sysProv, scmProv, nil, nil)
+}
+
+func (m *mockEngineWithNotify) newCret(addr string, err error) *ctlpb.NvmeControllerResult {
+	return &ctlpb.NvmeControllerResult{
+		PciAddr: addr,
+		State:   &ctlpb.ResponseState{},
 	}
 }

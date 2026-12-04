@@ -716,7 +716,7 @@ discover_dfuse_mounts(void)
 	}
 
 	while ((fs_entry = getmntent(fp)) != NULL) {
-		if (memcmp(fs_entry->mnt_type, STR_AND_SIZE(MNT_TYPE_FUSE)) != 0)
+		if (strncmp(fs_entry->mnt_type, STR_AND_SIZE(MNT_TYPE_FUSE)) != 0)
 			continue;
 
 		if (num_dfs >= MAX_DAOS_MT) {
@@ -1163,9 +1163,9 @@ query_path(const char *szInput, int *is_target_path, struct dcache_rec **parent,
 	}
 
 	/* handle special cases. Needed to work with git. */
-	if ((memcmp(szInput, STR_AND_SIZE_M1("http://")) == 0) ||
-	    (memcmp(szInput, STR_AND_SIZE_M1("https://")) == 0) ||
-	    (memcmp(szInput, STR_AND_SIZE_M1("git://")) == 0)) {
+	if ((strncmp(szInput, STR_AND_SIZE_M1("http://")) == 0) ||
+	    (strncmp(szInput, STR_AND_SIZE_M1("https://")) == 0) ||
+	    (strncmp(szInput, STR_AND_SIZE_M1("git://")) == 0)) {
 		*is_target_path = 0;
 		return 0;
 	}
@@ -4492,17 +4492,23 @@ pre_envp(char *const envp[], char ***new_envp)
 	} else {
 		while (envp[num_entry]) {
 			/* scan the env in env_list[] to check whether they exist or not */
-			if (memcmp(envp[num_entry], STR_AND_SIZE_M1("LD_PRELOAD")) == 0 &&
+			if (strncmp(envp[num_entry], STR_AND_SIZE_M1("LD_PRELOAD")) == 0 &&
 			    preload_included == false) {
 				preload_included = true;
 				idx_preload      = num_entry;
 				num_entry_found++;
 				if (strstr(envp[num_entry], "libpil4dfs.so"))
 					pil4dfs_in_preload = true;
-			} else if (memcmp(envp[num_entry], STR_AND_SIZE_M1("D_IL_NO_BYPASS")) ==
-				   0 && no_bypass_included == false) {
+			} else if (strncmp(envp[num_entry], STR_AND_SIZE_M1("D_IL_NO_BYPASS")) ==
+				       0 &&
+				   no_bypass_included == false) {
 				no_bypass_included = true;
-				num_entry_found++;
+				/* D_IL_NO_BYPASS is required (counted in num_env_append) only if
+				 * bypass_allowed is false. Count it in num_entry_found under the
+				 * same condition, otherwise it could hide a missing required env.
+				 */
+				if (bypass_allowed == false)
+					num_entry_found++;
 			}
 			/* The list of env is not too long. We use a simple loop to lookup for
 			 * simplicity. This function is not performance critical.
@@ -4512,8 +4518,8 @@ pre_envp(char *const envp[], char ***new_envp)
 				if (!env_set[i])
 					continue;
 				if (!env_found[i]) {
-					if (memcmp(envp[num_entry], env_list[i],
-						   strlen(env_list[i])) == 0) {
+					if (strncmp(envp[num_entry], env_list[i],
+						    strlen(env_list[i])) == 0) {
 						env_found[i] = true;
 						num_entry_found++;
 					}
@@ -4527,8 +4533,11 @@ pre_envp(char *const envp[], char ***new_envp)
 	if (num_entry_found == num_env_append && pil4dfs_in_preload == true)
 		return 0;
 
-	/* the new envp holds the existing envs & the envs forced to append plus NULL at the end */
-	*new_envp = calloc(num_entry + num_env_append + 1, sizeof(char *));
+	/* the new envp holds the existing envs & the envs forced to append plus NULL at the end.
+	 * D_IL_NO_BYPASS is appended whenever it is missing, but num_env_append counts it only if
+	 * bypass_allowed is false, so one more slot is reserved (left unused in that case).
+	 */
+	*new_envp = calloc(num_entry + num_env_append + 2, sizeof(char *));
 	if (*new_envp == NULL) {
 		rc = ENOMEM;
 		goto err_out0;
@@ -6257,6 +6266,26 @@ out_err:
 	return (-1);
 }
 
+/* DFS does not store atime, so only the mtime of a utimensat()/futimens() request is applied. */
+static int
+utimens_get_mtime(const struct timespec times[2], struct timespec *mtime, bool *set_mtime)
+{
+	int i;
+
+	for (i = 0; times != NULL && i < 2; i++) {
+		if (times[i].tv_nsec != UTIME_NOW && times[i].tv_nsec != UTIME_OMIT &&
+		    (times[i].tv_nsec < 0 || times[i].tv_nsec >= NSEC_PER_SEC))
+			return EINVAL;
+	}
+
+	*set_mtime = (times == NULL || times[1].tv_nsec != UTIME_OMIT);
+	if (times == NULL || times[1].tv_nsec == UTIME_NOW)
+		clock_gettime(CLOCK_REALTIME, mtime);
+	else
+		*mtime = times[1];
+	return 0;
+}
+
 static int
 utimens_timespec(const char *path, const struct timespec times[2], int flags)
 {
@@ -6264,8 +6293,8 @@ utimens_timespec(const char *path, const struct timespec times[2], int flags)
 	dfs_obj_t         *obj;
 	mode_t             mode;
 	struct stat        stbuf;
-	struct timespec    times_loc;
-	struct timeval     times_us[2];
+	struct timespec    mtime;
+	bool               set_mtime;
 	char               item_name[DFS_MAX_NAME];
 	struct dfs_mt     *dfs_mt     = NULL;
 	struct dcache_rec *parent     = NULL;
@@ -6277,17 +6306,13 @@ utimens_timespec(const char *path, const struct timespec times[2], int flags)
 	if (rc)
 		D_GOTO(out_err, rc);
 	if (!is_target_path) {
-		if (next_utimes == NULL) {
-			next_utimes = dlsym(RTLD_NEXT, "utimes");
-			D_ASSERT(next_utimes != NULL);
-		}
-		times_us[0].tv_sec  = times[0].tv_sec;
-		times_us[0].tv_usec = times[0].tv_nsec / 1000;
-		times_us[1].tv_sec  = times[1].tv_sec;
-		times_us[1].tv_usec = times[1].tv_nsec / 1000;
 		FREE(parent_dir);
-		return next_utimes(path, times_us);
+		return next_utimensat(AT_FDCWD, path, times, flags);
 	}
+
+	rc = utimens_get_mtime(times, &mtime, &set_mtime);
+	if (rc)
+		D_GOTO(out_err, rc);
 
 	flags |= O_RDWR;
 	/* POSIX API uses AT_SYMLINK_NOFOLLOW; DFS dfs_lookup() uses O_NOFOLLOW. */
@@ -6301,23 +6326,13 @@ utimens_timespec(const char *path, const struct timespec times[2], int flags)
 	if (rc)
 		D_GOTO(out_err, rc);
 
-	if (times == NULL) {
-		clock_gettime(CLOCK_REALTIME, &times_loc);
-		stbuf.st_atim.tv_sec  = times_loc.tv_sec;
-		stbuf.st_atim.tv_nsec = times_loc.tv_nsec;
-		stbuf.st_mtim.tv_sec  = times_loc.tv_sec;
-		stbuf.st_mtim.tv_nsec = times_loc.tv_nsec;
-	} else {
-		stbuf.st_atim.tv_sec  = times[0].tv_sec;
-		stbuf.st_atim.tv_nsec = times[0].tv_nsec;
-		stbuf.st_mtim.tv_sec  = times[1].tv_sec;
-		stbuf.st_mtim.tv_nsec = times[1].tv_nsec;
-	}
-
-	rc = dfs_osetattr(dfs_mt->dfs, obj, &stbuf, DFS_SET_ATTR_MTIME);
-	if (rc) {
-		dfs_release(obj);
-		D_GOTO(out_err, rc);
+	if (set_mtime) {
+		stbuf.st_mtim = mtime;
+		rc            = dfs_osetattr(dfs_mt->dfs, obj, &stbuf, DFS_SET_ATTR_MTIME);
+		if (rc) {
+			dfs_release(obj);
+			D_GOTO(out_err, rc);
+		}
 	}
 
 	rc = dfs_release(obj);
@@ -6339,10 +6354,8 @@ out_err:
 int
 utimensat(int dirfd, const char *path, const struct timespec times[2], int flags)
 {
-	int              idx_dfs, error = 0, rc;
-	char            *full_path = NULL;
-	struct timespec  times_loc[2];
-	struct timespec *times_ptr;
+	int   idx_dfs, error = 0, rc;
+	char *full_path = NULL;
 
 	if (next_utimensat == NULL) {
 		next_utimensat = dlsym(RTLD_NEXT, "utimensat");
@@ -6361,29 +6374,23 @@ utimensat(int dirfd, const char *path, const struct timespec times[2], int flags
 	_Pragma("GCC diagnostic pop")
 
 	    /* clang-format off */
-
-	if (times == NULL) {
-		clock_gettime(CLOCK_REALTIME, &times_loc[0]);
-		times_loc[1].tv_sec = times_loc[0].tv_sec;
-		times_loc[1].tv_nsec = times_loc[0].tv_nsec;
-		times_ptr = times_loc;
-	} else {
-		times_ptr = (struct timespec *)times;
-	}
+	/* as the kernel does, nothing to change means the path is not even checked */
+	if (times != NULL && times[0].tv_nsec == UTIME_OMIT && times[1].tv_nsec == UTIME_OMIT)
+		return 0;
 	/* clang-format on */
 
 	/* absolute path, dirfd is ignored */
 	if (path[0] == '/')
-		return utimens_timespec(path, times_ptr, flags);
+		return utimens_timespec(path, times, flags);
 
 	idx_dfs = check_path_with_dirfd(dirfd, &full_path, path, &error);
 	if (error)
 		goto out_err;
 
 	if (idx_dfs >= 0)
-		rc = utimens_timespec(full_path, times_ptr, flags);
+		rc = utimens_timespec(full_path, times, flags);
 	else
-		rc = next_utimensat(dirfd, path, times_ptr, flags);
+		rc = next_utimensat(dirfd, path, times, flags);
 
 	error = errno;
 	if (full_path) {
@@ -6402,8 +6409,8 @@ futimens(int fd, const struct timespec times[2])
 {
 	int             rc;
 	int             fd_directed;
-	struct timespec times_loc;
 	struct stat     stbuf;
+	bool            set_mtime;
 
 	if (next_futimens == NULL) {
 		next_futimens = dlsym(RTLD_NEXT, "futimens");
@@ -6415,18 +6422,13 @@ futimens(int fd, const struct timespec times[2])
 	if (fd_directed < FD_FILE_BASE)
 		return next_futimens(fd, times);
 
-	if (times == NULL) {
-		clock_gettime(CLOCK_REALTIME, &times_loc);
-		stbuf.st_atim.tv_sec  = times_loc.tv_sec;
-		stbuf.st_atim.tv_nsec = times_loc.tv_nsec;
-		stbuf.st_mtim.tv_sec  = times_loc.tv_sec;
-		stbuf.st_mtim.tv_nsec = times_loc.tv_nsec;
-	} else {
-		stbuf.st_atim.tv_sec  = times[0].tv_sec;
-		stbuf.st_atim.tv_nsec = times[0].tv_nsec;
-		stbuf.st_mtim.tv_sec  = times[1].tv_sec;
-		stbuf.st_mtim.tv_nsec = times[1].tv_nsec;
+	rc = utimens_get_mtime(times, &stbuf.st_mtim, &set_mtime);
+	if (rc) {
+		errno = rc;
+		return (-1);
 	}
+	if (!set_mtime)
+		return 0;
 
 	rc = dfs_osetattr(d_file_list[fd_directed - FD_FILE_BASE]->dfs_mt->dfs,
 			  d_file_list[fd_directed - FD_FILE_BASE]->file, &stbuf,
@@ -7241,7 +7243,8 @@ register_handler(int sig, struct sigaction *old_handler)
 static inline void
 check_exe_sh_bash(void)
 {
-	if (memcmp(exe_short_name, "bash", 5) == 0 || memcmp(exe_short_name, "sh", 3) == 0)
+	if (strncmp(exe_short_name, STR_AND_SIZE("bash")) == 0 ||
+	    strncmp(exe_short_name, STR_AND_SIZE("sh")) == 0)
 		is_bash = true;
 }
 
@@ -7293,7 +7296,8 @@ extract_exe_name_1st_arg(void)
 
 	for (p = buf; p < end;) {
 		if (count == 1) {
-			if (p[0] == '/' || memcmp(p, "./", 2) == 0 || memcmp(p, "../", 3) == 0) {
+			if (p[0] == '/' || strncmp(p, STR_AND_SIZE_M1("./")) == 0 ||
+			    strncmp(p, STR_AND_SIZE_M1("../")) == 0) {
 				/* Extract the first argument in command line */
 				first_arg = basename(p);
 				if (first_arg == NULL) {
@@ -7365,8 +7369,8 @@ check_bypasslist(void)
 		}
 	}
 
-	if ((memcmp(exe_short_name, STR_AND_SIZE("python")) == 0 ||
-	     memcmp(exe_short_name, STR_AND_SIZE("python3")) == 0) &&
+	if ((strncmp(exe_short_name, STR_AND_SIZE("python")) == 0 ||
+	     strncmp(exe_short_name, STR_AND_SIZE("python3")) == 0) &&
 	    first_arg) {
 		/* built-in list of python scripts to skip */
 		for (i = 0; i < ARRAY_SIZE(bypass_python3_cmd_list); i++) {

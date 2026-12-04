@@ -28,7 +28,6 @@ import (
 	"github.com/daos-stack/daos/src/control/logging"
 	"github.com/daos-stack/daos/src/control/server/engine"
 	"github.com/daos-stack/daos/src/control/server/storage"
-	"github.com/daos-stack/daos/src/control/server/storage/metadata"
 )
 
 const (
@@ -388,7 +387,9 @@ func (cs *ControlService) scanScm(ctx context.Context, req *ctlpb.ScanScmReq) (*
 		return nil, err
 	}
 
-	cs.adjustScmSize(resp)
+	if err := cs.adjustScmSize(resp); err != nil {
+		return nil, errors.Wrap(err, "adjust SCM usable size")
+	}
 
 	return resp, nil
 }
@@ -688,8 +689,36 @@ func (cs *ControlService) adjustNvmeSize(resp *ctlpb.ScanNvmeResp) {
 	}
 }
 
+// getMemPageSize returns the page size, in bytes, of the memory files of the VOS targets of the
+// engine, as reported by the engine when it became ready.
+//
+// It returns errEngineNotReady if the engine is not ready, because it may not have reported its
+// page size yet. Any other error is a failure.
+func (cs *ControlService) getMemPageSize(engineCfg *engine.Config) (uint64, error) {
+	for _, ei := range cs.harness.Instances() {
+		if ei.Index() != engineCfg.Index {
+			continue
+		}
+
+		if !ei.IsReady() {
+			return 0, errEngineNotReady
+		}
+
+		pageSize := ei.GetMemPageSize()
+		if pageSize == 0 {
+			return 0, errors.Errorf("engine %d did not report the page size of the memory "+
+				"files of its targets: is its version different from the one of the "+
+				"control plane?", engineCfg.Index)
+		}
+
+		return pageSize, nil
+	}
+
+	return 0, errors.Errorf("no instance of engine %d", engineCfg.Index)
+}
+
 // Adjust the SCM available size to the real usable size.
-func (cs *ControlService) adjustScmSize(resp *ctlpb.ScanScmResp) {
+func (cs *ControlService) adjustScmSize(resp *ctlpb.ScanScmResp) error {
 	for _, scmNamespace := range resp.GetNamespaces() {
 		mnt := scmNamespace.GetMount()
 		mountPath := mnt.GetPath()
@@ -752,14 +781,43 @@ func (cs *ControlService) adjustScmSize(resp *ctlpb.ScanScmResp) {
 			}
 		}
 
-		cs.log.Tracef("Removing (%s, %d bytes) of usable size from the SCM device %q: space used by the file system metadata",
-			humanize.IBytes(mdFsScmBytes), mdFsScmBytes, mountPath)
-		mnt.UsableBytes -= mdFsScmBytes
+		if engineCfg.Storage.Tiers.HasBdevRoleMeta() {
+			// With the metadata on SSD, the engine rounds up the size of the memory
+			// file of every target to a multiple of the page size it reports.  The
+			// memory files size must be aligned to the page size x target counts.
+			if engineCfg.TargetCount <= 0 {
+				return errors.Errorf("engine %d: invalid target count %d", engineCfg.Index,
+					engineCfg.TargetCount)
+			}
+			pageSize, err := cs.getMemPageSize(engineCfg)
+			if errors.Is(err, errEngineNotReady) {
+				cs.log.Noticef("Adjusting usable size to 0 Bytes of mount point %q: "+
+					"engine %d is not ready", mountPath, engineCfg.Index)
+				mnt.UsableBytes = 0
+				continue
+			}
+			if err != nil {
+				return err
+			}
+
+			align := uint64(engineCfg.TargetCount) * pageSize
+			alignedBytes := mnt.GetUsableBytes() - mnt.GetUsableBytes()%align
+			cs.log.Tracef("Aligning usable size of the SCM device %q down to %d targets x %s pages: %d -> %d bytes",
+				mountPath, engineCfg.TargetCount, humanize.IBytes(pageSize),
+				mnt.GetUsableBytes(), alignedBytes)
+			mnt.UsableBytes = alignedBytes
+		} else {
+			cs.log.Tracef("Removing (%s, %d bytes) of usable size from the SCM device %q: space used by the file system metadata",
+				humanize.IBytes(mdFsScmBytes), mdFsScmBytes, mountPath)
+			mnt.UsableBytes -= mdFsScmBytes
+		}
 
 		usableBytes := scmNamespace.Mount.GetUsableBytes()
 		cs.log.Debugf("Usable size of SCM device %q: %s (%d bytes)",
 			scmNamespace.Mount.GetPath(), humanize.IBytes(usableBytes), usableBytes)
 	}
+
+	return nil
 }
 
 // StorageScan discovers non-volatile storage hardware on node.
@@ -803,7 +861,7 @@ func (cs *ControlService) StorageScan(ctx context.Context, req *ctlpb.StorageSca
 	return resp, nil
 }
 
-func (cs *ControlService) formatMetadata(instances []Engine, reformat, replace bool) (bool, error) {
+func (cs *ControlService) formatMetadata(instances []Engine, reformat bool) (bool, error) {
 	// Exit early if not using MD-on-SSD mode (legacy PMem mode)
 	if !cs.storage.ControlMetadataPathConfigured() {
 		cs.log.Debug("control metadata path not configured, skipping metadata format (legacy PMem mode)")
@@ -828,7 +886,12 @@ func (cs *ControlService) formatMetadata(instances []Engine, reformat, replace b
 		return true, nil
 	}
 
-	// Check for engines with missing metadata directories
+	// Check for engines with missing metadata directories. The host-level root already
+	// exists (checked above), so a missing engine subdirectory here means either the
+	// engine has never been formatted, or its storage was deliberately wiped.
+	// Both cases are safe to (re)format without an explicit --replace confirmation,
+	// since there is no metadata left to lose.
+
 	var needFormatIdxs []uint
 	for _, eng := range instances {
 		engIdx := uint(eng.Index())
@@ -846,16 +909,11 @@ func (cs *ControlService) formatMetadata(instances []Engine, reformat, replace b
 	}
 
 	if len(needFormatIdxs) > 0 {
-		if replace {
-			// In replace mode, format only the engines that need it
-			cs.log.Debugf("formatting control metadata storage for engines %v (--replace)", needFormatIdxs)
-			if err := cs.storage.FormatControlMetadata(needFormatIdxs); err != nil {
-				return false, errors.Wrap(err, "formatting control metadata storage")
-			}
-			return true, nil
+		cs.log.Debugf("formatting control metadata storage for engines %v", needFormatIdxs)
+		if err := cs.storage.FormatControlMetadata(needFormatIdxs); err != nil {
+			return false, errors.Wrap(err, "formatting control metadata storage")
 		}
-		// Not in replace mode, but some engines need format - return fault
-		return false, metadata.FaultIncompleteFormat(needFormatIdxs)
+		return true, nil
 	}
 
 	cs.log.Debug("no control metadata format needed")
@@ -1065,6 +1123,25 @@ func formatNvme(ctx context.Context, req formatNvmeReq, resp *ctlpb.StorageForma
 	return nil
 }
 
+func notifyStorageReady(log logging.Logger, req *ctlpb.StorageFormatReq, engine Engine, skipped bool) {
+	if !engine.isAwaitingFormat() {
+		if skipped {
+			log.Debugf("notifyStorageReady(): instance %d already formatted", engine.Index())
+			return
+		}
+		log.Errorf("notifyStorageReady(): instance %d not awaiting format", engine.Index())
+		return
+	}
+
+	// Prepare the replace rank pointer based on the request
+	var replaceRank *ranklist.Rank
+	if req.Replace {
+		r := ranklist.Rank(req.Rank)
+		replaceRank = &r
+	}
+	engine.NotifyStorageReady(replaceRank)
+}
+
 // StorageFormat delegates to Storage implementation's Format methods to prepare
 // storage for use by DAOS data plane.
 //
@@ -1091,11 +1168,9 @@ func (cs *ControlService) StorageFormat(ctx context.Context, req *ctlpb.StorageF
 		return resp, nil
 	}
 
-	// DAOS-15947, DAOS-19385: control_metadata format is required in --replace case
-	// to ensure old rank metadata is cleared. Only engines with missing metadata
-	// directories will have their control_metadata subdirectories reformatted,
-	// preserving healthy engines. SCM formatting is handled separately.
-	mdFormatted, err := cs.formatMetadata(instances, req.Reformat, req.Replace)
+	//  Only engines with missing metadata directories will have their control_metadata
+	//  subdirectories reformatted, preserving healthy engines.
+	mdFormatted, err := cs.formatMetadata(instances, req.Reformat)
 	if err != nil {
 		return nil, err
 	}
@@ -1146,7 +1221,8 @@ func (cs *ControlService) StorageFormat(ctx context.Context, req *ctlpb.StorageF
 			cs.log.Errorf("instance %d: %s", idx, msg)
 			continue
 		}
-		engine.NotifyStorageReady(req.Replace)
+
+		notifyStorageReady(cs.log, req, engine, instanceSkips[idx])
 	}
 
 	return resp, nil

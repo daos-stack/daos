@@ -248,7 +248,13 @@ func ConfigureComponents(log logging.Logger, dbCfg *DatabaseConfig) (*RaftCompon
 		raftCfg.SnapshotInterval = dbCfg.RaftSnapshotInterval
 	}
 	raftCfg.HeartbeatTimeout = 2000 * time.Millisecond
+	if dbCfg.RaftHeartbeatTimeout > 0 {
+		raftCfg.HeartbeatTimeout = dbCfg.RaftHeartbeatTimeout
+	}
 	raftCfg.ElectionTimeout = 2000 * time.Millisecond
+	if dbCfg.RaftElectionTimeout > 0 {
+		raftCfg.ElectionTimeout = dbCfg.RaftElectionTimeout
+	}
 	raftCfg.LeaderLeaseTimeout = 1000 * time.Millisecond
 	// Set the local ID to the address of the replica.
 	raftCfg.LocalID = raft.ServerID(repAddr.String())
@@ -463,6 +469,17 @@ func (dt *loggingTransport) TimeoutNow(id raft.ServerID, target raft.ServerAddre
 	dt.log.Debugf("TimeoutNow(%s, %s) req: %+v", id, target, args)
 	return dt.Transport.TimeoutNow(id, target, args, resp)
 }
+
+// Close forwards to the wrapped transport: raft.Shutdown() only closes transports that
+// implement raft.WithClose, which embedding the raft.Transport interface hides.
+func (dt *loggingTransport) Close() error {
+	if c, ok := dt.Transport.(raft.WithClose); ok {
+		return c.Close()
+	}
+	return nil
+}
+
+var _ raft.WithClose = (*loggingTransport)(nil)
 
 // serverAddress returns a raft.ServerAddress representation of
 // the db's replica address.
