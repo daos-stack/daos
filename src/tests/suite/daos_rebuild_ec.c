@@ -1728,6 +1728,17 @@ rcl_is_zero(const char *buf, size_t len)
 }
 
 static bool
+ras_is(const char *buf, char pat, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++)
+		if (buf[i] != pat)
+			return false;
+	return true;
+}
+
+static bool
 rcl_cell_ok(const char *buf, char pat)
 {
 	size_t i;
@@ -1743,8 +1754,8 @@ rcl_cell_ok(const char *buf, char pat)
  * is given with DIOF_TO_SPEC_SHARD rather than with the fail_loc
  * DAOS_OBJ_SPECIAL_SHARD, which does nothing in a build without fault injection.
  */
-static void
-rcl_read_cell_direct(struct ioreq *req, const char *dkey, int s, uint32_t shard, char *buf)
+static int
+rcl_read_cell_direct_rc(struct ioreq *req, const char *dkey, int s, uint32_t shard, char *buf)
 {
 	d_sg_list_t sgl;
 	d_iov_t     sg_iov;
@@ -1781,6 +1792,15 @@ rcl_read_cell_direct(struct ioreq *req, const char *dkey, int s, uint32_t shard,
 			break;
 		sleep(1);
 	}
+	return rc;
+}
+
+static void
+rcl_read_cell_direct(struct ioreq *req, const char *dkey, int s, uint32_t shard, char *buf)
+{
+	int rc;
+
+	rc = rcl_read_cell_direct_rc(req, dkey, s, shard, buf);
 	assert_rc_equal(rc, 0);
 }
 
@@ -2502,6 +2522,1136 @@ rebuild_ec_reint_parity_epoch_inflation(void **state)
 	print_message("END %s\n", __FUNCTION__);
 }
 
+/*
+ * REBUILD33: the rebuild of an EC data shard must not store what the bulk
+ * buffer held before the fetch.
+ *
+ * The migration fetches every extent into the DMA buffer of the VOS update.
+ * The source skips the holes of the extent in the bulk transfer, so if only
+ * a part of the enumerated extent is readable (the enumeration source and
+ * the fetch source differ), the rest of the buffer is not written by the
+ * fetch. Such an extent must not be stored: neither with what the buffer
+ * held, nor as zeros with a valid checksum. The shard has a hole instead,
+ * and the copies of the extent on the other shards are left as they are.
+ *
+ * DAOS_REBUILD_FETCH_HOLE makes the second half of every fetched extent a
+ * hole, and fills the DMA buffer of the rebuild with 0x5a first. With a fail value, only
+ * the extents from that index on.
+ *
+ * The second part is for an extent with no data at all, see rsb_fetch_empty(), the third
+ * one for the shard which reclaim has to discard after the rebuild, see rsb_stale_copy(),
+ * the fourth one for the other extents of the akey, see rsb_mixed_extents(), the fifth one
+ * for a cell recovered from a stripe with a hole, see rsb_recov_hole().
+ */
+#define RSB_OBJ_NR      16
+#define RSB_DKEY_NR     4
+#define RSB_EXT_SIZE    (CELL_SIZE / 2) /* half of it is a checksum chunk */
+/* an extent of this size is migrated without bulk transfer, into a buffer on the stack */
+#define RSB_INLINE_SIZE 1024
+
+static void
+rsb_cont_create(test_arg_t *arg, char *str, daos_handle_t *coh)
+{
+	daos_prop_t *prop;
+	uuid_t       uuid;
+	int          rc;
+
+	prop = daos_prop_alloc(4);
+	assert_non_null(prop);
+	prop->dpp_entries[0].dpe_type = DAOS_PROP_CO_REDUN_FAC;
+	prop->dpp_entries[0].dpe_val  = DAOS_PROP_CO_REDUN_RF2;
+	prop->dpp_entries[1].dpe_type = DAOS_PROP_CO_REDUN_LVL;
+	prop->dpp_entries[1].dpe_val  = DAOS_PROP_CO_REDUN_RANK;
+	/* the migrated extents have to come with their checksums */
+	prop->dpp_entries[2].dpe_type = DAOS_PROP_CO_CSUM;
+	prop->dpp_entries[2].dpe_val  = DAOS_PROP_CO_CSUM_CRC32;
+	prop->dpp_entries[3].dpe_type = DAOS_PROP_CO_CSUM_SERVER_VERIFY;
+	prop->dpp_entries[3].dpe_val  = DAOS_PROP_CO_CSUM_SV_ON;
+
+	rc = daos_cont_create(arg->pool.poh, &uuid, prop, NULL);
+	assert_rc_equal(rc, 0);
+	daos_prop_free(prop);
+	uuid_unparse(uuid, str);
+	rc = daos_cont_open(arg->pool.poh, str, DAOS_COO_RW, coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/*
+ * Second part of REBUILD33: an extent with no data does not stop the migration of the
+ * dkey.
+ *
+ * The migration of an EC dkey fetches the extents one by one. When the fetch of an
+ * extent returns nothing, for example because the parity it was found by is a stale
+ * copy of a punched record, the migration reports -DER_DATA_LOSS, which does not fail
+ * the rebuild. It must not give up the other extents of the dkey: they can be valid,
+ * and are migrated only now.
+ *
+ * DAOS_REBUILD_FETCH_EMPTY makes the first fetch of such an extent return no data.
+ * Three stripes with parity and a partial update of a fourth one are in one dkey,
+ * the cells of all but one of them have to be on the rebuilt shard.
+ */
+#define RSL_STRIPE_NR 3
+
+static void
+rsb_fetch_empty(test_arg_t *arg)
+{
+	struct ioreq  req;
+	daos_obj_id_t oid;
+	daos_recx_t   recx;
+	d_rank_t      rank;
+	char          dkey[32];
+	char         *buf;
+	uint32_t      shard = 0;
+	int           d, s, c, rc;
+	int           cell = 0;
+	int           lost = 0;
+	int           good = 0;
+	bool          replica;
+
+	/* a dkey with a data cell on shard 0 */
+	for (d = 0;; d++) {
+		rcl_dkey(d, dkey, sizeof(dkey));
+		for (c = 0; c < RCL_DATA_NR; c++)
+			if (rcl_cell2shard(dkey, c) == shard)
+				break;
+		if (c < RCL_DATA_NR)
+			break;
+	}
+	cell = c;
+	print_message("%s: data cell %d on shard %u\n", dkey, cell, shard);
+
+	/* no aggregation: the replicas of the partial update stay on the parity shards */
+	daos_pool_set_prop(arg->pool.pool_uuid, "reclaim", "disabled");
+	oid = daos_test_oid_gen(arg->coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+	buf = malloc(RCL_STRIPE_SIZE);
+	assert_non_null(buf);
+	ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
+
+	/* full stripes 0, 2, 4: the parity extents are not adjacent, one fetch for each */
+	for (s = 0; s < RSL_STRIPE_NR; s++) {
+		for (c = 0; c < RCL_DATA_NR; c++)
+			memset(buf + c * CELL_SIZE, 'a' + s, CELL_SIZE);
+		recx.rx_idx = (uint64_t)s * 2 * RCL_STRIPE_SIZE;
+		recx.rx_nr  = RCL_STRIPE_SIZE;
+		insert_recxs(dkey, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf, RCL_STRIPE_SIZE, &req);
+	}
+	/* stripe 6: a partial update of the cell, migrated from the replicas */
+	memset(buf, 'r', CELL_SIZE / 2);
+	recx.rx_idx = (uint64_t)RSL_STRIPE_NR * 2 * RCL_STRIPE_SIZE + (uint64_t)cell * CELL_SIZE;
+	recx.rx_nr  = CELL_SIZE / 2;
+	insert_recxs(dkey, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf, CELL_SIZE / 2, &req);
+
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_REBUILD_FETCH_EMPTY | DAOS_FAIL_ONCE, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rank = get_rank_by_oid_shard(arg, oid, shard);
+	print_message("exclude rank %u of shard %u\n", rank, shard);
+	rebuild_pools_ranks(&arg, 1, &rank, 1, false);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+
+	for (s = 0; s < RSL_STRIPE_NR; s++) {
+		rcl_read_cell_direct(&req, dkey, s * 2, shard, buf);
+		if (ras_is(buf, 'a' + s, CELL_SIZE)) {
+			good++;
+		} else {
+			assert_true(rcl_is_zero(buf, CELL_SIZE));
+			lost++;
+		}
+		print_message("%s: cell of stripe %d on the rebuilt shard: %s\n", dkey, s * 2,
+			      ras_is(buf, 'a' + s, CELL_SIZE) ? "migrated" : "no data");
+	}
+	rcl_read_cell_direct(&req, dkey, RSL_STRIPE_NR * 2, shard, buf);
+	replica = ras_is(buf, 'r', CELL_SIZE / 2);
+	print_message("%s: partial update of stripe %d on the rebuilt shard: %s\n", dkey,
+		      RSL_STRIPE_NR * 2, replica ? "migrated" : "no data");
+	ioreq_fini(&req);
+	free(buf);
+
+	reintegrate_pools_ranks(&arg, 1, &rank, 1, false);
+	daos_pool_set_prop(arg->pool.pool_uuid, "reclaim", "time");
+	/* only the extent of the injected fetch is not there */
+	assert_int_equal(lost, 1);
+	assert_int_equal(good, RSL_STRIPE_NR - 1);
+	assert_true(replica);
+}
+
+/*
+ * Third part of REBUILD33: reclaim leaves nothing of a shard which is out of the layout.
+ *
+ * While a rank is reintegrated, the spare of its shard still gets the updates. They are
+ * newer than the epoch taken when the rebuild was scheduled, and reclaim has to discard
+ * them as well. Otherwise a punch does not reach them, and they are valid records when
+ * the spare is the shard again: here the parity of a punched dkey, from which the rebuild
+ * of a data shard generates data that the application then reads.
+ *
+ * Only the timing is controlled: DAOS_REBUILD_TGT_SCAN_HANG holds the rebuild back while
+ * the dkey is written, DAOS_FORCE_EC_AGG lets the aggregation drop the punched dkey.
+ */
+#define RSB_AGG_WAIT 60
+
+/* whether the parity of the stripe is visible on the shard */
+static bool
+rsb_parity_visible(struct ioreq *req, const char *dkey, int s, uint32_t shard)
+{
+	d_sg_list_t sgl;
+	d_iov_t     sg_iov;
+	d_iov_t     dkey_iov;
+	daos_iod_t  iod = {0};
+	daos_recx_t recx;
+	tse_task_t *task;
+	char       *buf;
+	int         retry, rc;
+
+	buf = malloc(CELL_SIZE);
+	assert_non_null(buf);
+	recx.rx_idx = DAOS_EC_PARITY_BIT | ((uint64_t)s * CELL_SIZE);
+	recx.rx_nr  = CELL_SIZE;
+	d_iov_set(&dkey_iov, (void *)dkey, strlen(dkey));
+	d_iov_set(&sg_iov, buf, CELL_SIZE);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &sg_iov;
+	d_iov_set(&iod.iod_name, "a_key", strlen("a_key"));
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	for (retry = 0; retry < 60; retry++) {
+		task         = NULL;
+		iod.iod_size = 1;
+		rc           = dc_obj_fetch_task_create(req->oh, DAOS_TX_NONE, 0, &dkey_iov, 1,
+							DIOF_TO_SPEC_SHARD, &iod, &sgl, NULL, &shard, NULL,
+							NULL, NULL, &task);
+		assert_rc_equal(rc, 0);
+		rc = dc_task_schedule(task, true);
+		if (rc != -DER_INPROGRESS)
+			break;
+		sleep(1);
+	}
+	free(buf);
+	assert_rc_equal(rc, 0);
+	return iod.iod_size != 0;
+}
+
+/* whether an application reads nothing from the stripe */
+static bool
+rsb_stripe_empty(struct ioreq *req, const char *dkey, int s, char *buf)
+{
+	d_sg_list_t sgl;
+	d_iov_t     sg_iov;
+	d_iov_t     dkey_iov;
+	daos_iod_t  iod = {0};
+	daos_recx_t recx;
+	int         rc;
+
+	memset(buf, 0, RCL_STRIPE_SIZE);
+	d_iov_set(&dkey_iov, (void *)dkey, strlen(dkey));
+	d_iov_set(&sg_iov, buf, RCL_STRIPE_SIZE);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &sg_iov;
+	d_iov_set(&iod.iod_name, "a_key", strlen("a_key"));
+	iod.iod_nr    = 1;
+	iod.iod_size  = 1;
+	recx.rx_idx   = (uint64_t)s * RCL_STRIPE_SIZE;
+	recx.rx_nr    = RCL_STRIPE_SIZE;
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	rc = daos_obj_fetch(req->oh, DAOS_TX_NONE, 0, &dkey_iov, 1, &iod, &sgl, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	return rcl_is_zero(buf, RCL_STRIPE_SIZE);
+}
+
+static void
+rsb_stale_copy(test_arg_t *arg)
+{
+	struct ioreq  req;
+	daos_obj_id_t oid;
+	daos_recx_t   recx;
+	d_rank_t      rank_p;
+	char          dkey[32];
+	char          dkey2[32];
+	char         *buf;
+	uint32_t      dshard = 0;
+	uint32_t      pshard;
+	int           d, c, i, rc;
+	bool          stale;
+
+	/* two dkeys with the cells on the same shards, a data cell on shard 0 */
+	for (d = 0;; d++) {
+		rcl_dkey(d, dkey, sizeof(dkey));
+		for (c = 0; c < RCL_DATA_NR; c++)
+			if (rcl_cell2shard(dkey, c) == dshard)
+				break;
+		if (c < RCL_DATA_NR)
+			break;
+	}
+	for (d++;; d++) {
+		rcl_dkey(d, dkey2, sizeof(dkey2));
+		if (rcl_cell2shard(dkey2, 0) == rcl_cell2shard(dkey, 0))
+			break;
+	}
+	pshard = rcl_cell2shard(dkey, RCL_P0);
+	oid    = daos_test_oid_gen(arg->coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+	rank_p = get_rank_by_oid_shard(arg, oid, pshard);
+	print_message("%s/%s: parity shard %u on rank %u\n", dkey, dkey2, pshard, rank_p);
+
+	buf = malloc(RCL_STRIPE_SIZE);
+	assert_non_null(buf);
+	ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
+	/* the object is there before, and stays */
+	memset(buf, 'a', RCL_STRIPE_SIZE);
+	recx.rx_idx = 0;
+	recx.rx_nr  = RCL_STRIPE_SIZE;
+	insert_recxs(dkey, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf, RCL_STRIPE_SIZE, &req);
+
+	print_message("exclude rank %u: the parity shard goes to its spare\n", rank_p);
+	rebuild_pools_ranks(&arg, 1, &rank_p, 1, false);
+
+	print_message("reintegrate rank %u, write %s while the rebuild is held back\n", rank_p,
+		      dkey2);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_REBUILD_TGT_SCAN_HANG | DAOS_FAIL_ALWAYS, 0, NULL);
+	assert_rc_equal(rc, 0);
+	for (i = 0; i < 60; i++) {
+		rc = dmg_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank_p,
+					  -1);
+		if (rc == 0)
+			break;
+		sleep(2);
+	}
+	assert_rc_equal(rc, 0);
+	sleep(10);
+	memset(buf, 'b', RCL_STRIPE_SIZE);
+	insert_recxs(dkey2, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf, RCL_STRIPE_SIZE, &req);
+	sleep(5);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+	test_rebuild_wait(&arg, 1);
+	/* the reclaim after the rebuild */
+	sleep(30);
+
+	print_message("punch %s, %d s for the aggregation to drop it\n", dkey2, RSB_AGG_WAIT);
+	punch_dkey(dkey2, DAOS_TX_NONE, &req);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_FORCE_EC_AGG | DAOS_FAIL_ALWAYS, 0, NULL);
+	assert_rc_equal(rc, 0);
+	sleep(RSB_AGG_WAIT);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+	assert_true(rsb_stripe_empty(&req, dkey2, 0, buf));
+
+	print_message("exclude rank %u again: the spare is the parity shard again\n", rank_p);
+	rebuild_pools_ranks(&arg, 1, &rank_p, 1, false);
+	stale = rsb_parity_visible(&req, dkey2, 0, pshard);
+	print_message("parity of the punched %s on the spare: %s\n", dkey2,
+		      stale ? "VISIBLE" : "none");
+
+	reintegrate_pools_ranks(&arg, 1, &rank_p, 1, false);
+	ioreq_fini(&req);
+	free(buf);
+	assert_false(stale);
+}
+
+/*
+ * Whether the shard stores anything in the extent, which is read into @buf. A fetch of zeros
+ * cannot tell: they can be stored, with a valid checksum, as well as a hole.
+ */
+static bool
+rsb_ext_stored(struct ioreq *req, const char *dkey, uint64_t idx, uint64_t nr, uint32_t shard,
+	       char *buf, int *rcp)
+{
+	d_sg_list_t sgl;
+	d_iov_t     sg_iov;
+	d_iov_t     dkey_iov;
+	daos_iod_t  iod = {0};
+	daos_recx_t recx;
+	tse_task_t *task;
+	int         retry, rc;
+
+	recx.rx_idx = idx;
+	recx.rx_nr  = nr;
+	memset(buf, 0, nr);
+	d_iov_set(&dkey_iov, (void *)dkey, strlen(dkey));
+	d_iov_set(&sg_iov, buf, nr);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &sg_iov;
+	d_iov_set(&iod.iod_name, "a_key", strlen("a_key"));
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	for (retry = 0; retry < 60; retry++) {
+		task         = NULL;
+		iod.iod_size = 1;
+		rc           = dc_obj_fetch_task_create(req->oh, DAOS_TX_NONE, 0, &dkey_iov, 1,
+							DIOF_TO_SPEC_SHARD, &iod, &sgl, NULL, &shard, NULL,
+							NULL, NULL, &task);
+		assert_rc_equal(rc, 0);
+		rc = dc_task_schedule(task, true);
+		if (rc != -DER_INPROGRESS)
+			break;
+		sleep(1);
+	}
+	/* the checksum of the stale content of a buffer does not match */
+	if (rc != -DER_CSUM)
+		assert_rc_equal(rc, 0);
+	*rcp = rc;
+	return rc != 0 || iod.iod_size != 0;
+}
+
+/*
+ * Fourth part of REBUILD33: only the extent which was not fetched completely is lost.
+ *
+ * The extents of an akey are fetched together for the rebuild of an EC parity shard, of an
+ * object which is not EC, and for small extents. When one of them is fetched only in part,
+ * the others must still be migrated: the rebuild does not fail, and nothing would bring
+ * them to the shard later.
+ *
+ * Two extents are written to the akey, in either order, and only the one at the higher
+ * index is made half a hole (the fail value of DAOS_REBUILD_FETCH_HOLE). Both are in the first data
+ * cell of the EC objects, so they are on its data shard, and as replicas on the parity shards.
+ */
+#define RSB_B_STRIPE     16 /* stripe of the second extent */
+/* both extents of the akey are migrated without bulk transfer only if they are this small */
+#define RSB_MIXED_INLINE 512
+
+static void
+rsb_mixed_extents(test_arg_t *arg)
+{
+	struct ioreq  req;
+	daos_handle_t coh;
+	daos_obj_id_t oids[2][RSB_OBJ_NR];
+	d_rank_t      ranks[2][RSB_OBJ_NR][RCL_TGT_NR];
+	int           cnt[RCL_RANK_MAX] = {0};
+	int           checked[3]        = {0};
+	daos_recx_t   recx;
+	d_rank_t      rank = 0;
+	char          str[DAOS_UUID_STR_SIZE];
+	char          dkey[32];
+	char         *buf;
+	int           t, o, d, i, rc;
+	int           lost = 0, stored = 0;
+
+	print_message("the other extents of the akey\n");
+	buf = malloc(CELL_SIZE);
+	assert_non_null(buf);
+	rsb_cont_create(arg, str, &coh);
+
+	/* t == 0: EC objects, t == 1: replicated ones */
+	for (t = 0; t < 2; t++) {
+		int tgt_nr = t == 0 ? RCL_TGT_NR : 3;
+
+		for (o = 0; o < RSB_OBJ_NR; o++) {
+			struct daos_obj_layout *layout;
+
+			oids[t][o] = daos_test_oid_gen(coh, t == 0 ? OC_EC_4P2G1 : OC_RP_3G1, 0, 0,
+						       arg->myrank);
+			memset(buf, rcl_pattern(o, t), RSB_EXT_SIZE);
+			ioreq_init(&req, coh, oids[t][o], DAOS_IOD_ARRAY, arg);
+			for (d = 0; d < RSB_DKEY_NR; d++) {
+				/* The small extents of an EC object are migrated without bulk
+				 * transfer. Those of a replicated object are not fetched at all,
+				 * the enumeration returns their data.
+				 */
+				daos_size_t size =
+				    (t == 0 && d % 2 == 1) ? RSB_MIXED_INLINE : RSB_EXT_SIZE;
+
+				rcl_dkey(d, dkey, sizeof(dkey));
+				recx.rx_nr = size;
+				for (i = 0; i < 2; i++) {
+					/* the extent with the hole is the newer one for half of
+					 * the dkeys, and the older one for the others
+					 */
+					int e = d < RSB_DKEY_NR / 2 ? i : 1 - i;
+
+					recx.rx_idx = (uint64_t)e * RSB_B_STRIPE * RCL_STRIPE_SIZE;
+					insert_recxs(dkey, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf,
+						     size, &req);
+				}
+			}
+			ioreq_fini(&req);
+
+			rc = daos_obj_layout_get(coh, oids[t][o], &layout);
+			assert_rc_equal(rc, 0);
+			assert_int_equal(layout->ol_shards[0]->os_replica_nr, tgt_nr);
+			for (i = 0; i < tgt_nr; i++) {
+				ranks[t][o][i] = layout->ol_shards[0]->os_shard_loc[i].sd_rank;
+				cnt[ranks[t][o][i]]++;
+			}
+			daos_obj_layout_free(layout);
+		}
+	}
+	for (i = 0; i < arg->srv_nnodes; i++)
+		if (cnt[i] > cnt[rank])
+			rank = i;
+	assert_true(cnt[rank] > 0);
+
+	print_message("exclude rank %u, which hosts %d shards, the second extent of the akey is "
+		      "half a hole\n",
+		      rank, cnt[rank]);
+	/* The first extent is at index 0 on every shard, the second one after the first cell.
+	 * The fail value is set with the fail_loc, which resets it otherwise.
+	 */
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_REBUILD_FETCH_HOLE | DAOS_FAIL_ALWAYS, CELL_SIZE, NULL);
+	assert_rc_equal(rc, 0);
+	rebuild_pools_ranks(&arg, 1, &rank, 1, false);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+
+	for (t = 0; t < 2; t++) {
+		int tgt_nr = t == 0 ? RCL_TGT_NR : 3;
+
+		for (o = 0; o < RSB_OBJ_NR; o++) {
+			ioreq_init(&req, coh, oids[t][o], DAOS_IOD_ARRAY, arg);
+			for (d = 0; d < RSB_DKEY_NR; d++) {
+				daos_size_t size =
+				    (t == 0 && d % 2 == 1) ? RSB_MIXED_INLINE : RSB_EXT_SIZE;
+				uint32_t data = 0;
+
+				rcl_dkey(d, dkey, sizeof(dkey));
+				if (t == 0)
+					data = rcl_cell2shard(dkey, 0);
+				for (i = 0; i < tgt_nr; i++) {
+					/* the index of the second extent on the shard */
+					uint64_t idx  = (uint64_t)RSB_B_STRIPE * RCL_STRIPE_SIZE;
+					int      kind = 2; /* replica of a replicated object */
+					bool     ok;
+
+					if (ranks[t][o][i] != rank)
+						continue;
+					if (t == 0 && i == data) {
+						kind = 0; /* data shard */
+						idx  = (uint64_t)RSB_B_STRIPE * CELL_SIZE;
+					} else if (t == 0 &&
+						   (i == rcl_cell2shard(dkey, RCL_P0) ||
+						    i == rcl_cell2shard(dkey, RCL_P0 + 1))) {
+						kind = 1; /* parity shard */
+					} else if (t == 0) {
+						continue; /* another data shard: nothing there */
+					}
+					checked[kind]++;
+
+					ok = rsb_ext_stored(&req, dkey, 0, size, i, buf, &rc) &&
+					     rc == 0 && ras_is(buf, rcl_pattern(o, t), size);
+					if (!ok && lost++ < 16)
+						print_message(
+						    "LOST obj[%d][%d] " DF_OID " %s shard %d "
+						    "kind %d: first extent 0x%02x, " DF_RC "\n",
+						    t, o, DP_OID(oids[t][o]), dkey, i, kind,
+						    (unsigned char)buf[0], DP_RC(rc));
+
+					ok = !rsb_ext_stored(&req, dkey, idx, size, i, buf, &rc);
+					if (!ok && stored++ < 16)
+						print_message(
+						    "STORED obj[%d][%d] " DF_OID " %s shard "
+						    "%d kind %d: second extent 0x%02x "
+						    "0x%02x, " DF_RC "\n",
+						    t, o, DP_OID(oids[t][o]), dkey, i, kind,
+						    (unsigned char)buf[0],
+						    (unsigned char)buf[size - 1], DP_RC(rc));
+				}
+			}
+			ioreq_fini(&req);
+		}
+	}
+	print_message("rebuilt shards checked: %d data, %d parity, %d replicated; first extent "
+		      "lost on %d, second extent stored on %d\n",
+		      checked[0], checked[1], checked[2], lost, stored);
+
+	reintegrate_pools_ranks(&arg, 1, &rank, 1, false);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_cont_destroy(arg->pool.poh, str, 1, NULL);
+	assert_rc_equal(rc, 0);
+	free(buf);
+
+	assert_true(checked[0] > 0 && checked[1] > 0 && checked[2] > 0);
+	assert_int_equal(lost, 0);
+	assert_int_equal(stored, 0);
+}
+
+/*
+ * Sixth part of REBUILD33: the single values of the akeys of a dkey are fetched together by
+ * the rebuild, and one which cannot be recovered failed the fetch of all of them: none was
+ * migrated, although only one is lost.
+ *
+ * Three short single values, which are on the first data shard and on the parity shards. The
+ * rank of a parity shard is excluded, with DAOS_REBUILD_SINGV_FETCH_LOSS: the fetch of all
+ * the values fails, and the fetch of the second one alone. The other two are on the rebuilt
+ * shard. With -DER_DATA_LOSS, and with -DER_CSUM.
+ */
+#define RSB_SINGV_NR   3
+#define RSB_SINGV_SIZE 20
+
+static void
+rsb_singv_batch(test_arg_t *arg, bool csum)
+{
+	daos_handle_t           coh;
+	daos_handle_t           oh;
+	daos_obj_id_t           oid;
+	d_rank_t                rank;
+	char                    str[DAOS_UUID_STR_SIZE];
+	char                    dkey[32];
+	char                    akeys[RSB_SINGV_NR][16];
+	char                    wbuf[RSB_SINGV_NR][RSB_SINGV_SIZE];
+	char                    rbuf[RSB_SINGV_SIZE];
+	struct daos_obj_layout *layout;
+	d_sg_list_t             sgls[RSB_SINGV_NR];
+	d_iov_t                 iovs[RSB_SINGV_NR];
+	daos_iod_t              iods[RSB_SINGV_NR];
+	d_iov_t                 dkey_iov;
+	uint32_t                pshard;
+	int                     stored = 0;
+	int                     missed = 0;
+	int                     i, retry, rc;
+
+	print_message("single values of a dkey, of which one %s\n",
+		      csum ? "has a checksum error" : "cannot be fetched");
+	rcl_dkey(csum ? 1 : 0, dkey, sizeof(dkey));
+	d_iov_set(&dkey_iov, dkey, strlen(dkey));
+	pshard = rcl_cell2shard(dkey, RCL_P0);
+	rsb_cont_create(arg, str, &coh);
+	oid = daos_test_oid_gen(coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+	rc  = daos_obj_open(coh, oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+
+	memset(iods, 0, sizeof(iods));
+	for (i = 0; i < RSB_SINGV_NR; i++) {
+		snprintf(akeys[i], sizeof(akeys[i]), "singv_%d", i);
+		memset(wbuf[i], 'a' + i, RSB_SINGV_SIZE);
+		d_iov_set(&iods[i].iod_name, akeys[i], strlen(akeys[i]));
+		iods[i].iod_size = RSB_SINGV_SIZE;
+		iods[i].iod_type = DAOS_IOD_SINGLE;
+		iods[i].iod_nr   = 1;
+		d_iov_set(&iovs[i], wbuf[i], RSB_SINGV_SIZE);
+		sgls[i].sg_nr     = 1;
+		sgls[i].sg_nr_out = 0;
+		sgls[i].sg_iovs   = &iovs[i];
+	}
+	rc = daos_obj_update(oh, DAOS_TX_NONE, 0, &dkey_iov, RSB_SINGV_NR, iods, sgls, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = daos_obj_layout_get(coh, oid, &layout);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(layout->ol_shards[0]->os_replica_nr, RCL_TGT_NR);
+	rank = layout->ol_shards[0]->os_shard_loc[pshard].sd_rank;
+	daos_obj_layout_free(layout);
+
+	/* the fail value is set with the fail_loc, which resets it otherwise */
+	print_message("exclude rank %u of parity shard %u\n", rank, pshard);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_REBUILD_SINGV_FETCH_LOSS | DAOS_FAIL_ALWAYS,
+				   1 | (csum ? DAOS_REBUILD_SINGV_FETCH_CSUM : 0), NULL);
+	assert_rc_equal(rc, 0);
+	rebuild_pools_ranks(&arg, 1, &rank, 1, false);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+
+	/* what the rebuilt shard has of every value */
+	for (i = 0; i < RSB_SINGV_NR; i++) {
+		tse_task_t *task;
+
+		for (retry = 0; retry < 60; retry++) {
+			task = NULL;
+			memset(rbuf, 0, sizeof(rbuf));
+			d_iov_set(&iovs[i], rbuf, RSB_SINGV_SIZE);
+			sgls[i].sg_nr_out = 0;
+			iods[i].iod_size  = RSB_SINGV_SIZE;
+			rc = dc_obj_fetch_task_create(oh, DAOS_TX_NONE, 0, &dkey_iov, 1,
+						      DIOF_TO_SPEC_SHARD, &iods[i], &sgls[i], NULL,
+						      &pshard, NULL, NULL, NULL, &task);
+			assert_rc_equal(rc, 0);
+			rc = dc_task_schedule(task, true);
+			if (rc != -DER_INPROGRESS)
+				break;
+			sleep(1);
+		}
+		assert_rc_equal(rc, 0);
+		print_message("%s %s on the rebuilt shard %u: size %zu, 0x%02x ('%c')\n", dkey,
+			      akeys[i], pshard, iods[i].iod_size, (unsigned char)rbuf[0], 'a' + i);
+		if (iods[i].iod_size == 0) {
+			missed++;
+			continue;
+		}
+		assert_int_equal(iods[i].iod_size, RSB_SINGV_SIZE);
+		assert_memory_equal(rbuf, wbuf[i], RSB_SINGV_SIZE);
+		stored++;
+	}
+	/* only the value which could not be fetched alone is missed */
+	assert_int_equal(missed, 1);
+	assert_int_equal(stored, RSB_SINGV_NR - 1);
+
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+	reintegrate_pools_ranks(&arg, 1, &rank, 1, false);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_cont_destroy(arg->pool.poh, str, 1, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/*
+ * Fifth part of REBUILD33: a cell is not recovered from a stripe which misses another cell.
+ *
+ * The cell of a stripe with parity is rebuilt from the parity and the other data cells.
+ * When another data shard has a hole there (it lost the cell, for example by a rebuild with
+ * -DER_DATA_LOSS), the hole is not transferred, and the cell would be recovered from
+ * whatever the buffer holds for it, and stored with a valid checksum. The I/O map of the
+ * fetch does not tell, it reports what the parity covers.
+ *
+ * The second stripe is written without the data cell of shard 0
+ * (DAOS_FAIL_SHARD_NONEXIST), then the rank of another data shard is excluded. Its cell of
+ * the first stripe has to be rebuilt, the one of the second stripe must not be stored with
+ * anything else than its data. Then the rank of a parity shard is excluded: no parity must
+ * be encoded for the second stripe.
+ */
+static void
+rsb_recov_hole(test_arg_t *arg)
+{
+	struct ioreq            req;
+	daos_handle_t           coh;
+	daos_obj_id_t           oid;
+	daos_recx_t             recx;
+	d_rank_t                rank;
+	char                    str[DAOS_UUID_STR_SIZE];
+	char                    dkey[32];
+	char                   *buf;
+	struct daos_obj_layout *layout;
+	uint32_t                hole = 0; /* skipped by DAOS_FAIL_SHARD_NONEXIST */
+	uint32_t                shard;
+	uint32_t                pshard;
+	d_rank_t                ranks[2];
+	int                     d, s, c, rc;
+	int                     cell = 0;
+	bool                    stored;
+	bool                    par[2];
+
+	print_message("a cell recovered from a stripe which misses another cell\n");
+	/* a dkey with a data cell on shard 0, and the next data cell to be rebuilt */
+	for (d = 0;; d++) {
+		rcl_dkey(d, dkey, sizeof(dkey));
+		for (c = 0; c < RCL_DATA_NR; c++)
+			if (rcl_cell2shard(dkey, c) == hole)
+				break;
+		if (c < RCL_DATA_NR)
+			break;
+	}
+	cell  = (c + 1) % RCL_DATA_NR;
+	shard = rcl_cell2shard(dkey, cell);
+	print_message("%s: data cell %d on shard %u is missed, cell %d on shard %u is rebuilt\n",
+		      dkey, c, hole, cell, shard);
+
+	buf = malloc(RCL_STRIPE_SIZE);
+	assert_non_null(buf);
+	rsb_cont_create(arg, str, &coh);
+	oid = daos_test_oid_gen(coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+
+	/* full stripe updates, the second one does not reach shard 0 */
+	for (s = 0; s < 2; s++) {
+		for (c = 0; c < RCL_DATA_NR; c++)
+			memset(buf + c * CELL_SIZE, (s == 0 ? 'a' : 'A') + c, CELL_SIZE);
+		recx.rx_idx = (uint64_t)s * RCL_STRIPE_SIZE;
+		recx.rx_nr  = RCL_STRIPE_SIZE;
+		if (s == 1)
+			arg->fail_loc = DAOS_FAIL_SHARD_NONEXIST | DAOS_FAIL_ONCE;
+		ioreq_init(&req, coh, oid, DAOS_IOD_ARRAY, arg);
+		insert_recxs(dkey, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf, RCL_STRIPE_SIZE, &req);
+		ioreq_fini(&req);
+	}
+
+	ioreq_init(&req, coh, oid, DAOS_IOD_ARRAY, arg);
+	assert_true(rsb_ext_stored(&req, dkey, 0, CELL_SIZE, hole, buf, &rc));
+	assert_rc_equal(rc, 0);
+	assert_false(rsb_ext_stored(&req, dkey, CELL_SIZE, CELL_SIZE, hole, buf, &rc));
+	assert_true(rsb_ext_stored(&req, dkey, CELL_SIZE, CELL_SIZE, shard, buf, &rc));
+	assert_true(rc == 0 && ras_is(buf, 'A' + cell, CELL_SIZE));
+
+	rc = daos_obj_layout_get(coh, oid, &layout);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(layout->ol_shards[0]->os_replica_nr, RCL_TGT_NR);
+	pshard   = rcl_cell2shard(dkey, RCL_P0);
+	ranks[0] = layout->ol_shards[0]->os_shard_loc[shard].sd_rank;
+	ranks[1] = layout->ol_shards[0]->os_shard_loc[pshard].sd_rank;
+	rank     = ranks[0];
+	assert_true(rank != layout->ol_shards[0]->os_shard_loc[hole].sd_rank);
+	assert_true(ranks[1] != layout->ol_shards[0]->os_shard_loc[hole].sd_rank);
+	daos_obj_layout_free(layout);
+	print_message("exclude rank %u of shard %u\n", rank, shard);
+	rebuild_pools_ranks(&arg, 1, &rank, 1, false);
+
+	/* the first stripe is complete */
+	stored = rsb_ext_stored(&req, dkey, 0, CELL_SIZE, shard, buf, &rc);
+	print_message(
+	    "%s: cell %d of the first stripe on the rebuilt shard: %s, 0x%02x ('%c'), " DF_RC "\n",
+	    dkey, cell, stored ? "stored" : "nothing", (unsigned char)buf[0], 'a' + cell,
+	    DP_RC(rc));
+	assert_true(stored && rc == 0 && ras_is(buf, 'a' + cell, CELL_SIZE));
+
+	/* the second one is not: nothing, or the data if it was recovered by the other parity */
+	stored = rsb_ext_stored(&req, dkey, CELL_SIZE, CELL_SIZE, shard, buf, &rc);
+	print_message(
+	    "%s: cell %d of the second stripe on the rebuilt shard: %s, 0x%02x ('%c'), " DF_RC "\n",
+	    dkey, cell, stored ? "stored" : "nothing", (unsigned char)buf[0], 'A' + cell,
+	    DP_RC(rc));
+	assert_true(!stored || (rc == 0 && ras_is(buf, 'A' + cell, CELL_SIZE)));
+
+	/* The same for the parity, which is encoded from the data cells when a parity shard is
+	 * rebuilt: the one of the first stripe is there, none is stored for the second stripe,
+	 * rather than a parity of the hole which does not match the other parity shard.
+	 */
+	print_message("exclude rank %u of parity shard %u\n", ranks[1], pshard);
+	rebuild_pools_ranks(&arg, 1, &ranks[1], 1, false);
+	par[0] = rsb_parity_visible(&req, dkey, 0, pshard);
+	par[1] = rsb_parity_visible(&req, dkey, 1, pshard);
+	print_message("%s: parity on the rebuilt shard: first stripe %s, second stripe %s\n", dkey,
+		      par[0] ? "stored" : "none", par[1] ? "STORED" : "none");
+	assert_true(par[0]);
+	assert_false(par[1]);
+	ioreq_fini(&req);
+
+	reintegrate_pools_ranks(&arg, 1, ranks, 2, false);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_cont_destroy(arg->pool.poh, str, 1, NULL);
+	assert_rc_equal(rc, 0);
+	free(buf);
+}
+
+static void
+rebuild_ec_fetch_hole(void **state)
+{
+	test_arg_t   *arg = *state;
+	struct ioreq  req;
+	daos_handle_t coh;
+	daos_obj_id_t oids[RSB_OBJ_NR];
+	d_rank_t      ranks[RSB_OBJ_NR][RCL_TGT_NR];
+	int           cnt[RCL_RANK_MAX] = {0};
+	daos_recx_t   recx;
+	d_rank_t      rank = 0;
+	char          str[DAOS_UUID_STR_SIZE];
+	char          dkey[32];
+	char         *buf;
+	int           o, d, c, i, rc;
+	int           checked = 0, stored = 0, verified = 0, mismatch = 0;
+	int           copies = 0, copy_lost = 0;
+
+	FAULT_INJECTION_REQUIRED();
+	print_message("BEGIN %s\n", __FUNCTION__);
+	/* the rebuild helpers are collective, and the test is for one process */
+	if (!test_runable(arg, 8) || arg->rank_size > 1)
+		return;
+	D_ASSERT(arg->srv_nnodes <= RCL_RANK_MAX);
+
+	buf = malloc(CELL_SIZE);
+	assert_non_null(buf);
+	rsb_cont_create(arg, str, &coh);
+
+	/* partial updates of the data cells: stored on the data and the parity shards */
+	for (o = 0; o < RSB_OBJ_NR; o++) {
+		struct daos_obj_layout *layout;
+
+		oids[o] = daos_test_oid_gen(coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+		memset(buf, rcl_pattern(o, 0), RSB_EXT_SIZE);
+		ioreq_init(&req, coh, oids[o], DAOS_IOD_ARRAY, arg);
+		for (d = 0; d < RSB_DKEY_NR; d++) {
+			rcl_dkey(d, dkey, sizeof(dkey));
+			for (c = 0; c < RCL_DATA_NR; c++) {
+				/* half of the dkeys for each way of the migration */
+				daos_size_t size = d % 2 == 0 ? RSB_EXT_SIZE : RSB_INLINE_SIZE;
+
+				recx.rx_idx = (uint64_t)c * CELL_SIZE;
+				recx.rx_nr  = size;
+				insert_recxs(dkey, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf, size,
+					     &req);
+			}
+		}
+		ioreq_fini(&req);
+
+		rc = daos_obj_layout_get(coh, oids[o], &layout);
+		assert_rc_equal(rc, 0);
+		assert_int_equal(layout->ol_shards[0]->os_replica_nr, RCL_TGT_NR);
+		for (i = 0; i < RCL_TGT_NR; i++) {
+			ranks[o][i] = layout->ol_shards[0]->os_shard_loc[i].sd_rank;
+			cnt[ranks[o][i]]++;
+		}
+		daos_obj_layout_free(layout);
+	}
+	for (i = 0; i < arg->srv_nnodes; i++)
+		if (cnt[i] > cnt[rank])
+			rank = i;
+	assert_true(cnt[rank] > 0);
+
+	print_message("exclude rank %u, which hosts %d shards, every fetched extent is half a "
+		      "hole\n",
+		      rank, cnt[rank]);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_REBUILD_FETCH_HOLE | DAOS_FAIL_ALWAYS, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rebuild_pools_ranks(&arg, 1, &rank, 1, false);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+
+	/* the rebuilt cells: nothing is stored for an extent which was fetched only in part */
+	for (o = 0; o < RSB_OBJ_NR; o++) {
+		bool rebuilt = false;
+
+		ioreq_init(&req, coh, oids[o], DAOS_IOD_ARRAY, arg);
+		for (d = 0; d < RSB_DKEY_NR; d++) {
+			rcl_dkey(d, dkey, sizeof(dkey));
+			for (c = 0; c < RCL_DATA_NR; c++) {
+				uint32_t shard = rcl_cell2shard(dkey, c);
+
+				if (ranks[o][shard] != rank)
+					continue;
+				rebuilt = true;
+				checked++;
+				/* the copies on the parity shards are left as they are */
+				for (i = RCL_P0; i < RCL_TGT_NR; i++) {
+					daos_size_t size =
+					    d % 2 == 0 ? RSB_EXT_SIZE : RSB_INLINE_SIZE;
+					uint32_t p = rcl_cell2shard(dkey, i);
+
+					if (ranks[o][p] == rank)
+						continue;
+					copies++;
+					if (rsb_ext_stored(&req, dkey, (uint64_t)c * CELL_SIZE,
+							   size, p, buf, &rc) &&
+					    rc == 0 && ras_is(buf, rcl_pattern(o, 0), size))
+						continue;
+					if (copy_lost++ < 16)
+						print_message("LOST obj[%d] " DF_OID " %s cell %d "
+							      "parity shard %u: 0x%02x, " DF_RC
+							      "\n",
+							      o, DP_OID(oids[o]), dkey, c, p,
+							      (unsigned char)buf[0], DP_RC(rc));
+				}
+				if (!rsb_ext_stored(&req, dkey, 0, CELL_SIZE, shard, buf, &rc))
+					continue;
+				if (stored++ < 16)
+					print_message(
+					    "STORED obj[%d] " DF_OID " %s cell %d shard %u: "
+					    "'%c' 0x%02x 0x%02x, " DF_RC "\n",
+					    o, DP_OID(oids[o]), dkey, c, shard, rcl_pattern(o, 0),
+					    (unsigned char)buf[0],
+					    (unsigned char)buf[RSB_EXT_SIZE / 2], DP_RC(rc));
+			}
+		}
+		ioreq_fini(&req);
+
+		/*
+		 * For information only: daos_obj_verify() compares what every shard has with
+		 * what is read from the object, which does not differ for every layout.
+		 */
+		if (!rebuilt)
+			continue;
+		verified++;
+		rc = daos_obj_verify(coh, oids[o], DAOS_EPOCH_MAX);
+		if (rc == -DER_MISMATCH)
+			mismatch++;
+		else
+			assert_rc_equal(rc, 0);
+	}
+	print_message(
+	    "%d rebuilt cells: %d with an extent stored which was not fetched completely\n",
+	    checked, stored);
+	print_message("daos_obj_verify: mismatch of %d/%d objects with a rebuilt cell\n", mismatch,
+		      verified);
+	print_message("%d copies on the parity shards checked, %d lost\n", copies, copy_lost);
+
+	reintegrate_pools_ranks(&arg, 1, &rank, 1, false);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_cont_destroy(arg->pool.poh, str, 1, NULL);
+	assert_rc_equal(rc, 0);
+	free(buf);
+
+	assert_true(checked > 0);
+	assert_int_equal(stored, 0);
+	assert_true(copies > 0);
+	assert_int_equal(copy_lost, 0);
+
+	rsb_fetch_empty(arg);
+	rsb_stale_copy(arg);
+	rsb_mixed_extents(arg);
+	rsb_recov_hole(arg);
+	rsb_singv_batch(arg, false);
+	rsb_singv_batch(arg, true);
+	print_message("END %s\n", __FUNCTION__);
+}
+
+/*
+ * REBUILD34: EC aggregation must not generate parity from what its buffer held
+ * before the fetch of the data cells.
+ *
+ * To recalculate the parity of a stripe with newer replicas, EC aggregation
+ * fetches the data cells from the data shards into a buffer it uses for one
+ * stripe after another. A hole is not transferred, so if a data shard misses
+ * a cell that the parity covers (it was rebuilt with DER_DATA_LOSS, which is
+ * not reported), the parity is generated from the cell of the stripe handled
+ * before, and the replicas are removed. The missed cell then is rebuilt as
+ * the cell of another stripe, rather than as its data from the old parity.
+ *
+ * The second stripe of two dkeys is written without the data cell of shard 0
+ * (DAOS_FAIL_SHARD_NONEXIST). Both stripes then get a partial update, of
+ * another cell for the first dkey and of that cell for the second one (the
+ * only cell fetched if the parity is updated rather than recalculated), and
+ * are aggregated. Then the rank of shard 0 is excluded.
+ */
+#define RAS_DKEY_NR 2
+
+static const char *
+ras_what(const char *buf, char pat, char stale, size_t len)
+{
+	if (ras_is(buf, pat, len))
+		return "its data";
+	if (ras_is(buf, stale, len))
+		return "the data of the first stripe";
+	if (rcl_is_zero(buf, len))
+		return "zeros";
+	return "garbage";
+}
+
+static void
+rebuild_ec_agg_stale_parity(void **state)
+{
+	test_arg_t   *arg = *state;
+	struct ioreq  req;
+	daos_obj_id_t oid;
+	daos_recx_t   recx;
+	d_rank_t      rank;
+	char          dkeys[RAS_DKEY_NR][32];
+	char         *buf;
+	uint32_t      shard = 0; /* skipped by DAOS_FAIL_SHARD_NONEXIST */
+	int           cell[RAS_DKEY_NR];
+	int           cell2[RAS_DKEY_NR];
+	int           d, v, s, c, i, rc;
+	bool          healed = true;
+
+	FAULT_INJECTION_REQUIRED();
+	print_message("BEGIN %s\n", __FUNCTION__);
+	/* the rebuild helpers are collective, and the test is for one process */
+	if (!test_runable(arg, 8) || arg->rank_size > 1)
+		return;
+
+	/* dkeys with a data cell on shard 0 */
+	for (d = 0, v = 0; v < RAS_DKEY_NR; d++) {
+		rcl_dkey(d, dkeys[v], sizeof(dkeys[v]));
+		for (c = 0; c < RCL_DATA_NR; c++)
+			if (rcl_cell2shard(dkeys[v], c) == shard)
+				break;
+		if (c == RCL_DATA_NR)
+			continue;
+		cell[v]  = c;
+		cell2[v] = v == 0 ? (c + 1) % RCL_DATA_NR : c;
+		print_message("%s: data cell %d on shard %u, partial update of cell %d\n", dkeys[v],
+			      cell[v], shard, cell2[v]);
+		v++;
+	}
+
+	daos_pool_set_prop(arg->pool.pool_uuid, "reclaim", "disabled");
+	oid = daos_test_oid_gen(arg->coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+	buf = malloc(RCL_STRIPE_SIZE);
+	assert_non_null(buf);
+
+	/* full stripe updates, the second one does not reach shard 0 */
+	for (v = 0; v < RAS_DKEY_NR; v++)
+		for (s = 0; s < 2; s++) {
+			for (c = 0; c < RCL_DATA_NR; c++)
+				memset(buf + c * CELL_SIZE, (s == 0 ? 'a' : 'A') + c, CELL_SIZE);
+			recx.rx_idx = (uint64_t)s * RCL_STRIPE_SIZE;
+			recx.rx_nr  = RCL_STRIPE_SIZE;
+			if (s == 1)
+				arg->fail_loc = DAOS_FAIL_SHARD_NONEXIST | DAOS_FAIL_ONCE;
+			ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
+			insert_recxs(dkeys[v], "a_key", 1, DAOS_TX_NONE, &recx, 1, buf,
+				     RCL_STRIPE_SIZE, &req);
+			ioreq_fini(&req);
+		}
+
+	ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
+	for (v = 0; v < RAS_DKEY_NR; v++) {
+		rcl_read_cell_direct(&req, dkeys[v], 0, shard, buf);
+		assert_true(ras_is(buf, 'a' + cell[v], CELL_SIZE));
+		rcl_read_cell_direct(&req, dkeys[v], 1, shard, buf);
+		assert_true(rcl_is_zero(buf, CELL_SIZE));
+	}
+
+	/* replicas on the parity shards, for the stripes to be aggregated */
+	for (v = 0; v < RAS_DKEY_NR; v++) {
+		for (s = 0; s < 2; s++) {
+			memset(buf, s == 0 ? 'x' : 'X', CELL_SIZE / 2);
+			recx.rx_idx =
+			    (uint64_t)s * RCL_STRIPE_SIZE + (uint64_t)cell2[v] * CELL_SIZE;
+			recx.rx_nr = CELL_SIZE / 2;
+			insert_recxs(dkeys[v], "a_key", 1, DAOS_TX_NONE, &recx, 1, buf,
+				     CELL_SIZE / 2, &req);
+		}
+		assert_int_equal(rpr_parity_replica_nr(arg, oid, dkeys[v],
+						       (uint64_t)cell2[v] * CELL_SIZE,
+						       CELL_SIZE / 2),
+				 RCL_TGT_NR - RCL_DATA_NR);
+	}
+
+	print_message("wait for EC aggregation\n");
+	daos_pool_set_prop(arg->pool.pool_uuid, "reclaim", "time");
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_FORCE_EC_AGG | DAOS_FAIL_ALWAYS, 0, NULL);
+	assert_rc_equal(rc, 0);
+	for (i = 0; i < 60; i++) {
+		sleep(5);
+		/* the first stripes were aggregated, the second ones are handled right after */
+		for (v = 0; v < RAS_DKEY_NR; v++)
+			if (rpr_parity_replica_nr(arg, oid, dkeys[v],
+						  (uint64_t)cell2[v] * CELL_SIZE,
+						  CELL_SIZE / 2) != 0)
+				break;
+		if (v == RAS_DKEY_NR)
+			break;
+	}
+	assert_true(i < 60);
+	sleep(10);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+	for (v = 0; v < RAS_DKEY_NR; v++)
+		print_message("%s: replicas of the second stripe on %d parity shards\n", dkeys[v],
+			      rpr_parity_replica_nr(
+				  arg, oid, dkeys[v],
+				  RCL_STRIPE_SIZE + (uint64_t)cell2[v] * CELL_SIZE, CELL_SIZE / 2));
+
+	rank = get_rank_by_oid_shard(arg, oid, shard);
+	print_message("exclude rank %u of shard %u\n", rank, shard);
+	rebuild_pools_ranks(&arg, 1, &rank, 1, false);
+
+	/* the cell is rebuilt from the parity, and from the replicas if they are left */
+	for (v = 0; v < RAS_DKEY_NR; v++) {
+		char   pat   = 'A' + cell[v];
+		char   stale = 'a' + cell[v];
+		size_t off   = cell2[v] == cell[v] ? CELL_SIZE / 2 : 0;
+
+		rcl_read_cell_direct(&req, dkeys[v], 1, shard, buf);
+		if (off != 0) {
+			print_message("%s: updated half of cell %d of the second stripe on the "
+				      "rebuilt shard: %s\n",
+				      dkeys[v], cell[v], ras_what(buf, 'X', 'x', off));
+			healed = healed && ras_is(buf, 'X', off);
+		}
+		print_message("%s: %s cell %d of the second stripe on the rebuilt shard: %s, "
+			      "0x%02x\n",
+			      dkeys[v], off != 0 ? "rest of" : "whole", cell[v],
+			      ras_what(buf + off, pat, stale, CELL_SIZE - off),
+			      (unsigned char)buf[off]);
+		healed = healed && ras_is(buf + off, pat, CELL_SIZE - off);
+	}
+	ioreq_fini(&req);
+	free(buf);
+
+	reintegrate_pools_ranks(&arg, 1, &rank, 1, false);
+	assert_true(healed);
+	print_message("END %s\n", __FUNCTION__);
+}
+
 static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD0: rebuild partial update with data tgt fail", rebuild_partial_fail_data,
      rebuild_ec_8nodes_rf1_setup, test_teardown},
@@ -2568,6 +3718,10 @@ static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD31: EC reint data loss through parity replica epoch inflation",
      rebuild_ec_reint_parity_epoch_inflation, rebuild_ec_8nodes_setup, test_teardown},
     {"REBUILD32: EC parity below a newer update after rebuild", rebuild_ec_parity_below_newer,
+     rebuild_ec_8nodes_setup, test_teardown},
+    {"REBUILD33: rebuild fetch with a hole or no data, stale shard", rebuild_ec_fetch_hole,
+     rebuild_ec_8nodes_setup, test_teardown},
+    {"REBUILD34: no EC parity from stale buffer content", rebuild_ec_agg_stale_parity,
      rebuild_ec_8nodes_setup, test_teardown},
 };
 

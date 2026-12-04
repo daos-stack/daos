@@ -615,7 +615,7 @@ discard:
 		DP_RB_RPT(rpt), DP_UOID(oid), oid.id_layout_ver, new_layout_ver);
 	tls->rebuild_pool_reclaim_obj_count++;
 
-	discard_epr.epr_hi = rpt->rt_reclaim_epoch;
+	discard_epr.epr_hi = tls->rebuild_pool_reclaim_eph;
 	discard_epr.epr_lo = 0;
 	/*
 	 * It's possible this object might still be being
@@ -1078,8 +1078,14 @@ next:
 	param.ip_flags = VOS_IT_FOR_MIGRATION;
 	/* Upgrade cleanup must also visit obsolete layout entries beyond the reclaim epoch. */
 	if (rpt->rt_new_layout_ver == 0 &&
-	    (rpt->rt_rebuild_op == RB_OP_RECLAIM || rpt->rt_rebuild_op == RB_OP_FAIL_RECLAIM))
-		param.ip_epr.epr_hi = rpt->rt_reclaim_epoch;
+	    (rpt->rt_rebuild_op == RB_OP_RECLAIM || rpt->rt_rebuild_op == RB_OP_FAIL_RECLAIM)) {
+		struct rebuild_pool_tls *tls;
+
+		tls = rebuild_pool_tls_lookup(rpt->rt_pool_uuid, rpt->rt_rebuild_ver,
+					      rpt->rt_rebuild_gen);
+		D_ASSERT(tls != NULL);
+		param.ip_epr.epr_hi = tls->rebuild_pool_reclaim_eph;
+	}
 	uuid_copy(arg->co_uuid, entry->ie_couuid);
 	arg->snapshot_cnt = snapshot_cnt;
 	arg->cont_child = cont_child;
@@ -1149,6 +1155,71 @@ is_rebuild_scanning_tgt(struct rebuild_tgt_pool_tracker *rpt)
 	return false;
 }
 
+/*
+ * Upper bound of the epochs which reclaim discards on this target, for the shards that are
+ * not in the layout of their objects.
+ *
+ * The epoch the leader took when the rebuild was scheduled (rt_reclaim_epoch) is too old for
+ * the reclaim after a successful rebuild. Until the rebuild is done, the old location of a
+ * relocated shard stays in the layout, and gets every update together with the new one. After
+ * that it is out of the layout, but reclaim left all those updates there. A punch does not
+ * reach them any more, and if the target is selected for the shard again later, they show up
+ * as valid records: a parity of a removed object makes the rebuild report -DER_DATA_LOSS for
+ * the data shards, or generate data for them.
+ *
+ * So discard up to the HLC of this target, once it has the pool map that reclaim is for:
+ * - All the updates of a stale shard are older. They were received before, and the HLC is
+ *   not behind the epoch of anything received. Nothing is stored there later, an update of
+ *   an older pool map is rejected (see obj_ioc_begin_lite()), and newer maps do not have the
+ *   shard here, with the exception below.
+ * - They are redundant: the new location was written together with the old one.
+ * - A later pool map can select this target for the shard again, while the layout that
+ *   reclaim checks is the one of its own version. The updates of that map then can be
+ *   discarded as well, if they are older than this bound. That is fine: the target is a
+ *   rebuild target of that map, the rebuild for it runs after this reclaim, with a later
+ *   stable epoch, and migrates all of the shard up to that epoch. Newer updates are kept.
+ *
+ * What can still be left: an update which passed the check of the pool map version before
+ * this target got the new map, and is stored only after its object was scanned here, for
+ * example when it waits for a bulk transfer. Reclaim starts some seconds after the rebuild
+ * is done, so this needs an update which takes longer than that.
+ *
+ * The reclaim after a failed rebuild keeps rt_reclaim_epoch (the stable epoch of that
+ * rebuild): it discards the shards being rebuilt on this target, the updates they got after
+ * that epoch are not migrated again. The same for the reclaim of a layout upgrade.
+ */
+static int
+reclaim_eph_init(struct rebuild_tgt_pool_tracker *rpt, struct ds_pool_child *child,
+		 struct rebuild_pool_tls *tls)
+{
+	int wait = 0;
+
+	tls->rebuild_pool_reclaim_eph = rpt->rt_reclaim_epoch;
+	if (rpt->rt_rebuild_op != RB_OP_RECLAIM || rpt->rt_new_layout_ver != 0)
+		return 0;
+
+	/* The pool map is updated on the targets one by one, see ds_pool_tgt_map_update().
+	 * Without it the updates of the older maps are still accepted, and reclaim would
+	 * finish with success while it left them: fail it instead, it is tried again.
+	 */
+	while (child->spc_map_version < rpt->rt_rebuild_ver) {
+		/* the scan is given up anyway */
+		if (rpt->rt_abort || rpt->rt_finishing)
+			return 0;
+		if (wait++ >= 300) {
+			D_ERROR(DF_RB " pool map version %u < %u after 30 seconds\n",
+				DP_RB_RPT(rpt), child->spc_map_version, rpt->rt_rebuild_ver);
+			return -DER_TIMEDOUT;
+		}
+		dss_sleep(100);
+	}
+
+	tls->rebuild_pool_reclaim_eph = max(rpt->rt_reclaim_epoch, d_hlc_get());
+	D_DEBUG(DB_REBUILD, DF_RB " reclaim up to " DF_X64 ", scheduled at " DF_X64 "\n",
+		DP_RB_RPT(rpt), tls->rebuild_pool_reclaim_eph, rpt->rt_reclaim_epoch);
+	return 0;
+}
+
 int
 rebuild_scanner(void *data)
 {
@@ -1190,6 +1261,10 @@ rebuild_scanner(void *data)
 			goto out;
 		}
 	}
+
+	rc = reclaim_eph_init(rpt, child, tls);
+	if (rc != 0)
+		D_GOTO(out, rc);
 
 	while (daos_fail_check(DAOS_REBUILD_TGT_SCAN_HANG)) {
 		/* Skip reclaim OP for HANG failure injection */
