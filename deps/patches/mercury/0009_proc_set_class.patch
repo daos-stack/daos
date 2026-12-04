@@ -1,0 +1,35 @@
+diff --git a/src/mercury_proc.h b/src/mercury_proc.h
+index 8debbab..b607c76 100644
+--- a/src/mercury_proc.h
++++ b/src/mercury_proc.h
+@@ -246,6 +246,16 @@ hg_proc_reset(hg_proc_t proc, void *buf, hg_size_t buf_size, hg_proc_op_t op);
+ static HG_INLINE hg_class_t *
+ hg_proc_get_class(hg_proc_t proc);
+ 
++/**
++ * Associate an HG class with the processor without changing its buffer state.
++ * The caller must keep the class alive while the processor uses it.
++ *
++ * \param proc [IN]             abstract processor object
++ * \param hg_class [IN]         HG class
++ */
++static HG_INLINE void
++hg_proc_set_class(hg_proc_t proc, hg_class_t *hg_class);
++
+ /**
+  * Associate an HG handle with the processor.
+  *
+@@ -616,6 +626,13 @@ hg_proc_get_class(hg_proc_t proc)
+     return ((struct hg_proc *) proc)->hg_class;
+ }
+ 
++/*---------------------------------------------------------------------------*/
++static HG_INLINE void
++hg_proc_set_class(hg_proc_t proc, hg_class_t *hg_class)
++{
++    ((struct hg_proc *) proc)->hg_class = hg_class;
++}
++
+ /*---------------------------------------------------------------------------*/
+ static HG_INLINE void
+ hg_proc_set_handle(hg_proc_t proc, hg_handle_t handle)
