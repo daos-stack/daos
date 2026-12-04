@@ -467,7 +467,7 @@ func (srv *server) setupGrpc() error {
 
 	mgmtpb.RegisterMgmtSvcServer(srv.grpcServer, srv.mgmtSvc)
 
-	tSec, err := security.DialOptionForTransportConfig(srv.cfg.TransportConfig)
+	tSec, err := security.DialOptionForTransportConfig(srv.log, srv.cfg.TransportConfig)
 	if err != nil {
 		return err
 	}

@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2020-2022 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -14,7 +15,28 @@ import (
 	"crypto/x509"
 
 	"github.com/pkg/errors"
+
+	"github.com/daos-stack/daos/src/control/logging"
 )
+
+func checkCiphersuite(log logging.Logger, cs uint16, peerName string, tc *TransportConfig) error {
+	switch cs {
+	case tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:
+		// Valid ciphersuites
+	case tls.TLS_RSA_WITH_AES_256_GCM_SHA384:
+		if !tc.notifiedDeprecatedPeer(peerName) {
+			log.Noticef("%s is using deprecated ciphersuite %s", peerName, tls.CipherSuiteName(cs))
+			tc.markDeprecatedPeer(peerName)
+		}
+	default:
+		return errors.Errorf("unsupported ciphersuite %s", tls.CipherSuiteName(cs))
+	}
+	return nil
+}
+
+func componentName(cs tls.ConnectionState) string {
+	return cs.PeerCertificates[0].Subject.CommonName
+}
 
 // As of Go 1.15 default certificate validation does not allow certificates
 // that only contain a CommonName with no SubjectAlternativeName. DAOS certificate
@@ -28,16 +50,17 @@ import (
 // On the client side we still ensure the CommonName for the server is correct and
 // validate the certificate chain.
 
-func serverTLSConfig(cfg *TransportConfig) *tls.Config {
+func serverTLSConfig(log logging.Logger, cfg *TransportConfig) *tls.Config {
 	return &tls.Config{
-		ClientAuth:               tls.RequireAndVerifyClientCert,
-		Certificates:             []tls.Certificate{*cfg.tlsKeypair},
-		ClientCAs:                cfg.caPool,
-		MinVersion:               tls.VersionTLS12,
-		MaxVersion:               tls.VersionTLS12,
-		PreferServerCipherSuites: true,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		Certificates: []tls.Certificate{*cfg.tlsKeypair},
+		ClientCAs:    cfg.caPool,
+		MinVersion:   tls.VersionTLS12,
+		MaxVersion:   tls.VersionTLS12,
 		CipherSuites: []uint16{
-			tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_RSA_WITH_AES_256_GCM_SHA384, // deprecated
 		},
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			opts := x509.VerifyOptions{
@@ -49,22 +72,27 @@ func serverTLSConfig(cfg *TransportConfig) *tls.Config {
 				opts.Intermediates.AddCert(cert)
 			}
 			_, err := cs.PeerCertificates[0].Verify(opts)
-			return err
+			if err != nil {
+				return err
+			}
+
+			return checkCiphersuite(log, cs.CipherSuite, componentName(cs), cfg)
 		},
 	}
 }
 
 const ServerCommonName = "server"
 
-func clientTLSConfig(cfg *TransportConfig) *tls.Config {
+func clientTLSConfig(log logging.Logger, cfg *TransportConfig) *tls.Config {
 	return &tls.Config{
-		Certificates:             []tls.Certificate{*cfg.tlsKeypair},
-		RootCAs:                  cfg.caPool,
-		MinVersion:               tls.VersionTLS12,
-		MaxVersion:               tls.VersionTLS12,
-		PreferServerCipherSuites: true,
+		Certificates: []tls.Certificate{*cfg.tlsKeypair},
+		RootCAs:      cfg.caPool,
+		MinVersion:   tls.VersionTLS12,
+		MaxVersion:   tls.VersionTLS12,
 		CipherSuites: []uint16{
-			tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_RSA_WITH_AES_256_GCM_SHA384, // deprecated
 		},
 		// InsecureSkipVerify disables the default verifier and instead
 		// uses our customer verifier which effectively does the same thing.
@@ -90,10 +118,11 @@ func clientTLSConfig(cfg *TransportConfig) *tls.Config {
 			if err != nil {
 				return err
 			}
-			if cs.PeerCertificates[0].Subject.CommonName != ServerCommonName {
+			if componentName(cs) != ServerCommonName {
 				return errors.New("Server certificate does not identify as Server")
 			}
-			return nil
+
+			return checkCiphersuite(log, cs.CipherSuite, componentName(cs), cfg)
 		},
 	}
 }

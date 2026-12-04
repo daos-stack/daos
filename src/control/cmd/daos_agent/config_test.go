@@ -212,7 +212,7 @@ exclude_fabric_ifaces: ["ib3"]
 			result, err := LoadConfig(tc.path)
 
 			cmpOpts := cmp.Options{
-				cmpopts.IgnoreUnexported(security.CertificateConfig{}),
+				cmpopts.IgnoreUnexported(security.CertificateConfig{}, security.TransportConfig{}),
 				cmpopts.IgnoreUnexported(TelemetryConfig{}),
 			}
 			test.CmpErr(t, tc.expErr, err)
@@ -343,7 +343,7 @@ telemetry_enabled_procs: ^foo$
 			}
 
 			cmpOpts := cmp.Options{
-				cmpopts.IgnoreUnexported(security.CertificateConfig{}),
+				cmpopts.IgnoreUnexported(security.CertificateConfig{}, security.TransportConfig{}),
 				cmp.Comparer(func(x, y *ConfigRegexp) bool {
 					if x == nil && y == nil {
 						return true
