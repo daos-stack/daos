@@ -332,8 +332,8 @@ test__nvme_polling_ult__eventual_error(void **state)
 {
 	struct ut_ctx *ctx = *state;
 
-	Mock_dmi.dmi_nvme_ctxt     = Mock_xs_ctxt;
-	CTX_XSS_0->nvme_poll_done  = MOCK_EVENTUAL(0);
+	Mock_dmi.dmi_nvme_ctxt    = Mock_xs_ctxt;
+	CTX_XSS_0->nvme_poll_done = MOCK_EVENTUAL(0);
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
 	EXPECT_BIO_NVME_POLL(Mock_xs_ctxt, DER_SUCCESS);
 	will_return(__wrap_ABT_thread_yield, ABT_SUCCESS);
@@ -456,10 +456,10 @@ test__dlck_xstream_fini_ult__thread_join_failure(void **state)
 static void
 test__dlck_xstream_fini_ult__thread_free_failure(void **state)
 {
-	struct ut_ctx *ctx         = *state;
-	CTX_XSS_0->nvme_poll       = MOCK_THREAD(0);
-	CTX_XSS_0->nvme_poll_done  = MOCK_EVENTUAL(0);
-	Mock_dmi.dmi_nvme_ctxt     = Mock_xs_ctxt;
+	struct ut_ctx *ctx        = *state;
+	CTX_XSS_0->nvme_poll      = MOCK_THREAD(0);
+	CTX_XSS_0->nvme_poll_done = MOCK_EVENTUAL(0);
+	Mock_dmi.dmi_nvme_ctxt    = Mock_xs_ctxt;
 	will_return(__wrap_dss_tls_get, &Mock_dtls);
 	EXPECT_ABT_EVENTUAL_SET(MOCK_EVENTUAL(0), ABT_SUCCESS);
 	EXPECT_ABT_THREAD_JOIN(MOCK_THREAD(0), ABT_SUCCESS);
