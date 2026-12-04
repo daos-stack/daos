@@ -89,7 +89,7 @@ make -C src/client/gpu test BUILD=/tmp/daos-gpu-dfs-tests
 
 They test chunk boundaries, holes, EOF, pinned epochs, permissions, buffer
 bounds, zero-length I/O, cancellation, partial errors and timeout ownership.
-The real-serializer suite compares 2,176 KV/array/punch/namespace requests, validates EOF-query
+The real-serializer suite compares 2,560 KV/array/punch/namespace requests, validates EOF-query
 replies and exercises truncated encoding cleanup. SDK-header CUDA syntax checks
 are possible on macOS, but do not validate NVCC linking, NIC DMA ordering or
 storage execution. Run the real DFS smoke on the target node before relying on

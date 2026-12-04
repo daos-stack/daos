@@ -402,3 +402,36 @@ daos_gpu_namespace_plan(daos_handle_t oh, uint32_t length, struct dg_namespace_p
 	obj_decref(o);
 	return rc;
 }
+
+int
+daos_gpu_file_plan(daos_handle_t oh, struct dg_file_plan *out)
+{
+	if (!out)
+		return -DER_INVAL;
+	struct dc_object *o = obj_hdl2ptr(oh);
+	if (!o)
+		return -DER_NO_HDL;
+	struct dg_object_snapshot s = {0};
+	D_RWLOCK_RDLOCK(&o->cob_lock);
+	int rc = supported(o, false);
+	if (!rc && o->cob_layout_version != 2)
+		rc = -DER_NOTSUPPORTED;
+	if (!rc) {
+		s.version           = o->cob_version;
+		s.oid.id_pub        = o->cob_md.omd_id;
+		s.oid.id_layout_ver = o->cob_layout_version;
+		s.dlen              = 8;
+		s.alen              = 1;
+		s.array             = 1;
+		uuid_copy(s.pool, o->cob_pool->dp_pool);
+		uuid_copy(s.coh, o->cob_co->dc_cont_hdl);
+		uuid_copy(s.container, o->cob_co->dc_uuid);
+	}
+	D_RWLOCK_UNLOCK(&o->cob_lock);
+	if (!rc)
+		rc = dg_file_build(&s, out);
+	if (rc > 0)
+		rc = d_errno2der(rc);
+	obj_decref(o);
+	return rc;
+}

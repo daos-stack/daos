@@ -7,7 +7,7 @@ an initial GPU-native single-value DAOS object client. There is no CPU request
 service or implicit CPU fallback. See [OBJECTS.md](OBJECTS.md) for the supported
 object subset, recovery contract and real storage smoke test. Pre-opened DFS
 positional I/O is implemented in [DFS.md](DFS.md), including sparse reads, EOF
-and chunk splitting. The initial GPU namespace and dynamic-placement subset
+and chunk splitting. The GPU namespace/file-handle and dynamic-placement subset
 is documented in [NAMESPACE.md](NAMESPACE.md). Target-node validation is still required.
 
 ## Code boundaries
@@ -16,7 +16,9 @@ is documented in [NAMESPACE.md](NAMESPACE.md). Target-node validation is still r
 | --- | --- |
 | `src/client/gpu/include/daos_gpu/queue.cuh` | Bounded producer lanes, tickets, ownership and completions |
 | `src/client/gpu/include/daos_gpu/requests.cuh` | Object/file descriptor construction; object subset dispatched by `object.cuh` |
-| `src/client/gpu/namespace.*` | GPU component lookup/create/mkdir and namespace setup |
+| `src/client/gpu/namespace.*` | GPU namespace operations, file handles and setup |
+| `src/client/gpu/namespace_file.cuh` | Bridge from GPU-opened handles to positional DFS I/O |
+| `src/client/gpu/rebind.cuh` | Detached OID/shard and query-template rebinding |
 | `src/client/gpu/layout.cuh` | Dynamic OID placement against a healthy jump-v2 topology |
 | `src/client/gpu/oid.cuh` | Concurrent GPU allocation from container-issued OID leases |
 | `src/client/gpu/dfs.cuh` | GPU positional DFS dispatcher, EOF queries and chunk splitting |

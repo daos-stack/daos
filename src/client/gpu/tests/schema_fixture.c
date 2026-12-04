@@ -155,3 +155,45 @@ dg_schema_namespace_reference(void *p, uint32_t mode, struct dg_oid id, uint32_t
 {
 	return dg_namespace_reference(p, mode, id, shard, name, stamp, uuid, bulk, out, cap, used);
 }
+
+int
+dg_schema_file(struct dg_file_plan *p, void **out)
+{
+	struct dg_object_binding *binding;
+	struct dg_query_plan      query;
+	D_ALLOC_PTR(binding);
+	if (!binding)
+		return -DER_NOMEM;
+	int rc = dg_schema_array_fixture(binding, &query, out);
+	D_FREE(binding);
+	if (rc)
+		return rc;
+	struct dg_object_snapshot *s = *out;
+	s->oid.id_layout_ver         = 2;
+	rc                           = dg_file_build(s, p);
+	if (rc) {
+		free(s);
+		*out = NULL;
+	}
+	return rc;
+}
+int
+dg_schema_file_reference(void *p, uint32_t mode, struct dg_oid id, uint32_t shard, uint64_t key,
+			 uint64_t offset, uint64_t length, uint64_t epoch, uint64_t stamp,
+			 const uint8_t uuid[16], const void *bulk, void *out, size_t cap,
+			 size_t *used)
+{
+	struct dg_object_snapshot s = *(struct dg_object_snapshot *)p;
+	s.oid.id_pub                = (daos_obj_id_t){id.lo, id.hi};
+	s.oid.id_shard              = shard;
+	return dg_array_reference(&s, mode, key, offset, length, epoch, stamp, uuid, bulk, out, cap,
+				  used);
+}
+int
+dg_schema_file_query(void *p, struct dg_oid id, uint32_t shard, struct dg_query_plan *out)
+{
+	struct dg_object_snapshot s = *(struct dg_object_snapshot *)p;
+	s.oid.id_pub                = (daos_obj_id_t){id.lo, id.hi};
+	s.oid.id_shard              = shard;
+	return dg_query_build(&s, out);
+}

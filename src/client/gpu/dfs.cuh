@@ -8,7 +8,7 @@
 namespace daos_gpu
 {
 /* Match dc_array's byte-array layout: dkey = offset/chunk + 1 (native u64),
- * akey = '0', ARRAY IOD of byte records. Single-shard placement only. */
+ * akey = '0', ARRAY IOD of byte records. Shards use the supplied layout. */
 DG_HD inline bool
 dfs_extent(uint64_t chunk, uint64_t offset, uint64_t remaining, uint64_t &key, uint64_t &record,
 	   uint64_t &length)

@@ -31,6 +31,14 @@ dg_schema_namespace(uint32_t, struct dg_namespace_plan *, void **);
 int
 dg_schema_namespace_reference(void *, uint32_t, struct dg_oid, uint32_t, const void *, uint64_t,
 			      const uint8_t[16], const void *, void *, size_t, size_t *);
+int
+dg_schema_file(struct dg_file_plan *, void **);
+int
+dg_schema_file_reference(void *, uint32_t, struct dg_oid, uint32_t, uint64_t, uint64_t, uint64_t,
+			 uint64_t, uint64_t, const uint8_t[16], const void *, void *, size_t,
+			 size_t *);
+int
+dg_schema_file_query(void *, struct dg_oid, uint32_t, struct dg_query_plan *);
 uint32_t
 dg_schema_group(uint64_t, uint32_t);
 #ifdef __cplusplus

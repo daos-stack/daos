@@ -16,6 +16,7 @@ struct session_device;
 }
 #endif
 #include "namespace_types.h"
+#include "namespace_file.cuh"
 namespace daos_gpu
 {
 constexpr uint32_t namespace_inode_size = 88;
@@ -77,34 +78,6 @@ inode_encode(const namespace_inode &v, uint8_t *p)
 	inode_store(p + 72, v.size, 8);
 	inode_store(p + 80, v.hlc, 8);
 }
-DG_HD inline bool
-namespace_rebind_plan(dg_object_plan &p, const dg_rebind_offsets &o, dg_oid id, uint32_t shard,
-		      const dg_layout_target &target)
-{
-	if (!plan_valid(p) || p.array != 2 || o.oid < 8 || o.oid > p.size || p.size - o.oid < 24 ||
-	    o.start_shard < 8 || o.start_shard > p.size || p.size - o.start_shard < 4 ||
-	    target.rank > 0xffffff || target.tag > 255)
-		return false;
-	if (o.oid < o.start_shard + 4 && o.start_shard < o.oid + 24)
-		return false;
-	for (uint32_t i = 0; i < p.patch_count; i++) {
-		const auto &v = p.patches[i];
-		if ((o.oid < v.offset + v.width && v.offset < o.oid + 24) ||
-		    (o.start_shard < v.offset + v.width && v.offset < o.start_shard + 4))
-			return false;
-	}
-	uint8_t *u = p.bytes + o.oid;
-	inode_store(u, id.lo, 8);
-	inode_store(u + 8, id.hi, 8);
-	inode_store(u + 16, shard, 4);
-	inode_store(u + 20, 2, 2);
-	inode_store(u + 22, 0, 2);
-	for (unsigned i = 0; i < 4; i++)
-		p.bytes[o.start_shard + i] = uint8_t(shard >> (24 - 8 * i));
-	p.rank = target.rank;
-	p.tag  = target.tag;
-	return true;
-}
 struct namespace_handle {
 	namespace_inode inode;
 	uint32_t        generation = 1;
@@ -159,9 +132,6 @@ namespace_close(context &q, uint32_t lane, uint32_t handle, ticket &out)
 	r.handle    = handle;
 	return submit(q, lane, r, out);
 }
-struct namespace_route {
-	crt_gpu::rpc *requests;
-};
 struct namespace_engine {
 	context                 *queue;
 	object_engine           *object;
@@ -179,6 +149,10 @@ struct namespace_engine {
 	bool                     child_active = false, inserting = false;
 	uint32_t                 output_handle = 0;
 	namespace_inode          entry{};
+	namespace_files         *files     = nullptr;
+	const dg_file_plan      *file_plan = nullptr;
+	ticket                   file_ticket{};
+	bool                     file_active = false;
 };
 DG_HD inline namespace_handle *
 namespace_find(namespace_engine &e, uint32_t id)
@@ -192,16 +166,43 @@ namespace_find(namespace_engine &e, uint32_t id)
 DG_HD inline status
 namespace_complete(namespace_engine &e, result r)
 {
-	r.bytes = 0;
-	(void)complete(*e.active, r);
+	if (!namespace_file_operation(e.active->req.operation))
+		r.bytes = 0;
+	if (complete(*e.active, r) != status::ok) {
+		store(e.queue->accepting, 0);
+		return object_fail(*e.object, status::protocol);
+	}
 	e.active       = nullptr;
-	e.child_active = e.inserting = false;
+	e.child_active = e.inserting = e.file_active = false;
 	return status::ok;
 }
 DG_HD inline status
 namespace_drive(namespace_engine &e, uint64_t timer, uint32_t budget = 32)
 {
 	auto &base = *e.object;
+	if (e.file_active) {
+		auto &f = *e.files;
+		if (load(e.active->cancel))
+			(void)cancel(f.queue, e.file_ticket);
+		result r{};
+		auto   rc = poll(f.queue, e.file_ticket, r);
+		if (rc == status::again) {
+			auto progress = dfs_drive(f.dispatcher, timer, budget);
+			if (progress != status::ok && progress != status::again) {
+				if (poll(f.queue, e.file_ticket, r) == status::ok) {
+					(void)release(f.queue, e.file_ticket);
+					(void)namespace_complete(e, r);
+				}
+				base.fault = status::recovery;
+				store(e.queue->accepting, 0);
+			}
+			return progress;
+		}
+		if (rc != status::ok)
+			return object_fail(base, status::protocol);
+		(void)release(f.queue, e.file_ticket);
+		return namespace_complete(e, r);
+	}
 	if (e.child_active) {
 		if (load(e.active->cancel))
 			(void)cancel(*base.queue, e.child);
@@ -262,6 +263,34 @@ namespace_drive(namespace_engine &e, uint64_t timer, uint32_t budget = 32)
 	auto *parent = namespace_find(e, q.handle);
 	if (!parent)
 		return namespace_complete(e, {status::stale, 0, 0});
+	if (namespace_file_operation(q.operation)) {
+		if (!e.files || !e.file_plan)
+			return namespace_complete(e, {status::unsupported, 0, 0});
+		if ((parent->inode.mode & 0170000) != 0100000)
+			return namespace_complete(e, {status::invalid, 0, 0});
+		if (!e.writable &&
+		    (q.operation == opcode::write || q.operation == opcode::truncate ||
+		     q.operation == opcode::punch))
+			return namespace_complete(e, {status::backend, -1001, 0});
+		auto rc = namespace_file_prepare(*e.files, *e.file_plan, *e.map, parent->inode.oid,
+						 parent->inode.chunk_size, e.writable, e.buffer,
+						 base, e.sessions);
+		if (rc == status::recovery) {
+			(void)namespace_complete(e, {rc, 0, 0, needs_recovery});
+			base.fault = status::recovery;
+			store(e.queue->accepting, 0);
+			return status::recovery;
+		}
+		if (rc != status::ok)
+			return namespace_complete(e, {rc, 0, 0});
+		request child = q;
+		child.handle  = 0;
+		rc            = submit(e.files->queue, 0, child, e.file_ticket);
+		if (rc != status::ok)
+			return object_fail(base, status::protocol);
+		e.file_active = true;
+		return status::again;
+	}
 	if (q.operation == opcode::close) {
 		uint32_t i = q.handle & 65535;
 		if (!i)

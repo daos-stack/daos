@@ -30,6 +30,8 @@ struct namespace_client {
 	crt_gpu::session_device *devices   = nullptr;
 	dg_namespace_plan       *templates = nullptr;
 	namespace_handle        *handles   = nullptr;
+	namespace_files         *files     = nullptr;
+	dg_file_plan            *file_plan = nullptr;
 	slot                    *slots     = nullptr;
 	lane                    *lanes     = nullptr;
 	object_call             *calls     = nullptr;
@@ -57,6 +59,8 @@ namespace_client_destroy(namespace_client *c)
 	if (!rc) {
 		void **allocations[] = {reinterpret_cast<void **>(&c->devices),
 					reinterpret_cast<void **>(&c->templates),
+					reinterpret_cast<void **>(&c->files),
+					reinterpret_cast<void **>(&c->file_plan),
 					reinterpret_cast<void **>(&c->handles),
 					reinterpret_cast<void **>(&c->slots),
 					reinterpret_cast<void **>(&c->lanes),
@@ -84,7 +88,8 @@ namespace_client_destroy(namespace_client *c)
 }
 static int
 namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config, const char *local,
-		const options &o, uint32_t handles, uint32_t oid_count)
+		const options &o, uint32_t handles, uint32_t oid_count,
+		const crt_gpu::bulk_buffer *buffers, unsigned count)
 {
 	auto managed = [](void **p, size_t bytes) {
 		return cudaMallocManaged(p, bytes) == cudaSuccess;
@@ -113,6 +118,16 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 					 count) != status::ok)
 				return ENOTSUP;
 	}
+	if (!managed(reinterpret_cast<void **>(&c.files), sizeof(namespace_files)) ||
+	    !managed(reinterpret_cast<void **>(&c.file_plan), sizeof(dg_file_plan)))
+		return ENOMEM;
+	new (c.files) namespace_files{};
+	c.files->queue = {&c.files->request_slot, &c.files->request_lane, 1, 1, {1}};
+	rc             = daos_gpu_file_plan(c.root, c.file_plan);
+	if (rc)
+		return rc;
+	if (c.file_plan->binding.fetch.map_version != s.map.version)
+		return EAGAIN;
 	if (!managed(reinterpret_cast<void **>(&c.templates), 255 * sizeof(*c.templates)) ||
 	    !managed(reinterpret_cast<void **>(&c.devices),
 		     s.map.target_count * sizeof(*c.devices)) ||
@@ -136,11 +151,14 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 		if (c.templates[i].binding.fetch.map_version != s.map.version)
 			return EAGAIN;
 	}
-	crt_gpu::bulk_buffer buffer{c.buffer, namespace_inode_size, 3};
+	crt_gpu::bulk_buffer registered[64];
+	for (unsigned i = 0; i < count; i++)
+		registered[i] = buffers[i];
+	registered[count] = {c.buffer, namespace_inode_size, 3};
 	for (unsigned i = 0; i < s.map.target_count; i++) {
 		rc = crt_gpu::session_create(&config, local, s.map.targets[i].uri, o.depth, 4096,
-					     o.timeout_seconds * 1000, c.stream, &buffer, 1,
-					     &c.sessions[i], &c.devices[i]);
+					     o.timeout_seconds * 1000, c.stream, registered,
+					     count + 1, &c.sessions[i], &c.devices[i]);
 		if (rc)
 			return rc;
 	}
@@ -165,7 +183,9 @@ namespace_setup(namespace_client &c, dfs_t *dfs, const crt_native_config &config
 	e.uid                   = mount.uid;
 	e.gid                   = mount.gid;
 	e.chunk_size            = mount.chunk_size;
-	e.buffer                = 0;
+	e.buffer                = count;
+	e.files                 = c.files;
+	e.file_plan             = c.file_plan;
 	e.writable              = mount.writable;
 	auto &root              = c.handles[0];
 	root.occupied           = true;
@@ -186,17 +206,18 @@ namespace_clock(namespace_state *s)
 int
 namespace_client_create(dfs_t *dfs, const crt_native_config *config, const char *local,
 			const options &o, cudaStream_t stream, uint32_t handles, uint32_t oid_count,
-			namespace_client **out, namespace_device *device)
+			namespace_client **out, namespace_device *device,
+			const crt_gpu::bulk_buffer *buffers, unsigned count)
 {
 	if (!out || !device)
 		return EINVAL;
 	*out    = nullptr;
 	*device = {};
 	if (!dfs || !config || config->execution != CRT_NATIVE_EXEC_GPU || !local || !stream ||
-	    handles < 2 || handles > 65535 || !oid_count || !o.depth || o.depth > 8192 ||
-	    !o.lanes || o.lanes > 1024 || !o.queue_depth || o.queue_depth > 1024 ||
-	    !o.timeout_seconds || o.timeout_seconds > 3600 || !o.clock_lifetime_ns ||
-	    o.clock_lifetime_ns > 3600ULL * 1000000000)
+	    count > 63 || (count && !buffers) || handles < 2 || handles > 65535 || !oid_count ||
+	    !o.depth || o.depth > 8192 || !o.lanes || o.lanes > 1024 || !o.queue_depth ||
+	    o.queue_depth > 1024 || !o.timeout_seconds || o.timeout_seconds > 3600 ||
+	    !o.clock_lifetime_ns || o.clock_lifetime_ns > 3600ULL * 1000000000)
 		return EINVAL;
 	int previous;
 	if (cudaGetDevice(&previous) != cudaSuccess)
@@ -213,7 +234,7 @@ namespace_client_create(dfs_t *dfs, const crt_native_config *config, const char 
 	}
 	c->gpu    = config->gpu_device;
 	c->stream = stream;
-	int rc    = namespace_setup(*c, dfs, *config, local, o, handles, oid_count);
+	int rc    = namespace_setup(*c, dfs, *config, local, o, handles, oid_count, buffers, count);
 	if (!rc) {
 		namespace_clock<<<1, 1, 0, stream>>>(c->state);
 		if (cudaGetLastError() != cudaSuccess ||

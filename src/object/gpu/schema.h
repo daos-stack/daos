@@ -19,6 +19,8 @@ dg_namespace_reference(const struct dg_object_snapshot *, uint32_t, struct dg_oi
 		       const void *, uint64_t, const uint8_t[16], const void *, void *, size_t,
 		       size_t *);
 int
+dg_file_build(const struct dg_object_snapshot *, struct dg_file_plan *);
+int
 dg_namespace_build(const struct dg_object_snapshot *, struct dg_namespace_plan *);
 int
 dg_object_build(const struct dg_object_snapshot *, uint32_t, struct dg_object_plan *);

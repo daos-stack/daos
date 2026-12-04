@@ -1,7 +1,7 @@
 # Experimental GPU namespace client
 
 The namespace client performs **component lookup/open, exclusive file create,
-mkdir and close** from a GPU-owned request queue against the existing CPU
+mkdir and close**, plus positional I/O through those handles, from a GPU-owned request queue against the existing CPU
 DAOS object protocol. It does not use a CPU request service or modify the
 server protocol. This is an initial namespace subset, not the full libdfs API.
 
@@ -9,8 +9,11 @@ server protocol. This is an initial namespace subset, not the full libdfs API.
 
 Include `namespace_host.h` on the host and `namespace.cuh` in CUDA code. Call
 `namespace_client_create(dfs, config, local_ipv4, options, stream,
-handle_capacity, oid_count, &owner, &device)` during host setup. The mounted
-DFS, pool and container must remain open until destruction succeeds. Setup
+handle_capacity, oid_count, &owner, &device, buffers, count)` during host setup.
+The last two arguments are optional for metadata/control-only use. Register up
+to 63 application GPU buffers; their indices are used by subsequent file I/O.
+Payload allocations and the mounted DFS, pool and container must remain live
+until client destruction succeeds. Setup
 reserves one OID lease and prepares the topology, connections, registrations
 and serializer manifests. There is no host progress loop during GPU requests.
 
@@ -22,13 +25,15 @@ a single component of 1–255 bytes, and `opcode::lookup`, `opcode::create` or
 The permission bits argument applies only to create/mkdir; credentials are
 captured from the setup process. Embedded NUL, slash, `.` and `..` are rejected.
 There is no symlink resolution or automatic path walking. Open an existing
-component with lookup, which returns a new generation-tagged metadata handle.
+component with lookup, which returns a new generation-tagged namespace handle.
 
 One GPU owner calls `progress(device)` while producers use separate lanes.
 Poll/release tickets through `*device.engine->queue`. Successful lookup/create/
 mkdir returns a handle in `result.value`. `namespace_close` retires the handle;
 stale generations are rejected, and wrapped generations are never reused.
-The root handle cannot be closed. Handle-table or OID-lease exhaustion is
+The root handle cannot be closed. File handles can be passed directly to
+`file_io`, `file_control`, `file_resize` and `file_punch` using this same queue.
+These are mount-access handles; per-open access flags are not implemented. Handle-table or OID-lease exhaustion is
 explicit. A failed or canceled create consumes its allocated OID permanently.
 
 Directory entries use the real DFS layout-v3 `DFS_INODE` byte-array record,
@@ -37,6 +42,37 @@ namespace request manifests are produced by actual CPU serializers; device
 code rebinds detached manifests using discovered OID/shard offsets. The Linux
 inode layout is checked during setup. Inherited chunk sizes are retained;
 class overrides incompatible with the reserved lease return unsupported.
+
+## File I/O through GPU-opened handles
+
+Use the generation-tagged value returned by lookup/create as the `file`
+argument of the existing request helpers. For example, from a GPU owner:
+
+```cpp
+file_io(*device.engine->queue, lane, opcode::write, file,
+        file_offset, buffer_index, buffer_offset, length, ticket);
+```
+
+Continue `progress(device)` and poll/release the ticket through that same
+queue. Successful completion reports transferred bytes; read stops at EOF,
+pre-zeroes holes only before EOF and leaves the buffer tail untouched. Size
+and modification epoch come from `file_control(..., opcode::stat, ...)`.
+Sync is an ordered completion barrier, not a filesystem-wide flush. Existing
+libdfs truncate/punch semantics and concurrent-writer restrictions still apply.
+
+The bridge binds CPU-generated array and EOF-query templates to the file OID
+on the GPU, and routes logical shards to the existing target sessions. It uses
+the positional DFS dispatcher, not a second file-layout implementation. The
+most recently used file's bindings are cached; switching files rebinds only
+after the previous operation drains. Application payloads use registered GPU
+buffers directly. A private registration is reserved for inode and boundary
+operations and cannot be selected as an application data buffer.
+
+One namespace owner serializes logical operations across its producer lanes.
+A queued close cannot retire a handle with accepted file I/O outstanding.
+Cancellation and partial errors preserve byte counts/flags. Timeout retains
+accepted calls and bulk registrations until explicit recovery revokes the QPs.
+Unsupported/stale maps stop submission; no update is automatically replayed.
 
 ## Dynamic placement
 
@@ -59,7 +95,8 @@ All target sessions must be revoked before metadata or registrations are freed.
 
 Portable state-machine tests cover inode fields, create/lookup/mkdir, expected
 errors, 255-byte names, and handle generations. The serializer suite includes
-256 namespace fetch/insert requests with dynamic OIDs and shards. The separate
+256 namespace fetch/insert requests, 384 dynamically rebound file requests,
+and 128 EOF-query templates against actual CPU serializers. The separate
 `gpu_layout_test` compares 7,680 OIDs across healthy multi-domain topologies
 against the actual CPU jump-v2 implementation.
 
@@ -76,15 +113,16 @@ Use a disposable relaxed-mode POSIX test container with redundancy disabled,
 non-replicated directory/file classes and checksums/compression/dedup/encryption
 disabled, as required by the existing GPU object subset. The smoke creates a
 uniquely named directory and child on the GPU, checks duplicate/missing names,
-then verifies with CPU libdfs and removes the test directory after the GPU and
-all sessions stop. It has not yet been executed on hardware in this workspace.
+then writes/reads the GPU-opened file, checks EOF, resizes/punches it, and
+verifies the resulting bytes and size with CPU libdfs. It removes the test
+directory only after the GPU and all sessions stop. It has not yet been executed on hardware in this workspace.
 CUDA SDK-header syntax checks are not an NVCC build or a NIC/GPU execution test.
 
 ## Still missing
 
 Unlink/rmdir, readdir, transactional rename, symlink/path traversal and full
 open flags are not implemented. Balanced DFS mounts and snapshots are rejected.
-GPU-opened metadata handles are not yet wired into the positional DFS I/O
-factory; that factory still binds a pre-opened host file. Do not treat metadata
-lookup as an I/O-capable POSIX file descriptor. Full transaction/recovery and
-redundancy support remain outside the current object subset.
+The separate positional DFS factory still accepts a pre-opened host file;
+the namespace factory now supports I/O through GPU-opened regular files.
+Full transaction/recovery and redundancy support remain outside the current
+object subset.

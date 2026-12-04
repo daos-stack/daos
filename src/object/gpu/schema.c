@@ -227,6 +227,12 @@ dg_array_reference(const struct dg_object_snapshot *e, uint32_t mode, uint64_t d
 	}
 	return encode(&w, out, capacity, used);
 }
+static int
+query_body_encode(void *arg, void *buffer, size_t capacity, size_t *used)
+{
+	return crt_native_cart_run(CQF_obj_query_key_v10.crf_proc_in, arg, CRT_PROC_ENCODE, buffer,
+				   capacity, NULL, NULL, used);
+}
 int
 dg_query_build(const struct dg_object_snapshot *e, struct dg_query_plan *p)
 {
@@ -271,7 +277,19 @@ dg_query_build(const struct dg_object_snapshot *e, struct dg_query_plan *p)
 	p->rank        = e->rank;
 	p->tag         = e->tag;
 	p->size        = n;
-	p->abi         = DG_OBJECT_ABI;
+	struct dg_object_plan *locator;
+	D_ALLOC_PTR(locator);
+	if (!locator)
+		return -DER_NOMEM;
+	locator->size = n;
+	memcpy(locator->bytes, p->bytes, n);
+	q.okqi_epoch = DAOS_EPOCH_MAX;
+	rc = dg_plan_locate(locator, query_body_encode, &q, &q.okqi_oid, sizeof(q.okqi_oid),
+			    &p->oid_offset);
+	D_FREE(locator);
+	if (rc)
+		return rc;
+	p->abi = DG_OBJECT_ABI;
 	return 0;
 }
 
@@ -331,4 +349,44 @@ dg_namespace_reference(const struct dg_object_snapshot *source, uint32_t mode, s
 		w.request.orw_dti.dti_hlc = stamp;
 	}
 	return encode(&w, out, capacity, used);
+}
+
+int
+dg_file_build(const struct dg_object_snapshot *source, struct dg_file_plan *out)
+{
+	if (!source || !out)
+		return -DER_INVAL;
+	memset(out, 0, sizeof(*out));
+	struct dg_object_snapshot s = *source;
+	s.array                     = 1;
+	s.dlen                      = 8;
+	s.alen                      = 1;
+	s.api_flags                 = 0;
+	s.oid.id_pub.hi             = (s.oid.id_pub.hi & ~(255ULL << 56)) | (13ULL << 56);
+	int rc                      = 0;
+	for (unsigned i = 0; i < 3 && !rc; i++) {
+		uint32_t mode               = i ? DG_UPDATE : DG_FETCH;
+		s.control                   = i == 2;
+		struct dg_object_plan    *p = i == 0   ? &out->binding.fetch
+					      : i == 1 ? &out->binding.update
+						       : &out->binding.punch;
+		struct dg_rebind_offsets *o = i == 0   ? &out->fetch
+					      : i == 1 ? &out->update
+						       : &out->punch;
+		rc                          = dg_object_build(&s, mode, p);
+		if (rc)
+			break;
+		struct encoding w;
+		initialize(&w, &s, mode);
+		rc = dg_plan_locate(p, encode, &w, &w.request.orw_oid, sizeof(w.request.orw_oid),
+				    &o->oid);
+		if (!rc)
+			rc = dg_plan_locate(p, encode, &w, &w.request.orw_start_shard, 4,
+					    &o->start_shard);
+	}
+	if (!rc)
+		rc = dg_query_build(&s, &out->query);
+	if (!rc)
+		out->binding.writable = 1;
+	return rc;
 }

@@ -53,8 +53,26 @@ close_handle(namespace_device &d, uint32_t handle)
 	return namespace_close(*d.engine->queue, 0, handle, t) == status::ok && wait(d, t, r) &&
 	       r.code == status::ok;
 }
+__device__ static bool
+file_request(namespace_device &d, opcode op, uint32_t file, uint64_t offset, uint64_t length,
+	     uint64_t expected)
+{
+	ticket t{};
+	result r{};
+	return file_io(*d.engine->queue, 0, op, file, offset, 0, 0, length, t) == status::ok &&
+	       wait(d, t, r) && r.code == status::ok && !r.flags && r.bytes == expected;
+}
+__device__ static bool
+file_change(namespace_device &d, uint32_t file, bool resize, uint64_t offset, uint64_t length)
+{
+	ticket t{};
+	result r{};
+	auto   rc = resize ? file_resize(*d.engine->queue, 0, file, offset, t)
+			   : file_punch(*d.engine->queue, 0, file, offset, length, t);
+	return rc == status::ok && wait(d, t, r) && r.code == status::ok && !r.flags;
+}
 __global__ static void
-exercise(namespace_device d, names n, int *out)
+exercise(namespace_device d, names n, int *out, uint8_t *payload)
 {
 	if (threadIdx.x || blockIdx.x)
 		return;
@@ -79,6 +97,39 @@ exercise(namespace_device d, names n, int *out)
 		return;
 	}
 	file = uint32_t(r.value);
+	for (unsigned i = 0; i < 8192; i++)
+		payload[i] = uint8_t(i * 13 + 7);
+	if (!file_request(d, opcode::write, file, 13, 8192, 8192)) {
+		*out = 8;
+		return;
+	}
+	for (unsigned i = 0; i < 16384; i++)
+		payload[i] = 0xa5;
+	if (!file_request(d, opcode::read, file, 0, 16384, 8205)) {
+		*out = 9;
+		return;
+	}
+	for (unsigned i = 0; i < 16384; i++)
+		if (payload[i] != (i < 13 ? 0 : i < 8205 ? uint8_t((i - 13) * 13 + 7) : 0xa5)) {
+			*out = 10;
+			return;
+		}
+	if (!file_change(d, file, true, 47, 0) || !file_change(d, file, false, 20, 5)) {
+		*out = 11;
+		return;
+	}
+	ticket stat{};
+	if (file_control(*d.engine->queue, 0, opcode::stat, file, stat) != status::ok ||
+	    !wait(d, stat, r) || r.code != status::ok || r.value != 47) {
+		*out = 12;
+		return;
+	}
+	ticket sync{};
+	if (file_control(*d.engine->queue, 0, opcode::sync, file, sync) != status::ok ||
+	    !wait(d, sync, r) || r.code != status::ok) {
+		*out = 13;
+		return;
+	}
 	if (!command(d, opcode::create, directory, "child", 5, 0600, r) ||
 	    r.code != status::backend || r.backend_rc != -1004 || r.flags) {
 		*out = 5;
@@ -111,6 +162,7 @@ main(int argc, char **argv)
 	char             *device      = nullptr;
 	cudaStream_t      stream      = nullptr;
 	int              *result      = nullptr;
+	uint8_t          *payload     = nullptr;
 	int               rc          = daos_init();
 	bool              initialized = !rc;
 	if (!rc)
@@ -129,17 +181,20 @@ main(int argc, char **argv)
 	if (!rc &&
 	    (cudaSetDevice(0) != cudaSuccess ||
 	     cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess ||
+	     cudaMalloc(reinterpret_cast<void **>(&payload), 16384) != cudaSuccess ||
 	     cudaMallocManaged(reinterpret_cast<void **>(&result), sizeof(*result)) != cudaSuccess))
 		rc = EIO;
-	if (!rc)
+	if (!rc) {
+		crt_gpu::bulk_buffer registered{payload, 16384, 3};
 		rc = namespace_client_create(dfs, &config, argv[4], options{}, stream, 16, 1024,
-					     &owner, &gpu);
+					     &owner, &gpu, &registered, 1);
+	}
 	names n{};
 	snprintf(n.directory, sizeof(n.directory), "gpu-namespace-%ld", long(getpid()));
 	n.length = unsigned(strlen(n.directory));
 	if (!rc) {
 		*result = -1;
-		exercise<<<1, 1, 0, stream>>>(gpu, n, result);
+		exercise<<<1, 1, 0, stream>>>(gpu, n, result, payload);
 		if (cudaGetLastError() != cudaSuccess ||
 		    cudaStreamSynchronize(stream) != cudaSuccess || *result) {
 			fprintf(stderr, "namespace GPU phase failed at stage %d\n", *result);
@@ -161,8 +216,24 @@ main(int argc, char **argv)
 	daos_size_t size = 0;
 	if (!rc)
 		rc = dfs_get_size(dfs, file, &size);
-	if (!rc && size)
+	if (!rc && size != 47)
 		rc = EIO;
+	uint8_t     bytes[64]{};
+	d_iov_t     iov;
+	d_sg_list_t sgl{};
+	d_iov_set(&iov, bytes, sizeof(bytes));
+	sgl.sg_nr       = 1;
+	sgl.sg_iovs     = &iov;
+	daos_size_t got = 0;
+	if (!rc)
+		rc = dfs_read(dfs, file, &sgl, 0, &got, nullptr);
+	if (!rc && got != 47)
+		rc = EIO;
+	for (unsigned i = 0; !rc && i < got; i++) {
+		uint8_t expected = i < 13 || (i >= 20 && i < 25) ? 0 : uint8_t((i - 13) * 13 + 7);
+		if (bytes[i] != expected)
+			rc = EIO;
+	}
 	if (file)
 		dfs_release(file);
 	if (dir)
@@ -196,6 +267,8 @@ main(int argc, char **argv)
 		if (!rc)
 			rc = cleanup;
 	}
+	if (payload)
+		cudaFree(payload);
 	if (result)
 		cudaFree(result);
 	if (stream)
@@ -204,6 +277,7 @@ main(int argc, char **argv)
 	if (rc)
 		fprintf(stderr, "GPU namespace smoke failed: %d\n", rc);
 	else
-		puts("GPU mkdir/create/lookup/close and CPU DFS lookup verification passed");
+		puts("GPU namespace and file read/write/resize/punch with CPU DFS verification "
+		     "passed");
 	return rc ? 1 : 0;
 }

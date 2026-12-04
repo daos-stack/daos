@@ -16,6 +16,11 @@ struct dg_namespace_plan {
 	struct dg_object_binding binding;
 	struct dg_rebind_offsets fetch, update;
 };
+struct dg_file_plan {
+	struct dg_object_binding binding;
+	struct dg_rebind_offsets fetch, update, punch;
+	struct dg_query_plan     query;
+};
 struct dg_namespace_mount {
 	struct dg_oid root;
 	uint64_t      chunk_size;

@@ -76,6 +76,67 @@ main()
 		}
 		dg_schema_fixture_free(fixture);
 	}
+	auto  file         = std::make_unique<dg_file_plan>();
+	void *file_fixture = nullptr;
+	assert(!dg_schema_file(file.get(), &file_fixture));
+	auto query           = std::make_unique<dg_query_plan>();
+	auto reference_query = std::make_unique<dg_query_plan>();
+	for (unsigned iteration = 0; iteration < 128; iteration++) {
+		dg_oid           oid{0x8877665544332200ULL + iteration,
+                           (13ULL << 56) | (1ULL << 48) | (65535ULL << 32) | iteration};
+		uint32_t         shard = iteration;
+		dg_layout_target target{7, 3, {0}};
+		auto            &binding = storage->binding;
+		binding                  = file->binding;
+		assert(namespace_rebind_plan(binding.fetch, file->fetch, oid, shard, target));
+		assert(namespace_rebind_plan(binding.update, file->update, oid, shard, target));
+		assert(namespace_rebind_plan(binding.punch, file->punch, oid, shard, target));
+		*query = file->query;
+		assert(rebind_query(*query, oid, shard, target, binding));
+		assert(!dg_schema_file_query(file_fixture, oid, shard, reference_query.get()));
+		assert(query->size == reference_query->size &&
+		       !memcmp(query->bytes, reference_query->bytes, query->size));
+		query->oid_offset = query->epoch_offset;
+		assert(!rebind_query(*query, oid, shard, target, binding));
+		for (auto mode : {DG_FETCH, DG_UPDATE, DG_PUNCH}) {
+			request q{};
+			q.dkey_length   = 8;
+			q.akey_length   = 1;
+			q.akey[0]       = '0';
+			q.length        = 1 + iteration;
+			q.record_offset = iteration * 17;
+			uint64_t key    = 1234567 + iteration,
+				 stamp  = 0x123456789ab0000ULL + iteration;
+			for (unsigned b = 0; b < 8; b++)
+				q.dkey[b] = uint8_t(key >> (b * 8));
+			q.epoch                           = 0x123456789a00000ULL;
+			uint8_t                  uuid[16] = {1};
+			crt_gpu::bulk_descriptor d{};
+			d.lease_id = (1ULL << 32) | 1;
+			d.count    = 1;
+			d.length   = q.length;
+			d.access =
+			    mode == DG_FETCH ? CRT_NATIVE_REMOTE_WRITE : CRT_NATIVE_REMOTE_READ;
+			d.segments[0] = {0x123456780000ULL, q.length, 123};
+			uint8_t        field[44];
+			crt_gpu::codec packed(field, 44, false);
+			assert(crt_gpu::bulk_encode(packed, &d) == crt_gpu::error::ok);
+			size_t   cpu = 0;
+			uint32_t gpu = 0;
+			assert(!dg_schema_file_reference(
+			    file_fixture, mode, oid, shard, key, q.record_offset, q.length, q.epoch,
+			    stamp, uuid, field, storage->cpu, sizeof(storage->cpu), &cpu));
+			const auto &p = mode == DG_FETCH    ? binding.fetch
+					: mode == DG_UPDATE ? binding.update
+							    : binding.punch;
+			assert(object_encode_impl(p, q, stamp, uuid, (1ULL << 32) | 1, 2000000000,
+						  mode == DG_PUNCH ? nullptr : &d, storage->gpu,
+						  sizeof(storage->gpu), gpu));
+			assert(gpu == cpu + 40 && !memcmp(storage->cpu, storage->gpu, 8));
+			assert(!memcmp(storage->cpu + 8, storage->gpu + 48, cpu - 8));
+		}
+	}
+	dg_schema_fixture_free(file_fixture);
 	unsigned shapes[] = {1, 7, 8, 16, 31, 64};
 	for (unsigned length : shapes) {
 		auto &binding = storage->binding;
@@ -247,6 +308,6 @@ main()
 		}
 		dg_schema_fixture_free(fixture);
 	}
-	puts("GPU objects/DFS: 2176 requests match real CPU v10 serializers; CPU replies decode "
+	puts("GPU objects/DFS: 2560 requests match real CPU v10 serializers; CPU replies decode "
 	     "correctly");
 }

@@ -32,6 +32,8 @@ daos_gpu_route_prepare(daos_handle_t, uint32_t, uint32_t, uint32_t array, uint32
 		       struct dg_query_plan *);
 /* Setup-only immutable topology and endpoint discovery for dynamic GPU layout. */
 int
+daos_gpu_file_plan(daos_handle_t, struct dg_file_plan *);
+int
 daos_gpu_namespace_plan(daos_handle_t, uint32_t name_length, struct dg_namespace_plan *);
 int
 daos_gpu_layout_export(daos_handle_t, struct dg_layout_map *);

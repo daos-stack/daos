@@ -36,8 +36,9 @@ object_io(context &c, uint32_t lane_id, opcode op, uint32_t object, const void *
 		r.akey[i] = static_cast<const uint8_t *>(akey)[i];
 	return submit(c, lane_id, r, t);
 }
-/* Positional DFS I/O. Open/lookup/create and file-handle ownership are host
- * setup operations. No synthetic GPU chunk layout is substituted for DFS.
+/* Positional DFS I/O. A pre-opened DFS client uses handle zero; a namespace
+ * client uses the generation-tagged handle returned by GPU lookup/create.
+ * Buffer IDs come from host registration. No CPU request service is used.
  */
 DG_HD inline status
 file_io(context &c, uint32_t lane_id, opcode op, uint32_t file, uint64_t file_offset,
