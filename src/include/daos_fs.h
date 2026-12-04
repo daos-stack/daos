@@ -53,8 +53,8 @@ typedef struct dfs dfs_t;
 
 /*
  * Consistency modes of the DFS container. A container created with balanced
- * mode, can only be accessed with balanced mode with dfs_mount. A container
- * created with relaxed mode, can be accessed with either mode in the future.
+ * mode is always accessed in balanced mode, regardless of the dfs_mount flags.
+ * A container created with relaxed mode can be accessed with either mode.
  *
  * Reserve bit 3 in the access flags for dfs_mount() - bits 1 and 2 are used
  * for read / write access (O_RDONLY, O_RDRW).
