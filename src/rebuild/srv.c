@@ -2355,9 +2355,16 @@ done:
 			goto iv_stop;
 
 		if (task->dst_rebuild_op == RB_OP_REBUILD) {
+			/* Taken before the UPIN map change, so later writes are not reclaimed while
+			 * stale copies written during rebuild are.
+			 */
+			daos_epoch_t reclaim_eph = d_hlc_get();
+
 			rebuild_log_finish_scope(pool, task, rgt);
 			rc = ds_pool_tgt_finish_rebuild(pool->sp_uuid, &task->dst_tgts,
 							&obj_reclaim_ver);
+			if (rc == 0)
+				rgt->rgt_reclaim_epoch = reclaim_eph;
 		}
 		DL_INFO(rc, DF_RB " finish rebuild %d", DP_RB_RGT(rgt),
 			task->dst_tgts.pti_ids[0].pti_id);
