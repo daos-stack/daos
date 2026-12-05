@@ -4,6 +4,7 @@
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 """
+# pylint: disable=too-many-lines
 import os
 
 from command_utils_base import BasicParameter, LogParameter, TransportCredentials, YamlParameters
@@ -467,8 +468,24 @@ class EngineYamlParameters(YamlParameters):  # pylint: disable=too-many-instance
         "ofi+verbs": [
             "FI_OFI_RXM_USE_SRX=1"],
         "ofi+cxi": [
-            "FI_OFI_RXM_USE_SRX=1",
-            "CRT_MRC_ENABLE=1"],
+            # Documented Slingshot engine settings (docs/admin/fabrics.md), except
+            # LD_LIBRARY_PATH, which is site specific (see DAOS_TEST_SYSTEMD_LIBRARY_PATH).
+            "D_MRECV_BUF=16",
+            "D_MRECV_BUF_COPY=4",
+            "FI_CXI_RDZV_THRESHOLD=20480",
+            "FI_CXI_OFLOW_BUF_SIZE=8388608",
+            "FI_CXI_REQ_BUF_MIN_POSTED=8",
+            "FI_CXI_REQ_BUF_SIZE=8388608",
+            "FI_CXI_RX_MATCH_MODE=hybrid",
+            "FI_CXI_OPTIMIZED_MRS=0",
+            "SWIM_TRAFFIC_CLASS=low_latency",
+            # Candidate engine MR settings (DAOS-19698): libfabric MR cache on (kdreg2 monitor),
+            # and mercury CXI domain ops applied (NA_OFI_SKIP_DOMAIN_OPS=0; documented: 1).
+            # With the MR cache enabled, the domain ops set optimized MRs off, prov key cache
+            # off and MR match events on.
+            "CRT_MRC_ENABLE=1",
+            "FI_MR_CACHE_MONITOR=kdreg2",
+            "NA_OFI_SKIP_DOMAIN_OPS=0"],
     }
 
     def __init__(self, base_namespace, index, provider=None, max_storage_tiers=MAX_STORAGE_TIERS):
