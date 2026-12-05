@@ -49,7 +49,10 @@ namespace_rename_start(namespace_engine &e, namespace_handle &parent, uint64_t)
 	s.destination_parent = destination->inode.oid;
 	s.destination_exists = s.destination_directory = false;
 	s.attributes                                   = {};
-	auto &workspace                                = *e.removal;
+	s.xattrs.count = s.xattrs.bytes    = 0;
+	s.value_index                      = 0;
+	s.value_active                     = false;
+	auto &workspace                    = *e.removal;
 	workspace.transaction.target_count = workspace.transaction.op_count = 0;
 	workspace.transaction.epoch                                         = 0;
 	workspace.commit                                                    = {};
@@ -77,6 +80,7 @@ rename_attributes_start(namespace_engine &e)
 	auto &s           = *e.renaming;
 	auto &a           = s.attributes;
 	a                 = {};
+	a.xattrs          = &s.xattrs;
 	a.plan            = &e.akey_templates[e.active->req.dkey_length - 1];
 	a.target          = &e.map->targets[s.source_target];
 	a.rpc             = e.sessions[s.source_target].requests;
@@ -115,7 +119,8 @@ rename_assemble(namespace_engine &e, uint64_t timer)
 					   r.layout[i]))
 				return false;
 		// Clear replacement metadata too: destination xattrs cannot leak into
-		// the moved inode. Source xattrs were rejected before assembly.
+		// the moved inode. Source xattrs are reinserted below before the old dkey is
+		// punched.
 		if (!remove_append(e, DG_TX_PUNCH_DKEY, s.destination_parent, s.destination_shard,
 				   s.destination_target, q.destination, q.akey_length))
 			return false;
@@ -133,6 +138,27 @@ rename_assemble(namespace_engine &e, uint64_t timer)
 	inode_store(s.source_inode + 56, unix_ns % 1000000000, 8);
 	for (unsigned i = 0; i < 88; i++)
 		t.ops[t.op_count - 1].inode[i] = s.source_inode[i];
+	t.values         = nullptr;
+	t.value_capacity = 0;
+	if (s.xattrs.count) {
+		const auto &region = e.object->rpc->bulk->regions[e.buffer];
+		if (region.length < DG_XATTR_BUFFER_SIZE || !region.address)
+			return false;
+		t.values         = reinterpret_cast<const uint8_t *>(uintptr_t(region.address));
+		t.value_capacity = region.length;
+	}
+	for (uint32_t i = 0; i < s.xattrs.count; i++) {
+		const auto &attr = s.xattrs.entries[i];
+		if (!remove_append(e, DG_TX_XATTR_UPDATE, s.destination_parent, s.destination_shard,
+				   s.destination_target, q.destination, q.akey_length))
+			return false;
+		auto &op        = t.ops[t.op_count - 1];
+		op.akey_length  = attr.key_length;
+		op.value_length = attr.value_length;
+		op.value_offset = DG_XATTR_BUFFER_OFFSET + uint64_t(i) * DG_XATTR_VALUE;
+		for (uint32_t b = 0; b < attr.key_length; b++)
+			op.akey[b] = attr.key[b];
+	}
 	return remove_append(e, DG_TX_PUNCH_DKEY, s.source_parent, s.source_shard, s.source_target,
 			     q.dkey, q.dkey_length);
 }
@@ -240,6 +266,55 @@ namespace_rename_drive(namespace_engine &e, uint64_t timer, uint32_t budget)
 				   : remove_halt(e, status::recovery);
 		if (done.code != status::ok || rc != status::ok)
 			return remove_finish(e, done);
+		s.phase = rename_phase::values;
+	}
+	if (s.phase == rename_phase::values) {
+		while (s.value_index < s.xattrs.count) {
+			if (!s.value_active) {
+				if (canceled)
+					return namespace_complete(e, {status::canceled, 0, 0});
+				auto rc = xattr_fetch_start(e);
+				if (rc == status::protocol)
+					return remove_halt(e, rc);
+				if (rc != status::ok)
+					return remove_finish(
+					    e, {rc, 0, 0,
+						rc == status::recovery ? needs_recovery : 0});
+				s.value_active = true;
+				return status::again;
+			}
+			if (canceled)
+				(void)cancel(*base.queue, s.child);
+			result done{};
+			auto   rc = poll(*base.queue, s.child, done);
+			if (rc == status::again) {
+				rc = object_drive(base, timer, budget);
+				if (rc != status::ok && rc != status::again) {
+					if (poll(*base.queue, s.child, done) == status::ok) {
+						(void)release(*base.queue, s.child);
+						(void)namespace_complete(e, done);
+					}
+					store(e.queue->accepting, 0);
+				}
+				return rc;
+			}
+			if (rc != status::ok)
+				return remove_halt(e, status::protocol);
+			(void)release(*base.queue, s.child);
+			s.value_active = false;
+			if (done.code != status::ok)
+				return remove_finish(e, done);
+			if (canceled)
+				return namespace_complete(e, {status::canceled, 0, 0});
+			if (done.epoch != r.transaction.epoch || done.bytes > DG_XATTR_VALUE)
+				return remove_finish(e, {status::protocol, 0, 0, needs_recovery});
+			if (s.xattrs.bytes > s.value_budget ||
+			    done.bytes > s.value_budget - s.xattrs.bytes)
+				return namespace_complete(e, {status::exhausted, 0, 0});
+			s.xattrs.entries[s.value_index].value_length = uint32_t(done.bytes);
+			s.xattrs.bytes += uint32_t(done.bytes);
+			s.value_index++;
+		}
 		if (s.destination_exists && s.destination_directory) {
 			auto &d          = r.enumeration;
 			d                = {};

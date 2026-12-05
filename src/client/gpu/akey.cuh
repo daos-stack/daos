@@ -5,6 +5,7 @@
 #ifndef DAOS_GPU_AKEY_CUH
 #define DAOS_GPU_AKEY_CUH
 #include "directory.cuh"
+#include "xattr_types.h"
 namespace daos_gpu
 {
 DG_HD inline bool
@@ -37,9 +38,11 @@ akey_encode(const dg_akey_plan &p, dg_oid oid, uint32_t shard, const dg_layout_t
 		bytes[40 + p.key_offset + i] = key[i];
 	return true;
 }
-/* Inspect the complete source dkey before rename. Unsupported metadata/xattrs
- * are rejected, never dropped. CPD subsequently revalidates the dkey read. */
+/* Inspect the complete source dkey before rename. DFS xattr keys are collected into bounded owner
+ * storage; unknown metadata is rejected, never dropped. CPD subsequently revalidates the dkey read.
+ */
 struct akey_guard {
+	dg_xattrs              *xattrs = nullptr;
 	const dg_akey_plan     *plan   = nullptr;
 	const dg_layout_target *target = nullptr;
 	crt_gpu::rpc           *rpc    = nullptr;
@@ -104,16 +107,49 @@ akey_guard_drive(akey_guard &s, uint64_t timer, bool canceled, result &done, boo
 			for (unsigned i = 0; known && i < 9; i++)
 				known = reply.entry.name[i] == inode[i];
 			if (!known) {
-				done     = {status::unsupported, 0, 0};
-				finished = true;
-				return status::ok;
+				auto &key = reply.entry;
+				if (!s.xattrs || key.length < 2 || key.length > DG_XATTR_KEY ||
+				    key.name[0] != 'x' || key.name[1] != ':') {
+					done     = {status::unsupported, 0, 0};
+					finished = true;
+					return status::ok;
+				}
+				for (uint32_t i = 0; i < key.length; i++)
+					if (!key.name[i]) {
+						done     = {status::unsupported, 0, 0};
+						finished = true;
+						return status::ok;
+					}
+				auto &attrs = *s.xattrs;
+				if (attrs.count == DG_XATTR_COUNT) {
+					done     = {status::exhausted, 0, 0};
+					finished = true;
+					return status::ok;
+				}
+				for (uint32_t i = 0; i < attrs.count; i++) {
+					const auto &old  = attrs.entries[i];
+					bool        same = old.key_length == key.length;
+					for (uint32_t b = 0; same && b < key.length; b++)
+						same = old.key[b] == uint8_t(key.name[b]);
+					if (same) {
+						done     = {status::protocol, 0, 0, needs_recovery};
+						finished = true;
+						return status::recovery;
+					}
+				}
+				auto &attr        = attrs.entries[attrs.count++];
+				attr.key_length   = key.length;
+				attr.value_length = 0;
+				for (uint32_t b = 0; b < key.length; b++)
+					attr.key[b] = uint8_t(key.name[b]);
+			} else {
+				if (s.seen) {
+					done     = {status::protocol, 0, 0, needs_recovery};
+					finished = true;
+					return status::recovery;
+				}
+				s.seen = true;
 			}
-			if (s.seen) {
-				done     = {status::protocol, 0, 0, needs_recovery};
-				finished = true;
-				return status::recovery;
-			}
-			s.seen = true;
 		}
 		for (unsigned i = 0; i < DG_DIRECTORY_ANCHOR_SIZE; i++)
 			s.anchor[i] = reply.anchor[i];

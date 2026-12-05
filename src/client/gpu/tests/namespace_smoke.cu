@@ -16,6 +16,8 @@ extern "C" {
 #include <cstring>
 #include <fcntl.h>
 #include <initializer_list>
+#include <vector>
+#include <string>
 #include <unistd.h>
 using namespace daos_gpu;
 struct names {
@@ -327,6 +329,102 @@ exercise(namespace_device d, names n, int *out, uint8_t *payload)
 	}
 	*out = 0;
 }
+__global__ static void
+exercise_xattrs(namespace_device d, names n, int *out)
+{
+	if (threadIdx.x || blockIdx.x)
+		return;
+	result r{};
+	if (!command(d, opcode::lookup, 1u << 16, n.directory, n.length, 0, r) ||
+	    r.code != status::ok) {
+		*out = 41;
+		return;
+	}
+	uint32_t directory = uint32_t(r.value);
+	if (!command(d, opcode::lookup, directory, "child", 5, 0, r) || r.code != status::ok) {
+		*out = 42;
+		return;
+	}
+	uint32_t source = uint32_t(r.value);
+	if (!command(d, opcode::lookup, directory, "xattr-target", 12, 0, r) ||
+	    r.code != status::ok) {
+		*out = 43;
+		return;
+	}
+	uint32_t old = uint32_t(r.value);
+	if (!move(d, directory, "child", 5, directory, "xattr-target", 12, false, r) ||
+	    r.code != status::ok || r.flags || !file_request(d, opcode::read, source, 0, 47, 47)) {
+		*out = 44;
+		return;
+	}
+	ticket stale{};
+	if (file_control(*d.engine->queue, 0, opcode::stat, old, stale) != status::ok ||
+	    !wait(d, stale, r) || r.code != status::stale || !close_handle(d, source) ||
+	    !close_handle(d, directory)) {
+		*out = 45;
+		return;
+	}
+	*out = 0;
+}
+static int
+seed_xattrs(dfs_t *dfs, const names &n)
+{
+	dfs_obj_t *dir = nullptr, *source = nullptr, *target = nullptr;
+	int        rc = dfs_open(dfs, nullptr, n.directory, S_IFDIR, O_RDONLY, 0, 0, nullptr, &dir);
+	if (!rc)
+		rc = dfs_open(dfs, dir, "child", S_IFREG, O_RDWR, 0, 0, nullptr, &source);
+	if (!rc)
+		rc = dfs_open(dfs, dir, "xattr-target", S_IFREG | 0600, O_CREAT | O_EXCL | O_RDWR,
+			      0, 0, nullptr, &target);
+	std::vector<uint8_t> binary(4096);
+	for (unsigned i = 0; i < binary.size(); i++)
+		binary[i] = uint8_t(i * 17 + 3);
+	std::string   long_name(255, 'n');
+	const uint8_t short_value[3] = {0, 255, 1};
+	if (!rc)
+		rc = dfs_setxattr(dfs, source, "binary", binary.data(), binary.size(), 0);
+	if (!rc)
+		rc = dfs_setxattr(dfs, source, "empty", nullptr, 0, 0);
+	if (!rc)
+		rc = dfs_setxattr(dfs, source, long_name.c_str(), short_value, 3, 0);
+	if (!rc)
+		rc = dfs_setxattr(dfs, target, "obsolete", short_value, 3, 0);
+	for (auto *obj : {target, source, dir})
+		if (obj) {
+			int end = dfs_release(obj);
+			if (!rc)
+				rc = end;
+		}
+	return rc;
+}
+static int
+verify_xattrs(dfs_t *dfs, dfs_obj_t *file)
+{
+	std::vector<uint8_t> binary(4096);
+	daos_size_t          size = binary.size();
+	int                  rc   = dfs_getxattr(dfs, file, "binary", binary.data(), &size);
+	if (!rc && size != binary.size())
+		rc = EIO;
+	for (unsigned i = 0; !rc && i < size; i++)
+		if (binary[i] != uint8_t(i * 17 + 3))
+			rc = EIO;
+	size = 0;
+	if (!rc)
+		rc = dfs_getxattr(dfs, file, "empty", nullptr, &size);
+	if (!rc && size)
+		rc = EIO;
+	std::string long_name(255, 'n');
+	uint8_t     short_value[3]{};
+	size = 3;
+	if (!rc)
+		rc = dfs_getxattr(dfs, file, long_name.c_str(), short_value, &size);
+	if (!rc && (size != 3 || short_value[0] || short_value[1] != 255 || short_value[2] != 1))
+		rc = EIO;
+	size = 0;
+	if (!rc && dfs_getxattr(dfs, file, "obsolete", nullptr, &size) != ENODATA)
+		rc = EIO;
+	return rc;
+}
 int
 main(int argc, char **argv)
 {
@@ -382,6 +480,18 @@ main(int argc, char **argv)
 			rc = EIO;
 		}
 	}
+	// CPU fixture preparation runs only while the GPU stream is idle.
+	if (!rc)
+		rc = seed_xattrs(dfs, n);
+	if (!rc) {
+		*result = -1;
+		exercise_xattrs<<<1, 1, 0, stream>>>(gpu, n, result);
+		if (cudaGetLastError() != cudaSuccess ||
+		    cudaStreamSynchronize(stream) != cudaSuccess || *result) {
+			fprintf(stderr, "GPU xattr rename failed at stage %d\n", *result);
+			rc = EIO;
+		}
+	}
 	int cleanup = namespace_client_destroy(owner);
 	if (cleanup) {
 		fprintf(stderr,
@@ -393,7 +503,7 @@ main(int argc, char **argv)
 	if (!rc)
 		rc = dfs_open(dfs, nullptr, n.directory, S_IFDIR, O_RDONLY, 0, 0, nullptr, &dir);
 	if (!rc)
-		rc = dfs_open(dfs, dir, "child", S_IFREG, O_RDONLY, 0, 0, nullptr, &file);
+		rc = dfs_open(dfs, dir, "xattr-target", S_IFREG, O_RDONLY, 0, 0, nullptr, &file);
 	daos_size_t size = 0;
 	if (!rc)
 		rc = dfs_get_size(dfs, file, &size);
@@ -415,7 +525,10 @@ main(int argc, char **argv)
 		if (bytes[i] != expected)
 			rc = EIO;
 	}
-	for (const char *name : {"empty", "remove", "renamed", "move-dir", "moved-dir", "clobber"})
+	if (!rc)
+		rc = verify_xattrs(dfs, file);
+	for (const char *name :
+	     {"child", "empty", "remove", "renamed", "move-dir", "moved-dir", "clobber"})
 		if (!rc) {
 			dfs_obj_t *missing = nullptr;
 			int check = dfs_open(dfs, dir, name, 0, O_RDONLY, 0, 0, nullptr, &missing);
@@ -467,7 +580,7 @@ main(int argc, char **argv)
 	if (rc)
 		fprintf(stderr, "GPU namespace smoke failed: %d\n", rc);
 	else
-		puts("GPU namespace, unlink/rmdir and file read/write/resize/punch with CPU DFS "
+		puts("GPU namespace, rename with xattrs and file I/O with CPU DFS "
 		     "verification "
 		     "passed");
 	return rc ? 1 : 0;

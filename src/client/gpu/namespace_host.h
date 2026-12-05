@@ -16,8 +16,9 @@ struct namespace_device;
  * optional buffers/count list supplies registered GPU payloads for I/O through GPU-opened handles.
  * Keep these allocations alive until destruction succeeds. No CPU thread services device requests.
  * Rename/unlink/rmdir execute native CPD transactions and invalidate handles to removed or
- * replaced objects. Writable sessions negotiate space for full-map mutations before submission.
- * Returns errno/DER like client_create. Cleanup failure preserves *out for
+ * replaced objects. Writable sessions negotiate space for full-map mutations and the configured
+ * xattr budget. Writable namespaces register a private bounded xattr arena in addition to
+ * application buffers. Returns errno/DER like client_create. Cleanup failure preserves *out for
  * explicit teardown retry.
  */
 int

@@ -106,7 +106,7 @@ struct request {
 	uint32_t dkey_length, akey_length;
 	uint8_t  dkey[255];
 	union {
-		uint8_t akey[64];
+		uint8_t akey[257];
 		uint8_t destination[255]; /* Rename destination component, akey_length bytes. */
 	};
 };

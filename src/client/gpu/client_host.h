@@ -14,7 +14,9 @@ struct client;
 struct options {
 	unsigned dkey_length = 16, akey_length = 16;
 	unsigned depth = 8, lanes = 1, queue_depth = 8, timeout_seconds = 30;
-	uint64_t clock_lifetime_ns = 300ULL * 1000000000;
+	/* Namespace rename value-byte limit, 0..65536; zero allows empty values. */
+	uint32_t rename_xattr_budget = DG_XATTR_DEFAULT_BUDGET;
+	uint64_t clock_lifetime_ns   = 300ULL * 1000000000;
 };
 /* Setup may execute CPU DAOS APIs, then CPU involvement ends until teardown or
  * explicit recovery. One pre-opened MULTI_HASHED object with up to DG_MAX_SHARDS

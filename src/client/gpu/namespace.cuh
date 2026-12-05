@@ -145,8 +145,8 @@ namespace_rmdir(context &q, uint32_t lane, uint32_t parent, const char *name, ui
 	return namespace_request(q, lane, opcode::rmdir, parent, name, length, 0, out);
 }
 /* Names are copied into the descriptor. noreplace rejects an existing
- * destination. Source xattrs and cross-parent directory moves are currently
- * rejected before mutation; file data objects are retained across rename. */
+ * destination. Xattrs are migrated within configured bounds; cross-parent directory moves
+ * remain unsupported. File data objects are retained across rename. */
 DG_HD inline status
 namespace_rename(context &q, uint32_t lane, uint32_t parent, const char *name, uint32_t length,
 		 uint32_t new_parent, const char *new_name, uint32_t new_length, bool noreplace,
@@ -233,6 +233,7 @@ struct namespace_engine {
 	namespace_removal         *removal          = nullptr;
 	const dg_transaction_plan *transaction_plan = nullptr;
 	namespace_renaming        *renaming         = nullptr;
+	const dg_namespace_plan   *xattr_plan       = nullptr;
 	const dg_akey_plan        *akey_templates   = nullptr;
 };
 DG_HD inline namespace_handle *
@@ -607,5 +608,6 @@ progress(namespace_device &d, unsigned budget = 32)
 } // namespace daos_gpu
 #include "metadata.cuh"
 #include "remove.cuh"
+#include "xattr.cuh"
 #include "rename.cuh"
 #endif

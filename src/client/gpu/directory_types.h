@@ -8,7 +8,7 @@
 #define DG_DIRECTORY_ANCHOR_SIZE 120u
 struct dg_directory_entry {
 	uint32_t length;
-	char     name[256];
+	char     name[258];
 };
 /* Private bounded one-name native enum request. Offsets come from the actual
  * CPU serializer. No raw application pointer or bulk handle is on the wire. */

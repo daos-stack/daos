@@ -133,7 +133,7 @@ directory_decode(void *payload, uint32_t bytes, uint64_t id, directory_reply &r,
 		return false;
 	if (nr) {
 		used = c.integer(0, 8);
-		if (used > 255)
+		if (used > (akeys ? 257u : 255u))
 			return false;
 		auto *name = c.span(uint32_t(used));
 		if (!name)
@@ -159,7 +159,8 @@ directory_decode(void *payload, uint32_t bytes, uint64_t id, directory_reply &r,
 	if (c.integer(0, 8) || c.integer(0, 8) || !c.finish())
 		return false;
 	if (!r.rc) {
-		if (size != used || (r.count && (!length || length > 255)) || (!nr && r.count))
+		if (size != used || (r.count && (!length || length > (akeys ? 257u : 255u))) ||
+		    (!nr && r.count))
 			return false;
 		if (!akeys && ((length == 1 && r.entry.name[0] == '.') ||
 			       (length == 2 && r.entry.name[0] == '.' && r.entry.name[1] == '.')))

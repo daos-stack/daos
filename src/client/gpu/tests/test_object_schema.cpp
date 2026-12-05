@@ -11,6 +11,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <string>
 using namespace daos_gpu;
 static void
 test_transactions()
@@ -242,6 +243,24 @@ test_akey_schema()
 		for (unsigned cap = 0; cap < bytes + 24; cap++)
 			assert(!directory_decode(gpu.get(), cap, 123, reply, true));
 	}
+	std::string longest = "x:" + std::string(255, 'n');
+	uint8_t     anchor[DG_DIRECTORY_ANCHOR_SIZE]{};
+	anchor[0]    = 3;
+	size_t bytes = 0;
+	assert(!dg_schema_akey_reply(longest.data(), uint32_t(longest.size()), anchor, cpu.get(),
+				     2048, &bytes));
+	memcpy(gpu.get(), cpu.get(), 8);
+	crt_gpu::codec h(gpu.get() + 8, 24, false);
+	h.integer(1, 1);
+	h.integer(0, 1);
+	h.integer(24, 2);
+	h.integer(1234568, 8);
+	h.integer(123, 8);
+	h.integer(0, 4);
+	memcpy(gpu.get() + 32, cpu.get() + 8, bytes - 8);
+	directory_reply reply{};
+	assert(directory_decode(gpu.get(), uint32_t(bytes + 24), 123, reply, true));
+	assert(reply.entry.length == 257 && !memcmp(reply.entry.name, longest.data(), 257));
 	puts("GPU rename: akey requests and raw-key replies match real CPU serializers");
 }
 static void
@@ -256,6 +275,17 @@ test_rename_schema()
 	auto          gpu = std::make_unique<uint8_t[]>(DG_TRANSACTION_FRAME);
 	object_engine base{};
 	dg_clock      clock{0, 0x1000000000000000ULL, 0, 100000000000ULL, 1000000000ULL, {1}};
+	auto          arena = std::make_unique<uint8_t[]>(DG_XATTR_BUFFER_SIZE);
+	for (unsigned i = 0; i < DG_XATTR_BUFFER_SIZE; i++)
+		arena[i] = uint8_t(i * 19);
+	crt_gpu::region region{reinterpret_cast<uintptr_t>(arena.get()), DG_XATTR_BUFFER_SIZE, 1, 2,
+			       3};
+	crt_gpu::bulk_session bulk{};
+	bulk.regions      = &region;
+	bulk.region_count = 1;
+	crt_gpu::rpc rpc{};
+	rpc.bulk           = &bulk;
+	base.rpc           = &rpc;
 	base.clock         = &clock;
 	e->object          = &base;
 	e->renaming        = s.get();
@@ -304,6 +334,19 @@ test_rename_schema()
 					assert(layout_place(*map, s->destination_oid, 19, r->layout,
 							    DG_LAYOUT_TARGETS,
 							    r->shards) == status::ok);
+				s->xattrs.count     = 3;
+				s->xattrs.bytes     = DG_XATTR_VALUE;
+				s->value_budget     = DG_XATTR_VALUE;
+				uint32_t lengths[3] = {0, 257, DG_XATTR_VALUE - 257};
+				for (unsigned x = 0; x < 3; x++) {
+					auto &v      = s->xattrs.entries[x];
+					v.key_length = x == 2 ? DG_XATTR_KEY : 3;
+					v.key[0]     = 'x';
+					v.key[1]     = ':';
+					for (unsigned j = 2; j < v.key_length; j++)
+						v.key[j] = uint8_t('a' + x);
+					v.value_length = lengths[x];
+				}
 				r->transaction.epoch = clock.hlc - 100;
 				assert(rename_assemble(*e, 1));
 				auto &t = r->transaction;
@@ -317,13 +360,67 @@ test_rename_schema()
 						 DG_TRANSACTION_FRAME, g));
 				assert(g == c + 40 &&
 				       !memcmp(cpu.get() + 8, gpu.get() + 48, c - 8));
-				assert(g + CRT_NATIVE_HEADER_SIZE <= rename_frame_bound(count));
+				assert(g + CRT_NATIVE_HEADER_SIZE <=
+				       rename_frame_bound(count, DG_XATTR_VALUE));
 			}
 	puts("GPU rename: 1/4/128-shard assemblies match real CPU CPD serializers");
+}
+static void
+test_xattr_fetch_schema()
+{
+	auto  prototype = std::make_unique<dg_namespace_plan>();
+	auto  binding   = std::make_unique<dg_object_binding>();
+	auto  cpu = std::make_unique<uint8_t[]>(2048), gpu = std::make_unique<uint8_t[]>(2048);
+	void *fixture = nullptr;
+	assert(!dg_schema_xattr(prototype.get(), &fixture));
+	for (unsigned dl : {1u, 7u, 255u})
+		for (unsigned al : {2u, 64u, 255u, 257u}) {
+			dg_oid            oid{1234, (1ULL << 48) | (65535ULL << 32)};
+			dg_layout_target  target{7, 3, 23, {0}};
+			dg_rebind_offsets f{}, u{};
+			assert(xattr_resize(prototype->binding.fetch, prototype->fetch, dl, al,
+					    binding->fetch, f));
+			assert(xattr_resize(prototype->binding.update, prototype->update, dl, al,
+					    binding->update, u));
+			assert(namespace_rebind_plan(binding->fetch, f, oid, 3, target));
+			assert(namespace_rebind_plan(binding->update, u, oid, 3, target));
+			binding->writable = 0;
+			assert(binding_valid(*binding));
+			request q{};
+			q.operation   = opcode::fetch;
+			q.length      = DG_XATTR_VALUE;
+			q.epoch       = 1234567;
+			q.dkey_length = dl;
+			q.akey_length = al;
+			memset(q.dkey, 'a', dl);
+			memset(q.akey, 'b', al);
+			q.akey[0] = 'x';
+			q.akey[1] = ':';
+			crt_gpu::bulk_descriptor descriptor{};
+			descriptor.lease_id    = (1ULL << 32) | 1;
+			descriptor.count       = 1;
+			descriptor.length      = DG_XATTR_VALUE;
+			descriptor.access      = CRT_NATIVE_REMOTE_WRITE;
+			descriptor.segments[0] = {0x123456780000ULL, DG_XATTR_VALUE, 123};
+			uint8_t        field[44];
+			crt_gpu::codec packed(field, 44, false);
+			assert(crt_gpu::bulk_encode(packed, &descriptor) == crt_gpu::error::ok);
+			uint8_t  uuid[16] = {1};
+			size_t   c        = 0;
+			uint32_t g        = 0;
+			assert(!dg_schema_xattr_reference(fixture, oid, 3, q.dkey, dl, q.akey, al,
+							  q.epoch, field, cpu.get(), 2048, &c));
+			assert(object_encode(binding->fetch, q, 1234568, uuid, 123, 2000000000,
+					     descriptor, gpu.get(), 2048, g));
+			assert(g == c + 40 && !memcmp(cpu.get() + 8, gpu.get() + 48, c - 8));
+		}
+	dg_schema_fixture_free(fixture);
+	puts("GPU xattr: variable SINGLE fetches match CPU serializers for 255/257-byte keys");
 }
 int
 main()
 {
+	test_xattr_fetch_schema();
 	test_akey_schema();
 	test_rename_schema();
 	test_remove_schema();

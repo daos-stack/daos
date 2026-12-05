@@ -67,6 +67,12 @@ dg_schema_akey_reference(void *, struct dg_oid, uint32_t, const uint8_t *, const
 			 uint64_t, void *, size_t, size_t *);
 int
 dg_schema_akey_reply(const char *, uint32_t, const uint8_t *, void *, size_t, size_t *);
+int
+dg_schema_xattr(struct dg_namespace_plan *, void **);
+int
+dg_schema_xattr_reference(void *, struct dg_oid, uint32_t, const uint8_t *, uint32_t,
+			  const uint8_t *, uint32_t, uint64_t, const void *, void *, size_t,
+			  size_t *);
 uint32_t
 dg_schema_group(uint64_t, uint32_t);
 #ifdef __cplusplus

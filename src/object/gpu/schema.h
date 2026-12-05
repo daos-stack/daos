@@ -23,6 +23,12 @@ dg_namespace_reference(const struct dg_object_snapshot *, uint32_t, struct dg_oi
 		       const void *, uint64_t, const uint8_t[16], const void *, void *, size_t,
 		       size_t *);
 int
+dg_xattr_build(const struct dg_object_snapshot *, struct dg_namespace_plan *);
+int
+dg_xattr_reference(const struct dg_object_snapshot *, struct dg_oid, uint32_t, const uint8_t *,
+		   uint32_t, const uint8_t *, uint32_t, uint64_t, const void *, void *, size_t,
+		   size_t *);
+int
 dg_akey_build(const struct dg_object_snapshot *, struct dg_akey_plan *);
 int
 dg_akey_reference(const struct dg_object_snapshot *, struct dg_oid, uint32_t, const uint8_t *,

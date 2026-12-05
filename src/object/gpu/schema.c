@@ -12,7 +12,7 @@ struct encoding {
 	daos_iod_t           iod;
 	daos_recx_t          recx;
 	crt_bulk_t           token;
-	uint8_t              dkey[255], akey[64], field[44];
+	uint8_t              dkey[255], akey[257], field[44];
 	uint32_t             bulk_offset;
 };
 static void
@@ -119,7 +119,7 @@ dg_object_build(const struct dg_object_snapshot *e, uint32_t mode, struct dg_obj
 {
 	if (!e || !p || (e->control && (!e->array || mode != DG_UPDATE)) ||
 	    (mode != DG_FETCH && mode != DG_UPDATE) || !e->dlen || e->dlen > 255 || !e->alen ||
-	    e->alen > 64 || !e->version || e->rank > 0xffffff || e->tag > 255)
+	    e->alen > 257 || !e->version || e->rank > 0xffffff || e->tag > 255)
 		return -DER_INVAL;
 	struct encoding w;
 	initialize(&w, e, mode);
@@ -174,7 +174,7 @@ dg_object_reference(const struct dg_object_snapshot *e, uint32_t mode, const voi
 {
 	if (!e || e->array || !dk || !ak || !uuid || !field || !output || !used ||
 	    field_size != 44 || !bytes || bytes > DG_OBJECT_MAX_VALUE || !e->dlen ||
-	    e->dlen > 255 || !e->alen || e->alen > 64 || (mode != DG_UPDATE && mode != DG_FETCH))
+	    e->dlen > 255 || !e->alen || e->alen > 257 || (mode != DG_UPDATE && mode != DG_FETCH))
 		return -DER_INVAL;
 	struct crt_native_bulk_remote remote;
 	const uint8_t                *prefix = field;
@@ -394,7 +394,7 @@ dg_file_build(const struct dg_object_snapshot *source, struct dg_file_plan *out)
 struct directory_encoding {
 	struct obj_key_enum_v10_in request;
 	d_iov_t                    iov;
-	uint8_t                    capacity[255], key[255];
+	uint8_t                    capacity[257], key[255];
 };
 static void
 directory_initialize(struct directory_encoding *w, const struct dg_object_snapshot *s, bool akeys)
@@ -414,7 +414,7 @@ directory_initialize(struct directory_encoding *w, const struct dg_object_snapsh
 	/* Native IOV capacity equals transmitted length. Advertise the bounded
 	 * name capacity as zero-filled control bytes, just as d_iov_set does for
 	 * the CPU inline enumerate path. No application data is copied here. */
-	d_iov_set(&w->iov, w->capacity, sizeof(w->capacity));
+	d_iov_set(&w->iov, w->capacity, akeys ? 257 : 255);
 	r->oei_sgl.sg_nr   = 1;
 	r->oei_sgl.sg_iovs = &w->iov;
 }
@@ -547,4 +547,57 @@ dg_transaction_build(const struct dg_object_snapshot *s, struct dg_transaction_p
 	uuid_copy(p->coh, s->coh);
 	uuid_copy(p->container, s->container);
 	return 0;
+}
+
+int
+dg_xattr_build(const struct dg_object_snapshot *source, struct dg_namespace_plan *out)
+{
+	if (!source || !out)
+		return -DER_INVAL;
+	memset(out, 0, sizeof(*out));
+	struct dg_object_snapshot s = *source;
+	s.array = s.control = 0;
+	s.dlen = s.alen = 1;
+	for (unsigned i = 0; i < 2; i++) {
+		uint32_t mode                = i ? DG_UPDATE : DG_FETCH;
+		s.api_flags                  = i ? 0 : DAOS_COND_AKEY_FETCH;
+		struct dg_object_plan    *p  = i ? &out->binding.update : &out->binding.fetch;
+		struct dg_rebind_offsets *o  = i ? &out->update : &out->fetch;
+		int                       rc = dg_object_build(&s, mode, p);
+		if (rc)
+			return rc;
+		struct encoding w;
+		initialize(&w, &s, mode);
+		rc = dg_plan_locate(p, encode, &w, &w.request.orw_oid, sizeof(w.request.orw_oid),
+				    &o->oid);
+		if (!rc)
+			rc = dg_plan_locate(p, encode, &w, &w.request.orw_start_shard, 4,
+					    &o->start_shard);
+		if (rc)
+			return rc;
+	}
+	return 0;
+}
+int
+dg_xattr_reference(const struct dg_object_snapshot *source, struct dg_oid oid, uint32_t shard,
+		   const uint8_t *dkey, uint32_t dlen, const uint8_t *akey, uint32_t alen,
+		   uint64_t epoch, const void *bulk, void *out, size_t cap, size_t *used)
+{
+	if (!source || !dkey || !akey || !dlen || dlen > 255 || !alen || alen > 257)
+		return -DER_INVAL;
+	struct dg_object_snapshot s = *source;
+	s.oid.id_pub                = (daos_obj_id_t){oid.lo, oid.hi};
+	s.oid.id_shard              = shard;
+	s.array = s.control = 0;
+	s.dlen              = dlen;
+	s.alen              = alen;
+	s.api_flags         = DAOS_COND_AKEY_FETCH;
+	struct encoding w;
+	initialize(&w, &s, DG_FETCH);
+	memcpy(w.dkey, dkey, dlen);
+	memcpy(w.akey, akey, alen);
+	memcpy(w.field, bulk, 44);
+	w.request.orw_dkey_hash = d_hash_murmur64(dkey, dlen, 5731);
+	w.request.orw_epoch     = epoch;
+	return encode(&w, out, cap, used);
 }

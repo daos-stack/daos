@@ -5,6 +5,9 @@
 #define D_LOGFAC DD_FAC(dfs)
 #include "dfs_internal.h"
 #include "../gpu/dfs_host.h"
+#include "../gpu/xattr_types.h"
+_Static_assert(DFS_MAX_XATTR_NAME + 2 == DG_XATTR_KEY && DFS_MAX_XATTR_LEN == DG_XATTR_VALUE,
+	       "GPU DFS xattr limits must match libdfs");
 int
 daos_gpu_dfs_oid_reserve(dfs_t *dfs, uint32_t count, daos_oclass_id_t file_class,
 			 daos_oclass_id_t directory_class, struct dg_oid_lease *out)

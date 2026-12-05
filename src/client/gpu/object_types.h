@@ -12,7 +12,7 @@
  * extent, one contiguous registered buffer, v10 and exactly one shard.
  */
 /* Room for an inline akey-enum capacity plus a 255-byte source component. */
-#define DG_OBJECT_ABI           9u
+#define DG_OBJECT_ABI           10u
 #define DG_OBJECT_TEMPLATE_SIZE 1280u
 #define DG_OBJECT_PATCHES       14u
 #define DG_MAX_SHARDS           128u

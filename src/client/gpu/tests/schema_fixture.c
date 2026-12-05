@@ -314,7 +314,9 @@ dg_schema_transaction(const struct dg_transaction_plan *p, const struct dg_trans
 			return -DER_INVAL;
 		}
 		struct daos_cpd_sub_req *s = &w->ops[i];
-		s->dcsr_opc                = o->kind == DG_TX_READ_DKEY ? DCSO_READ : o->kind;
+		s->dcsr_opc                = o->kind == DG_TX_READ_DKEY      ? DCSO_READ
+					     : o->kind == DG_TX_XATTR_UPDATE ? DCSO_UPDATE
+									     : o->kind;
 		s->dcsr_oid.id_pub.lo      = o->oid.lo;
 		s->dcsr_oid.id_pub.hi      = o->oid.hi;
 		s->dcsr_oid.id_shard       = o->shard;
@@ -326,14 +328,17 @@ dg_schema_transaction(const struct dg_transaction_plan *p, const struct dg_trans
 		d_iov_set(&s->dcsr_dkey, (void *)o->name, o->name_length);
 		s->dcsr_dkey_hash =
 		    o->name_length ? d_hash_murmur64(o->name, o->name_length, 5731) : 0;
-		if (o->kind == DG_TX_INODE_UPDATE || (o->kind == DG_TX_READ && o->name_length)) {
-			s->dcsr_nr      = 1;
-			daos_iod_t *iod = &w->iods[i];
-			d_iov_set(&iod->iod_name, "DFS_INODE", 9);
-			iod->iod_type     = DAOS_IOD_ARRAY;
-			iod->iod_size     = 1;
+		if (o->kind == DG_TX_INODE_UPDATE || o->kind == DG_TX_XATTR_UPDATE ||
+		    (o->kind == DG_TX_READ && o->name_length)) {
+			s->dcsr_nr       = 1;
+			daos_iod_t *iod  = &w->iods[i];
+			bool        attr = o->kind == DG_TX_XATTR_UPDATE;
+			d_iov_set(&iod->iod_name, attr ? (void *)o->akey : "DFS_INODE",
+				  attr ? o->akey_length : 9);
+			iod->iod_type     = attr ? DAOS_IOD_SINGLE : DAOS_IOD_ARRAY;
+			iod->iod_size     = attr ? o->value_length : 1;
 			iod->iod_nr       = 1;
-			iod->iod_recxs    = &w->recxs[i];
+			iod->iod_recxs    = attr ? NULL : &w->recxs[i];
 			w->recxs[i].rx_nr = 88;
 			if (o->kind == DG_TX_READ)
 				s->dcsr_read.dcr_iods = iod;
@@ -342,9 +347,15 @@ dg_schema_transaction(const struct dg_transaction_plan *p, const struct dg_trans
 				s->dcsr_update.dcu_iod_array.oia_iods   = iod;
 				s->dcsr_update.dcu_start_shard          = o->shard;
 				s->dcsr_update.dcu_sgls                 = &w->sgls[i];
-				w->sgls[i].sg_nr = w->sgls[i].sg_nr_out = 1;
-				w->sgls[i].sg_iovs                      = &w->iovs[i];
-				d_iov_set(&w->iovs[i], (void *)o->inode, 88);
+				w->sgls[i].sg_nr                        = 1;
+				w->sgls[i].sg_nr_out = attr && !o->value_length ? 0 : 1;
+				w->sgls[i].sg_iovs   = &w->iovs[i];
+				d_iov_set(&w->iovs[i],
+					  attr ? (o->value_length
+						      ? (void *)(t->values + o->value_offset)
+						      : NULL)
+					       : (void *)o->inode,
+					  attr ? o->value_length : 88);
 			}
 		}
 		struct daos_cpd_req_idx *idx = &w->indices[o->target][counts[o->target]++];
@@ -470,4 +481,24 @@ dg_schema_akey_reply(const char *key, uint32_t length, const uint8_t *anchor, vo
 	r.oeo_sgl.sg_iovs   = &iov;
 	return crt_native_cart_run(CQF_obj_key_enum_v10.crf_proc_out, &r, CRT_PROC_ENCODE, out, cap,
 				   NULL, NULL, used);
+}
+
+int
+dg_schema_xattr(struct dg_namespace_plan *plan, void **fixture)
+{
+	int rc = dg_schema_namespace(1, plan, fixture);
+	if (!rc)
+		rc = dg_xattr_build(*fixture, plan);
+	if (rc && *fixture) {
+		dg_schema_fixture_free(*fixture);
+		*fixture = NULL;
+	}
+	return rc;
+}
+int
+dg_schema_xattr_reference(void *fixture, struct dg_oid oid, uint32_t shard, const uint8_t *dk,
+			  uint32_t dl, const uint8_t *ak, uint32_t al, uint64_t epoch,
+			  const void *bulk, void *out, size_t cap, size_t *used)
+{
+	return dg_xattr_reference(fixture, oid, shard, dk, dl, ak, al, epoch, bulk, out, cap, used);
 }

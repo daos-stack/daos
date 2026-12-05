@@ -39,7 +39,7 @@ int
 dg_plan_locate(const struct dg_object_plan *p, dg_object_encoder encode, void *arg, void *field,
 	       uint32_t width, uint32_t *offset)
 {
-	uint8_t saved[255], low[DG_OBJECT_TEMPLATE_SIZE], high[DG_OBJECT_TEMPLATE_SIZE];
+	uint8_t saved[257], low[DG_OBJECT_TEMPLATE_SIZE], high[DG_OBJECT_TEMPLATE_SIZE];
 	size_t  nl = 0, nh = 0;
 	if (!p || !encode || !field || !width || width > sizeof(saved) || !offset)
 		return EINVAL;

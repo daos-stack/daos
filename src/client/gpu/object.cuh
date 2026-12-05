@@ -46,7 +46,7 @@ plan_valid(const dg_object_plan &p)
 	    (p.mode != DG_FETCH && p.mode != DG_UPDATE) ||
 	    p.opcode != ((4u << 24) | (10u << 16) | (p.mode == DG_FETCH ? 1u : 0u)) ||
 	    !p.map_version || p.rank > 0xffffff || p.tag > 255 || !p.dkey_length ||
-	    p.dkey_length > 255 || !p.akey_length || p.akey_length > 64 || p.size < 8 ||
+	    p.dkey_length > 255 || !p.akey_length || p.akey_length > 257 || p.size < 8 ||
 	    p.size > DG_OBJECT_TEMPLATE_SIZE || p.array > 2 || p.control > 1 ||
 	    (p.control && (!p.array || p.mode != DG_UPDATE)) ||
 	    (p.array == 1 && (p.dkey_length != 8 || p.akey_length != 1)) ||

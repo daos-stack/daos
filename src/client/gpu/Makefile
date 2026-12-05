@@ -72,19 +72,19 @@ $(BUILD)/test_oid: tests/test_oid.cpp oid.cuh oid_types.h include/daos_gpu/queue
 $(BUILD)/test_layout: tests/test_layout.cpp layout.cuh layout_types.h placement.cuh object.cuh object_types.h $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
-$(BUILD)/test_namespace: tests/test_namespace.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh metadata.cuh rename.cuh rename_types.cuh akey.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh layout_types.h oid.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
+$(BUILD)/test_namespace: tests/test_namespace.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh xattr.cuh xattr_types.h metadata.cuh rename.cuh rename_types.cuh akey.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh layout_types.h oid.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
-$(BUILD)/test_namespace_file: tests/test_namespace_file.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh metadata.cuh rename.cuh rename_types.cuh akey.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh layout_types.h dfs.cuh oid.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
+$(BUILD)/test_namespace_file: tests/test_namespace_file.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh xattr.cuh xattr_types.h metadata.cuh rename.cuh rename_types.cuh akey.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh layout_types.h dfs.cuh oid.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
-$(BUILD)/test_directory: tests/test_directory.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh metadata.cuh rename.cuh rename_types.cuh akey.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
+$(BUILD)/test_directory: tests/test_directory.cpp tests/namespace_fixture.h tests/object_fixture.h namespace.cuh xattr.cuh xattr_types.h metadata.cuh rename.cuh rename_types.cuh akey.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh directory_types.h namespace_file.cuh rebind.cuh namespace_types.h layout.cuh object.cuh include/daos_gpu/queue.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
-$(BUILD)/test_transaction: tests/test_transaction.cpp tests/object_fixture.h transaction.cuh transaction_types.h object.cuh $(GPU_HEADERS) | $(BUILD)
+$(BUILD)/test_transaction: tests/test_transaction.cpp tests/object_fixture.h xattr_types.h transaction.cuh transaction_types.h object.cuh $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
-$(BUILD)/test_remove: tests/test_remove.cpp tests/remove_fixture.h tests/namespace_fixture.h tests/object_fixture.h namespace.cuh metadata.cuh rename.cuh rename_types.cuh akey.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh namespace_file.cuh layout.cuh layout_types.h $(GPU_HEADERS) | $(BUILD)
+$(BUILD)/test_remove: tests/test_remove.cpp tests/remove_fixture.h tests/namespace_fixture.h tests/object_fixture.h namespace.cuh xattr.cuh xattr_types.h metadata.cuh rename.cuh rename_types.cuh akey.cuh remove.cuh remove_types.cuh transaction.cuh transaction_types.h directory.cuh namespace_file.cuh layout.cuh layout_types.h $(GPU_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(WARN) $< -o $@
 
 $(BUILD)/test_rename: tests/test_rename.cpp tests/remove_fixture.h tests/namespace_fixture.h tests/object_fixture.h $(wildcard *.cuh *.h include/daos_gpu/*.cuh) $(GPU_HEADERS) | $(BUILD)

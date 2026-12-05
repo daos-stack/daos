@@ -31,9 +31,9 @@ DG_HD inline bool
 namespace_rebind_plan(dg_object_plan &p, const dg_rebind_offsets &o, dg_oid id, uint32_t shard,
 		      const dg_layout_target &target)
 {
-	if (!plan_valid(p) || (p.array != 1 && p.array != 2) || o.oid < 8 || o.oid > p.size ||
-	    p.size - o.oid < 24 || o.start_shard < 8 || o.start_shard > p.size ||
-	    p.size - o.start_shard < 4 || target.rank > 0xffffff || target.tag > 255)
+	if (!plan_valid(p) || o.oid < 8 || o.oid > p.size || p.size - o.oid < 24 ||
+	    o.start_shard < 8 || o.start_shard > p.size || p.size - o.start_shard < 4 ||
+	    target.rank > 0xffffff || target.tag > 255)
 		return false;
 	if (o.oid < o.start_shard + 4 && o.start_shard < o.oid + 24)
 		return false;

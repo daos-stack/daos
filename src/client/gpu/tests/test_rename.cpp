@@ -11,9 +11,48 @@ struct rename_fixture : remove_fixture {
 	bool                      exists = false, source_missing = false, extra = false;
 	bool                      wrong_epoch        = false;
 	unsigned                  attribute_requests = 0;
+	unsigned                  value_requests     = 0;
+	bool                      unknown = false, wrong_value_epoch = false;
+	int32_t                   value_error = 0;
+	std::vector<uint8_t>      arena;
+	dg_namespace_plan         value_plan{};
+	std::vector<std::pair<std::string, std::vector<uint8_t>>> values;
 	rename_fixture(unsigned count = 1, bool directory = false)
-	    : remove_fixture(count, directory), akeys(255)
+	    : remove_fixture(count, directory), akeys(255), arena(DG_XATTR_BUFFER_SIZE)
 	{
+		for (auto &wire : wires) {
+			wire->regions[0].address = reinterpret_cast<uintptr_t>(arena.data());
+			wire->regions[0].length  = arena.size();
+		}
+		for (auto mode : {DG_FETCH, DG_UPDATE}) {
+			auto &p =
+			    mode == DG_FETCH ? value_plan.binding.fetch : value_plan.binding.update;
+			auto &offset  = mode == DG_FETCH ? value_plan.fetch : value_plan.update;
+			p             = plan(mode);
+			p.dkey_length = p.akey_length = 1;
+			p.patch_count                 = 0;
+			p.size                        = 8;
+			for (uint32_t k = DG_EPOCH; k <= DG_BULK; k++) {
+				if (mode == DG_FETCH &&
+				    (k == DG_VALUE_SIZE || k == DG_DTI_UUID || k == DG_DTI_HLC))
+					continue;
+				uint32_t width = k == DG_DKEY || k == DG_AKEY ? 1
+						 : k == DG_BULK               ? 44
+						 : k == DG_DTI_UUID           ? 16
+									      : 8;
+				if (k == DG_DKEY || k == DG_AKEY) {
+					crt_gpu::codec length(p.bytes + p.size, 8, false);
+					length.integer(1, 8);
+					p.size += 8;
+				}
+				p.patches[p.patch_count++] = {k, p.size, width};
+				p.size += width;
+			}
+			offset = {p.size, p.size + 24};
+			p.size += 28;
+			assert(plan_valid(p));
+		}
+		ns.xattr_plan = &value_plan;
 		source        = victim;
 		source.oid.lo = 101;
 		source.uid    = 42;
@@ -60,10 +99,15 @@ struct rename_fixture : remove_fixture {
 	void
 	metadata(bool local_send = true)
 	{
+		if (renaming.phase == rename_phase::values) {
+			value(local_send);
+			return;
+		}
 		bool  first = renaming.phase == rename_phase::source;
 		auto &w     = wire(engine.rpc);
 		assert(crt_gpu::progress(w.rpc, w.t) == crt_gpu::error::ok);
 		inode_encode(first ? source : victim, inode);
+		memcpy(arena.data(), inode, sizeof(inode));
 		bool           absent = first ? source_missing : !exists;
 		uint8_t        body[512]{};
 		crt_gpu::codec c(body, sizeof(body), false);
@@ -90,7 +134,12 @@ struct rename_fixture : remove_fixture {
 		auto &a = renaming.attributes;
 		auto &w = wire(a.rpc);
 		assert(crt_gpu::progress(w.rpc, w.t) == crt_gpu::error::ok);
-		std::string    key = a.seen ? "x:user/test" : "DFS_INODE";
+		size_t         index = renaming.xattrs.count;
+		size_t         count = values.empty() ? (extra ? 1 : 0) : values.size();
+		std::string    key   = !a.seen          ? "DFS_INODE"
+				       : unknown        ? "unsupported"
+				       : values.empty() ? "x:user/test"
+							: values[index].first;
 		uint8_t        body[1024]{};
 		crt_gpu::codec c(body, sizeof(body), false);
 		header(c, w);
@@ -104,8 +153,8 @@ struct rename_fixture : remove_fixture {
 			auto *p = c.span(DG_DIRECTORY_ANCHOR_SIZE);
 			assert(p);
 			if (i == 2 && !stall) {
-				p[0]  = extra && !a.seen ? 1 : 3;
-				p[16] = a.seen ? 2 : 1;
+				p[0]  = (!a.seen && count) || (a.seen && index + 1 < count) ? 1 : 3;
+				p[16] = uint8_t(a.seen ? index + 2 : 1);
 			}
 		}
 		c.integer(1, 8);
@@ -122,12 +171,44 @@ struct rename_fixture : remove_fixture {
 		w.deliver(body, uint32_t(c.position), false, local_send);
 		attribute_requests++;
 	}
+	void
+	value(bool local_send = true)
+	{
+		auto &w = wire(engine.rpc);
+		assert(crt_gpu::progress(w.rpc, w.t) == crt_gpu::error::ok);
+		uint32_t             index = renaming.value_index;
+		std::vector<uint8_t> legacy{7, 0, 9};
+		const auto          &data = values.empty() ? legacy : values[index].second;
+		assert(data.size() <= DG_XATTR_VALUE);
+		if (!data.empty())
+			memcpy(arena.data() + DG_XATTR_BUFFER_OFFSET +
+				   uint64_t(index) * DG_XATTR_VALUE,
+			       data.data(), data.size());
+		uint8_t        body[512]{};
+		crt_gpu::codec c(body, sizeof(body), false);
+		header(c, w);
+		c.integer(uint32_t(value_error), 4);
+		c.integer(7, 4);
+		c.integer(removal.transaction.epoch + (wrong_value_epoch ? 1 : 0), 8);
+		c.integer(1, 8);
+		c.integer(data.size(), 8);
+		c.integer(1, 8);
+		c.integer(data.size(), 8);
+		c.integer(0, 8);
+		c.integer(1, 8);
+		c.integer(data.empty() ? 0 : 1, 4);
+		for (unsigned i = 0; i < 8; i++)
+			c.integer(0, 8);
+		w.deliver(body, uint32_t(c.position), true, local_send);
+		value_requests++;
+	}
 	status
 	step()
 	{
 		auto rc = namespace_drive(ns, 2);
 		if ((renaming.phase == rename_phase::source ||
-		     renaming.phase == rename_phase::destination) &&
+		     renaming.phase == rename_phase::destination ||
+		     renaming.phase == rename_phase::values) &&
 		    tasks[0].request_slot &&
 		    wire(engine.rpc).calls[0].state == crt_gpu::call_state::queued)
 			metadata();
@@ -143,7 +224,7 @@ struct rename_fixture : remove_fixture {
 	reach_commit()
 	{
 		for (unsigned i = 0;
-		     i < 4 * map.target_count + 30 && renaming.phase != rename_phase::wait; i++) {
+		     i < 4 * map.target_count + 128 && renaming.phase != rename_phase::wait; i++) {
 			auto rc = step();
 			assert(rc == status::ok || rc == status::again);
 		}
@@ -154,7 +235,7 @@ struct rename_fixture : remove_fixture {
 	{
 		result r{};
 		for (unsigned i = 0;
-		     i < 4 * map.target_count + 30 && poll(outer, id, r) == status::again; i++) {
+		     i < 4 * map.target_count + 128 && poll(outer, id, r) == status::again; i++) {
 			auto rc = step();
 			assert(rc == status::ok || rc == status::again || rc == status::recovery);
 		}
@@ -211,8 +292,10 @@ main()
 		auto f = std::make_unique<rename_fixture>(4, test == 4 || test == 5 || test == 8);
 		if (test == 0 || test == 1 || test == 5 || test == 6)
 			f->exists = true;
-		if (test == 2)
-			f->extra = true;
+		if (test == 2) {
+			f->extra   = true;
+			f->unknown = true;
+		}
 		if (test == 3)
 			f->source_missing = true;
 		if (test == 4)
@@ -361,6 +444,120 @@ main()
 		f->ns.writable = false;
 		auto r         = f->finish(f->start());
 		assert(r.code == status::backend && r.backend_rc == -1001 && !f->metadata_requests);
+	}
+	for (unsigned count : {1u, 4u, 128u}) {
+		auto f    = std::make_unique<rename_fixture>(count);
+		f->exists = true;
+		for (unsigned i = 0; i < DG_XATTR_COUNT; i++) {
+			std::string name = "x:user." + std::to_string(i);
+			if (i == 7)
+				name.append(DG_XATTR_KEY - name.size(), 'a');
+			std::vector<uint8_t> value(i * 53);
+			for (unsigned b = 0; b < value.size(); b++)
+				value[b] = uint8_t(i * 19 + b);
+			f->values.emplace_back(name, value);
+		}
+		auto id = f->start(true);
+		f->reach_commit();
+		assert(f->value_requests == DG_XATTR_COUNT &&
+		       f->renaming.xattrs.count == DG_XATTR_COUNT);
+		unsigned found = 0;
+		for (unsigned i = 0; i < f->removal.transaction.op_count; i++) {
+			const auto &o = f->removal.transaction.ops[i];
+			if (o.kind != DG_TX_XATTR_UPDATE)
+				continue;
+			const auto &value = f->values[found++];
+			assert(o.akey_length == value.first.size() &&
+			       !memcmp(o.akey, value.first.data(), o.akey_length));
+			assert(o.value_length == value.second.size());
+			if (o.value_length)
+				assert(!memcmp(f->removal.transaction.values + o.value_offset,
+					       value.second.data(), o.value_length));
+		}
+		assert(found == DG_XATTR_COUNT);
+		f->committed();
+		assert(f->finish(id).code == status::ok);
+	}
+	for (unsigned mode = 0; mode < 5; mode++) {
+		auto f = std::make_unique<rename_fixture>();
+		if (mode == 0)
+			for (unsigned i = 0; i < 9; i++)
+				f->values.emplace_back("x:" + std::to_string(i),
+						       std::vector<uint8_t>{1});
+		else
+			f->values.emplace_back(
+			    "x:binary",
+			    std::vector<uint8_t>(mode == 1 ? DG_XATTR_DEFAULT_BUDGET + 1 : 32, 7));
+		if (mode == 2)
+			f->wrong_value_epoch = true;
+		if (mode == 3)
+			f->value_error = -1006;
+		if (mode == 4)
+			f->values.emplace_back("x:binary", std::vector<uint8_t>{2});
+		auto r = f->finish(f->start());
+		assert(!f->commits && f->opened[1].inode.mtime == 123 && f->opened[3].occupied);
+		assert(r.code == (mode < 2    ? status::exhausted
+				  : mode == 3 ? status::backend
+					      : status::protocol));
+	}
+	{
+		auto f                   = std::make_unique<rename_fixture>();
+		f->renaming.value_budget = DG_XATTR_VALUE;
+		f->values.emplace_back("x:max", std::vector<uint8_t>(DG_XATTR_VALUE, 0xab));
+		auto id = f->start();
+		f->reach_commit();
+		assert(f->renaming.xattrs.bytes == DG_XATTR_VALUE);
+		f->committed();
+		assert(f->finish(id).code == status::ok);
+	}
+	{
+		auto f = std::make_unique<rename_fixture>();
+		f->values.emplace_back("x:empty", std::vector<uint8_t>{});
+		f->renaming.value_budget = 0;
+		auto id                  = f->start();
+		f->reach_commit();
+		assert(f->renaming.xattrs.bytes == 0 && f->value_requests == 1);
+		f->committed();
+		assert(f->finish(id).code == status::ok);
+	}
+	for (bool timeout : {false, true}) {
+		auto f = std::make_unique<rename_fixture>();
+		f->values.emplace_back("x:owned", std::vector<uint8_t>{1, 0, 2});
+		auto id = f->start();
+		for (unsigned i = 0; i < 32 && !f->renaming.value_active; i++) {
+			auto rc = namespace_drive(f->ns, 2);
+			assert(rc == status::ok || rc == status::again);
+			auto phase = f->renaming.phase;
+			if ((phase == rename_phase::source || phase == rename_phase::destination) &&
+			    f->tasks[0].request_slot &&
+			    f->wire(f->engine.rpc).calls[0].state == crt_gpu::call_state::queued)
+				f->metadata();
+			if (phase == rename_phase::attributes && f->renaming.attributes.waiting &&
+			    f->wire(f->renaming.attributes.rpc).calls[0].state ==
+				crt_gpu::call_state::queued)
+				f->attribute();
+		}
+		assert(f->renaming.value_active);
+		assert(namespace_drive(f->ns, 2) == status::ok);
+		auto &w = f->wire(f->engine.rpc);
+		assert(crt_gpu::progress(w.rpc, w.t) == crt_gpu::error::ok);
+		result r{};
+		if (timeout) {
+			assert(namespace_drive(f->ns, 30000000002ULL) == status::recovery);
+			assert(poll(f->outer, id, r) == status::again &&
+			       release(f->outer, id) == status::busy);
+			assert(f->renaming.value_active && !load(f->outer.accepting));
+		} else {
+			f->value(false);
+			assert(cancel(f->outer, id) == status::ok);
+			assert(namespace_drive(f->ns, 2) == status::ok);
+			assert(poll(f->outer, id, r) == status::again &&
+			       release(f->outer, id) == status::busy);
+			w.sent();
+			r = f->finish(id);
+			assert(r.code == status::canceled && !r.flags);
+		}
+		assert(!f->commits && f->opened[1].inode.mtime == 123);
 	}
 	puts("GPU rename: cross-parent files, directory replacements, metadata guards and "
 	     "ownership passed");
