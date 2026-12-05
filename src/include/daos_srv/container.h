@@ -139,6 +139,11 @@ struct ds_cont_child {
 	 * if it needs to do EC aggregate.
 	 */
 	uint64_t		sc_ec_update_timestamp;
+	/* Timestamp of the last EC update without DTX (migration), it is not seen by the write
+	 * timestamp cache of the keys. In memory only, starts as the time the container child
+	 * was created.
+	 */
+	uint64_t                 sc_ec_nontx_timestamp;
 
 	/* The objects with committable DTXs in DRAM. */
 	daos_handle_t		 sc_dtx_cos_hdl;
@@ -305,6 +310,8 @@ int
 void ds_cont_track_eph_free(struct ds_pool *pool);
 
 void ds_cont_ec_timestamp_update(struct ds_cont_child *cont);
+void
+ds_cont_ec_nontx_timestamp_update(struct ds_cont_child *cont);
 
 typedef int(*cont_rdb_iter_cb_t)(uuid_t pool_uuid, uuid_t cont_uuid, struct rdb_tx *tx, void *arg);
 int ds_cont_rdb_iterate(struct cont_svc *svc, cont_rdb_iter_cb_t iter_cb, void *cb_arg);
