@@ -73,7 +73,7 @@ dv_pool_open(const char *path, const char *db_path, struct ddb_ctx *ctx, daos_ha
 	if (!SUCCESS(rc))
 		goto out_vf;
 	if (!can_proceed)
-		D_GOTO(out_vf, rc = -DER_NO_SERVICE);
+		D_GOTO(out_vf, rc = -DER_ALREADY);
 
 	/**
 	 * When the user requests read-only mode (write_mode == false), DDB itself will not attempt
@@ -104,7 +104,7 @@ dv_pool_open(const char *path, const char *db_path, struct ddb_ctx *ctx, daos_ha
 		goto out_cow;
 	}
 
-	rc = vos_pool_open(vf->vf_vos_file_path, vf->vf_pool_uuid, flags, poh);
+	rc = vos_pool_open(vf->vf_vos_file_path, vf->vf_pool_uuid, flags | VOS_POF_FOR_CHECK, poh);
 	if (!SUCCESS(rc)) {
 		D_ERROR("Failed to open pool: "DF_RC"\n", DP_RC(rc));
 		vos_self_fini();
@@ -137,7 +137,7 @@ dv_pool_destroy(const char *path, const char *db_path, struct ddb_ctx *ctx)
 	if (!SUCCESS(rc))
 		goto out_vf;
 	if (!can_proceed)
-		D_GOTO(out_vf, rc = -DER_NO_SERVICE);
+		D_GOTO(out_vf, rc = -DER_ALREADY);
 
 	rc = vos_self_init(vf->vf_db_path, true, vf->vf_target_idx);
 	if (!SUCCESS(rc)) {
@@ -2593,7 +2593,7 @@ dv_sync_smd(const char *nvme_conf, const char *db_path, struct ddb_ctx *ctx,
 	if (!SUCCESS(rc))
 		return rc;
 	if (!can_proceed)
-		return -DER_NO_SERVICE;
+		return -DER_ALREADY;
 
 	/* don't initialize NVMe(spdk) within VOS. Will happen in ddb_spdk module */
 	rc = vos_self_init_ext(db_path, true, 0, false);
@@ -2754,7 +2754,7 @@ dv_dev_list(const char *db_path, struct ddb_ctx *ctx, d_list_t *dev_list, int *d
 	if (!SUCCESS(rc))
 		return rc;
 	if (!can_proceed)
-		return -DER_NO_SERVICE;
+		return -DER_ALREADY;
 
 	rc = vos_self_init(db_path, true, 0);
 	if (rc) {
@@ -2796,7 +2796,7 @@ dv_dev_replace(const char *db_path, struct ddb_ctx *ctx, uuid_t old_devid, uuid_
 	if (!SUCCESS(rc))
 		return rc;
 	if (!can_proceed)
-		return -DER_NO_SERVICE;
+		return -DER_ALREADY;
 
 	rc = vos_self_init(db_path, true, 0);
 	if (rc) {
@@ -2857,7 +2857,7 @@ dv_run_prov_mem(const char *db_path, struct ddb_ctx *ctx, const char *tmpfs_moun
 	if (!SUCCESS(rc))
 		return rc;
 	if (!can_proceed)
-		return -DER_NO_SERVICE;
+		return -DER_ALREADY;
 
 	rc = vos_self_init(db_path, true, 0);
 	if (rc) {

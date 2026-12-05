@@ -34,7 +34,7 @@ import sys
 import traceback
 from copy import deepcopy
 
-from SCons.Script import BUILD_TARGETS, Dir, Exit, GetOption, SetOption, WhereIs
+from SCons.Script import BUILD_TARGETS, Delete, Dir, Exit, GetOption, SetOption, WhereIs
 from SCons.Variables import BoolVariable, EnumVariable, ListVariable, PathVariable
 
 
@@ -230,6 +230,17 @@ class Runner():
 
 
 RUNNER = Runner()
+
+
+def cmocka_filter_supported():
+    """Check whether the installed cmocka supports test filtering."""
+    try:
+        result = subprocess.run(['pkg-config', '--atleast-version=1.1.5', 'cmocka'],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                check=False)
+    except OSError:
+        return False
+    return result.returncode == 0
 
 
 def default_libpath():
@@ -518,7 +529,8 @@ class PreReqComponent():
         opts.Add(BoolVariable('BUILD_GO_VALGRIND',
                               'Build Go artifacts with the Go "valgrind" tag for Memcheck',
                               False))
-        opts.Add(BoolVariable('CMOCKA_FILTER_SUPPORTED', 'Allows to filter cmocka tests', False))
+        opts.Add(BoolVariable('CMOCKA_FILTER_SUPPORTED', 'Allows to filter cmocka tests',
+                              cmocka_filter_supported()))
         opts.Add(BoolVariable('CRT_PP', 'Preprocess CaRT sources', False))
         opts.Add(BoolVariable('HEAP_PROFILER', 'Instrument C code with Gperftools Heap Profiler',
                               False))
@@ -634,6 +646,12 @@ class PreReqComponent():
             define_components(self)
         except Exception as old:
             raise BadScript("components", traceback.format_exc()) from old
+
+        if GetOption('clean'):
+            if GetOption('build_deps') != 'no':
+                self.__env.Execute(Delete(self.__build_dir))
+                self.__env.Execute(Delete(self.prereq_prefix))
+            return
 
         # Go ahead and prebuild some components
         for comp in reqs:
@@ -850,6 +868,8 @@ class PreReqComponent():
                 raise MissingDefinition(comp)
             if comp in self.__errors:
                 raise self.__errors[comp]
+            if GetOption('clean'):
+                continue
             comp_def = self.__defined[comp]
             if headers_only:
                 needed_libs = None
@@ -860,8 +880,6 @@ class PreReqComponent():
                     continue
                 # checkout and build done previously
                 comp_def.set_environment(env, needed_libs)
-                if GetOption('clean'):
-                    continue
                 if self.__required[comp]:
                     changes = True
                 continue
@@ -1229,7 +1247,7 @@ class _Component():  # pylint: disable=too-many-instance-attributes
             if not path_found:
                 return
 
-        def merge_flags(config_env, output, unique):
+        def merge_flags(config_env, output, unique=True):
             flags = config_env.ParseFlags(output)
             flags.setdefault('RPATH_FULL', []).extend(flags.get('LIBPATH', []))
             return config_env.MergeFlags(flags, unique)
