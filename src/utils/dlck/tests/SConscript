@@ -104,6 +104,15 @@ def build_dlck_engine_exec_all_ut(henv):
     henv.d_test_program('dlck_engine_exec_all_ut', srcs, LIBS=libs)
 
 
+def build_dlck_engine_macros_ut(henv):
+    """Build dlck_engine_macros_ut"""
+    henv.Append(OBJPREFIX="dlck_engine_macros_ut_")
+    henv.require('argobots', 'cmocka')
+
+    henv.d_test_program('dlck_engine_macros_ut', ['dlck_engine_macros_ut.c'],
+                        LIBS=['gurt', 'cmocka'])
+
+
 def build_dlck_engine_ut(henv):
     """Build dlck_engine_ut"""
     henv.Append(OBJPREFIX="dlck_engine_ut_")
@@ -209,6 +218,7 @@ def scons():
     build_dlck_checker_main_ut(env.Clone())
     build_dlck_checker_worker_ut(env.Clone())
     build_dlck_engine_exec_all_ut(env.Clone())
+    build_dlck_engine_macros_ut(env.Clone())
     build_dlck_engine_ut(env.Clone())
     build_dlck_test_helper(env.Clone())
     build_dlck_xstream_ut(env.Clone())
