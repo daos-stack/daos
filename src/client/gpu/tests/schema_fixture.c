@@ -6,6 +6,7 @@
 #include <daos/common.h>
 #include "../../../object/gpu/schema.h"
 #include "../../../object/obj_rpc.h"
+#include "../../../object/obj_internal.h"
 #include "../../../cart/native/cart_proc.h"
 #include "schema_fixture.h"
 int
@@ -272,6 +273,7 @@ dg_schema_transaction(const struct dg_transaction_plan *p, const struct dg_trans
 		struct daos_cpd_sg       scatter[4];
 		struct daos_cpd_sub_head head;
 		struct daos_cpd_sub_req  ops[DG_TRANSACTION_OPS];
+		struct dc_object         objects[DG_TRANSACTION_OPS];
 		struct daos_cpd_disp_ent dispatch[DG_TRANSACTION_TARGETS];
 		struct daos_cpd_req_idx  indices[DG_TRANSACTION_TARGETS][DG_TRANSACTION_OPS];
 		struct daos_shard_tgt    targets[DG_TRANSACTION_TARGETS];
@@ -349,6 +351,9 @@ dg_schema_transaction(const struct dg_transaction_plan *p, const struct dg_trans
 		idx->dcri_shard_off = idx->dcri_shard_id = o->shard;
 		idx->dcri_req_idx                        = i;
 		writes[o->target] += (o->kind != DG_TX_READ && o->kind != DG_TX_READ_DKEY);
+		w->objects[i].cob_md.omd_id      = (daos_obj_id_t){o->oid.lo, o->oid.hi};
+		w->objects[i].cob_layout_version = 2;
+		s->dcsr_obj                      = &w->objects[i];
 	}
 	for (uint32_t i = 0; i < t->target_count; i++)
 		m->dm_grp_cnt += !!writes[i];
@@ -376,7 +381,7 @@ dg_schema_transaction(const struct dg_transaction_plan *p, const struct dg_trans
 	w->scatter[0] =
 	    (struct daos_cpd_sg){.dcs_type = DCST_HEAD, .dcs_nr = 1, .dcs_buf = &w->head};
 	w->scatter[1] = (struct daos_cpd_sg){
-	    .dcs_type = DCST_REQ_SRV, .dcs_nr = t->op_count, .dcs_buf = w->ops};
+	    .dcs_type = DCST_REQ_CLI, .dcs_nr = t->op_count, .dcs_buf = w->ops};
 	w->scatter[2] = (struct daos_cpd_sg){
 	    .dcs_type = DCST_ENT, .dcs_nr = t->target_count, .dcs_buf = w->dispatch};
 	w->scatter[3] = (struct daos_cpd_sg){

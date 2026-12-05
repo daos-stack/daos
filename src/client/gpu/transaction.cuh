@@ -175,7 +175,7 @@ tx_encode(const dg_transaction_plan &p, const dg_transaction &t, uint64_t id, ui
 				tx_raw(c, t.targets[i].id, 4);
 			}
 	c.integer(1, 8);
-	c.integer(3, 4); // DCST_REQ_SRV: detached OIDs, no CPU object pointers
+	c.integer(2, 4); // DCST_REQ_CLI: leader forwarding requires the client tag
 	c.integer(t.op_count, 4);
 	for (uint32_t i = 0; i < t.op_count; i++) {
 		const auto &o = t.ops[i];
@@ -184,7 +184,7 @@ tx_encode(const dg_transaction_plan &p, const dg_transaction &t, uint64_t id, ui
 		c.integer(tx_is_read(o.kind) ? 1 : o.kind, 2);
 		c.integer(0, 2); // no EC targets
 		c.integer(inode ? 1 : 0, 4);
-		tx_oid(c, o.oid, o.shard);
+		tx_oid(c, o.oid, 0); // Client serializer carries shard IDs in dispatch entries
 		c.integer(o.name_length, 8);
 		tx_copy(c, o.name, o.name_length);
 		c.integer(o.name_length ? object_hash(o.name, o.name_length) : 0, 8);
