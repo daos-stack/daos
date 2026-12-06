@@ -3774,6 +3774,147 @@ dfs_test_pipeline_find(void **state)
 	test_pipeline_find(state, OC_RP_3GX);
 }
 
+static void
+dfs_test_io_ma(void **state)
+{
+#define MA_CHUNK (64 * 1024)
+#define MA_LEN   (3 * MA_CHUNK + 4096)
+	test_arg_t       *arg  = *state;
+	daos_mem_attr_t   host = {.ma_mem_type = DAOS_MEM_TYPE_HOST};
+	daos_mem_attr_t   bad  = {.ma_mem_type = DAOS_MEM_TYPE_HOST, .ma_device_id = 1};
+	daos_mem_attr_t   dev  = {.ma_mem_type = DAOS_MEM_TYPE_CUDA};
+	daos_mem_handle_t mh   = NULL;
+	daos_event_t      ev, *evp;
+	dfs_obj_t        *file;
+	d_sg_list_t       sgl;
+	d_iov_t           iov;
+	daos_size_t       read_size;
+	char             *wbuf;
+	char             *rbuf;
+	int               i;
+	int               rc;
+
+	if (arg->myrank != 0)
+		return;
+
+	D_ALLOC_ARRAY(wbuf, MA_LEN);
+	D_ALLOC_ARRAY(rbuf, 2 * MA_LEN);
+	assert_non_null(wbuf);
+	assert_non_null(rbuf);
+	for (i = 0; i < MA_LEN; i++)
+		wbuf[i] = 'a' + i % 23;
+
+	/** a chunk smaller than the I/O, so that it is split into several object I/Os */
+	rc = dfs_open(dfs_mt, NULL, "io_ma", S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT, 0,
+		      MA_CHUNK, NULL, &file);
+	assert_int_equal(rc, 0);
+
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+
+	/** host memory attributes behave as no attributes, across chunks and at an offset */
+	d_iov_set(&iov, wbuf, MA_LEN);
+	rc = dfs_write_ma(dfs_mt, file, &sgl, &host, MA_CHUNK / 2, NULL);
+	assert_int_equal(rc, 0);
+
+	/** the first half chunk is a hole inside the file: host memory is zeroed */
+	memset(rbuf, 'x', 2 * MA_LEN);
+	d_iov_set(&iov, rbuf, MA_CHUNK / 2 + MA_LEN);
+	rc = dfs_read_ma(dfs_mt, file, &sgl, &host, 0, &read_size, NULL);
+	assert_int_equal(rc, 0);
+	assert_int_equal(read_size, MA_CHUNK / 2 + MA_LEN);
+	for (i = 0; i < MA_CHUNK / 2; i++)
+		assert_int_equal(rbuf[i], 0);
+	assert_memory_equal(rbuf + MA_CHUNK / 2, wbuf, MA_LEN);
+
+	/** short read with an event: the rest of the buffer is left untouched */
+	memset(rbuf, 'x', 2 * MA_LEN);
+	d_iov_set(&iov, rbuf, 2 * MA_LEN);
+	rc = daos_event_init(&ev, arg->eq, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dfs_read_ma(dfs_mt, file, &sgl, &host, MA_CHUNK / 2, &read_size, &ev);
+	assert_int_equal(rc, 0);
+	rc = daos_eq_poll(arg->eq, 1, DAOS_EQ_WAIT, 1, &evp);
+	assert_int_equal(rc, 1);
+	assert_ptr_equal(evp, &ev);
+	assert_int_equal(evp->ev_error, 0);
+	rc = daos_event_fini(&ev);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(read_size, MA_LEN);
+	assert_memory_equal(rbuf, wbuf, MA_LEN);
+	assert_int_equal(rbuf[MA_LEN], 'x');
+
+	/** a registered region covers every per-chunk I/O; needs the transport MR cache */
+	rc = daos_mem_register(rbuf, 2 * MA_LEN, NULL, &mh);
+	if (rc == 0) {
+		host.ma_handle = mh;
+		memset(rbuf, 'x', 2 * MA_LEN);
+		d_iov_set(&iov, rbuf + 4096, MA_LEN);
+		rc = dfs_read_ma(dfs_mt, file, &sgl, &host, MA_CHUNK / 2, &read_size, NULL);
+		assert_int_equal(rc, 0);
+		assert_int_equal(read_size, MA_LEN);
+		assert_memory_equal(rbuf + 4096, wbuf, MA_LEN);
+
+		/** an iov outside the region is rejected */
+		d_iov_set(&iov, wbuf, MA_LEN);
+		rc = dfs_read_ma(dfs_mt, file, &sgl, &host, 0, &read_size, NULL);
+		assert_int_equal(rc, EINVAL);
+
+		/**
+		 * The attributes are copied and the region is held until the event completes,
+		 * whatever the caller does with its copy.
+		 */
+		memset(rbuf, 'x', 2 * MA_LEN);
+		d_iov_set(&iov, rbuf, MA_LEN);
+		rc = daos_event_init(&ev, arg->eq, NULL);
+		assert_rc_equal(rc, 0);
+		rc = dfs_read_ma(dfs_mt, file, &sgl, &host, MA_CHUNK / 2, &read_size, &ev);
+		assert_int_equal(rc, 0);
+		host.ma_handle = NULL;
+		rc             = daos_mem_deregister(mh);
+		assert_rc_equal(rc, -DER_BUSY);
+		rc = daos_eq_poll(arg->eq, 1, DAOS_EQ_WAIT, 1, &evp);
+		assert_int_equal(rc, 1);
+		assert_int_equal(evp->ev_error, 0);
+		rc = daos_event_fini(&ev);
+		assert_rc_equal(rc, 0);
+		assert_int_equal(read_size, MA_LEN);
+		assert_memory_equal(rbuf, wbuf, MA_LEN);
+
+		rc = daos_mem_deregister(mh);
+		assert_rc_equal(rc, 0);
+	} else {
+		assert_rc_equal(rc, -DER_NOSYS);
+		print_message("MR cache is disabled, skip the registered region\n");
+	}
+
+	/** invalid attributes */
+	d_iov_set(&iov, rbuf, MA_LEN);
+	rc = dfs_read_ma(dfs_mt, file, &sgl, &bad, 0, &read_size, NULL);
+	assert_int_equal(rc, EINVAL);
+	rc = dfs_write_ma(dfs_mt, file, &sgl, &bad, 0, NULL);
+	assert_int_equal(rc, EINVAL);
+
+	/**
+	 * Device memory is rejected before the buffer is used: the read for lack of memory
+	 * device support, the write already by the checksum or EC check where those apply.
+	 */
+	if (getenv("D_MEM_DEVICE") == NULL) {
+		rc = dfs_read_ma(dfs_mt, file, &sgl, &dev, 0, &read_size, NULL);
+		assert_int_equal(rc, ENOTSUP);
+		rc = dfs_write_ma(dfs_mt, file, &sgl, &dev, 0, NULL);
+		assert_int_equal(rc, ENOTSUP);
+	}
+
+	rc = dfs_release(file);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, "io_ma", 0, NULL);
+	assert_int_equal(rc, 0);
+	D_FREE(wbuf);
+	D_FREE(rbuf);
+}
+
 static const struct CMUnitTest dfs_unit_tests[] = {
     {"DFS_UNIT_TEST1: DFS mount / umount", dfs_test_mount, async_disable, test_case_teardown},
     {"DFS_UNIT_TEST2: DFS container modes", dfs_test_modes, async_disable, test_case_teardown},
@@ -3815,6 +3956,8 @@ static const struct CMUnitTest dfs_unit_tests[] = {
      test_case_teardown},
     {"DFS_UNIT_TEST28: dfs open/lookup flags", dfs_test_oflags, async_disable, test_case_teardown},
     {"DFS_UNIT_TEST29: Symlinks with an absolute value", dfs_test_syml_abs, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST30: dfs_read_ma / dfs_write_ma", dfs_test_io_ma, async_disable,
      test_case_teardown},
 };
 

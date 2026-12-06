@@ -291,6 +291,37 @@ daos_array_read(daos_handle_t oh, daos_handle_t th, daos_array_iod_t *iod,
 		d_sg_list_t *sgl, daos_event_t *ev);
 
 /**
+ * Memory attributes variant of daos_array_read(), for GPU and other device memory buffers and
+ * for buffers inside a region registered with daos_mem_register().
+ *
+ * \param[in]	oh	Array object open handle.
+ * \param[in]	th	Transaction handle.
+ * \param[in]	iod	IO descriptor of ranges to read from the array, see daos_array_read().
+ * \param[in]	sgl	A scatter/gather list (sgl) to the store array data, see
+ *			daos_array_read().
+ * \param[in]	mem_attr
+ *			Optional memory attributes of \a sgl (one for the whole call). NULL for
+ *			host memory, which makes the call the same as daos_array_read(). It is
+ *			copied, and passed to every object I/O the read is split into.
+ * \param[in]	ev	Completion event, it is optional and can be NULL.
+ *			Function will run in blocking mode if \a ev is NULL.
+ *
+ * The rules and errors of daos_obj_fetch_ma() apply. In addition, for device memory:
+ * - a hole inside the array size cannot be zeroed by the CPU, so the read fails with
+ *   -DER_NOTSUPPORTED. Other parts of the buffer may already hold data; the caller reads the
+ *   range again with a host buffer;
+ * - a read past the end of the array is short (see daos_array_iod_t::arr_nr_short_read) and
+ *   leaves the rest of the buffer untouched, as for host memory.
+ *
+ * \return		The values of daos_array_read(), returned by \a ev::ev_error in
+ *			non-blocking mode, and in addition:
+ *			-DER_NOTSUPPORTED	Device memory I/O that cannot be done
+ */
+int
+daos_array_read_ma(daos_handle_t oh, daos_handle_t th, daos_array_iod_t *iod, d_sg_list_t *sgl,
+		   const daos_mem_attr_t *mem_attr, daos_event_t *ev);
+
+/**
  * Write data to an array object.
  *
  * \param[in]	oh	Array object open handle.
@@ -321,6 +352,31 @@ daos_array_read(daos_handle_t oh, daos_handle_t th, daos_array_iod_t *iod,
 int
 daos_array_write(daos_handle_t oh, daos_handle_t th, daos_array_iod_t *iod,
 		 d_sg_list_t *sgl, daos_event_t *ev);
+
+/**
+ * Memory attributes variant of daos_array_write(), see daos_array_read_ma() for \a mem_attr.
+ *
+ * \param[in]	oh	Array object open handle.
+ * \param[in]	th	Transaction handle.
+ * \param[in]	iod	IO descriptor of ranges to write to the array, see daos_array_write().
+ * \param[in]	sgl	A scatter/gather list (sgl) to the store array data, see
+ *			daos_array_write().
+ * \param[in]	mem_attr
+ *			Optional memory attributes of \a sgl. NULL for host memory.
+ * \param[in]	ev	Completion event, it is optional and can be NULL.
+ *			Function will run in blocking mode if \a ev is NULL.
+ *
+ * The rules and errors of daos_obj_update_ma() apply: a device memory write fails with
+ * -DER_NOTSUPPORTED on EC objects, on containers with checksums or dedup, and with a valid
+ * transaction handle \a th.
+ *
+ * \return		The values of daos_array_write(), returned by \a ev::ev_error in
+ *			non-blocking mode, and in addition:
+ *			-DER_NOTSUPPORTED	Device memory I/O that cannot be done
+ */
+int
+daos_array_write_ma(daos_handle_t oh, daos_handle_t th, daos_array_iod_t *iod, d_sg_list_t *sgl,
+		    const daos_mem_attr_t *mem_attr, daos_event_t *ev);
 
 /**
  * Query the number of records in the array object.

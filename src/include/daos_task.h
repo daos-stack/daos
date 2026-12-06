@@ -924,6 +924,11 @@ typedef struct {
 	daos_array_iod_t	*iod;
 	/** memory descriptors. */
 	d_sg_list_t		*sgl;
+	/**
+	 * Optional memory attributes of \a sgl, for read and write (last to keep the ABI). They
+	 * are copied when the task runs, so they must stay valid until the task is scheduled.
+	 */
+	const daos_mem_attr_t   *mem_attr;
 } daos_array_io_t;
 
 /** Array get size args */
