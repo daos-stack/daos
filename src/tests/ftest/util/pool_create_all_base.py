@@ -45,7 +45,7 @@ class PoolCreateAllTestBase(TestWithServers):
         Returns:
             tuple: SCM and NVMe usable space.
         """
-        self.log.info("Retrieving available size")
+        self.log_step("Retrieving available size")
         result = self.dmg.storage_query_usage()
         if result["response"]["host_errors"]:
             raise TestFail(f"Storage scan failed: {result['response']['host_errors']}")

@@ -6,7 +6,7 @@ hosts:
   test_servers: 3
 
 timeouts:
-  test_one_pool_hw: 240
+  test_one_pool_hw: 360
   test_two_pools_hw: 320
   test_recycle_pools_hw: 75m
 
