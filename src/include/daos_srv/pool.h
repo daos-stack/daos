@@ -43,6 +43,28 @@ struct ds_pool_map_bc {
 };
 
 /*
+ * Phase of the local pool discard flow (ds_pool.sp_discard_phase). Also the
+ * wire/user-facing "phase" of the discard queries (pool_discard_rank_state
+ * and "dmg pool query-discard"): a completed discard parks in DONE or FAILED
+ * until the engine restarts (back to NEVER) or a new discard starts over.
+ * The recorded source and map version identify the context of that discard,
+ * not completion for the current exclusion/reintegration cycle.
+ */
+enum ds_pool_discard_phase {
+	DS_POOL_DISCARD_NEVER = 0,  /* no discard since the engine started */
+	DS_POOL_DISCARD_DISCARDING, /* VOS discard in progress */
+	DS_POOL_DISCARD_QUIESCING,  /* discard done, waiting for NVMe GC to settle */
+	DS_POOL_DISCARD_DONE,       /* cleanup succeeded; quiesce ended or was skipped */
+	DS_POOL_DISCARD_FAILED,     /* last discard failed (see sp_discard_status) */
+};
+
+enum ds_pool_discard_source {
+	DS_POOL_DISCARD_SOURCE_UNKNOWN = 0,
+	DS_POOL_DISCARD_SOURCE_MANUAL,
+	DS_POOL_DISCARD_SOURCE_AUTOMATIC,
+};
+
+/*
  * Pool object
  *
  * Caches per-pool information, such as the pool map.
@@ -101,6 +123,34 @@ struct ds_pool {
 	ATOMIC int               sp_rebuild_enum;
 
 	int			sp_discard_status;
+
+	/* Fields sp_discard_* below are protected by sp_mutex and updated by discard handlers/ULT.
+	 */
+	/* enum ds_pool_discard_phase; DONE/FAILED is retained for later queries. */
+	uint32_t                 sp_discard_phase;
+	/*
+	 * Last success time after quiesce ends or is skipped (daos_getmtime_coarse()).
+	 * Retained for DONE age queries; unchanged on start/failure; 0: no success yet.
+	 */
+	uint64_t                 sp_discard_done_time;
+	/* enum ds_pool_discard_source; retained to report MANUAL/AUTOMATIC after completion. */
+	uint32_t                 sp_discard_source;
+	/*
+	 * Manual: leader validation version; automatic: local snapshot; 0: unknown.
+	 * Retained after completion to identify the discard's map context in queries.
+	 */
+	uint32_t                 sp_discard_map_version;
+	/*
+	 * Skip only the optional quiesce on reintegration.
+	 * Reset to false on success, failure, or ULT creation failure.
+	 */
+	bool                     sp_discard_skip_quiesce;
+	/*
+	 * Requested quiesce seconds, used to match duplicate manual requests.
+	 * Reset to 0 on success, failure, or ULT creation failure.
+	 */
+	uint32_t                 sp_discard_quiesce_sec;
+
 	/** path to ephemeral metrics */
 	char			sp_path[D_TM_MAX_NAME_LEN];
 
@@ -304,6 +354,15 @@ int
 	 dsc_pool_svc_update_target_state(uuid_t pool_uuid, d_rank_list_t *ranks, uint64_t deadline,
 					  struct pool_target_addr_list *target_list, pool_comp_state_t state,
 					  bool skip_rf_check);
+
+int
+dsc_pool_svc_discard(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t deadline,
+		     d_rank_list_t *ranks, uint32_t quiesce_sec,
+		     struct pool_discard_rank_result *results, uint32_t *result_nr);
+int
+	 dsc_pool_svc_discard_query(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t deadline,
+				    d_rank_list_t *ranks, struct pool_discard_rank_state *states,
+				    uint32_t *states_nr);
 
 uint32_t ds_pool_get_vos_df_version_default(void);
 int

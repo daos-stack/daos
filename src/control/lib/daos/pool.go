@@ -118,6 +118,9 @@ type (
 )
 
 const (
+	// PoolDiscardMaxQuiesceSec limits the optional NVMe GC wait after manual discard.
+	PoolDiscardMaxQuiesceSec = C.DAOS_POOL_DISCARD_QUIESCE_MAX_SEC
+
 	// DefaultPoolQueryMask defines the default pool query mask.
 	DefaultPoolQueryMask = PoolQueryMask(^uint64(0) &^ (C.DPI_ENGINES_ENABLED | C.DPI_ENGINES_DEAD | C.DPI_SELF_HEAL_POLICY))
 	// HealthOnlyPoolQueryMask defines the mask for health-only queries.

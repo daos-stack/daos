@@ -1,0 +1,35 @@
+hosts:
+  test_servers: 3
+  test_clients: 1
+
+timeout: 900
+
+server_config:
+  name: daos_server
+  engines_per_host: 1
+  engines:
+    0:
+      targets: 4
+      nr_xs_helpers: 1
+      log_mask: DEBUG,MEM=ERR
+      env_vars:
+        - DD_MASK=mgmt,md,rebuild
+      storage: auto
+
+pool:
+  size: 4GB
+  properties: rd_fac:2,reintegration:data_sync
+  rebuild_timeout: 180
+  pool_query_timeout: 30
+
+container:
+  properties: rd_fac:2,rd_lvl:rank
+  object_qty: 4
+  record_qty: 4
+  data_size: 1048576
+  akey_size: 8
+  dkey_size: 8
+
+manual_discard:
+  quiesce_sec: 2
+  discard_timeout: 180
