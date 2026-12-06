@@ -39,41 +39,57 @@ class PoolCreateAllTestBase(TestWithServers):
         """Returns the usable bytes of the tiers storage
 
         Returns a two elements tuple defining the SCM and NVMe storage space which could be used for
-        storing the data of a pool.
+        storing the data of a pool. NVMe capacity is limited by the rank with the least usable
+        space.
 
         Returns:
             tuple: SCM and NVMe usable space.
         """
         self.log.info("Retrieving available size")
         result = self.dmg.storage_query_usage()
+        if result["response"]["host_errors"]:
+            raise TestFail(f"Storage scan failed: {result['response']['host_errors']}")
 
         scm_engine_bytes = sys.maxsize
-        nvme_engine_bytes = sys.maxsize
+        nvme_rank_bytes = {}
         host_size = 0
         for host_storage in result["response"]["HostStorage"].values():
             host_size += len(host_storage["hosts"].split(','))
 
             scm_bytes = 0
             for scm_device in host_storage["storage"]["scm_namespaces"]:
-                scm_bytes += scm_device["mount"]["usable_bytes"]
+                mount = scm_device["mount"]
+                if mount is None:
+                    raise TestFail("Storage scan returned an unmounted SCM device")
+                rank = mount["rank"]
+                if rank in nvme_rank_bytes:
+                    raise TestFail(f"Storage scan returned multiple SCM devices for rank {rank}")
+                nvme_rank_bytes[rank] = 0
+                scm_bytes += mount["usable_bytes"]
             scm_engine_bytes = min(scm_engine_bytes, scm_bytes)
 
-            if host_storage["storage"]["nvme_devices"] is None:
-                continue
+            for nvme_device in (host_storage["storage"]["nvme_devices"] or []):
+                for smd_device in (nvme_device["smd_devices"] or []):
+                    roles = smd_device["roles"]
+                    if roles != "NA" and "data" not in roles.split(","):
+                        continue
+                    state = nvme_device["dev_state"]
+                    if state == "NEW":
+                        continue
+                    if state != "NORMAL":
+                        raise TestFail(f"NVMe device for rank {smd_device['rank']} is {state}")
+                    rank = smd_device["rank"]
+                    if rank not in nvme_rank_bytes:
+                        raise TestFail(f"Storage scan returned NVMe for rank {rank} without SCM")
+                    nvme_rank_bytes[rank] += smd_device["usable_bytes"]
 
-            nvme_bytes = 0
-            for nvme_device in host_storage["storage"]["nvme_devices"]:
-                if nvme_device["dev_state"] == "NORMAL":
-                    for smd_device in (nvme_device["smd_devices"] or []):
-                        nvme_bytes += smd_device["usable_bytes"]
-            nvme_engine_bytes = min(nvme_engine_bytes, nvme_bytes)
+        if len(nvme_rank_bytes) != self.engines_count or not nvme_rank_bytes:
+            raise TestFail(
+                f"Storage scan returned {len(nvme_rank_bytes)} ranks; "
+                f"expected {self.engines_count}")
 
-        if scm_engine_bytes == sys.maxsize:
-            scm_engine_bytes = 0
-        if nvme_engine_bytes == sys.maxsize:
-            nvme_engine_bytes = 0
-
-        return host_size * scm_engine_bytes, host_size * nvme_engine_bytes
+        self.log.info("Usable NVMe bytes per rank: %s", nvme_rank_bytes)
+        return host_size * scm_engine_bytes, len(nvme_rank_bytes) * min(nvme_rank_bytes.values())
 
     def find_hosts_low_scm(self, min_ratio):
         """Returns list of hosts with available SCM storage below min_ratio.
@@ -409,8 +425,9 @@ class PoolCreateAllTestBase(TestWithServers):
         if nvme_delta_bytes is None:
             return
 
+        nvme_bytes_per_rank = usable_bytes[1] // self.engines_count
         self.assertAlmostEqual(
-            usable_bytes[1] // 2,
+            (nvme_bytes_per_rank // 2) * self.engines_count,
             pool_size[1],
             delta=nvme_delta_bytes,
             msg="Pool with invalid NVME size")
