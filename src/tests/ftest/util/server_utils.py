@@ -21,6 +21,7 @@ from host_utils import get_local_host
 from run_utils import command_as_user, run_remote, stop_processes
 from server_utils_base import DaosServerCommand, DaosServerInformation, ServerFailed
 from server_utils_params import DaosServerTransportCredentials, DaosServerYamlParameters
+from storage_utils import StorageInfo
 from user_utils import get_chown_command
 
 
@@ -443,6 +444,13 @@ class DaosServerManager(SubprocessManager):
         Returns:
             CommandResult: groups of command results from the same hosts with the same return status
         """
+        # On nodes booting from NVMe (not SATA), exclude the boot drive so prepare
+        # does not try to bind it to vfio-pci and fail while the OS is using it.
+        if "pci_block_list" not in kwargs:
+            mounted_addresses = StorageInfo(self.log, self._hosts).get_mounted_addresses()
+            if mounted_addresses:
+                kwargs["pci_block_list"] = ",".join(sorted(mounted_addresses))
+
         cmd = DaosServerCommand(self.manager.job.command_path)
         cmd.sudo = False
         cmd.debug.value = False
@@ -657,8 +665,13 @@ class DaosServerManager(SubprocessManager):
             self.manager.assign_hosts(orig_hosts)
             self.manager.job.update_pattern(orig_pattern, orig_count)
 
-    def start(self):
-        """Start the server through the job manager."""
+    def start(self, extend=False):
+        """Start the server through the job manager.
+
+        Args:
+            extend (bool, optional): whether these hosts join a system that is already
+                initialized. Defaults to False.
+        """
         # Prepare the servers
         self.prepare()
 
@@ -672,6 +685,15 @@ class DaosServerManager(SubprocessManager):
         # Format storage and wait for server to change ownership
         self.log.info("<SERVER> Formatting hosts: <%s>", self.dmg.hostlist)
         self.storage_format()
+
+        # Start the engines and wait for them to join
+        timeout = f"{self.manager.job.pattern_timeout.value}s"
+        if extend:
+            self.log.info("<SERVER> Extending the system to hosts: <%s>", self.dmg.hostlist)
+            self.dmg.system_extend(hosts=self._hosts, timeout=timeout)
+        else:
+            self.log.info("<SERVER> Initializing hosts: <%s>", self.dmg.hostlist)
+            self.dmg.system_initialize(hosts=self._hosts, timeout=timeout)
 
         # Wait for all the engines to start
         self.detect_engine_start()

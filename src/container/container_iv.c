@@ -486,7 +486,8 @@ again:
 				/* convert to more specific errno */
 				if (rc == -DER_NONEXIST)
 					rc = -DER_CONT_NONEXIST;
-				DL_CDEBUG(rc == -DER_NOTLEADER || rc == -DER_CONT_NONEXIST,
+				DL_CDEBUG(rc == -DER_NOTLEADER || rc == -DER_CONT_NONEXIST ||
+					      rc == -DER_CONT_DESTROYING,
 					  DLOG_INFO, DLOG_ERR, rc,
 					  DF_CONT " create IV_CONT_PROP iv entry failed",
 					  DP_CONT(entry->ns->iv_pool_uuid, civ_key->cont_uuid));
@@ -548,7 +549,11 @@ again:
 
 				rc = ds_cont_ec_agg_eph_rdb_lookup(entry->ns->iv_pool_uuid,
 								   civ_key->cont_uuid, &ec_agg_eph);
-				if (rc == 0) {
+				if (rc == -DER_NONEXIST) {
+					/* Distinguish a missing container from a missing IV entry.
+					 */
+					rc = -DER_CONT_NONEXIST;
+				} else if (rc == 0) {
 					uuid_copy(iv_entry.cont_uuid, civ_key->cont_uuid);
 					iv_entry.iv_track_eph.ite_ec_agg_eph  = ec_agg_eph;
 					iv_entry.iv_track_eph.ite_rank = dss_self_rank();
@@ -732,8 +737,8 @@ cont_iv_ent_update(struct ds_iv_entry *entry, struct ds_iv_key *key,
 
 out:
 	if (rc < 0 && rc != -DER_IVCB_FORWARD)
-		DL_CDEBUG(rc == -DER_NONEXIST || rc == -DER_CONT_NONEXIST || rc == -DER_NOTLEADER,
-			  DB_ANY, DLOG_ERR, rc, "failed to insert");
+		DL_CDEBUG(cont_gone_rc(rc) || rc == -DER_NOTLEADER, DB_ANY, DLOG_ERR, rc,
+			  "failed to insert");
 
 	return rc;
 }
@@ -867,8 +872,8 @@ cont_iv_update(void *ns, int class_id, uuid_t key_uuid,
 	civ_key->entry_size = cont_iv_len;
 	rc = ds_iv_update(ns, &key, &sgl, shortcut, sync_mode, 0, retry);
 	if (rc)
-		DL_CDEBUG(rc == -DER_NOTLEADER || rc == -DER_NONEXIST || rc == -DER_CONT_NONEXIST,
-			  DB_ANY, DLOG_ERR, rc, DF_UUID " iv update failed", DP_UUID(key_uuid));
+		DL_CDEBUG(rc == -DER_NOTLEADER || cont_gone_rc(rc), DB_ANY, DLOG_ERR, rc,
+			  DF_UUID " iv update failed", DP_UUID(key_uuid));
 
 	return rc;
 }
@@ -1151,7 +1156,7 @@ cont_iv_track_eph_update_internal(void *ns, uuid_t cont_uuid, daos_epoch_t ec_ag
 	rc = cont_iv_update(ns, op, cont_uuid, &iv_entry, sizeof(iv_entry), shortcut, sync_mode,
 			    false);
 	if (rc && !cont_iv_retryable_error(rc))
-		DL_CDEBUG(rc == -DER_CONT_NONEXIST || rc == -DER_NONEXIST, DB_ANY, DLOG_ERR, rc,
+		DL_CDEBUG(cont_gone_rc(rc), DB_ANY, DLOG_ERR, rc,
 			  DF_UUID " op %d, cont_iv_update failed", DP_UUID(cont_uuid), op);
 	return rc;
 }

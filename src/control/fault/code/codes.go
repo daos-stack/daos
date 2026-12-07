@@ -166,6 +166,8 @@ const (
 	ServerJoinReplaceEnabledPoolRank
 	ServerRankAdminExcluded
 	ServerTransparentHugepageEnabled
+	ServerSystemInitialized
+	ServerSystemNotInitialized
 )
 
 // server config fault codes
@@ -233,7 +235,6 @@ const (
 const (
 	ControlMetadataUnknown Code = iota + 1000
 	ControlMetadataBadFilesystem
-	ControlMetadataIncomplete
 )
 
 // System Checker codes

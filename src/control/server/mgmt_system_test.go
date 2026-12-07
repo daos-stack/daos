@@ -12,6 +12,8 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,12 +24,14 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	uuid "github.com/google/uuid"
 	"github.com/pkg/errors"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 
 	"github.com/daos-stack/daos/src/control/build"
 	"github.com/daos-stack/daos/src/control/common"
+	ctlpb "github.com/daos-stack/daos/src/control/common/proto/ctl"
 	"github.com/daos-stack/daos/src/control/common/proto/mgmt"
 	mgmtpb "github.com/daos-stack/daos/src/control/common/proto/mgmt"
 	sharedpb "github.com/daos-stack/daos/src/control/common/proto/shared"
@@ -261,15 +265,30 @@ func startSysDB(t *testing.T, ctx context.Context, log logging.Logger, replicas 
 		t.Fatal(err)
 	}
 
-	// wait for the bootstrap to finish
+	// wait for the bootstrap to finish with a 5-second timeout
+	// (test databases use fast election timeouts)
+	leaderCtx, leaderCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer leaderCancel()
+
 	for {
+		select {
+		case <-leaderCtx.Done():
+			db.Stop()
+			cleanup()
+			t.Fatalf("failed to elect leader: %v", leaderCtx.Err())
+		default:
+		}
+
 		if leader, _, _ := db.LeaderQuery(); leader != "" {
 			break
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
 
-	return cleanup
+	return func() {
+		db.Stop()
+		cleanup()
+	}
 }
 
 func TestServer_MgmtSvc_LeaderQuery(t *testing.T) {
@@ -385,7 +404,7 @@ func TestServer_MgmtSvc_ClusterEvent(t *testing.T) {
 				}
 			}
 
-			gotResp, gotErr := svc.ClusterEvent(test.Context(t), pbReq)
+			gotResp, gotErr := svc.ClusterEvent(ctx, pbReq)
 			test.CmpErr(t, tc.expErr, gotErr)
 			if tc.expErr != nil {
 				return
@@ -713,6 +732,15 @@ func TestServer_MgmtSvc_getPoolRanks(t *testing.T) {
 func mgmtSystemTestSetup(t *testing.T, l logging.Logger, mbs system.Members, r ...[]*control.HostResponse) *mgmtSvc {
 	t.Helper()
 
+	return mgmtSystemTestSetupSelfAddr(t, l, mbs, common.LocalhostCtrlAddr(), r...)
+}
+
+// mgmtSystemTestSetupSelfAddr is a variant of mgmtSystemTestSetup that lets the caller
+// control which address the system db considers to be "self" (svc.sysdb.ReplicaAddr()),
+// to exercise getPeersAndFanout()'s self/replica-peer rank exclusion.
+func mgmtSystemTestSetupSelfAddr(t *testing.T, l logging.Logger, mbs system.Members, selfAddr *net.TCPAddr, r ...[]*control.HostResponse) *mgmtSvc {
+	t.Helper()
+
 	mockResolver := func(_ string, addr string) (*net.TCPAddr, error) {
 		return map[string]*net.TCPAddr{
 				"10.0.0.1:10001": {IP: net.ParseIP("10.0.0.1"), Port: 10001},
@@ -727,7 +755,7 @@ func mgmtSystemTestSetup(t *testing.T, l logging.Logger, mbs system.Members, r .
 	svc := newTestMgmtSvcMulti(t, l, maxEngines, false)
 	svc.harness.started.SetTrue()
 	svc.harness.instances[0].(*EngineInstance)._superblock.Rank = ranklist.NewRankPtr(0)
-	svc.sysdb = raft.MockDatabase(t, l)
+	svc.sysdb = raft.MockDatabaseWithAddr(t, l, selfAddr)
 	svc.membership = system.MockMembership(t, l, svc.sysdb, mockResolver)
 	for _, m := range mbs {
 		if _, err := svc.membership.Add(m); err != nil {
@@ -1241,6 +1269,7 @@ func TestServer_MgmtSvc_SystemQuery(t *testing.T) {
 	for name, tc := range map[string]struct {
 		nilReq         bool
 		emptyDb        bool
+		notLeader      bool
 		ranks          string
 		hosts          string
 		clientNetHints []*mgmtpb.ClientNetHint
@@ -1359,7 +1388,11 @@ func TestServer_MgmtSvc_SystemQuery(t *testing.T) {
 			expAbsentHosts: "10.0.0.[4-5]",
 		},
 		"empty membership": {
+			emptyDb: true,
+		},
+		"empty membership on a non-leader replica": {
 			emptyDb:   true,
+			notLeader: true,
 			expErrMsg: system.ErrRaftUnavail.Error(),
 		},
 		"use clientNetHint for providers": {
@@ -1452,6 +1485,11 @@ func TestServer_MgmtSvc_SystemQuery(t *testing.T) {
 					}
 				}
 			}
+			if tc.notLeader {
+				if err := svc.sysdb.ResignLeadership(nil); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			req := &mgmtpb.SystemQueryReq{
 				Sys:   build.DefaultSystemName,
@@ -1461,7 +1499,7 @@ func TestServer_MgmtSvc_SystemQuery(t *testing.T) {
 				req = nil
 			}
 
-			gotResp, gotErr := svc.SystemQuery(test.Context(t), req)
+			gotResp, gotErr := svc.SystemQuery(ctx, req)
 			test.ExpectError(t, gotErr, tc.expErrMsg, name)
 			if tc.expErrMsg != "" {
 				return
@@ -1767,6 +1805,7 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 			defer cancel()
 
 			ps := events.NewPubSub(ctx, log)
+			defer ps.Close()
 			svc.events = ps
 
 			subscriber := newMockSubscriber(1)
@@ -1775,7 +1814,7 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 			if tc.req != nil && tc.req.Sys == "" {
 				tc.req.Sys = build.DefaultSystemName
 			}
-			gotResp, gotAPIErr := svc.SystemStart(test.Context(t), tc.req)
+			gotResp, gotAPIErr := svc.SystemStart(ctx, tc.req)
 			test.CmpErr(t, tc.expAPIErr, gotAPIErr)
 			if tc.expAPIErr != nil {
 				return
@@ -1795,6 +1834,382 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 
 			if diff := cmp.Diff(tc.expDispatched, subscriber.getRx(), defEvtCmpOpts...); diff != "" {
 				t.Fatalf("unexpected events dispatched (-want, +got)\n%s\n", diff)
+			}
+		})
+	}
+}
+
+func TestServer_MgmtSvc_EnginePreflight(t *testing.T) {
+	engines := func(ranks ...uint32) []*mgmtpb.EnginePreflightReq_Engine {
+		var out []*mgmtpb.EnginePreflightReq_Engine
+		for i, r := range ranks {
+			out = append(out, &mgmtpb.EnginePreflightReq_Engine{Idx: uint32(i), Rank: r})
+		}
+		return out
+	}
+	hold := func(idx uint32, reason string) *mgmtpb.EnginePreflightResp_Engine {
+		return &mgmtpb.EnginePreflightResp_Engine{Idx: idx, Reason: reason}
+	}
+	start := func(idx uint32) *mgmtpb.EnginePreflightResp_Engine {
+		return &mgmtpb.EnginePreflightResp_Engine{Idx: idx, Start: true}
+	}
+	notMember := "not a system member; awaiting dmg system initialize or extend"
+
+	for name, tc := range map[string]struct {
+		req     *mgmtpb.EnginePreflightReq
+		members system.Members
+		expResp *mgmtpb.EnginePreflightResp
+		expErr  error
+	}{
+		"nil req": {
+			req:    (*mgmtpb.EnginePreflightReq)(nil),
+			expErr: errors.New("nil request"),
+		},
+		"wrong system": {
+			req:    &mgmtpb.EnginePreflightReq{Sys: "quack"},
+			expErr: FaultWrongSystem("quack", build.DefaultSystemName),
+		},
+		"no engines": {
+			req:     &mgmtpb.EnginePreflightReq{},
+			expResp: &mgmtpb.EnginePreflightResp{},
+		},
+		"never joined": {
+			req: &mgmtpb.EnginePreflightReq{Engines: engines(uint32(ranklist.NilRank))},
+			expResp: &mgmtpb.EnginePreflightResp{
+				Engines: []*mgmtpb.EnginePreflightResp_Engine{hold(0, notMember)},
+			},
+		},
+		"rank unknown to the system": {
+			req: &mgmtpb.EnginePreflightReq{Engines: engines(3)},
+			expResp: &mgmtpb.EnginePreflightResp{
+				Engines: []*mgmtpb.EnginePreflightResp_Engine{hold(0, notMember)},
+			},
+		},
+		"stopped rank starts": {
+			req: &mgmtpb.EnginePreflightReq{Engines: engines(1)},
+			members: system.Members{
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "stopped"),
+			},
+			expResp: &mgmtpb.EnginePreflightResp{
+				Engines: []*mgmtpb.EnginePreflightResp_Engine{
+					start(0),
+				},
+			},
+		},
+		"excluded rank starts": {
+			req: &mgmtpb.EnginePreflightReq{Engines: engines(0)},
+			members: system.Members{
+				mockMember(t, 0, 1, "excluded"),
+			},
+			expResp: &mgmtpb.EnginePreflightResp{
+				Engines: []*mgmtpb.EnginePreflightResp_Engine{start(0)},
+			},
+		},
+		"one result per engine": {
+			req: &mgmtpb.EnginePreflightReq{Engines: engines(0, 1, uint32(ranklist.NilRank))},
+			members: system.Members{
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "adminexcluded"),
+			},
+			expResp: &mgmtpb.EnginePreflightResp{
+				Engines: []*mgmtpb.EnginePreflightResp_Engine{
+					start(0),
+					hold(1, "rank 1 is AdminExcluded; awaiting dmg system clear-exclude"),
+					hold(2, notMember),
+				},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			svc := mgmtSystemTestSetup(t, log, tc.members, []*control.HostResponse{})
+			if tc.req != nil && tc.req.Sys == "" {
+				tc.req.Sys = build.DefaultSystemName
+			}
+			gotResp, gotErr := svc.EnginePreflight(test.Context(t), tc.req)
+			test.CmpErr(t, tc.expErr, gotErr)
+			if tc.expErr != nil {
+				return
+			}
+
+			if diff := cmp.Diff(tc.expResp, gotResp, test.DefaultCmpOpts()...); diff != "" {
+				t.Fatalf("unexpected response (-want, +got)\n%s\n", diff)
+			}
+		})
+	}
+}
+
+func mockStartEnginesResp(a int32, ranks ...int32) *control.HostResponse {
+	resp := &ctlpb.StartEnginesResp{}
+	for i, r := range ranks {
+		resp.Results = append(resp.Results, &ctlpb.EngineResult{
+			Index: uint32(i), State: stateString(system.MemberStateStarting), Uuid: test.MockUUID(r),
+		})
+	}
+	return &control.HostResponse{Addr: test.MockHostAddr(a).String(), Message: resp}
+}
+
+// mockHostFailure is a host-level start failure; its message is prose and not compared.
+func mockHostFailure(a int32) *sharedpb.RankResult {
+	return &sharedpb.RankResult{
+		Rank: uint32(ranklist.NilRank), Action: "start", Errored: true,
+		State: stateString(system.MemberStateErrored), Addr: test.MockHostAddr(a).String(),
+	}
+}
+
+// startResultCmpOpts compares start results without their host error prose.
+func startResultCmpOpts() []cmp.Option {
+	return append(test.DefaultCmpOpts(), protocmp.IgnoreFields(&sharedpb.RankResult{}, "msg"))
+}
+
+func mockJoinedRank(r uint32, a int32) *sharedpb.RankResult {
+	rr := mockRankSuccess("start", r, a)
+	rr.State = stateString(system.MemberStateJoined)
+	return rr
+}
+
+func TestServer_MgmtSvc_SystemInitialize(t *testing.T) {
+
+	for name, tc := range map[string]struct {
+		req        *mgmtpb.SystemInitializeReq
+		members    system.Members
+		hasPool    bool
+		joinLater  system.Members
+		mResps     []*control.HostResponse
+		ctxTimeout time.Duration
+		expResults []*sharedpb.RankResult
+		expErr     error
+	}{
+		"nil req": {
+			req:    (*mgmtpb.SystemInitializeReq)(nil),
+			expErr: errors.New("nil request"),
+		},
+		"caller gives up": {
+			req:        &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]"},
+			mResps:     []*control.HostResponse{mockStartEnginesResp(1, 0, 1), mockStartEnginesResp(2, 2, 3)},
+			ctxTimeout: 2 * instanceUpdateDelay,
+			expErr:     context.DeadlineExceeded,
+		},
+		"not system leader": {
+			req:    &mgmtpb.SystemInitializeReq{Sys: "quack"},
+			expErr: FaultWrongSystem("quack", build.DefaultSystemName),
+		},
+		"already initialized": {
+			req: &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.1"},
+			members: system.Members{
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "joined"),
+			},
+			hasPool: true,
+			expErr:  FaultSystemInitialized(1),
+		},
+		"rerun after partial join": {
+			req:    &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 5},
+			mResps: []*control.HostResponse{mockStartEnginesResp(1, 0, 1), mockStartEnginesResp(2, 2, 3)},
+			members: system.Members{
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "joined"),
+			},
+			joinLater: system.Members{
+				mockMember(t, 2, 2, "joined"),
+				mockMember(t, 3, 2, "joined"),
+			},
+			expResults: []*sharedpb.RankResult{
+				mockJoinedRank(0, 1), mockJoinedRank(1, 1), mockJoinedRank(2, 2), mockJoinedRank(3, 2),
+			},
+		},
+		"no hosts": {
+			req:    &mgmtpb.SystemInitializeReq{},
+			expErr: errors.New("no hosts specified"),
+		},
+		"no join timeout": {
+			req:    &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]"},
+			mResps: []*control.HostResponse{mockStartEnginesResp(1, 0, 1), mockStartEnginesResp(2, 2, 3)},
+			members: system.Members{
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "joined"),
+				mockMember(t, 2, 2, "joined"),
+				mockMember(t, 3, 2, "joined"),
+			},
+			expResults: []*sharedpb.RankResult{
+				mockJoinedRank(0, 1), mockJoinedRank(1, 1), mockJoinedRank(2, 2), mockJoinedRank(3, 2),
+			},
+		},
+		"started engine without uuid is reported": {
+			req: &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.1", JoinTimeout: 5},
+			mResps: []*control.HostResponse{{
+				Addr: test.MockHostAddr(1).String(),
+				Message: &ctlpb.StartEnginesResp{Results: []*ctlpb.EngineResult{
+					{Index: 0, State: stateString(system.MemberStateStarting)},
+				}},
+			}},
+			expResults: []*sharedpb.RankResult{mockHostFailure(1)},
+		},
+		"host awaiting format is reported without waiting": {
+			req: &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 5},
+			mResps: []*control.HostResponse{
+				mockStartEnginesResp(1, 0),
+				{
+					Addr: test.MockHostAddr(2).String(),
+					Message: &ctlpb.StartEnginesResp{Results: []*ctlpb.EngineResult{
+						{Index: 0, State: stateString(system.MemberStateAwaitFormat)},
+					}},
+				},
+			},
+			joinLater: system.Members{
+				mockMember(t, 0, 1, "joined"),
+			},
+			expResults: []*sharedpb.RankResult{
+				mockJoinedRank(0, 1),
+				mockHostFailure(2),
+			},
+		},
+		"host whose engine exits is reported without waiting": {
+			req: &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 5},
+			mResps: []*control.HostResponse{
+				mockStartEnginesResp(1, 0),
+				{
+					Addr: test.MockHostAddr(2).String(),
+					Message: &ctlpb.StartEnginesResp{Results: []*ctlpb.EngineResult{
+						{
+							Index: 0, State: stateString(system.MemberStateErrored),
+							Error: "exit status 1",
+						},
+					}},
+				},
+			},
+			joinLater: system.Members{
+				mockMember(t, 0, 1, "joined"),
+			},
+			expResults: []*sharedpb.RankResult{
+				mockJoinedRank(0, 1),
+				mockHostFailure(2),
+			},
+		},
+		"engines join under another control address": {
+			req:    &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.1", JoinTimeout: 5},
+			mResps: []*control.HostResponse{mockStartEnginesResp(1, 0, 1)},
+			joinLater: system.Members{
+				mockMember(t, 0, 3, "joined"),
+				mockMember(t, 1, 3, "joined"),
+			},
+			expResults: []*sharedpb.RankResult{
+				mockJoinedRank(0, 1), mockJoinedRank(1, 1),
+			},
+		},
+		"engines join": {
+			req:    &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 5},
+			mResps: []*control.HostResponse{mockStartEnginesResp(1, 0, 1), mockStartEnginesResp(2, 2, 3)},
+			joinLater: system.Members{
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "joined"),
+				mockMember(t, 2, 2, "joined"),
+				mockMember(t, 3, 2, "joined"),
+			},
+			expResults: []*sharedpb.RankResult{
+				mockJoinedRank(0, 1), mockJoinedRank(1, 1), mockJoinedRank(2, 2), mockJoinedRank(3, 2),
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			svc := mgmtSystemTestSetup(t, log, tc.members, tc.mResps)
+			if tc.req != nil && tc.req.Sys == "" {
+				tc.req.Sys = build.DefaultSystemName
+			}
+			if tc.hasPool {
+				addTestPoolService(t, svc.sysdb, mockPoolService)
+			}
+			if len(tc.joinLater) > 0 {
+				go func() {
+					time.Sleep(instanceUpdateDelay)
+					for _, m := range tc.joinLater {
+						if _, err := svc.membership.Add(m); err != nil {
+							t.Error(err)
+						}
+					}
+				}()
+			}
+
+			ctx := test.Context(t)
+			if tc.ctxTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.ctxTimeout)
+				defer cancel()
+			}
+			gotResp, gotErr := svc.SystemInitialize(ctx, tc.req)
+			test.CmpErr(t, tc.expErr, gotErr)
+			if tc.expErr != nil {
+				return
+			}
+
+			if diff := cmp.Diff(tc.expResults, gotResp.Results, startResultCmpOpts()...); diff != "" {
+				t.Fatalf("unexpected results (-want, +got)\n%s\n", diff)
+			}
+		})
+	}
+}
+
+func TestServer_MgmtSvc_SystemExtend(t *testing.T) {
+	for name, tc := range map[string]struct {
+		req        *mgmtpb.SystemExtendReq
+		members    system.Members
+		mResps     []*control.HostResponse
+		expResults []*sharedpb.RankResult
+		expErr     error
+	}{
+		"not initialized": {
+			req:    &mgmtpb.SystemExtendReq{Hosts: "10.0.0.1"},
+			expErr: FaultSystemNotInitialized(),
+		},
+		"host unreachable": {
+			req: &mgmtpb.SystemExtendReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 1},
+			members: system.Members{
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "joined"),
+			},
+			mResps: []*control.HostResponse{
+				mockStartEnginesResp(1, 0, 1),
+				{Addr: test.MockHostAddr(2).String(), Error: errors.New("connection refused")},
+			},
+			expResults: []*sharedpb.RankResult{
+				mockJoinedRank(0, 1), mockJoinedRank(1, 1), mockHostFailure(2),
+			},
+		},
+		"engines do not all join": {
+			req: &mgmtpb.SystemExtendReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 1},
+			members: system.Members{
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "joined"),
+				mockMember(t, 2, 2, "joined"),
+			},
+			mResps: []*control.HostResponse{mockStartEnginesResp(1, 0, 1), mockStartEnginesResp(2, 2, 3)},
+			expResults: []*sharedpb.RankResult{
+				mockJoinedRank(0, 1), mockJoinedRank(1, 1), mockJoinedRank(2, 2),
+				mockHostFailure(2),
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			svc := mgmtSystemTestSetup(t, log, tc.members, tc.mResps)
+			tc.req.Sys = build.DefaultSystemName
+
+			gotResp, gotErr := svc.SystemExtend(test.Context(t), tc.req)
+			test.CmpErr(t, tc.expErr, gotErr)
+			if tc.expErr != nil {
+				return
+			}
+
+			if diff := cmp.Diff(tc.expResults, gotResp.Results, startResultCmpOpts()...); diff != "" {
+				t.Fatalf("unexpected results (-want, +got)\n%s\n", diff)
 			}
 		})
 	}
@@ -2128,6 +2543,7 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 
 			ps := events.NewPubSub(ctx, log)
 			svc.events = ps
+			defer ps.Close()
 
 			subscriber := newMockSubscriber(1)
 			svc.events.Subscribe(events.RASTypeInfoOnly, subscriber)
@@ -2135,7 +2551,7 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 			if tc.req != nil && tc.req.Sys == "" {
 				tc.req.Sys = build.DefaultSystemName
 			}
-			gotResp, gotAPIErr := svc.SystemStop(test.Context(t), tc.req)
+			gotResp, gotAPIErr := svc.SystemStop(ctx, tc.req)
 			test.CmpErr(t, tc.expAPIErr, gotAPIErr)
 			if tc.expAPIErr != nil {
 				return
@@ -2734,8 +3150,19 @@ func TestServer_MgmtSvc_SystemDrain(t *testing.T) {
 				tc.replica = common.LocalhostCtrlAddr()
 			}
 
+			// To test with multiple different IP addresses we need a more relaxed mock
+			// than the existing mockTCPResolver.
+			mockResolver := func(netString string, address string) (*net.TCPAddr, error) {
+				if netString != "tcp" {
+					return nil, errors.Errorf("unexpected network type in test: %s, want 'tcp'",
+						netString)
+				}
+				addr := strings.Split(address, ":")[0]
+				return &net.TCPAddr{IP: net.ParseIP(addr), Port: 10001}, nil
+			}
+
 			db := raft.MockDatabaseWithAddr(t, log, tc.replica)
-			ms := system.NewMembership(log, db)
+			ms := system.NewMembership(log, db).WithTCPResolver(mockResolver)
 			svc := newMgmtSvc(harness, ms, db, nil, nil)
 			for _, m := range tc.members {
 				if _, err := svc.membership.Add(m); err != nil {
@@ -3562,22 +3989,42 @@ func TestServer_MgmtSvc_SystemErase(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		nilReq         bool
-		ranks          string
-		hosts          string
-		members        system.Members
-		mResps         []*control.HostResponse
-		expMembers     system.Members
-		expResults     []*sharedpb.RankResult
-		expAbsentRanks string
-		expAbsentHosts string
-		expErrMsg      string
+		nilReq          bool
+		forwarded       bool
+		notLeader       bool
+		skipDBStart     bool  // leave sysdb un-Start()ed to exercise eraseSysdb()'s Stop() failure path
+		selfHostIdx     int32 // index (per test.MockHostAddr) of the "self" leader host; 0 = default
+		ranks           string
+		hosts           string
+		members         system.Members
+		mResps          []*control.HostResponse
+		expMembers      system.Members
+		expResults      []*sharedpb.RankResult
+		expAbsentRanks  string
+		expAbsentHosts  string
+		expErr          error
+		expRestartArmed bool // whether a control plane restart should be scheduled
 	}{
 		"nil req": {
-			nilReq:    true,
-			expErrMsg: "nil request",
+			nilReq: true,
+			expErr: errors.New("nil request"),
+		},
+		"external request on non-leader replica is redirected": {
+			notLeader: true,
+			expErr:    &system.ErrNotLeader{},
+		},
+		"forwarded request from leader takes replica-only path on non-leader replica": {
+			// skipDBStart proves it wasn't redirected: eraseSysdb()'s Stop() fails
+			// locally instead of succeeding on the leader.
+			forwarded:   true,
+			notLeader:   true,
+			skipDBStart: true,
+			mResps:      []*control.HostResponse{},
+			expErr:      errors.New("no shutdown callback set"),
 		},
 		"unfiltered rank results": {
+			// expRestartArmed defaults to false: a failed rank must stop the
+			// erase before the point of no return.
 			members: system.Members{
 				mockMember(t, 0, 1, "stopped"),
 				mockMember(t, 1, 1, "stopped"),
@@ -3643,12 +4090,63 @@ func TestServer_MgmtSvc_SystemErase(t *testing.T) {
 				mockMember(t, 3, 2, "awaitformat"),
 			},
 		},
+		"leader's own host ranks excluded from fanout": {
+			selfHostIdx: 1,
+			members: system.Members{
+				mockMember(t, 0, 1, "stopped"),
+				mockMember(t, 1, 1, "stopped"),
+				mockMember(t, 2, 2, "stopped"),
+				mockMember(t, 3, 2, "stopped"),
+			},
+			mResps: []*control.HostResponse{
+				hr(2, mockRankSuccess("reset format", 2), mockRankSuccess("reset format", 3)),
+			},
+			expResults: []*sharedpb.RankResult{
+				mockRankSuccess("reset format", 2, 2),
+				mockRankSuccess("reset format", 3, 2),
+			},
+			expMembers: system.Members{
+				mockMember(t, 0, 1, "stopped"),
+				mockMember(t, 1, 1, "stopped"),
+				mockMember(t, 2, 2, "awaitformat"),
+				mockMember(t, 3, 2, "awaitformat"),
+			},
+			expRestartArmed: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			log, buf := logging.NewTestLogger(t.Name())
 			defer test.ShowBufferOnFailure(t, buf)
 
-			svc := mgmtSystemTestSetup(t, log, tc.members, tc.mResps)
+			var svc *mgmtSvc
+			if tc.selfHostIdx != 0 {
+				svc = mgmtSystemTestSetupSelfAddr(t, log, tc.members,
+					test.MockHostAddr(tc.selfHostIdx), tc.mResps)
+			} else {
+				svc = mgmtSystemTestSetup(t, log, tc.members, tc.mResps)
+			}
+
+			restartArmedCh := make(chan struct{}, 1)
+			svc.restartControlPlane = func(string, string) { restartArmedCh <- struct{}{} }
+
+			if tc.notLeader {
+				if err := svc.sysdb.ResignLeadership(errors.New("test")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			ctx := test.Context(t)
+			if tc.forwarded {
+				md := metadata.Pairs(
+					build.DaosComponentHeader, build.ComponentServer.String(),
+					build.DaosVersionHeader, "1.0.0",
+				)
+				ctx = metadata.NewIncomingContext(ctx, md)
+			}
+
+			if !tc.skipDBStart {
+				raft.StartMockDatabase(t, svc.sysdb, ctx)
+			}
 
 			req := &mgmtpb.SystemEraseReq{
 				Sys: build.DefaultSystemName,
@@ -3657,16 +4155,131 @@ func TestServer_MgmtSvc_SystemErase(t *testing.T) {
 				req = nil
 			}
 
-			gotResp, gotErr := svc.SystemErase(test.Context(t), req)
-			test.ExpectError(t, gotErr, tc.expErrMsg, name)
-			if tc.expErrMsg != "" {
+			gotResp, gotErr := svc.SystemErase(ctx, req)
+			test.CmpErr(t, tc.expErr, gotErr)
+			if tc.expErr != nil {
 				return
 			}
 
 			checkRankResults(t, tc.expResults, gotResp.Results)
 			checkMembers(t, tc.expMembers, svc.membership)
+
+			var restartArmed bool
+			select {
+			case <-restartArmedCh:
+				restartArmed = true
+			case <-time.After(time.Second):
+			}
+			test.AssertEqual(t, tc.expRestartArmed, restartArmed,
+				"control plane restart armed")
 		})
 	}
+}
+
+func TestServer_MgmtSvc_eraseSysdb(t *testing.T) {
+	for name, tc := range map[string]struct {
+		startDB             bool
+		removeRaftDirParent bool
+		expErr              error
+	}{
+		"no shutdown callback set": {
+			// sysdb (a bare raft.MockDatabase) was never Start()ed, so it has
+			// no shutdown callback and Stop() must fail cleanly rather than
+			// panic.
+			expErr: errors.New("no shutdown callback set"),
+		},
+		"success": {
+			startDB: true,
+		},
+		"raft dir parent already removed": {
+			// In MD-on-SSD mode the raft dir lives under the control-metadata
+			// root that eraseLocalEngines() already removed by the time
+			// eraseSysdb() runs; its SyncDir() call must tolerate that.
+			startDB:             true,
+			removeRaftDirParent: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			svc := newTestMgmtSvc(t, log)
+
+			if tc.startDB {
+				ctx := test.Context(t)
+				replicas := []*net.TCPAddr{common.LocalhostCtrlAddr()}
+				defer startSysDB(t, ctx, log, replicas, svc)()
+			}
+
+			if tc.removeRaftDirParent {
+				if err := os.RemoveAll(filepath.Dir(svc.sysdb.RaftDir())); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			test.CmpErr(t, tc.expErr, svc.eraseSysdb(""))
+		})
+	}
+}
+
+func TestServer_MgmtSvc_eraseReplicas(t *testing.T) {
+	for name, tc := range map[string]struct {
+		peers     []string
+		uErr      error
+		expErrMsg string
+	}{
+		"no peers": {
+			peers: nil,
+		},
+		"peer erase request fails": {
+			peers:     []string{"10.0.0.1:10001"},
+			uErr:      errors.New("mock rpc error"),
+			expErrMsg: "erase request to MS replica peer 10.0.0.1:10001 failed: System-Query command failed: mock rpc error",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			svc := newTestMgmtSvc(t, log)
+			svc.rpcClient = control.NewMockInvoker(log, &control.MockInvokerConfig{
+				UnaryError: tc.uErr,
+			})
+
+			gotErr := svc.eraseReplicas(test.Context(t), tc.peers)
+			test.ExpectError(t, gotErr, tc.expErrMsg, name)
+		})
+	}
+}
+
+// TestServer_MgmtSvc_eraseReplicas_systemName verifies that eraseReplicas() explicitly
+// sets the system name on the forwarded request, rather than relying on svc.rpcClient's
+// configured default, so the peer resolves the request against the correct system even
+// if that default is ever left unset.
+func TestServer_MgmtSvc_eraseReplicas_systemName(t *testing.T) {
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+
+	svc := newTestMgmtSvc(t, log)
+	mi := control.NewMockInvoker(log, &control.MockInvokerConfig{
+		UnaryResponseSet: []*control.UnaryResponse{
+			control.MockMSResponse("", nil, &mgmtpb.SystemQueryResp{}),
+			control.MockMSResponse("", nil, &mgmtpb.SystemEraseResp{}),
+		},
+	})
+	svc.rpcClient = mi
+
+	if err := svc.eraseReplicas(test.Context(t), []string{test.MockHostAddr(1).String()}); err != nil {
+		t.Fatal(err)
+	}
+
+	test.AssertEqual(t, 2, len(mi.SentReqs), "number of requests sent")
+	qReq, ok := mi.SentReqs[0].(*control.SystemQueryReq)
+	test.AssertTrue(t, ok, "first request should be a system query")
+	eReq, ok := mi.SentReqs[1].(*control.SystemEraseReq)
+	test.AssertTrue(t, ok, "second request should be a system erase")
+	test.AssertEqual(t, svc.sysdb.SystemName(), qReq.Sys, "system name in the pre-check query")
+	test.AssertEqual(t, svc.sysdb.SystemName(), eReq.Sys, "system name in the erase request")
 }
 
 func TestServer_MgmtSvc_checkReplaceRank(t *testing.T) {

@@ -19,7 +19,7 @@ from distro_utils import detect
 from run_utils import run_remote
 
 
-def run_build_test(self, cache_mode, il_lib=None, run_on_vms=False):
+def run_build_test(self, cache_mode, il_lib=None):
     """Run an actual test from above."""
     # Create a pool, container and start dfuse.
     self.log_step('Creating a single pool and container')
@@ -34,51 +34,35 @@ def run_build_test(self, cache_mode, il_lib=None, run_on_vms=False):
     # scons commands which can both take a long time.
     build_time = 60
 
-    dfuse_namespace = None
+    build_jobs = 6 * 2
 
-    with_pil4dfs = False
-    if il_lib is not None:
-        if il_lib == 'libpil4dfs.so':
-            with_pil4dfs = True
-
-    # Run the deps build in parallel for speed/coverage however the daos build itself does
-    # not yet work under the interception library so run this part in serial.
-    build_jobs = 6 * 5
-
-    # Note that run_on_vms does not tell ftest where to run, this should be set according to
-    # the test tags so the test can run with appropriate settings.
     remote_env = EnvironmentVariables()
-    if run_on_vms:
-        dfuse_namespace = dfuse_namespace = "/run/dfuse_vm/*"
-        build_jobs = 6 * 2
-        if with_pil4dfs:
-            # crashed previously with 6 * 2
-            build_jobs = 5 * 2
-        remote_env['D_IL_MAX_EQ'] = '0'
+    remote_env['D_IL_MAX_EQ'] = '0'
 
-    dfuse = get_dfuse(self, self.hostlist_clients, dfuse_namespace)
+    dfuse = get_dfuse(self, self.hostlist_clients)
 
     if cache_mode == 'writeback':
+        build_time *= 2
         cont_attrs['dfuse-data-cache'] = '1m'
         cont_attrs['dfuse-attr-time'] = cache_time
         cont_attrs['dfuse-dentry-time'] = cache_time
         cont_attrs['dfuse-ndentry-time'] = cache_time
     elif cache_mode == 'writethrough':
-        if il_lib is not None:
-            build_time *= 2
+        build_time *= 2
         cont_attrs['dfuse-data-cache'] = '1m'
         cont_attrs['dfuse-attr-time'] = cache_time
         cont_attrs['dfuse-dentry-time'] = cache_time
         cont_attrs['dfuse-ndentry-time'] = cache_time
         dfuse.disable_wb_cache.value = True
     elif cache_mode == 'metadata':
+        build_time *= 2
         cont_attrs['dfuse-data-cache'] = '1m'
         cont_attrs['dfuse-attr-time'] = cache_time
         cont_attrs['dfuse-dentry-time'] = cache_time
         cont_attrs['dfuse-ndentry-time'] = cache_time
         dfuse.disable_wb_cache.value = True
     elif cache_mode == 'data':
-        build_time *= 2
+        build_time *= 4
         cont_attrs['dfuse-data-cache'] = '1m'
         cont_attrs['dfuse-attr-time'] = '0'
         cont_attrs['dfuse-dentry-time'] = '0'
@@ -95,6 +79,9 @@ def run_build_test(self, cache_mode, il_lib=None, run_on_vms=False):
     else:
         self.fail(f'Invalid cache_mode: {cache_mode}')
 
+    if il_lib is not None:
+        build_time = 5 * 60
+
     self.log_step('Starting dfuse')
     container.set_attr(attrs=cont_attrs)
     start_dfuse(self, dfuse, pool, container)
@@ -107,6 +94,7 @@ def run_build_test(self, cache_mode, il_lib=None, run_on_vms=False):
     remote_env['COVFILE'] = os.environ['COVFILE']
     remote_env['HTTPS_PROXY'] = os.environ.get('HTTPS_PROXY', '')
     remote_env['NO_PROXY'] = os.environ.get('NO_PROXY', '')
+    remote_env['REPO_FILE_URL'] = os.environ.get('REPO_FILE_URL', '')
 
     if il_lib is not None:
         remote_env['LD_PRELOAD'] = os.path.join(self.prefix, 'lib64', il_lib)
@@ -128,11 +116,14 @@ def run_build_test(self, cache_mode, il_lib=None, run_on_vms=False):
         distro = f"leap{distro_info.version}"
     elif "ubuntu" in distro_info.name.lower():
         distro = "ubuntu"
+    repo_distro = re.sub(r"([A-Za-z])(?=\d)", r"\1-", distro, count=1).replace('leap', 'sl')
+    disable_distro = f"daos-stack-deps-{repo_distro}-stable-local-artifactory"
 
     cmds = [f'{sys.executable} -m venv {mount_dir}/venv',
             f'git clone https://github.com/daos-stack/daos.git {build_dir}',
             f'git -C {build_dir} checkout {__get_daos_build_checkout(self)}',
             f'git -C {build_dir} submodule update --init --recursive',
+            f'sudo dnf config-manager --set-disabled {disable_distro}',
             f'cp {build_dir}/utils/scripts/install-{distro}.sh /tmp/install.sh',
             'sudo -E NO_OPENMPI_DEVEL=1 /tmp/install.sh -y',
             'python3 -m pip install pip --upgrade',
@@ -145,24 +136,21 @@ def run_build_test(self, cache_mode, il_lib=None, run_on_vms=False):
             f'scons -C {build_dir} --jobs {build_jobs} install --implicit-deps-unchanged',
             f'daos filesystem query {mount_dir}']
     for cmd in cmds:
-        command = '{} {}'.format(preload_cmd, cmd)
         # Use a short timeout for most commands, but vary the build timeout based on dfuse mode.
         timeout = 10 * 60
         if cmd.startswith('scons'):
             timeout = build_time * 60
         elif cmd.endswith('install.sh -y'):
             timeout *= 2
-        self.log_step(f"Running '{cmd}' with a {timeout}s timeout")
-        start = time.time()
-        result = run_remote(
-            self.log, self.hostlist_clients, command, verbose=True, timeout=timeout)
-        elapsed = time.time() - start
-        (minutes, seconds) = divmod(elapsed, 60)
-        self.log.info(
-            'Command %s completed in %d:%02d (%d%% of timeout)',
-            command, minutes, seconds, elapsed / timeout * 100)
+        result = __run_command(self, preload_cmd, cmd, timeout)
         if result.passed:
             continue
+        if result.timeout and cmd.startswith('git'):
+            self.log.info('Retrying command due to timeout')
+            result = __run_command(self, preload_cmd, cmd, timeout)
+            if result.passed:
+                continue
+            self.log.info('Retrying command failed')
 
         self.log.info('Failure detected - debug information:')
         fail_type = 'Failure to build'
@@ -181,6 +169,30 @@ def run_build_test(self, cache_mode, il_lib=None, run_on_vms=False):
             self.fail(f'{fail_type} over dfuse in mode {cache_mode}')
 
     self.log.info('Test passed')
+
+
+def __run_command(self, preload_cmd, cmd, timeout):
+    """Run a command with a preload command and a timeout.
+
+    Args:
+        self (object): The test class instance.
+        preload_cmd (str): The command to preload before running the main command.
+        cmd (str): The command to run.
+        timeout (int): The timeout for the command in seconds.
+
+    Returns:
+        CommandResult: groups of command results from the same hosts with the same return status
+    """
+    command = f'{preload_cmd} {cmd}'
+    self.log_step(f"Running '{cmd}' with a {timeout}s timeout")
+    start = time.time()
+    result = run_remote(self.log, self.hostlist_clients, command, verbose=True, timeout=timeout)
+    elapsed = time.time() - start
+    (minutes, seconds) = divmod(elapsed, 60)
+    self.log.info(
+        'Command %s completed in %d:%02d (%d%% of timeout)',
+        command, minutes, seconds, elapsed / timeout * 100)
+    return result
 
 
 def __get_daos_build_checkout(self):
@@ -239,7 +251,7 @@ class DaosBuild(TestWithServers):
             Checkout and build DAOS sources.
 
         :avocado: tags=all,pr,daily_regression
-        :avocado: tags=hw,medium
+        :avocado: tags=vm
         :avocado: tags=build,daosio,dfs,dfuse,daos_cmd
         :avocado: tags=DaosBuild,test_dfuse_daos_build_wb
         """
@@ -255,7 +267,7 @@ class DaosBuild(TestWithServers):
             Checkout and build DAOS sources.
 
         :avocado: tags=all,daily_regression
-        :avocado: tags=hw,medium
+        :avocado: tags=vm
         :avocado: tags=build,daosio,dfuse
         :avocado: tags=DaosBuild,test_dfuse_daos_build_wt
         """
@@ -271,7 +283,7 @@ class DaosBuild(TestWithServers):
             Checkout and build DAOS sources.
 
         :avocado: tags=all,full_regression
-        :avocado: tags=hw,medium
+        :avocado: tags=vm
         :avocado: tags=build,daosio,dfuse
         :avocado: tags=DaosBuild,test_dfuse_daos_build_metadata
         """
@@ -287,7 +299,7 @@ class DaosBuild(TestWithServers):
             Checkout and build DAOS sources.
 
         :avocado: tags=all,full_regression
-        :avocado: tags=cb,hw,medium
+        :avocado: tags=vm
         :avocado: tags=build,daosio,dfuse
         :avocado: tags=DaosBuild,test_dfuse_daos_build_data
         """
@@ -303,8 +315,40 @@ class DaosBuild(TestWithServers):
             Checkout and build DAOS sources.
 
         :avocado: tags=all,full_regression
-        :avocado: tags=cb,hw,medium
+        :avocado: tags=vm
         :avocado: tags=build,daosio,dfuse
         :avocado: tags=DaosBuild,test_dfuse_daos_build_nocache
         """
         run_build_test(self, "nocache")
+
+    def test_dfuse_daos_build_wt_il(self):
+        """This test builds DAOS on a dfuse filesystem.
+
+        Use cases:
+            Create Pool
+            Create Posix container
+            Mount dfuse
+            Checkout and build DAOS sources.
+
+        :avocado: tags=all,full_regression
+        :avocado: tags=vm
+        :avocado: tags=build,daosio,dfuse,ioil
+        :avocado: tags=DaosBuild,test_dfuse_daos_build_wt_il
+        """
+        run_build_test(self, "writethrough", il_lib='libioil.so')
+
+    def test_dfuse_daos_build_wt_pil4dfs(self):
+        """This test builds DAOS on a dfuse filesystem.
+
+        Use cases:
+            Create Pool
+            Create Posix container
+            Mount dfuse
+            Checkout and build DAOS sources.
+
+        :avocado: tags=all,full_regression
+        :avocado: tags=vm
+        :avocado: tags=build,daosio,pil4dfs
+        :avocado: tags=DaosBuild,test_dfuse_daos_build_wt_pil4dfs
+        """
+        run_build_test(self, "nocache", il_lib='libpil4dfs.so')

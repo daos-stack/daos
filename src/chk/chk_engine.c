@@ -1844,6 +1844,17 @@ chk_engine_cont_cleanup(struct chk_pool_rec *cpr, struct ds_pool_svc *ds_svc,
 		if (rc == 0)
 			continue;
 
+		if (rc == -DER_CONT_DESTROYING) {
+			/* Leave this normal case to the container destroyer. */
+			D_DEBUG(DB_MD,
+				DF_ENGINE " on rank %u skips container " DF_UUIDF "/" DF_UUIDF
+					  " that is being destroyed\n",
+				DP_ENGINE(ins), dss_self_rank(), DP_UUID(cpr->cpr_uuid),
+				DP_UUID(ccr->ccr_uuid));
+			ccr->ccr_skip = 1;
+			continue;
+		}
+
 		if (rc != -DER_NONEXIST) {
 			D_CDEBUG(failout, DLOG_ERR, DLOG_DBG,
 				 DF_ENGINE" on rank %u failed to check container "
@@ -2730,7 +2741,7 @@ chk_engine_query_one(void *args)
 	if (rc <= 0)
 		goto out;
 
-	rc = vos_pool_open(path, shard->cqps_uuid, VOS_POF_FOR_CHECK_QUERY, &poh);
+	rc = vos_pool_open(path, shard->cqps_uuid, VOS_POF_FOR_CHECK, &poh);
 	if (rc != 0) {
 		D_ERROR("Failed to open vos pool "DF_UUIDF" on target %u/%d: "DF_RC"\n",
 			DP_UUID(shard->cqps_uuid), dss_self_rank(), tid, DP_RC(rc));
@@ -2776,25 +2787,32 @@ chk_engine_query_pool(uuid_t uuid, void *args)
 		cqpa->cqpa_cap <<= 1;
 	}
 
-	shard = &cqpa->cqpa_shards[cqpa->cqpa_idx++];
-	uuid_copy(shard->cqps_uuid, uuid);
-	shard->cqps_rank = dss_self_rank();
-
 	chk_uuid_unparse(cqpa->cqpa_ins, uuid, uuid_str);
 	rc = chk_bk_fetch_pool(&cbk, uuid_str);
 	if (rc == -DER_NONEXIST) {
-		shard->cqps_status = CHK__CHECK_POOL_STATUS__CPS_UNCHECKED;
-		shard->cqps_phase = CHK__CHECK_SCAN_PHASE__CSP_PREPARE;
+		rc = ds_mgmt_pool_exist(uuid);
+		if (rc <= 0)
+			goto out;
+
+		shard = &cqpa->cqpa_shards[cqpa->cqpa_idx++];
+		uuid_copy(shard->cqps_uuid, uuid);
 		memset(&shard->cqps_statistics, 0, sizeof(shard->cqps_statistics));
 		memset(&shard->cqps_time, 0, sizeof(shard->cqps_time));
+		shard->cqps_rank      = dss_self_rank();
+		shard->cqps_status    = CHK__CHECK_POOL_STATUS__CPS_UNCHECKED;
+		shard->cqps_phase     = CHK__CHECK_SCAN_PHASE__CSP_PREPARE;
 		shard->cqps_target_nr = 0;
-		shard->cqps_targets = NULL;
+		shard->cqps_targets   = NULL;
 
 		D_GOTO(out, rc = 0);
 	}
 
 	if (rc != 0)
 		goto out;
+
+	shard = &cqpa->cqpa_shards[cqpa->cqpa_idx++];
+	uuid_copy(shard->cqps_uuid, uuid);
+	shard->cqps_rank = dss_self_rank();
 
 	D_ALLOC_ARRAY(shard->cqps_targets, dss_tgt_nr);
 	if (shard->cqps_targets == NULL)
@@ -3158,7 +3176,7 @@ chk_engine_pool_start(uint64_t gen, uuid_t uuid, uint32_t phase, uint32_t flags)
 		}
 
 		rc = chk_pool_add_shard(ins->ci_pool_hdl, &ins->ci_pool_list, uuid, dss_self_rank(),
-					false, &new, ins, NULL, NULL, NULL, &cpr);
+					0 /* status */, &new, ins, NULL, NULL, NULL, NULL, &cpr);
 		if (rc != 0)
 			goto out;
 	} else {

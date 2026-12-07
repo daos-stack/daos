@@ -76,64 +76,103 @@ class PoolCreateTests(TestWithServers):
         :avocado: tags=pool
         :avocado: tags=PoolCreateTests,test_create_no_space_loop
         """
-        # Define three pools to create:
-        #   - one pool using almost all of the available capacity of one server
-        #   - one pool using almost all of the available capacity of all servers
-        #   - one pool using almost all of the available capacity of the other server
-        ranks = sorted(self.server_managers[0].ranks.keys())
-        params = (
-            {"target_list": ranks[:1]},
-            {"target_list": ranks},
-            {"target_list": ranks[1:]},
-        )
-
         # Disable failing the test if a pool create fails
         self.get_dmg_command().exit_status_exception = False
 
-        # Create the first of three pools which should succeed.
-        pools = [self.get_pool(namespace="/run/pool_2/*", create=False, **params[0])]
-        self.log.info("Creating")
-        pools[0].create()
-        self.assertTrue(
-            pools[0].dmg.result.exit_status == 0,
+        # Create a pool using almost all of the available capacity of all ranks to get the
+        # scm/nvme sizes for future pools
+        ranks = sorted(self.server_managers[0].ranks.keys())
+        sizing_pool = self.get_pool(namespace="/run/pool_2/*", create=False, target_list=ranks)
+        self.log_step("Creating sizing pool to determine SCM/NVMe sizes")
+        sizing_pool.create()
+        self.assertEqual(
+            sizing_pool.dmg.result.exit_status, 0,
+            "Creating a large capacity pool on all servers should succeed."
+        )
+        size_params = get_size_params(sizing_pool)
+        self.log_step("Destroying the sizing pool")
+        sizing_pool.destroy()
+
+        # Define three pools to use in the test:
+        #  - one pool using the capacity from the sizing pool on one rank
+        #  - one pool using the capacity from the sizing pool on all ranks
+        #  - one pool using the capacity from the sizing pool on the other ranks
+        one_rank_pool = self.get_pool(
+            create=False, target_list=ranks[:1],
+            scm_size=size_params["scm_size"], nvme_size=size_params["nvme_size"])
+        all_ranks_pool = self.get_pool(
+            create=False, target_list=ranks,
+            scm_size=size_params["scm_size"], nvme_size=size_params["nvme_size"])
+        other_ranks_pool = self.get_pool(
+            create=False, target_list=ranks[1:],
+            scm_size=size_params["scm_size"], nvme_size=size_params["nvme_size"])
+
+        # Create a pool on the first rank to reserve space on that server
+        self.log_step("Creating a pool to reserve space on the first rank")
+        one_rank_pool.create()
+        self.assertEqual(
+            one_rank_pool.dmg.result.exit_status, 0,
             "Creating a large capacity pool on a single server should succeed."
         )
 
-        # Setup the 2nd and 3rd pools using the same pool size as the first pool
-        size_params = get_size_params(pools[0])
-        for index in range(1, 3):
-            params[index].update(size_params)
-            pools.append(
-                self.get_pool(namespace="/run/pool_2/*", create=False, **params[index]))
-
-        for index in range(20):
+        for index in range(1, 21):
             # Create the second of three pools which should fail due to not enough space.
-            self.log.info("Loop %s", index)
-            pools[1].create()
-            result = pools[1].dmg.result
-            if result.exit_status != 1 or "-1007" not in result.stdout_text:
-                self.fail(
-                    "Creating a large capacity pool across all servers should fail due to an "
-                    "existing pool on one server consuming the required space.")
+            self.log_step(f"Loop {index}: Verifying a pool cannot be created across all ranks")
+            all_ranks_pool.create()
+            self.assertEqual(
+                all_ranks_pool.dmg.result.exit_status, 1,
+                "Creating a large capacity pool across all servers should fail due to an "
+                "existing pool on one server consuming the required space."
+            )
+            self.assertIn(
+                "-1007", all_ranks_pool.dmg.result.stdout_text,
+                "Creating a large capacity pool across all servers should fail due to an "
+                "existing pool on one server consuming the required space.")
 
             # Create the third of three pools which should succeed.
             attempts = 1
+            self.log_step(
+                f"Loop {index}: Verifying a pool can be created across all but the first rank")
             while attempts <= 3:
-                pools[2].create()
-                if pools[2].dmg.result.exit_status == 0:
+                other_ranks_pool.create()
+                if other_ranks_pool.dmg.result.exit_status == 0:
                     break
                 self.log.info(
                     "Loop %s: Pool create on ranks %s failed in %s/3 attempts",
-                    index, pools[2].target_list.value, attempts)
+                    index, other_ranks_pool.target_list.value, attempts)
                 attempts += 1
-            if pools[2].dmg.result.exit_status != 0:
-                self.fail(
-                    "Creating a large capacity pool that spans across all but the first server "
-                    f"should succeed - failed after {attempts} loops.")
+            self.assertEqual(
+                other_ranks_pool.dmg.result.exit_status, 0,
+                "Creating a large capacity pool that spans across all but the first server "
+                f"should succeed - failed after {attempts} loops."
+            )
 
             # Destroy the third of three pools so it can be created again in the next loop
-            pools[2].destroy()
-            if pools[2].dmg.result.exit_status != 0:
-                self.fail(
-                    "Destroying a large capacity pool that spans across all but the first server "
-                    "should succeed.")
+            self.log_step(
+                f"Loop {index}: Destroying the pool that spans across all but the first rank")
+            other_ranks_pool.destroy()
+            self.assertEqual(
+                other_ranks_pool.dmg.result.exit_status, 0,
+                "Destroying a large capacity pool that spans across all but the first server "
+                "should succeed."
+            )
+
+    def test_create_after_stop_rank(self):
+        """JIRA ID: DAOS-18621.
+
+        Test Description:
+            Create a single pool with 100% usage that utilizes all the persistent memory and all
+            the SSD capacity on all of the servers after stopping rank 0.
+            Verify that pool creation succeeds.
+
+        :avocado: tags=all,daily_regression
+        :avocado: tags=hw,medium
+        :avocado: tags=pool
+        :avocado: tags=PoolCreateTests,test_create_after_stop_rank
+        """
+        # Stop rank 0 on server
+        self.server_managers[0].stop_ranks([0])
+
+        # Create 1 pool using 100% of the available capacity
+        pool = self.get_pool(size='100%', create=False)
+        check_pool_creation(self, [pool], 120)
