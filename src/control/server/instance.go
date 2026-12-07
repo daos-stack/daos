@@ -60,6 +60,9 @@ type EngineInstance struct {
 	storage         *storage.Provider
 	waitFormat      atm.Bool
 	storageReady    chan struct{}
+	waitStart       atm.Bool
+	startReady      chan bool
+	stopRequested   atm.Bool
 	waitDrpc        atm.Bool
 	drpcReady       chan *srvpb.NotifyReadyReq
 	ready           atm.Bool
@@ -67,6 +70,7 @@ type EngineInstance struct {
 	fsRoot          string
 	hostFaultDomain *system.FaultDomain
 	joinSystem      systemJoinFn
+	onAwaitStart    func()
 	replaceRank     atomic.Pointer[ranklist.Rank]
 	onAwaitFormat   []onAwaitFormatFn
 	onStorageReady  []onStorageReadyFn
@@ -82,6 +86,7 @@ type EngineInstance struct {
 	_superblock      *Superblock
 	_lastErr         error // populated when harness receives signal
 	_lastHealthStats map[string]*ctlpb.BioHealthResp
+	_memPageSize     uint64
 	// Guard against closing storageReady more than once for the current start attempt. Reset
 	// to false each time a new channel is created.
 	_storageReadyClosed bool
@@ -96,6 +101,7 @@ func NewEngineInstance(l logging.Logger, p *storage.Provider, jf systemJoinFn, r
 		joinSystem:       jf,
 		drpcReady:        make(chan *srvpb.NotifyReadyReq, 1),
 		storageReady:     make(chan struct{}),
+		startReady:       make(chan bool, 1),
 		startRequested:   make(chan bool),
 		Publisher:        ps,
 		_lastHealthStats: make(map[string]*ctlpb.BioHealthResp),
@@ -109,10 +115,22 @@ func (ei *EngineInstance) WithHostFaultDomain(fd *system.FaultDomain) *EngineIns
 	return ei
 }
 
+// holdStart holds the engine's first start and calls fn once it is held.
+func (ei *EngineInstance) holdStart(fn func()) {
+	ei.onAwaitStart = fn
+	ei.waitStart.SetTrue()
+}
+
 // isAwaitingFormat indicates whether EngineInstance is waiting
 // for an administrator action to trigger a format.
 func (ei *EngineInstance) isAwaitingFormat() bool {
 	return ei.waitFormat.Load()
+}
+
+// isAwaitingStart indicates whether EngineInstance is waiting
+// for an administrator action to trigger an engine start.
+func (ei *EngineInstance) isAwaitingStart() bool {
+	return ei.waitStart.Load()
 }
 
 // IsStarted indicates whether EngineInstance is in a running state.
@@ -439,6 +457,22 @@ func (ei *EngineInstance) GetTargetCount() int {
 	defer ei.RUnlock()
 
 	return ei.runner.GetConfig().TargetCount
+}
+
+func (ei *EngineInstance) setMemPageSize(pageSize uint64) {
+	ei.Lock()
+	defer ei.Unlock()
+
+	ei._memPageSize = pageSize
+}
+
+// GetMemPageSize returns the page size, in bytes, of the memory files of the VOS targets, as
+// reported by the engine when it became ready, or zero if it did not.
+func (ei *EngineInstance) GetMemPageSize() uint64 {
+	ei.RLock()
+	defer ei.RUnlock()
+
+	return ei._memPageSize
 }
 
 func (ei *EngineInstance) callSetUp(ctx context.Context) error {
