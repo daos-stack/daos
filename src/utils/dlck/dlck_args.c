@@ -62,7 +62,7 @@ static struct argp argp = {empty_options, parser, NULL /** usage */, doc, childr
 
 /**
  * Configure what the check command checks. Everything is enabled by default.
- * Setting an environment variable disables the matching scope.
+ * Set the relevant environment variable to `0` to disable a scope.
  */
 static void
 dlck_env(struct dlck_control *ctrl)
