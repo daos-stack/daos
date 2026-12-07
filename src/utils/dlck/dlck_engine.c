@@ -323,6 +323,7 @@ dlck_exec_join(struct dlck_exec *de)
 
 	if (DAOS_FAIL_CHECK(DLCK_FAULT_ENGINE_JOIN)) { /** fault injection */
 		de->join_fail = true;
+		/** wait for the ULTs to conclude to make the output repeatable */
 		for (int i = 0; i < de->targets; ++i) {
 			(void)ABT_thread_join(de->ults[i]);
 		}

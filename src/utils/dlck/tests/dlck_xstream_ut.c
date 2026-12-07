@@ -32,7 +32,7 @@
 
 struct ut_ctx {
 	struct dlck_engine  engine;
-	struct dlck_xstream xss[TARGETS_MAX];
+	struct dlck_xstream xss[TARGETS_MAX + 1];
 };
 
 #define CTX_XSS(IDX)   (&ctx->xss[IDX])
@@ -216,7 +216,7 @@ test__dlck_xstream_free__null(void **state)
 	assert_int_equal(dlck_xstream_free(CTX_XSS_0), DER_SUCCESS);
 }
 
-/** verify freeing a xstream clears both its ABT xstream handle and its pool */
+/** verify freeing an xstream clears both its ABT xstream handle and its pool */
 static void
 test__dlck_xstream_free__resets_handles(void **state)
 {
@@ -436,7 +436,7 @@ test__dlck_xstream_fini_ult__sys_without_nvme(void **state)
 	assert_int_equal(CTX_XSS_0->ult_rc, DER_SUCCESS);
 }
 
-/** verify a thread join failure is returned without finalizing xstream TLS */
+/** verify a thread join failure is returned without freeing the TLS */
 static void
 test__dlck_xstream_fini_ult__thread_join_failure(void **state)
 {
@@ -516,7 +516,7 @@ test__dlck_xstream_init__ult_create_failure(void **state)
 
 /** verify a stopped xstream returns the ULT result and frees the idle xstream */
 static void
-test__dlck_xstream_stop__sys_success(void **state)
+test__dlck_xstream_stop__success(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	int            rc;
@@ -532,27 +532,6 @@ test__dlck_xstream_stop__sys_success(void **state)
 
 	assert_int_equal(rc, DER_SUCCESS);
 	assert_ptr_equal(CTX_XSS_0->xstream, ABT_XSTREAM_NULL);
-	assert_true(CTX_XSS_0->fini_called);
-}
-
-/** verify an IO xstream is stopped and freed */
-static void
-test__dlck_xstream_stop__io_success(void **state)
-{
-	struct ut_ctx *ctx = *state;
-	int            rc;
-
-	CTX_XSS_0->tgt_id  = 0;
-	CTX_XSS_0->xstream = MOCK_XSTREAM_0;
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
-	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
-	EXPECT_ABT_POOL_IS_EMPTY(MOCK_POOL_0, ABT_SUCCESS, ABT_TRUE);
-	EXPECT_ABT_XSTREAM_FREE(&CTX_XSS_0->xstream, ABT_SUCCESS);
-
-	assert_false(CTX_XSS_0->fini_called);
-	rc = dlck_xstream_stop(CTX_XSS_0);
-
-	assert_int_equal(rc, DER_SUCCESS);
 	assert_true(CTX_XSS_0->fini_called);
 }
 
@@ -612,31 +591,17 @@ test__dlck_xstream_stop__free_failure(void **state)
 	assert_true(CTX_XSS_0->fini_called);
 }
 
-/** verify best-effort cleanup frees the stream after a successful fini ULT */
+/** verify best-effort cleanup skips stopped xstreams and stops the remaining ones */
 static void
-test__dlck_xstream_stop_all_no_error__success(void **state)
+test__dlck_xstream_stop_all_no_error__mixed_states(void **state)
 {
 	struct ut_ctx *ctx = *state;
 
-	CTX_XSS_0->xstream = MOCK_XSTREAM_0;
-	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
-	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
-	EXPECT_ABT_XSTREAM_FREE(&CTX_XSS_0->xstream, ABT_SUCCESS);
-
-	assert_false(CTX_XSS_0->fini_called);
-	dlck_xstream_stop_all_no_error(ctx->xss, ctx->engine.targets);
-
-	assert_ptr_equal(CTX_XSS_0->xstream, ABT_XSTREAM_NULL);
-	assert_true(CTX_XSS_0->fini_called);
-}
-
-/** verify best-effort cleanup frees every xstream when several targets exist */
-static void
-test__dlck_xstream_stop_all_no_error__multiple_targets(void **state)
-{
-	struct ut_ctx *ctx = *state;
-
-	for (unsigned i = 0; i <= ctx->engine.targets; ++i) {
+	CTX_XSS(0)->fini_called = true;
+	CTX_XSS(1)->fini_called = true;
+	CTX_XSS(1)->xstream     = MOCK_XSTREAM(1);
+	CTX_XSS(1)->ult_rc      = -DER_INVAL;
+	for (unsigned i = 2; i <= ctx->engine.targets; ++i) {
 		CTX_XSS(i)->xstream = MOCK_XSTREAM(i);
 		EXPECT_DLCK_ULT_CREATE(MOCK_POOL(i), DER_SUCCESS, MOCK_THREAD(i), DER_SUCCESS);
 		EXPECT_ABT_THREAD_FREE(MOCK_THREAD(i), ABT_SUCCESS);
@@ -645,27 +610,18 @@ test__dlck_xstream_stop_all_no_error__multiple_targets(void **state)
 
 	dlck_xstream_stop_all_no_error(ctx->xss, ctx->engine.targets);
 
-	for (unsigned i = 0; i <= ctx->engine.targets; ++i) {
+	assert_ptr_equal(CTX_XSS(0)->xstream, ABT_XSTREAM_NULL);
+	assert_true(CTX_XSS(0)->fini_called);
+	assert_ptr_equal(CTX_XSS(1)->xstream, MOCK_XSTREAM(1));
+	assert_true(CTX_XSS(1)->fini_called);
+	assert_int_equal(CTX_XSS(1)->ult_rc, -DER_INVAL);
+	for (unsigned i = 2; i <= ctx->engine.targets; ++i) {
 		assert_ptr_equal(CTX_XSS(i)->xstream, ABT_XSTREAM_NULL);
 		assert_true(CTX_XSS(i)->fini_called);
 	}
 }
 
-/** verify best-effort cleanup skips a xstream whose fini was already called */
-static void
-test__dlck_xstream_stop_all_no_error__skips_fini_called(void **state)
-{
-	struct ut_ctx *ctx = *state;
-
-	CTX_XSS_0->xstream     = MOCK_XSTREAM_0;
-	CTX_XSS_0->fini_called = true;
-
-	dlck_xstream_stop_all_no_error(ctx->xss, ctx->engine.targets);
-
-	assert_ptr_equal(CTX_XSS_0->xstream, MOCK_XSTREAM_0);
-}
-
-/** verify best-effort cleanup does not re-finalize a xstream after a failed stop */
+/** verify best-effort cleanup does not re-finalize an xstream after a failed stop */
 static void
 test__dlck_xstream_stop_all_no_error__skips_failed_stop(void **state)
 {
@@ -785,19 +741,16 @@ static const struct CMUnitTest dlck_xstream_tests[] = {
     TEST_TARGETS(121, test__dlck_xstream_init__success, 0),
     TEST_TARGETS(122, test__dlck_xstream_init__body_failure, 0),
     TEST_TARGETS(123, test__dlck_xstream_init__ult_create_failure, 0),
-    TEST_TARGETS(124, test__dlck_xstream_stop__sys_success, 0),
-    TEST_TARGETS(125, test__dlck_xstream_stop__io_success, 1),
-    TEST_TARGETS(126, test__dlck_xstream_stop__fini_failure, 1),
-    TEST_TARGETS(127, test__dlck_xstream_stop__pool_not_empty, 0),
-    TEST_TARGETS(128, test__dlck_xstream_stop__free_failure, 0),
-    TEST_TARGETS(129, test__dlck_xstream_stop_all_no_error__success, 0),
-    TEST_TARGETS(130, test__dlck_xstream_stop_all_no_error__multiple_targets, 2),
-    TEST_TARGETS(131, test__dlck_xstream_stop_all_no_error__skips_fini_called, 0),
-    TEST_TARGETS(132, test__dlck_xstream_stop_all_no_error__skips_failed_stop, 0),
-    TEST_TARGETS(133, test__dlck_xstream_arg_alloc__success, 1),
-    TEST_TARGETS(134, test__dlck_xstream_arg_alloc__failure, 1),
-    TEST_TARGETS(135, test__dlck_xstream_arg_free__null, 0),
-    TEST_TARGETS(136, test__dlck_xstream_arg_free__collects_status, 1),
+    TEST_TARGETS(124, test__dlck_xstream_stop__success, 0),
+    TEST_TARGETS(125, test__dlck_xstream_stop__fini_failure, 1),
+    TEST_TARGETS(126, test__dlck_xstream_stop__pool_not_empty, 0),
+    TEST_TARGETS(127, test__dlck_xstream_stop__free_failure, 0),
+    TEST_TARGETS(128, test__dlck_xstream_stop_all_no_error__mixed_states, 3),
+    TEST_TARGETS(129, test__dlck_xstream_stop_all_no_error__skips_failed_stop, 0),
+    TEST_TARGETS(130, test__dlck_xstream_arg_alloc__success, 1),
+    TEST_TARGETS(131, test__dlck_xstream_arg_alloc__failure, 1),
+    TEST_TARGETS(132, test__dlck_xstream_arg_free__null, 0),
+    TEST_TARGETS(133, test__dlck_xstream_arg_free__collects_status, 1),
 };
 
 int

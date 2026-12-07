@@ -65,7 +65,7 @@ struct ut_ctx {
 		EXPECT_ABT_THREAD_FREE(MOCK_THREAD(1), ABT_SUCCESS);                               \
 	} while (0)
 
-/** every ULT of the batch is joined and freed successfully */
+/** every ULT of the array is joined and freed successfully */
 #define EXPECT_EXEC_JOIN_SUCCESS(ctx)                                                              \
 	do {                                                                                       \
 		for (int i = 0; i < 2; ++i) {                                                      \
@@ -87,7 +87,7 @@ struct ut_ctx {
 		expect_value(__wrap_d_free, ptr, &(ctx)->engine);                                  \
 	} while (0)
 
-/** the common successful prelude of dlck_engine_init() up to vos_sys_db_init() */
+/** expectations for successful dlck_engine_init() */
 #define EXPECT_ENGINE_INIT(ctx)                                                                    \
 	do {                                                                                       \
 		EXPECT_ENGINE_ALLOC(ctx, (ctx)->args.targets);                                     \
@@ -114,7 +114,7 @@ struct ut_ctx {
 		EXPECT_ENGINE_FREE(ctx);                                                           \
 	} while (0)
 
-/** engines built manually for the exec and stop suites */
+/** engine and execution descriptor built manually for the exec, join, and fini suites */
 
 static void
 engine_init(struct ut_ctx *ctx)
@@ -142,7 +142,7 @@ exec_preinit(struct ut_ctx *ctx)
 	ctx->exec.join_fail        = false;
 }
 
-/** build a job batch manually for the exec, join, and fini suites */
+/** initialize the execution descriptor manually for the exec, join, and fini suites */
 static void
 exec_init(struct ut_ctx *ctx)
 {
@@ -222,7 +222,7 @@ setup_engine_build(void **state)
 
 /** tests - dlck_exec_init */
 
-/** verify the batch allocation prepares the arguments of all the targets */
+/** verify initialization allocates ULT and argument arrays for all targets */
 static void
 test__dlck_exec_init__success(void **state)
 {
@@ -273,7 +273,7 @@ test__dlck_exec_init__ults_alloc_failure(void **state)
 	assert_null(de->ults);
 }
 
-/** verify an allocation failure of the arguments array frees the ULTs array and the batch */
+/** verify an argument-array allocation failure frees the ULTs array */
 static void
 test__dlck_exec_init__args_alloc_failure(void **state)
 {
@@ -292,7 +292,7 @@ test__dlck_exec_init__args_alloc_failure(void **state)
 	assert_null(de->ult_args);
 }
 
-/** verify an argument allocation failure frees the already allocated arguments and the batch */
+/** verify a per-target argument allocation failure frees allocated arguments and arrays */
 static void
 test__dlck_exec_init__arg_alloc_failure(void **state)
 {
@@ -319,7 +319,7 @@ test__dlck_exec_init__arg_alloc_failure(void **state)
 
 /** tests - dlck_exec_start */
 
-/** verify all ULT handles are retained in their target's batch entries */
+/** verify all ULT handles are retained in their target entries */
 static void
 test__dlck_exec_start__success(void **state)
 {
@@ -456,7 +456,7 @@ test__dlck_exec_join__thread_free_failure(void **state)
 
 /** tests - dlck_exec_fini */
 
-/** verify all the batch resources are freed */
+/** verify all per-target execution resources are freed */
 static void
 test__dlck_exec_fini__success(void **state)
 {
@@ -736,7 +736,7 @@ test__dlck_engine_start__success(void **state)
 	assert_int_equal(rc, DER_SUCCESS);
 }
 
-/** verify a stream creation failure requests best-effort cleanup */
+/** verify an xstream creation failure requests best-effort cleanup */
 static void
 test__dlck_engine_start__create_failure(void **state)
 {
@@ -752,7 +752,7 @@ test__dlck_engine_start__create_failure(void **state)
 	assert_int_equal(rc, -DER_NOMEM);
 }
 
-/** verify a system stream init failure requests best-effort cleanup */
+/** verify a system xstream init failure requests best-effort cleanup */
 static void
 test__dlck_engine_start__sys_init_failure(void **state)
 {
@@ -768,7 +768,7 @@ test__dlck_engine_start__sys_init_failure(void **state)
 	assert_int_equal(rc, -DER_NOMEM);
 }
 
-/** verify an IO stream init failure requests best-effort cleanup */
+/** verify an IO xstream init failure requests best-effort cleanup */
 static void
 test__dlck_engine_start__io_init_failure(void **state)
 {
@@ -788,7 +788,7 @@ test__dlck_engine_start__io_init_failure(void **state)
 
 /** tests - dlck_engine_stop */
 
-/** verify engine stop requests stream stops in target order */
+/** verify engine stop requests xstream stops in target order */
 static void
 test__dlck_engine_stop__success(void **state)
 {
@@ -804,7 +804,7 @@ test__dlck_engine_stop__success(void **state)
 	assert_int_equal(rc, DER_SUCCESS);
 }
 
-/** verify a stream stop failure triggers best-effort cleanup */
+/** verify an xstream stop failure triggers best-effort cleanup */
 static void
 test__dlck_engine_stop__xstream_failure(void **state)
 {
@@ -820,7 +820,7 @@ test__dlck_engine_stop__xstream_failure(void **state)
 	assert_int_equal(rc, -DER_INVAL);
 }
 
-/** verify a stop attempt with a failed join reports -DER_BUSY without stopping streams */
+/** verify a stop attempt with a failed join reports -DER_BUSY without stopping xstreams */
 static void
 test__dlck_engine_stop__join_fail(void **state)
 {

@@ -150,7 +150,7 @@ test__dlck_engine_exec_all__init_failure(void **state)
 	assert_false(ctx->engine.join_fail);
 }
 
-/** verify execution failure skips joining but finalizes the initialized batch */
+/** verify execution failure skips joining but releases initialized execution resources */
 static void
 test__dlck_engine_exec_all__exec_failure(void **state)
 {
@@ -186,7 +186,7 @@ test__dlck_engine_exec_all__exec_join_failure(void **state)
 	assert_true(ctx->engine.join_fail);
 }
 
-/** verify successful execution joins and finalizes the batch */
+/** verify successful execution joins ULTs and releases execution resources */
 static void
 test__dlck_engine_exec_all__success(void **state)
 {
@@ -205,7 +205,7 @@ test__dlck_engine_exec_all__success(void **state)
 	assert_false(ctx->engine.join_fail);
 }
 
-/** verify join failure is returned and marks the engine as un-stoppable */
+/** verify join failure is returned and recorded on the engine */
 static void
 test__dlck_engine_exec_all__join_failure(void **state)
 {
@@ -224,7 +224,7 @@ test__dlck_engine_exec_all__join_failure(void **state)
 	assert_true(ctx->engine.join_fail);
 }
 
-/** verify an earlier engine join failure remains set after a successful batch */
+/** verify an earlier engine join failure remains set after successful execution */
 static void
 test__dlck_engine_exec_all__preserves_engine_join_failure(void **state)
 {

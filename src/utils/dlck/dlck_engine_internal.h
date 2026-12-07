@@ -23,7 +23,7 @@ struct dlck_exec {
 };
 
 /**
- * Allocate the per-target resources of a caller-initialized batch.
+ * Allocate the per-target resources of a caller-initialized execution descriptor.
  * On failure, release allocated resources.
  *
  * The caller initializes the callbacks, their arguments and target count, and zeroes the remaining
@@ -33,8 +33,8 @@ int
 dlck_exec_init(struct dlck_engine *engine, struct dlck_exec *de);
 
 /**
- * Start the batch's exec_one ULT per-target. On failure, join started ULTs; the caller must still
- * release the batch with dlck_exec_fini().
+ * Start one exec_one ULT per target using the execution descriptor. On failure, join started ULTs;
+ * the caller must still release its resources with dlck_exec_fini().
  */
 int
 dlck_exec_start(struct dlck_engine *engine, struct dlck_exec *de);
@@ -47,14 +47,14 @@ void
 dlck_exec_join_no_error(struct dlck_exec *de);
 
 /**
- * Join the batch and report the result. A failed join sets join_fail of \p de; the caller must
- * propagate it to the engine.
+ * Join the execution descriptor's ULTs and report the result. A failed join sets join_fail of
+ * \p de; the caller must propagate it to the engine.
  */
 int
 dlck_exec_join(struct dlck_exec *de);
 
 /**
- * Release batch resources.
+ * Release the execution descriptor's per-target resources.
  *
  * Some ULTs may fail to join. In this case their related resources are left so the potentially
  * running ULTs won't crash. Please check \p de's join_fail to see if a ULT failed to join.
