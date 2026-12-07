@@ -3291,6 +3291,11 @@ rpt_create(struct ds_pool *pool, uint32_t master_rank, uint32_t pm_ver,
 	if (rc != ABT_SUCCESS)
 		D_GOTO(free, rc = dss_abterr2der(rc));
 
+	/* Pin the pool before the rpt becomes visible via rpt_insert(), the rpt can be looked up
+	 * (e.g. by rebuild IV refresh) while rebuild_tgt_prepare() yields. Put in rpt_destroy().
+	 */
+	ds_pool_get(pool);
+	rpt->rt_pool = pool;
 	uuid_copy(rpt->rt_pool_uuid, pool->sp_uuid);
 	rpt->rt_reported_toberb_objs = 0;
 	rpt->rt_reported_obj_cnt = 0;
@@ -3475,11 +3480,6 @@ rebuild_tgt_prepare(struct ds_pool *pool, struct rebuild_scan_in *rsi,
 		rebuild_pool_tls_destroy(pool_tls);
 		D_GOTO(out, rc);
 	}
-
-	ABT_mutex_lock(rpt->rt_lock);
-	ds_pool_get(pool);
-	rpt->rt_pool = pool; /* pin it */
-	ABT_mutex_unlock(rpt->rt_lock);
 
 	*p_rpt = rpt;
 out:
