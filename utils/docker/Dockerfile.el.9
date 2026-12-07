@@ -126,7 +126,7 @@ RUN --mount=type=bind,source=utils/build/install_deps.sh,target=/tmp/daos/utils/
     --mount=type=bind,source=utils/rpms/daos.spec,target=/tmp/daos/utils/rpms/daos.spec \
     [ "$DAOS_DEPS_INSTALL" != "yes" ] || { \
         export DAOS_DEPS_EXT_REPO="${DAOS_DEPS_EXT_REPO}" && \
-        /tmp/daos/utils/build/install_deps.sh; \
+        /tmp/daos/utils/build/install_deps.sh el9; \
         sudo dnf clean all; \
     }
 
@@ -168,6 +168,7 @@ RUN --mount=type=bind,source=utils/rpms,target=/home/daos/pre/utils/rpms \
     { \
         set -- --build-range=deps; \
         [ "$DAOS_PACKAGES_VERIFY" != "no" ] || set -- "$@" -Wno-error; \
+        set -- "$@" --rpm-suffix=el9; \
         set -- "$@" /home/daos/rpms; \
         utils/build/build_packages.sh "$@"; \
     }
@@ -210,7 +211,7 @@ ARG DAOS_KEEP_BUILD
 ARG DAOS_BUILD_TYPE
 ARG DAOS_KEEP_SRC=no
 
-# We need to copy the source code into the image as we need read/write copy 
+# We need to copy the source code into the image as we need read/write copy
 # of raft source code. Otherwise we would not be able to build it:
 # make -C src/rdb/raft/ BUILDDIR=/home/daos/daos/build/release/clang/src/rdb/raft/src GCOV_CCFLAGS= tests_main
 # make: Entering directory '/home/daos/daos/src/rdb/raft'
@@ -318,7 +319,7 @@ RUN --mount=type=bind,source=utils/scripts/install-$INSTALL_SCRIPT_SUFFIX,target
 
 # Add DAOS agent users
 RUN useradd --no-log-init --user-group --create-home --shell /bin/bash \
-            daos_agent && \
+        daos_agent && \
     echo "daos_agent:daos_agent" | chpasswd
 
 # Create directory for DAOS runtime
