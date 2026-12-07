@@ -3015,8 +3015,8 @@ cont_ec_aggregate_cb(struct ds_cont_child *cont, daos_epoch_range_t *epr,
 	 */
 	ec_agg_param->ap_min_unagg_eph = DAOS_EPOCH_MAX;
 	switch (ec_agg_range_begin(range, epr, flags & VOS_AGG_FL_FORCE_SCAN, cont->sc_ec_agg_eph,
-				   cont->sc_pool->spc_map_version, d_hlc_get(),
-				   cont->sc_ec_nontx_timestamp, &cont->sc_ec_update_timestamp)) {
+				   cont->sc_pool->spc_map_version, cont->sc_ec_nontx_timestamp,
+				   cont->sc_ec_update_timestamp)) {
 	case EC_AGG_RANGE_SKIP:
 		D_DEBUG(DB_EPC,
 			DF_CONT " range " DF_X64 "-" DF_X64 " does not continue " DF_X64 "\n",

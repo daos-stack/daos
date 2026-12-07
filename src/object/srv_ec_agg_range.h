@@ -87,24 +87,18 @@ ec_agg_range_skip_key(const struct ec_agg_range *ar, daos_epoch_t last_write)
  *				epoch does not say what was processed for this scan.
  * \param[in] agg_eph		EC aggregation epoch of the shard.
  * \param[in] map_ver		Pool map version of the target.
- * \param[in] now		Current HLC.
  * \param[in] nontx_ts		Timestamp of the last update without DTX of the container shard,
  *				or of the creation of the container child if that is later. Zero
  *				if it is not known.
- * \param[in,out] update_ts	Timestamp of the last update of the container shard, kept in
- *				memory only.
+ * \param[in] update_ts	Timestamp of the last update of the container shard, kept in
+ *				memory only: it starts as the time the container child was
+ *				created. Zero if it is not known.
  */
 static inline enum ec_agg_range_act
 ec_agg_range_begin(struct ec_agg_range *ar, const daos_epoch_range_t *epr, bool force_scan,
-		   daos_epoch_t agg_eph, uint32_t map_ver, daos_epoch_t now, daos_epoch_t nontx_ts,
-		   daos_epoch_t *update_ts)
+		   daos_epoch_t agg_eph, uint32_t map_ver, daos_epoch_t nontx_ts,
+		   daos_epoch_t update_ts)
 {
-	/* Not known after a restart. Whatever was written before is older than now, and is not
-	 * skipped until the aggregation epoch passes it.
-	 */
-	if (*update_ts == 0)
-		*update_ts = now;
-
 	ar->ar_hi         = epr->epr_hi;
 	ar->ar_agg_eph    = agg_eph;
 	ar->ar_map_ver    = map_ver;
@@ -125,7 +119,8 @@ ec_agg_range_begin(struct ec_agg_range *ar, const daos_epoch_range_t *epr, bool 
 	else if (epr->epr_lo > 0)
 		ar->ar_filter_eph = epr->epr_lo - 1;
 
-	if (ar->ar_filter_eph != 0 && ar->ar_filter_eph >= *update_ts)
+	/* Without the timestamp of the last update the range is never idle. */
+	if (ar->ar_filter_eph != 0 && update_ts != 0 && ar->ar_filter_eph >= update_ts)
 		return EC_AGG_RANGE_IDLE;
 
 	ar->ar_key_filter = nontx_ts != 0 && ar->ar_filter_eph >= nontx_ts;

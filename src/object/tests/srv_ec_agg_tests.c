@@ -44,7 +44,7 @@ map_update(struct shard *sh)
 
 /** One call of cont_ec_aggregate_cb(), with the same order of the steps. */
 static int
-range_cb(struct shard *sh, daos_epoch_t lo, daos_epoch_t hi, bool force_scan, daos_epoch_t now)
+range_cb(struct shard *sh, daos_epoch_t lo, daos_epoch_t hi, bool force_scan)
 {
 	struct ec_agg_range ar;
 	daos_epoch_range_t  epr       = {.epr_lo = lo, .epr_hi = hi};
@@ -56,8 +56,8 @@ range_cb(struct shard *sh, daos_epoch_t lo, daos_epoch_t hi, bool force_scan, da
 	if (!sh->sh_valid)
 		return ec_agg_range_no_boundary(force_scan);
 
-	switch (ec_agg_range_begin(&ar, &epr, force_scan, sh->sh_agg_eph, sh->sh_map_ver, now, 0,
-				   &sh->sh_update_ts)) {
+	switch (ec_agg_range_begin(&ar, &epr, force_scan, sh->sh_agg_eph, sh->sh_map_ver, 0,
+				   sh->sh_update_ts)) {
 	case EC_AGG_RANGE_SKIP:
 		return 0;
 	case EC_AGG_RANGE_IDLE:
@@ -93,32 +93,38 @@ shard_init(struct shard *sh, daos_epoch_t agg_eph, daos_epoch_t update_ts)
 	sh->sh_min_unagg = DAOS_EPOCH_MAX;
 }
 
-/* After a restart nothing is known about the last update: what was written before the first round
- * must be scanned, whatever the upper bound of the first range is.
+/* After a restart the timestamp of the last update is the time the container child was created,
+ * 500: what was written before must be scanned, whatever the upper bound of the first range is.
  */
 static void
 restart_scans_until_epoch_passes(void **state)
 {
 	struct shard sh;
 
-	shard_init(&sh, 100, 0);
+	shard_init(&sh, 100, 500);
 
-	/* first round at 500: a write at 490 is above the upper bound of the range */
-	assert_int_equal(range_cb(&sh, 0, 480, false, 500), 0);
+	/* first round: a write at 490 is above the upper bound of the range */
+	assert_int_equal(range_cb(&sh, 0, 480, false), 0);
 	assert_int_equal(sh.sh_scans, 1);
-	assert_int_equal(sh.sh_update_ts, 500);
 	assert_int_equal(sh.sh_agg_eph, 480);
 
 	/* so the next round is not idle */
-	assert_int_equal(range_cb(&sh, 0, 520, false, 540), 0);
+	assert_int_equal(range_cb(&sh, 0, 520, false), 0);
 	assert_int_equal(sh.sh_scans, 2);
 	assert_int_equal(sh.sh_agg_eph, 520);
 
 	/* the epoch passed the restart, idle from now on */
-	assert_int_equal(range_cb(&sh, 0, 560, false, 580), 0);
+	assert_int_equal(range_cb(&sh, 0, 560, false), 0);
 	assert_int_equal(sh.sh_scans, 2);
 	assert_int_equal(sh.sh_agg_eph, 560);
 	assert_int_equal(sh.sh_report, 560);
+
+	/* never idle without the timestamp */
+	shard_init(&sh, 100, 0);
+	assert_int_equal(range_cb(&sh, 0, 480, false), 0);
+	assert_int_equal(range_cb(&sh, 0, 520, false), 0);
+	assert_int_equal(sh.sh_scans, 2);
+	assert_int_equal(sh.sh_agg_eph, 520);
 }
 
 /* Neither range is iterated and both return 0, but only the one which continues the aggregation
@@ -130,13 +136,13 @@ idle_range_vs_tail_range(void **state)
 	struct shard sh;
 
 	shard_init(&sh, 100, 90);
-	assert_int_equal(range_cb(&sh, 101, 150, false, 200), 0);
+	assert_int_equal(range_cb(&sh, 101, 150, false), 0);
 	assert_int_equal(sh.sh_scans, 0);
 	assert_int_equal(sh.sh_agg_eph, 150);
 	assert_int_equal(sh.sh_report, 150);
 
 	shard_init(&sh, 100, 90);
-	assert_int_equal(range_cb(&sh, 102, 150, false, 200), 0);
+	assert_int_equal(range_cb(&sh, 102, 150, false), 0);
 	assert_int_equal(sh.sh_scans, 0);
 	assert_int_equal(sh.sh_agg_eph, 100);
 	assert_int_equal(sh.sh_report, 100);
@@ -152,21 +158,21 @@ tail_range_after_incomplete_range(void **state)
 
 	shard_init(&sh, 100, 300);
 	sh.sh_min_unagg = 150;
-	assert_int_equal(range_cb(&sh, 0, 200, false, 420), 0);
+	assert_int_equal(range_cb(&sh, 0, 200, false), 0);
 	assert_int_equal(sh.sh_scans, 1);
 	assert_int_equal(sh.sh_agg_eph, 149);
 	assert_int_equal(sh.sh_report, 149);
 
-	assert_int_equal(range_cb(&sh, 201, 400, false, 420), 0);
+	assert_int_equal(range_cb(&sh, 201, 400, false), 0);
 	assert_int_equal(sh.sh_scans, 1);
 	assert_int_equal(sh.sh_agg_eph, 149);
 	assert_int_equal(sh.sh_report, 149);
 
 	/* the leader aggregated the replica */
 	sh.sh_min_unagg = DAOS_EPOCH_MAX;
-	assert_int_equal(range_cb(&sh, 0, 200, false, 460), 0);
+	assert_int_equal(range_cb(&sh, 0, 200, false), 0);
 	assert_int_equal(sh.sh_agg_eph, 200);
-	assert_int_equal(range_cb(&sh, 201, 440, false, 460), 0);
+	assert_int_equal(range_cb(&sh, 201, 440, false), 0);
 	assert_int_equal(sh.sh_scans, 3);
 	assert_int_equal(sh.sh_agg_eph, 440);
 	assert_int_equal(sh.sh_report, 440);
@@ -184,41 +190,41 @@ forced_scan_finds_older_replica(void **state)
 
 	shard_init(&sh, 300, 350);
 	sh.sh_min_unagg = 150;
-	assert_int_equal(range_cb(&sh, 0, 200, true, 420), EC_AGG_RANGE_HELD);
+	assert_int_equal(range_cb(&sh, 0, 200, true), EC_AGG_RANGE_HELD);
 	assert_int_equal(sh.sh_scans, 1);
 	assert_int_equal(sh.sh_agg_eph, 300);
 	assert_int_equal(sh.sh_report, 149);
 
 	/* next round, the same */
-	assert_int_equal(range_cb(&sh, 0, 200, true, 460), EC_AGG_RANGE_HELD);
+	assert_int_equal(range_cb(&sh, 0, 200, true), EC_AGG_RANGE_HELD);
 	assert_int_equal(sh.sh_scans, 2);
 	assert_int_equal(sh.sh_report, 149);
 
 	/* the leader aggregated the replica: the forced scan goes over both ranges */
 	sh.sh_min_unagg = DAOS_EPOCH_MAX;
-	assert_int_equal(range_cb(&sh, 0, 200, true, 500), EC_AGG_RANGE_DONE);
+	assert_int_equal(range_cb(&sh, 0, 200, true), EC_AGG_RANGE_DONE);
 	assert_int_equal(sh.sh_agg_eph, 300);
 	assert_int_equal(sh.sh_report, 200);
-	assert_int_equal(range_cb(&sh, 201, 480, true, 500), EC_AGG_RANGE_DONE);
+	assert_int_equal(range_cb(&sh, 201, 480, true), EC_AGG_RANGE_DONE);
 	assert_int_equal(sh.sh_agg_eph, 480);
 	assert_int_equal(sh.sh_report, 480);
 
 	/* the same if the replica is right at the aggregation epoch */
 	shard_init(&sh, 150, 350);
 	sh.sh_min_unagg = 150;
-	assert_int_equal(range_cb(&sh, 0, 200, true, 420), EC_AGG_RANGE_HELD);
+	assert_int_equal(range_cb(&sh, 0, 200, true), EC_AGG_RANGE_HELD);
 	assert_int_equal(sh.sh_agg_eph, 150);
 	assert_int_equal(sh.sh_report, 149);
 	/* and for an incremental scan */
 	shard_init(&sh, 150, 350);
 	sh.sh_min_unagg = 150;
-	assert_int_equal(range_cb(&sh, 0, 200, false, 420), EC_AGG_RANGE_HELD);
+	assert_int_equal(range_cb(&sh, 0, 200, false), EC_AGG_RANGE_HELD);
 	assert_int_equal(sh.sh_report, 149);
 
 	/* a replica above the aggregation epoch holds it back as before, the range is done */
 	shard_init(&sh, 100, 350);
 	sh.sh_min_unagg = 150;
-	assert_int_equal(range_cb(&sh, 0, 200, true, 420), EC_AGG_RANGE_DONE);
+	assert_int_equal(range_cb(&sh, 0, 200, true), EC_AGG_RANGE_DONE);
 	assert_int_equal(sh.sh_agg_eph, 149);
 	assert_int_equal(sh.sh_report, 149);
 }
@@ -237,29 +243,29 @@ forced_scan_retried(void **state)
 	shard_init(&sh, 300, 350);
 	for (round = 0; round < 2; round++) {
 		sh.sh_min_unagg = DAOS_EPOCH_MAX;
-		assert_int_equal(range_cb(&sh, 0, 100, true, 420), EC_AGG_RANGE_DONE);
+		assert_int_equal(range_cb(&sh, 0, 100, true), EC_AGG_RANGE_DONE);
 		assert_int_equal(sh.sh_agg_eph, 300);
 		assert_int_equal(sh.sh_report, 100);
 
 		sh.sh_min_unagg = 150;
-		assert_int_equal(range_cb(&sh, 101, 200, true, 420), EC_AGG_RANGE_HELD);
+		assert_int_equal(range_cb(&sh, 101, 200, true), EC_AGG_RANGE_HELD);
 		assert_int_equal(sh.sh_agg_eph, 300);
 		assert_int_equal(sh.sh_report, 149);
 	}
 
 	/* the leader aggregated the replica */
 	sh.sh_min_unagg = DAOS_EPOCH_MAX;
-	assert_int_equal(range_cb(&sh, 0, 100, true, 500), EC_AGG_RANGE_DONE);
+	assert_int_equal(range_cb(&sh, 0, 100, true), EC_AGG_RANGE_DONE);
 	assert_int_equal(sh.sh_report, 100);
-	assert_int_equal(range_cb(&sh, 101, 200, true, 500), EC_AGG_RANGE_DONE);
+	assert_int_equal(range_cb(&sh, 101, 200, true), EC_AGG_RANGE_DONE);
 	assert_int_equal(sh.sh_report, 200);
-	assert_int_equal(range_cb(&sh, 201, 480, true, 500), EC_AGG_RANGE_DONE);
+	assert_int_equal(range_cb(&sh, 201, 480, true), EC_AGG_RANGE_DONE);
 	assert_int_equal(sh.sh_agg_eph, 480);
 	assert_int_equal(sh.sh_report, 480);
 
 	/* an incremental scan reports the aggregation epoch as before */
 	shard_init(&sh, 300, 350);
-	assert_int_equal(range_cb(&sh, 201, 480, false, 500), EC_AGG_RANGE_DONE);
+	assert_int_equal(range_cb(&sh, 201, 480, false), EC_AGG_RANGE_DONE);
 	assert_int_equal(sh.sh_agg_eph, 480);
 	assert_int_equal(sh.sh_report, 480);
 }
@@ -276,7 +282,7 @@ map_update_same_epoch(void **state)
 	for (force = 0; force < 2; force++) {
 		shard_init(&sh, 100, 300);
 		sh.sh_map_update = true;
-		assert_int_equal(range_cb(&sh, 0, 200, force, 420), 1);
+		assert_int_equal(range_cb(&sh, 0, 200, force), 1);
 		assert_int_equal(sh.sh_scans, 1);
 		assert_int_equal(sh.sh_map_ver, 6);
 		assert_int_equal(sh.sh_agg_eph, 100);
@@ -287,7 +293,7 @@ map_update_same_epoch(void **state)
 	shard_init(&sh, 100, 300);
 	sh.sh_boundary   = 50;
 	sh.sh_map_update = true;
-	assert_int_equal(range_cb(&sh, 0, 200, false, 420), 1);
+	assert_int_equal(range_cb(&sh, 0, 200, false), 1);
 	assert_int_equal(sh.sh_agg_eph, 50);
 	assert_int_equal(sh.sh_report, 100);
 }
@@ -303,14 +309,14 @@ map_update_during_busy_retry(void **state)
 	shard_init(&sh, 100, 300);
 	sh.sh_busy       = 1;
 	sh.sh_map_update = true;
-	assert_int_equal(range_cb(&sh, 0, 200, false, 420), 1);
+	assert_int_equal(range_cb(&sh, 0, 200, false), 1);
 	assert_int_equal(sh.sh_agg_eph, 100);
 	assert_int_equal(sh.sh_report, 100);
 
 	/* a retry alone is fine */
 	shard_init(&sh, 100, 300);
 	sh.sh_busy = 1;
-	assert_int_equal(range_cb(&sh, 0, 200, false, 420), 0);
+	assert_int_equal(range_cb(&sh, 0, 200, false), 0);
 	assert_int_equal(sh.sh_agg_eph, 200);
 	assert_int_equal(sh.sh_report, 200);
 }
@@ -323,8 +329,8 @@ no_boundary(void **state)
 
 	shard_init(&sh, 100, 300);
 	sh.sh_valid = false;
-	assert_int_equal(range_cb(&sh, 0, 200, true, 420), 1);
-	assert_int_equal(range_cb(&sh, 0, 200, false, 420), 0);
+	assert_int_equal(range_cb(&sh, 0, 200, true), 1);
+	assert_int_equal(range_cb(&sh, 0, 200, false), 0);
 	assert_int_equal(sh.sh_scans, 0);
 	assert_int_equal(sh.sh_agg_eph, 100);
 	assert_int_equal(sh.sh_report, 100);
@@ -340,8 +346,7 @@ object_filter(void **state)
 	daos_epoch_t        ts  = 300;
 
 	/* incremental scan: everything at or below the aggregation epoch was processed */
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 0, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 0, ts), EC_AGG_RANGE_SCAN);
 	assert_true(ec_agg_range_skip_obj(&ar, 100));
 	assert_false(ec_agg_range_skip_obj(&ar, 101));
 	/* not known */
@@ -350,21 +355,18 @@ object_filter(void **state)
 
 	/* same if the range starts right above the aggregation epoch, i.e. after a snapshot */
 	epr.epr_lo = 101;
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 0, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 0, ts), EC_AGG_RANGE_SCAN);
 	assert_true(ec_agg_range_skip_obj(&ar, 100));
 	assert_false(ec_agg_range_skip_obj(&ar, 101));
 
 	/* forced scan: the aggregation epoch does not count, the lower bound is inclusive */
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 420, 0, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 0, ts), EC_AGG_RANGE_SCAN);
 	assert_true(ec_agg_range_skip_obj(&ar, 100));
 	assert_false(ec_agg_range_skip_obj(&ar, 101));
 	assert_false(ec_agg_range_skip_obj(&ar, 150));
 
 	epr.epr_lo = 0;
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 420, 0, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 0, ts), EC_AGG_RANGE_SCAN);
 	assert_false(ec_agg_range_skip_obj(&ar, 1));
 }
 
@@ -379,8 +381,7 @@ key_filter(void **state)
 	/* no write without DTX since the container child was created at 50, which the aggregation
 	 * epoch passed: as for an object, but for a miss of the cache
 	 */
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 50, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 50, ts), EC_AGG_RANGE_SCAN);
 	assert_true(ec_agg_range_skip_key(&ar, 100));
 	assert_false(ec_agg_range_skip_key(&ar, 101));
 	assert_false(ec_agg_range_skip_key(&ar, DAOS_EPOCH_MAX));
@@ -389,45 +390,38 @@ key_filter(void **state)
 	 * is of the xstream and can be older than the child: an entry for a write before a
 	 * migration which the child does not know about.
 	 */
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 110, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 110, ts), EC_AGG_RANGE_SCAN);
 	assert_false(ec_agg_range_skip_key(&ar, 90));
 	/* not known at all */
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 0, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 0, ts), EC_AGG_RANGE_SCAN);
 	assert_false(ec_agg_range_skip_key(&ar, 90));
 
 	/* a migration wrote at 110, above the aggregation epoch: the cache may have an older write
 	 * for the key of what was migrated
 	 */
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 110, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 110, ts), EC_AGG_RANGE_SCAN);
 	assert_false(ec_agg_range_skip_key(&ar, 90));
 	assert_false(ec_agg_range_skip_key(&ar, 100));
 	/* the object filter does not depend on it */
 	assert_true(ec_agg_range_skip_obj(&ar, 100));
 
 	/* the aggregation epoch reached it: everything written by then was visited */
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 110, 5, 420, 110, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 110, 5, 110, ts), EC_AGG_RANGE_SCAN);
 	assert_true(ec_agg_range_skip_key(&ar, 90));
 	assert_true(ec_agg_range_skip_key(&ar, 110));
 	assert_false(ec_agg_range_skip_key(&ar, 111));
 
 	/* forced scan: by the lower bound of the range, which is inclusive */
 	epr.epr_lo = 101;
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 420, 50, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 50, ts), EC_AGG_RANGE_SCAN);
 	assert_true(ec_agg_range_skip_key(&ar, 100));
 	assert_false(ec_agg_range_skip_key(&ar, 101));
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 420, 110, &ts),
-			 EC_AGG_RANGE_SCAN);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, true, 200, 5, 110, ts), EC_AGG_RANGE_SCAN);
 	assert_false(ec_agg_range_skip_key(&ar, 100));
 
 	/* a range which is left to a later round */
 	epr.epr_lo = 102;
-	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 420, 50, &ts),
-			 EC_AGG_RANGE_SKIP);
+	assert_int_equal(ec_agg_range_begin(&ar, &epr, false, 100, 5, 50, ts), EC_AGG_RANGE_SKIP);
 	assert_false(ec_agg_range_skip_key(&ar, 90));
 }
 
@@ -440,13 +434,13 @@ forced_scan_idle(void **state)
 	struct shard sh;
 
 	shard_init(&sh, 300, 90);
-	assert_int_equal(range_cb(&sh, 101, 150, true, 420), 0);
+	assert_int_equal(range_cb(&sh, 101, 150, true), 0);
 	assert_int_equal(sh.sh_scans, 0);
 	assert_int_equal(sh.sh_agg_eph, 300);
 
 	/* written at the lower bound: not idle */
 	shard_init(&sh, 300, 101);
-	assert_int_equal(range_cb(&sh, 101, 150, true, 420), 0);
+	assert_int_equal(range_cb(&sh, 101, 150, true), 0);
 	assert_int_equal(sh.sh_scans, 1);
 	assert_int_equal(sh.sh_filter, 100);
 	assert_int_equal(sh.sh_agg_eph, 300);
