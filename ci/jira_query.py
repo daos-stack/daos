@@ -148,8 +148,8 @@ def main():
     try:
         server = jira.JIRA({'server': 'https://daosio.atlassian.net/'})
         ticket = server.issue(ticket_number, fields=FIELDS)
-    except jira.exceptions.JIRAError:
-        errors.append('Unable to load ticket data')
+    except jira.exceptions.JIRAError as err:
+        errors.append(f'Unable to load ticket data: {err}')
         output = [f'Errors are {",".join(errors)}',
                   f'https://daosio.atlassian.net/browse/{ticket_number}']
         set_output('message', '\n'.join(output))
