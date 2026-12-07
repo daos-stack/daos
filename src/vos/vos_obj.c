@@ -590,14 +590,18 @@ reset:
 
 	rc = vos_tx_end(cont, dth, NULL, NULL, tx_started, NULL, rc);
 	if (dtx_is_valid_handle(dth)) {
-		if (rc == 0)
+		/*
+		 * If the DTX is aborted by race after the local TX being committed, then the
+		 * DTXs in the CoS list have been committed with such local TX, not rollback.
+		 */
+		if (rc == 0 || dth->dth_delay_aborted)
 			dth->dth_cos_done = 1;
 		else
 			dth->dth_cos_done = 0;
 
 		if (daes != NULL)
-			vos_dtx_post_handle(cont, daes, dces, dth->dth_dti_cos_count,
-					    false, rc != 0, false);
+			vos_dtx_post_handle(cont, daes, dces, dth->dth_dti_cos_count, false,
+					    !dth->dth_cos_done, false);
 	}
 
 	if (obj != NULL)
