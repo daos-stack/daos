@@ -10,10 +10,9 @@
  */
 #define D_LOGFAC	DD_FAC(hg)
 
-#include <ctype.h>
-
 #include "crt_internal.h"
 
+#include <ctype.h>
 #include <sys/epoll.h>
 
 static inline int
@@ -629,10 +628,9 @@ static int
 crt_get_opx_info_string(char *provider, char *domain, char *ip,
 			char **string, int start_port, int ctx_idx)
 {
-	int           rc  = 0;
-	int           hfi = -1;
-	size_t        prefix_len;
-	char         *end = NULL;
+	int           rc = 0;
+	int           hfi;
+	char         *end;
 	unsigned long val;
 
 	/*
@@ -640,21 +638,15 @@ crt_get_opx_info_string(char *provider, char *domain, char *ip,
 	 * card (e.g. hfi1_0), which is what the DAOS control plane derives for an OPX
 	 * fabric interface.
 	 */
-	if (strncmp(domain, "hfi1_", 5) == 0) {
-		prefix_len = 5;
-	} else {
+	if (strncmp(domain, "hfi1_", 5) != 0 || !isdigit((unsigned char)domain[5])) {
 		D_ERROR("Invalid OPX domain name '%s', expected hfi1_<hfi>.\n", domain);
 		D_GOTO(out, rc = -DER_INVAL);
 	}
 
-	if (!isdigit((unsigned char)domain[prefix_len])) {
-		D_ERROR("Invalid OPX domain name '%s': missing HFI number.\n", domain);
-		D_GOTO(out, rc = -DER_INVAL);
-	}
 	errno = 0;
-	val   = strtoul(&domain[prefix_len], &end, 10);
+	val   = strtoul(domain + 5, &end, 10);
 	if (errno != 0 || *end != '\0' || val > INT_MAX) {
-		D_ERROR("Invalid OPX domain name '%s': bad HFI number.\n", domain);
+		D_ERROR("Invalid OPX domain name '%s', expected hfi1_<hfi>.\n", domain);
 		D_GOTO(out, rc = -DER_INVAL);
 	}
 	hfi = (int)val;
