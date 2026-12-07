@@ -65,10 +65,12 @@ obj_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 	struct checker *ck   = bndl->ck;
 	int             rc;
 
-	CK_PRINTF(ck, CK_OID_FMT "...\n", DP_UOID(entry->ie_oid));
-	CK_INDENT(ck, rc = vos_iter_check(ih, ck));
-	CK_PRINTFL_RC(ck, rc, CK_OID_FMT, DP_UOID(entry->ie_oid));
-	dlck_status_set(&bndl->xa->status, &ck->ck_status);
+	if (bndl->xa->ctrl->scope.objects) {
+		CK_PRINTF(ck, CK_OID_FMT "...\n", DP_UOID(entry->ie_oid));
+		CK_INDENT(ck, rc = vos_iter_check(ih, ck));
+		CK_PRINTFL_RC(ck, rc, CK_OID_FMT, DP_UOID(entry->ie_oid));
+		dlck_status_set(&bndl->xa->status, &ck->ck_status);
+	}
 
 	/** continue checking other objects even if this one failed */
 	return 0;
@@ -86,6 +88,11 @@ objs_process(daos_handle_t coh, struct bundle *bndl)
 	vos_iter_param_t        param   = {0};
 	struct vos_iter_anchors anchors = {0};
 	int                     rc;
+
+	if (!bndl->xa->ctrl->scope.objects) {
+		CK_PRINTF(bndl->ck, "Check oid(s): skipped.\n");
+		/** Continue with calling the iterator to go down the VOS tree. */
+	}
 
 	param.ip_hdl        = coh;
 	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
@@ -119,19 +126,24 @@ cont_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 	struct xstream_arg *xa      = bndl->xa;
 	struct checker     *main_ck = &xa->ctrl->checker;
 	struct checker     *ck      = bndl->ck;
+	struct checker     *eff_ck  = xa->ctrl->scope.containers ? ck : NULL;
 	bool                fi_reenable;
 	const uint64_t      exp_fail_locs[] = {DLCK_FAULT_CONT_DOES_NOT_EXIST, 0};
 	daos_handle_t       coh;
 	int                 rc;
 
 	checker_fi_entry(exp_fail_locs, &fi_reenable);
-	rc = vos_cont_open_ex(param->ip_hdl, entry->ie_couuid, ck, &coh);
+	rc = vos_cont_open_ex(param->ip_hdl, entry->ie_couuid, eff_ck, &coh);
 	CONT_REPORT_RESULT(main_ck, xa->xs->tgt_id, entry->ie_couuid, rc,
 			   ck->ck_status.warnings_num);
 	checker_fi_exit(fi_reenable);
 	/** vos_cont_open_ex() is fully instrumented, so rc is already accounted for in the
-	 * checker's status. */
-	dlck_status_set(&xa->status, &ck->ck_status);
+	 * checker's status if provided. */
+	if (eff_ck == NULL) {
+		dlck_status_set_rc(&xa->status, rc);
+	} else {
+		dlck_status_set(&xa->status, &eff_ck->ck_status);
+	}
 	if (rc == DER_SUCCESS) {
 		objs_process(coh, bndl);
 		(void)vos_cont_close(coh);
@@ -154,6 +166,11 @@ conts_process(struct xstream_arg *xa, daos_handle_t poh, struct checker *ck)
 	struct vos_iter_anchors anchors = {0};
 	struct bundle           cb_arg  = {.xa = xa, .ck = ck};
 	int                     rc;
+
+	if (!xa->ctrl->scope.containers) {
+		CK_PRINTF(ck, "Check container(s): skipped.\n");
+		/** Continue with calling the iterator to go down the VOS tree. */
+	}
 
 	param.ip_hdl        = poh;
 	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
@@ -178,6 +195,7 @@ static void
 pool_process(struct xstream_arg *xa, struct dlck_file *file, struct checker *ck)
 {
 	struct checker *main_ck = &xa->ctrl->checker;
+	struct checker *eff_ck  = xa->ctrl->scope.pools ? ck : NULL;
 	char           *path    = NULL;
 	bool            fi_reenable;
 	const uint64_t  exp_fail_locs[] = {DLCK_FAULT_POOL_NVME_HEALTH,
@@ -215,13 +233,22 @@ pool_process(struct xstream_arg *xa, struct dlck_file *file, struct checker *ck)
 		goto report;
 	}
 
+	if (!xa->ctrl->scope.pools) {
+		CK_PRINTF(ck, "Check pool(s): skipped.\n");
+		/** Continue with going down the VOS tree. */
+	}
+
 	checker_fi_entry(exp_fail_locs, &fi_reenable);
-	rc = vos_pool_open_metrics(path, file->po_uuid, DLCK_POOL_OPEN_FLAGS, NULL, ck, &poh);
+	rc = vos_pool_open_metrics(path, file->po_uuid, DLCK_POOL_OPEN_FLAGS, NULL, eff_ck, &poh);
 	checker_fi_exit(fi_reenable);
 	POOL_REPORT_RESULT(main_ck, xa->xs->tgt_id, file->po_uuid, rc, ck->ck_status.warnings_num);
 	/** vos_pool_open_metrics() is fully instrumented, so rc is already accounted for in the
-	 * checker's status. */
-	dlck_status_set(&xa->status, &ck->ck_status);
+	 * checker's status if provided. */
+	if (eff_ck == NULL) {
+		dlck_status_set_rc(&xa->status, rc);
+	} else {
+		dlck_status_set(&xa->status, &eff_ck->ck_status);
+	}
 	if (rc == DER_SUCCESS) {
 		conts_process(xa, poh, ck);
 		(void)vos_pool_close(poh);
