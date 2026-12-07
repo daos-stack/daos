@@ -691,10 +691,13 @@ cont_child_alloc_ref(void *co_uuid, unsigned int ksize, void *po_uuid,
 	if (cont == NULL)
 		return -DER_NOMEM;
 
-	/* What was written without DTX before is not known. The write timestamp cache of the keys
-	 * can be older than this container child: it belongs to the xstream.
+	/* What was written before is not known, e.g. after a restart: it is older than now, so EC
+	 * aggregation is not idle until its epoch passes this time. The same for what was written
+	 * without DTX: the write timestamp cache of the keys can be older than this container
+	 * child, it belongs to the xstream.
 	 */
-	cont->sc_ec_nontx_timestamp = d_hlc_get();
+	cont->sc_ec_update_timestamp = d_hlc_get();
+	cont->sc_ec_nontx_timestamp  = cont->sc_ec_update_timestamp;
 
 	rc = ABT_mutex_create(&cont->sc_open_mutex);
 	if (rc != ABT_SUCCESS) {

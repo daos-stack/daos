@@ -136,7 +136,8 @@ struct ds_cont_child {
 	uint64_t		*sc_query_stable_eph;
 	/**
 	 * Timestamp of last EC update, which is used by aggregation to check
-	 * if it needs to do EC aggregate.
+	 * if it needs to do EC aggregate. In memory only, starts as the time
+	 * the container child was created.
 	 */
 	uint64_t		sc_ec_update_timestamp;
 	/* Timestamp of the last EC update without DTX (migration), it is not seen by the write
