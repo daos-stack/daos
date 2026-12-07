@@ -63,14 +63,15 @@ class CartMultiproviderOneNodeTest(Test):
     def test_multiprovider(self):
         """Check both providers against both ranks and cross-provider bulk forwarding.
 
-        :avocado: tags=all,daily_regression,vm
+        :avocado: tags=all,daily_regression
+        :avocado: tags=vm
         :avocado: tags=cart,rpc,one_node,multiprovider
         :avocado: tags=CartMultiproviderOneNodeTest,test_multiprovider
         """
         name = self.params.get("binary", "/run/multiprovider/", "test_multiprovider")
         binary = shutil.which(name)
         if binary is None and name == "test_multiprovider":
-            binary = shutil.which(os.path.join("/usr/lib/daos/TESTING/tests", name))
+            binary = shutil.which(os.path.join(self.prefix, "lib/daos/TESTING/tests", name))
         if binary is None:
             self.fail(f"Cannot find executable {name}")
 
