@@ -2869,6 +2869,12 @@ ds_cont_eph_report(struct ds_pool *pool)
 				  rc, DF_CONT ": Failed to update EC agg report IV.",
 				  DP_CONT(pool->sp_uuid, ec_eph->cte_cont_uuid));
 		}
+
+		/* The IV update is handled locally without yield on the IV master (PS leader),
+		 * yield explicitly to not monopolize the xstream when there are many containers.
+		 */
+		if (cont_num % 10 == 0)
+			dss_sleep(0);
 	}
 	D_FREE(failed_tgts);
 

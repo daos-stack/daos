@@ -114,6 +114,8 @@ struct cont_track_eph_leader {
 	daos_epoch_t             cte_rdb_ec_agg_eph; /* EC agg epoch in RDB */
 	struct rank_eph		*cte_server_ephs;
 	d_list_t                 cte_list;
+	/* link to cont_svc::cs_cont_ephs_leader_hash, only when !cte_deleted */
+	d_list_t                 cte_hlink;
 	int                      cte_servers_num;
 	uint32_t                 cte_deleted : 1;
 	/* TS of the last successful boundary push to the ranks */
@@ -147,6 +149,8 @@ struct cont_svc {
 	/* Manage the EC aggregation epoch and stable epoch */
 	struct sched_request   *cs_cont_ephs_leader_req;
 	d_list_t		cs_cont_ephs_leader_list; /* link cont_track_eph_leader */
+	/* Lookup cont_track_eph_leader by container UUID, the list above can be very long */
+	struct d_hash_table     cs_cont_ephs_leader_hash;
 	ABT_mutex               cs_cont_ephs_mutex;       /* protect cs_cont_ephs_leader_list */
 };
 
