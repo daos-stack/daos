@@ -1532,19 +1532,23 @@ dkey_fetch(struct vos_io_context *ioc, daos_key_t *dkey)
 	int                      flags = 0;
 	bool			 has_cond;
 	bool			 standalone = ioc->ic_cont->vc_pool->vp_sysdb;
+	bool                     no_sub;
 
 	rc = obj_tree_init(obj);
 	if (rc != 0)
 		return rc;
 
+	no_sub = ioc->ic_iod_nr == 0 ||
+		 (ioc->ic_skip_akey_support && (ioc->ic_check_existence || ioc->ic_read_ts_only));
+
 	if (ioc->ic_skip_akey_support) {
 		flags |= SUBTR_FLAT;
-		if (ioc->ic_iods[0].iod_type == DAOS_IOD_ARRAY)
+		if (!no_sub && ioc->ic_iods[0].iod_type == DAOS_IOD_ARRAY)
 			flags |= SUBTR_EVT;
 	}
 
 	rc = key_tree_prepare(obj, obj->obj_toh, VOS_BTR_DKEY, dkey, flags, DAOS_INTENT_DEFAULT,
-			      &krec, &toh, ioc->ic_ts_set);
+			      &krec, no_sub ? NULL : &toh, ioc->ic_ts_set);
 	if (stop_check(ioc, VOS_COND_FETCH_MASK | VOS_OF_COND_PER_AKEY, NULL,
 		       &rc, true)) {
 		D_DEBUG(DB_IO, "Stop fetch "DF_UOID": "DF_RC"\n", DP_UOID(obj->obj_id),
@@ -1588,6 +1592,9 @@ dkey_fetch(struct vos_io_context *ioc, daos_key_t *dkey)
 	}
 
 fetch_akey:
+	if (ioc->ic_iod_nr == 0)
+		goto out;
+
 	if (krec->kr_bmap & KREC_BF_NO_AKEY) {
 		iod_set_cursor(ioc, 0);
 		rc = fetch_value(ioc, &ioc->ic_iods[0], toh, &ioc->ic_epr, standalone);
