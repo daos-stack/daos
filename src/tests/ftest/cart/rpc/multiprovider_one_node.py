@@ -10,7 +10,7 @@ import tempfile
 import time
 from contextlib import ExitStack
 
-from avocado import Test
+from apricot import Test
 
 
 class CartMultiproviderOneNodeTest(Test):
