@@ -27,8 +27,10 @@ struct ddb_ctx;
  *
  * @retval 0			Success.
  * @retval -DER_INVAL		path or db_path is not a valid VOS target path.
- * @retval -DER_NO_SERVICE	SPDK cannot be re-initialized in this process (already reported
+ * @retval -DER_ALREADY		SPDK cannot be re-initialized in this process (already reported
  *				through ctx).
+ * @retval -DER_NO_SERVICE	VOS failed to initialize. Only the DAOS log tells why: the caller
+ *				must report it.
  * @retval -DER_NOTSUPPORTED	The DB path is not configured in MD-on-SSD mode: no WAL to open.
  * @retval -DER_NONEXIST	The system DB has no meta/WAL blob for the pool/target.
  * @retval -DER_UNINIT		The meta or WAL header has a bad magic.
@@ -37,7 +39,7 @@ struct ddb_ctx;
  * @retval -DER_DF_INVAL	The meta or WAL header has a valid checksum but an inconsistent
  *				content (details in the DAOS log).
  * @retval -DER_NOMEM		Out of memory.
- * @retval <0			Other VOS or SPDK error.
+ * @retval <0			Other BIO or system error.
  */
 int
 dw_open(const char *path, const char *db_path, struct ddb_ctx *ctx, struct bio_meta_context **mc);
