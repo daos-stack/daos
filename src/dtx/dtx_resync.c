@@ -236,8 +236,13 @@ dtx_status_handle_one(struct ds_cont_child *cont, struct dtx_resync_head *drh,
 		if (last_err == rc)
 			dss_sleep(50);
 
-		/* Fall through. */
+		D_GOTO(out, rc = DSHR_NEED_RETRY);
 	case -DER_INPROGRESS:
+		/* Avoid busy retry (and log flood) if remote keeps replying in-progress. */
+		if (last_err == rc)
+			dss_sleep(10);
+
+		D_GOTO(out, rc = DSHR_NEED_RETRY);
 	case -DER_TIMEDOUT:
 		D_GOTO(out, rc = DSHR_NEED_RETRY);
 	case DTX_ST_PREPARED: {

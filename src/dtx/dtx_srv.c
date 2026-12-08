@@ -467,16 +467,35 @@ dtx_coll_handler(crt_rpc_t *rpc)
 		D_GOTO(out, rc = len);
 
 	if (opc == DTX_COLL_CHECK) {
+		int	nonexist = 0;
+		int	checked = 0;
+
 		for (i = 0; i < len; i++) {
-			if (bitmap == NULL || isset(bitmap, i))
+			if (bitmap == NULL || isset(bitmap, i)) {
+				checked++;
+				if (results[i] == -DER_NONEXIST) {
+					nonexist++;
+				} else if (results[i] == -DER_TX_UNCERTAIN) {
+					/* May have been aggregated, see dtx_coll_local_one(). */
+					dtx_merge_check_result(&rc, -DER_NONEXIST);
+					continue;
+				}
 				dtx_merge_check_result(&rc, results[i]);
+			}
 		}
 
 		/*
 		 * For force check case, if no shard has been committed, we cannot trust the result
 		 * of -DER_NONEXIST, instead, returning -DER_INPROGRESS to make the leader to retry.
+		 *
+		 * But if none of the local targets has the DTX (neither active nor committed, and
+		 * the committed DTX tables have been indexed, otherwise vos_dtx_check() returns
+		 * -DER_INPROGRESS), and the DTX is newer than the newest aggregated DTX on all of
+		 * them (otherwise -DER_TX_UNCERTAIN), then the DTX was never prepared on this rank,
+		 * for example the engine was restarted before the collective RPC arrived. Returning
+		 * -DER_INPROGRESS for such case will cause the DTX resync leader to retry for ever.
 		 */
-		if (force_check && rc == -DER_NONEXIST)
+		if (force_check && rc == -DER_NONEXIST && (checked == 0 || nonexist != checked))
 			D_GOTO(out, rc = -DER_INPROGRESS);
 	} else {
 		for (i = 0; i < len; i++) {

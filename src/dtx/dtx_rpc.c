@@ -1743,7 +1743,9 @@ dtx_coll_check(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoc
 			for (i = 0; i < len; i++) {
 				if (isset(dce->dce_bitmap, i)) {
 					empty = false;
-					dtx_merge_check_result(&rc1, results[i]);
+					/* See dtx_coll_local_one() for -DER_TX_UNCERTAIN. */
+					dtx_merge_check_result(&rc1, results[i] == -DER_TX_UNCERTAIN ?
+								     -DER_NONEXIST : results[i]);
 				}
 			}
 		}
