@@ -79,7 +79,7 @@ class FaultCatalog:
         "DLCK_FAULT_GETGRNAM"]
 
     DISABLED_FAULTS = [
-        "DAOS_FAULT_DAE_ALLOC"  # DAOS-19969
+        # add here if necessary
     ]
 
     # '  # - id: 131333 # DLCK_FAULT_CREATE_LOG_DIR'
