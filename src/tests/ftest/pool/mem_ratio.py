@@ -72,7 +72,6 @@ class MemRatioTest(TestWithServers):
         kwargs_list = [{"dmg": dmg.copy()}]
         if self.server_managers[0].manager.job.using_control_metadata:
             # Additional pools for MD on SSD
-            _sizes = get_pool_create_percentages(5, self.params.get("size", POOL_NAMESPACE))
             _ratios = [
                 100,
                 None,
@@ -81,9 +80,12 @@ class MemRatioTest(TestWithServers):
                 self.random.randint(51, 75),
                 self.random.randint(26, 50),
                 self.random.randint(1, 25)]
+            _sizes = get_pool_create_percentages(len(_ratios), self.params.get("size",
+                                                                               POOL_NAMESPACE))
+
             kwargs_list[0]["size"] = _sizes[0]
             kwargs_list[0]["mem_ratio"] = _ratios[0]
-            for index in range(1, 5):
+            for index in range(1, len(_ratios)):
                 kwargs_list.append({
                     "dmg": dmg.copy(),
                     "size": _sizes[index],
@@ -93,8 +95,9 @@ class MemRatioTest(TestWithServers):
         # Create pools with different --mem_ratio arguments
         self.log_step(f"Creating {len(kwargs_list)} pool(s)")
         pools = self.get_pools(kwargs_list, dmg=dmg, error_handler=self.check_insufficient_size)
-        if len(kwargs_list) > 1 and len(pools) < 4:
-            self.fail("Test failed to create a minimum of 4 pools with various mem-ratios")
+        if len(pools) < len(kwargs_list):
+            self.fail(f"Test failed to create a minimum of {len(kwargs_list)} pools with "
+                      "various mem-ratios")
 
         # Collect the pool create output values
         data = {}
