@@ -2471,8 +2471,7 @@ rebuild_ec_global_agg_pause(void **state)
 	int              i;
 	int              rc;
 
-	if (!test_runable(arg, 8))
-		return;
+	test_runnable_or_skip(arg, 8);
 
 	for (i = 0; i < EC_PAUSE_OBJ_NR; i++)
 		oids[i] = daos_test_oid_gen(arg->coh, OC_EC_4P2G1, 0, 0, arg->myrank);
