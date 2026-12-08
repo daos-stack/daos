@@ -631,6 +631,24 @@ func TestPromExp_extractEngineLabels(t *testing.T) {
 				"device": "d70505:05:00.0",
 			},
 		},
+		"nvme_dev_state": {
+			input:   "ID: 1/nvme/0000:05:00.0/dev_state",
+			expName: "nvme_dev_state",
+			expLabels: labelMap{
+				"device": "0000:05:00.0",
+			},
+		},
+		"nvme_info": {
+			input:   "ID: 1/nvme/0000:05:00.0/info/11111111-2222-3333-4444-555555555555/SAMSUNG_MZQL23T8HCLS-00A07/S64HNE0R123456/GDC5902Q",
+			expName: "nvme_info",
+			expLabels: labelMap{
+				"device": "0000:05:00.0",
+				"uuid":   "11111111-2222-3333-4444-555555555555",
+				"model":  "SAMSUNG_MZQL23T8HCLS-00A07",
+				"serial": "S64HNE0R123456",
+				"fw_rev": "GDC5902Q",
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			log, buf := logging.NewTestLogger(t.Name())
