@@ -61,7 +61,7 @@ rebuild_ec_internal(void **state, daos_oclass_id_t oclass, int kill_data_nr, int
 
 	/*
 	 * Kill the engines for the first failure, to cover the rebuild and the
-	 * reintegration with inflight IO after a real engine crash/restart.
+	 * reintegration with in-flight IO after a real engine crash/restart.
 	 */
 	rebuild_pools_ranks(&arg, 1, kill_ranks, kill_ranks_num, true);
 
@@ -2504,6 +2504,23 @@ rebuild_ec_global_agg_pause(void **state)
 	rebuild_io_validate(arg, oids, EC_PAUSE_OBJ_NR);
 }
 
+/* A failed assertion can leave an engine fail_loc armed and hang rebuild during pool destroy. */
+static int
+rebuild_ec_fi_teardown(void **state)
+{
+	test_arg_t *arg = *state;
+	int         rc;
+
+	if (arg != NULL && arg->myrank == 0) {
+		rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+		if (rc != 0)
+			print_message("teardown: clearing engine fail_loc failed: " DF_RC "\n",
+				      DP_RC(rc));
+	}
+
+	return test_teardown(state);
+}
+
 static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD0: rebuild all update types with data tgt fail", rebuild_fail_data,
      rebuild_ec_8nodes_rf1_setup, test_teardown},
@@ -2553,8 +2570,8 @@ static const struct CMUnitTest rebuild_tests[] = {
      rebuild_ec_reint_parity_epoch_inflation, rebuild_ec_8nodes_setup, test_teardown},
     {"REBUILD23: EC parity below a newer update after rebuild", rebuild_ec_parity_below_newer,
      rebuild_ec_8nodes_setup, test_teardown},
-    {"REBUILD33: EC rebuild waits for global EC aggregation pause", rebuild_ec_global_agg_pause,
-     rebuild_ec_8nodes_setup, test_teardown},
+    {"REBUILD24: EC rebuild waits for global EC aggregation pause", rebuild_ec_global_agg_pause,
+     rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
 };
 
 int
