@@ -83,7 +83,8 @@ jobs:
     if: inputs.rpm-test-version == ''
     permissions:
       statuses: write
-    uses: daos-stack/actions-lib/.github/workflows/rpm-build.yml@v1
+    # yamllint disable-line rule:line-length
+    uses: "daos-stack/actions-lib/.github/workflows/rpm-build.yml@600bd86e0dd4fb27d69385aabf0d868f796ea446"  # v1
     secrets: inherit
     with:
       NAME: ${{ needs.Variables.outputs.NAME }}
@@ -109,7 +110,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Import commit pragmas
-        uses: daos-stack/action-import-commit-pragmas@v1
+        uses: daos-stack/action-import-commit-pragmas@741541bfc9e36fe972b93cc08ea52bd21dc3c69e  # v1
         with:
           commit-message: ${{ needs.Call-RPM-Build.outputs.dequoted-commit-message }}
       - name: Calculate Functional Testing Matrix
@@ -229,7 +230,7 @@ jobs:
           fetch-depth: 500
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Import commit pragmas
-        uses: daos-stack/action-import-commit-pragmas@v1
+        uses: daos-stack/action-import-commit-pragmas@741541bfc9e36fe972b93cc08ea52bd21dc3c69e  # v1
         with:
           commit-message: ${{ needs.Call-RPM-Build.outputs.dequoted-commit-message }}
       - name: Set variables
@@ -363,7 +364,7 @@ jobs:
           path: ${{ env.STAGE_NAME }}/**/results.xml
       - name: Update commit status
         if: contains(fromJSON('["push", "pull_request"]'), github.event_name)
-        uses: ouzi-dev/commit-status-updater@v2
+        uses: ouzi-dev/commit-status-updater@26588d166ff273fc4c0664517359948f7cdc9bf1  # v2
         with:
           # yamllint disable-line rule:line-length
           name: 'test/Functional on ${{ env.DISTRO_NAME }} ${{ env.COMMIT_STATUS_DISTRO_VERSION && env.COMMIT_STATUS_DISTRO_VERSION || env.DISTRO_VERSION }}'
@@ -389,7 +390,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Import commit pragmas
-        uses: daos-stack/action-import-commit-pragmas@v1
+        uses: daos-stack/action-import-commit-pragmas@741541bfc9e36fe972b93cc08ea52bd21dc3c69e  # v1
         with:
           commit-message: ${{ needs.Call-RPM-Build.outputs.dequoted-commit-message }}
       - name: Calculate Functional Testing Matrix
@@ -500,7 +501,7 @@ jobs:
           fetch-depth: 500
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Import commit pragmas
-        uses: daos-stack/action-import-commit-pragmas@v1
+        uses: daos-stack/action-import-commit-pragmas@741541bfc9e36fe972b93cc08ea52bd21dc3c69e  # v1
         with:
           commit-message: ${{ needs.Call-RPM-Build.outputs.dequoted-commit-message }}
       - name: Set variables
@@ -630,7 +631,7 @@ jobs:
           path: ${{ env.STAGE_NAME }}/**/results.xml
       - name: Update commit status
         if: contains(fromJSON('["push", "pull_request"]'), github.event_name)
-        uses: ouzi-dev/commit-status-updater@v2
+        uses: ouzi-dev/commit-status-updater@26588d166ff273fc4c0664517359948f7cdc9bf1  # v2
         with:
           name: 'test/Functional Hardware ${{ matrix.stage }}'
           status: "${{ job.status }}"
