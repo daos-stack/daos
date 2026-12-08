@@ -9,6 +9,8 @@
 
 #include <stdbool.h>
 
+struct ddb_ctx;
+
 /**
  * Boolean environment variable name allowing to disable the workaround for the "single SPDK/VOS
  * init per process for NVMe-backed pools" limitation.
