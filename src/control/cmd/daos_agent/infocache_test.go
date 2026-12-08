@@ -411,6 +411,38 @@ func TestAgent_cachedFabricInfo_Refresh(t *testing.T) {
 			},
 		},
 	}
+	manualScan := NUMAFabricMap{
+		1: {
+			{
+				Name:        "one",
+				NetDevClass: FabricDevClassManual,
+			},
+			{
+				Name:        "two",
+				NetDevClass: hardware.Infiniband,
+			},
+		},
+		2: {
+			{
+				Name:        "three",
+				NetDevClass: FabricDevClassManual,
+			},
+		},
+	}
+	manualFiltered := NUMAFabricMap{
+		1: {
+			{
+				Name:        "one",
+				NetDevClass: FabricDevClassManual,
+			},
+		},
+		2: {
+			{
+				Name:        "three",
+				NetDevClass: FabricDevClassManual,
+			},
+		},
+	}
 
 	for name, tc := range map[string]struct {
 		nilCache      bool
@@ -441,6 +473,10 @@ func TestAgent_cachedFabricInfo_Refresh(t *testing.T) {
 		"filter out dev class": {
 			fabricResult: scan3,
 			expCached:    scan2,
+		},
+		"manual dev class not filtered": {
+			fabricResult: manualScan,
+			expCached:    manualFiltered,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -640,17 +676,21 @@ func TestAgent_InfoCache_EnableStaticFabricCache(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		ic           *InfoCache
+		getInfoCache func(logging.Logger) *InfoCache
 		startEnabled bool
 		expEnabled   bool
 	}{
 		"nil": {},
 		"disabled": {
-			ic:         newTestInfoCache(t, nil, testInfoCacheParams{disableFabricCache: true}),
+			getInfoCache: func(l logging.Logger) *InfoCache {
+				return newTestInfoCache(t, l, testInfoCacheParams{disableFabricCache: true})
+			},
 			expEnabled: true,
 		},
 		"already enabled": {
-			ic:           newTestInfoCache(t, nil, testInfoCacheParams{}),
+			getInfoCache: func(l logging.Logger) *InfoCache {
+				return newTestInfoCache(t, l, testInfoCacheParams{})
+			},
 			startEnabled: true,
 			expEnabled:   true,
 		},
@@ -659,30 +699,45 @@ func TestAgent_InfoCache_EnableStaticFabricCache(t *testing.T) {
 			log, buf := logging.NewTestLogger(t.Name())
 			defer test.ShowBufferOnFailure(t, buf)
 
-			test.AssertEqual(t, tc.startEnabled, tc.ic.IsFabricCacheEnabled(), "")
+			var ic *InfoCache
+			if tc.getInfoCache != nil {
+				ic = tc.getInfoCache(log)
+			}
+
+			test.AssertEqual(t, tc.startEnabled, ic.IsFabricCacheEnabled(), "")
 
 			nf := NUMAFabricFromConfig(log, cfg)
-			tc.ic.EnableStaticFabricCache(test.Context(t), nf)
+			expMap := copyNUMAFabricMap(nf.numaMap)
+			ic.EnableStaticFabricCache(test.Context(t), nf)
 
-			test.AssertEqual(t, tc.expEnabled, tc.ic.IsFabricCacheEnabled(), "")
-			if tc.ic == nil {
+			test.AssertEqual(t, tc.expEnabled, ic.IsFabricCacheEnabled(), "")
+			if ic == nil {
 				return
 			}
 
 			if tc.expEnabled {
-				item, cleanup, err := tc.ic.cache.Get(test.Context(t), fabricKey)
-				test.CmpErr(t, nil, err)
-				defer cleanup()
+				checkCached := func() {
+					t.Helper()
+					item, cleanup, err := ic.cache.Get(test.Context(t), fabricKey)
+					test.CmpErr(t, nil, err)
+					defer cleanup()
 
-				fabricCache, ok := item.(*cachedFabricInfo)
-				if !ok {
-					t.Fatalf("bad item type %T", item)
+					fabricCache, ok := item.(*cachedFabricInfo)
+					if !ok {
+						t.Fatalf("bad item type %T", item)
+					}
+
+					test.AssertEqual(t, time.Duration(0), fabricCache.refreshInterval, "expected no refresh")
+					if diff := cmp.Diff(expMap, fabricCache.lastResults.numaMap, cmpopts.IgnoreUnexported(FabricInterface{})); diff != "" {
+						t.Fatalf("-want, +got:\n%s", diff)
+					}
 				}
 
-				test.AssertEqual(t, time.Duration(0), fabricCache.refreshInterval, "expected no refresh")
-				if diff := cmp.Diff(nf.numaMap, fabricCache.lastResults.numaMap, cmpopts.IgnoreUnexported(FabricInterface{})); diff != "" {
-					t.Fatalf("-want, +got:\n%s", diff)
-				}
+				checkCached()
+
+				// A forced refresh (e.g. SIGUSR2) must not drop the configured interfaces.
+				test.CmpErr(t, nil, ic.Refresh(test.Context(t)))
+				checkCached()
 			}
 		})
 	}

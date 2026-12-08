@@ -239,7 +239,8 @@ func (cfi *cachedFabricInfo) refresh(ctx context.Context) error {
 	return nil
 }
 
-// filterDevClass prunes non-matching device classes from the map.
+// filterDevClass prunes non-matching device classes from the map. Manually configured
+// interfaces match any device class and are never pruned.
 func (cfi *cachedFabricInfo) filterDevClass(nf *NUMAFabric) error {
 	nfMap, unlock, err := nf.LockedMap()
 	if err != nil {
@@ -249,7 +250,7 @@ func (cfi *cachedFabricInfo) filterDevClass(nf *NUMAFabric) error {
 
 	for numa, fis := range nfMap {
 		for i := 0; i < len(fis); i++ {
-			if fis[i].NetDevClass != cfi.devClass {
+			if fis[i].NetDevClass != cfi.devClass && fis[i].NetDevClass != FabricDevClassManual {
 				fis = append(fis[:i], fis[i+1:]...)
 				i--
 			}
