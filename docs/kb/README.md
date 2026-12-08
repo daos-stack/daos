@@ -10,7 +10,7 @@ find their way around `src/` quickly. Prefer these files over broad searches; fo
    [concepts.md](concepts.md) (vocabulary mapped to code).
 2. For a module, open its card in [modules/](modules/). Cards list purpose, file map, entry points,
    key structs, threading, invariants, and where to look for common tasks.
-3. For cross-module behaviour, open a flow trace in [flows/](flows/). Each is an ordered call chain
+3. For cross-module behavior, open a flow trace in [flows/](flows/). Each is an ordered call chain
    with `file::function` at every hop.
 4. For exhaustive facts, use the generated tables (regenerated from source, never hand-edited):
    - [generated/rpcs.md](generated/rpcs.md): every CaRT RPC opcode -> handler -> file.

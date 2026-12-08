@@ -15,7 +15,7 @@ Overview: [src/engine/README.md](../../../src/engine/README.md). Public server A
 ## Purpose
 
 `daos_engine` is the data-plane process (one per rank). `src/engine` is its runtime, not a
-storage module: it parses arguments, initialises gurt/CaRT/Argobots/SPDK, loads the server
+storage module: it parses arguments, initializes gurt/CaRT/Argobots/SPDK, loads the server
 modules (`libpool.so`, `libobj.so`, ...), creates the xstreams and per-xstream CaRT contexts,
 dispatches incoming RPCs to module handlers through a scheduler, hosts the dRPC server that
 `daos_server` talks to, and provides the ULT, collective and IV helpers every module uses.
@@ -114,7 +114,7 @@ dispatches incoming RPCs to module handlers through a scheduler, hosts the dRPC 
 ## Tests
 
 - `src/engine/tests` (dRPC listener/handler/progress, Argobots stack/perf).
-- Engine behaviour is mostly covered by module tests and `src/tests/ftest/server`.
+- Engine behavior is mostly covered by module tests and `src/tests/ftest/server`.
 
 ## Where to look for...
 

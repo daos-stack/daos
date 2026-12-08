@@ -10,7 +10,7 @@ description: "How to maintain the DAOS knowledge base"
 - Cards start with frontmatter (`id`, `kind`, `depends_on`, `used_by`, `related`; lists in
   `[a, b]` form) that `extract` merges into `generated/graph.json`.
 - Keep cards under ~200 lines with sections: Purpose, File map, Entry points, Key structures,
-  Threading, Invariants and gotchas, Tests, Where to look for. Flows are ordered hop lists plus a
+  Threading, Invariants and pitfalls, Tests, Where to look for. Flows are ordered hop lists plus a
   Mermaid sequence diagram.
 - List every new card in `docs/kb/README.md`. Add a scoped `.github/instructions/*.instructions.md`
   only when it provides concise, actionable guidance worth automatically surfacing for its

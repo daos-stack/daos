@@ -13,7 +13,7 @@ checked against the code; anchors are validated by `utils/kb/kb.py lint`.
    In **both**, delete `utils/kb/benchmark` so the agent can't read the answers.
 2. Ask each question in a **fresh chat** (same model, agent mode), verbatim, with no extra context.
 3. Record per question: score, tool calls, wall time, and any hallucination (a function, file,
-   opcode or behaviour that does not exist).
+   opcode or behavior that does not exist).
 4. Compare the totals per category. The KB is useful if the kb run scores higher with fewer tool
    calls; any hallucination in the kb run that traces back to a card is a KB bug: fix the card.
 

@@ -72,7 +72,7 @@ sequenceDiagram
       - sends `POOL_CREATE` to the elected leader via `rsvc_client`.
    3. On the pool-service leader `src/pool/srv_pool.c::ds_pool_create_handler` opens an rdb
       transaction; `src/pool/srv_pool.c::init_pool_metadata` writes the pool map and properties,
-      `ds_cont_init_metadata()` initialises the container-service KVSs; `rdb_tx_commit()`.
+      `ds_cont_init_metadata()` initializes the container-service KVSs; `rdb_tx_commit()`.
    4. Failures roll back by destroying the targets created in step 1.
 7. Response (service replicas, target ranks, tier sizes) returns via dRPC to step 4.
 
