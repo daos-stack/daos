@@ -2564,6 +2564,15 @@ chk_engine_start(uint64_t gen, uint32_t rank_nr, d_rank_t *ranks, uint32_t polic
 
 		ins->ci_ns_ver = ns_ver;
 	} else {
+		/*
+		 * Remove old CHK leader bookmark, then if current engine become CHK leader
+		 * in subsequent instance, it will scan from scratch instead of resume from
+		 * some stale phase.
+		 */
+		rc = chk_bk_delete_leader();
+		if (rc != 0)
+			goto out_tree;
+
 		rc = chk_iv_ns_create(ins, iv_uuid, leader, ns_ver);
 		if (rc != 0)
 			goto out_tree;
