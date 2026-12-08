@@ -8,11 +8,17 @@
 package security
 
 import (
-	"fmt"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/pkg/errors"
@@ -21,151 +27,355 @@ import (
 	sectest "github.com/daos-stack/daos/src/control/security/test"
 )
 
-func TestLoadPEMData(t *testing.T) {
+func TestSecurity_LoadPEMDAta(t *testing.T) {
+	writeValidPEMFile := func(t *testing.T, path string) {
+		t.Helper()
 
-	goodCertPath := "testdata/certs/daosCA.crt"
-	betterCertPermPath := "testdata/certs/server.crt"
-	badCertPerm := "testdata/certs/badperms.crt"
-	badCertPermError := &badPermsError{badCertPerm, 0666, MaxCertPerm}
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	testCases := []struct {
-		filename string
-		perms    os.FileMode
-		testname string
-		expected string
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+
+		if err := pem.Encode(f, &pem.Block{
+			Type:  "PRIVATE KEY",
+			Bytes: key.X.Bytes(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		writeFile func(t *testing.T, path string)
+		filePerms os.FileMode
+		expErr    error
 	}{
-		{goodCertPath, MaxCertPerm, "GoodCert", ""},
-		{betterCertPermPath, MaxCertPerm, "BetterCertPerms", ""},
-		{badCertPerm, MaxCertPerm, "ImproperPermissions", badCertPermError.Error()},
-	}
+		"good perms": {
+			filePerms: MaxCertPerm,
+		},
+		"tighter perms": {
+			filePerms: 0444,
+		},
+		"too permissive": {
+			filePerms: 0777,
+			expErr:    errors.New("insecure permissions"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, cleanup := test.CreateTestDir(t)
+			defer cleanup()
 
-	// Setup permissions for tests below.
-	if err := os.Chmod(goodCertPath, MaxCertPerm); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(betterCertPermPath, 0444); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(badCertPerm, 0666); err != nil {
-		t.Fatal(err)
-	}
+			filePath := filepath.Join(dir, "test.pem")
 
-	for _, tc := range testCases {
-		t.Run(tc.testname, func(t *testing.T) {
-			result := ""
-			_, err := LoadPEMData(tc.filename, tc.perms)
-			if err != nil {
-				result = err.Error()
+			if tc.writeFile == nil {
+				tc.writeFile = writeValidPEMFile
 			}
-			if strings.Compare(result, tc.expected) != 0 {
-				t.Errorf("result %s; expected %s", result, tc.expected)
+			tc.writeFile(t, filePath)
+
+			if err := os.Chmod(filePath, tc.filePerms); err != nil {
+				t.Fatal(err)
 			}
+
+			_, err := LoadPEMData(filePath, MaxCertPerm)
+
+			test.CmpErr(t, tc.expErr, err)
 		})
 	}
 }
 
-func TestLoadPrivateKey(t *testing.T) {
-	goodKeyPath := "testdata/certs/daosCA.key"
-	badKeyPerm := "testdata/certs/badperms.key"
-	malformed := "testdata/certs/bad.key"
-	toomany := "testdata/certs/toomanypem.key"
-	notkey := "testdata/certs/notkey.crt"
-	badKeyPermError := &badPermsError{badKeyPerm, MaxCertPerm, MaxUserOnlyKeyPerm}
-	malformedError := fmt.Sprintf("%s does not contain PEM data", malformed)
-	toomanyError := "Only one key allowed per file"
-	notkeyError := "PEM Block is not a Private Key"
-
-	// Setup permissions for tests below.
-	if err := os.Chmod(goodKeyPath, MaxUserOnlyKeyPerm); err != nil {
-		t.Fatal(err)
-	}
-	// Intentionallly safe cert perm as it should be incorrect
-	if err := os.Chmod(badKeyPerm, MaxCertPerm); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(malformed, MaxUserOnlyKeyPerm); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(toomany, MaxUserOnlyKeyPerm); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(notkey, MaxUserOnlyKeyPerm); err != nil {
-		t.Fatal(err)
-	}
-
-	testCases := []struct {
-		filename string
-		testname string
-		expected string
+func TestSecurity_LoadPrivateKey(t *testing.T) {
+	for name, tc := range map[string]struct {
+		genKey func(t *testing.T, path string) crypto.PrivateKey
+		expErr error
 	}{
-		{goodKeyPath, "GoodKey", ""},
-		{badKeyPerm, "ImproperPermissions", badKeyPermError.Error()},
-		{malformed, "Malformed Key", malformedError},
-		{toomany, "InvalidPEMCount", toomanyError},
-		{notkey, "NotAKey", notkeyError},
-	}
+		"rsa 3072": {
+			genKey: func(t *testing.T, path string) crypto.PrivateKey {
+				key, err := rsa.GenerateKey(rand.Reader, 3072)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writePrivateKey(t, key, path)
+				return key
+			},
+		},
+		"ecdsa": {
+			genKey: func(t *testing.T, path string) crypto.PrivateKey {
+				key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writePrivateKey(t, key, path)
+				return key
+			},
+		},
+		"ed25519": {
+			genKey: func(t *testing.T, path string) crypto.PrivateKey {
+				_, key, err := ed25519.GenerateKey(rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writePrivateKey(t, key, path)
+				return key
+			},
+		},
+		"bad permissions": {
+			genKey: func(t *testing.T, path string) crypto.PrivateKey {
+				key, err := rsa.GenerateKey(rand.Reader, 3072)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writePrivateKey(t, key, path)
+				if err := os.Chmod(path, 0777); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			},
+			expErr: errors.New("insecure permissions"),
+		},
+		"malformed": {
+			genKey: func(t *testing.T, path string) crypto.PrivateKey {
+				f, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
 
-	for _, tc := range testCases {
-		t.Run(tc.testname, func(t *testing.T) {
-			result := ""
-			_, err := LoadPrivateKey(tc.filename)
-			if err != nil {
-				result = err.Error()
-			}
-			if strings.Compare(result, tc.expected) != 0 {
-				t.Errorf("result %s; expected %s", result, tc.expected)
-			}
+				if _, err := f.Write([]byte("garbage")); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.Chmod(path, MaxUserOnlyKeyPerm); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			},
+			expErr: errors.New("does not contain PEM data"),
+		},
+		"multiple PEM blocks": {
+			genKey: func(t *testing.T, path string) crypto.PrivateKey {
+				key1, err := rsa.GenerateKey(rand.Reader, 3072)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				key2, err := rsa.GenerateKey(rand.Reader, 3072)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				f, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+
+				if err := pem.Encode(f, &pem.Block{
+					Type:  "PRIVATE KEY",
+					Bytes: key1.N.Bytes(),
+				}); err != nil {
+					t.Fatal(f)
+				}
+
+				if _, err := f.Write([]byte("\n")); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := pem.Encode(f, &pem.Block{
+					Type:  "PRIVATE KEY",
+					Bytes: key2.N.Bytes(),
+				}); err != nil {
+					t.Fatal(f)
+				}
+
+				if err := os.Chmod(path, MaxUserOnlyKeyPerm); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			},
+			expErr: errors.New("one key"),
+		},
+		"not a private key": {
+			genKey: func(t *testing.T, path string) crypto.PrivateKey {
+				cert, _ := createCA(t, genRSAKeys)
+
+				f, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+
+				if err := pem.Encode(f, &pem.Block{
+					Type:  "CERTIFICATE",
+					Bytes: cert.Raw,
+				}); err != nil {
+					t.Fatal(f)
+				}
+
+				if err := os.Chmod(path, MaxUserOnlyKeyPerm); err != nil {
+					t.Fatal(err)
+				}
+
+				return nil
+			},
+			expErr: errors.New("not a Private Key"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, cleanup := test.CreateTestDir(t)
+			defer cleanup()
+
+			path := filepath.Join(dir, "test.key")
+			wantKey := tc.genKey(t, path)
+
+			gotKey, err := LoadPrivateKey(path)
+
+			test.CmpErr(t, tc.expErr, err)
+			test.CmpAny(t, "unexpected key returned", wantKey, gotKey)
 		})
 	}
 }
-func TestLoadCertificate(t *testing.T) {
-	goodPath := "testdata/certs/daosCA.crt"
-	badPerm := "testdata/certs/badperms.crt"
-	malformed := "testdata/certs/bad.crt"
-	toomany := "testdata/certs/toomanypem.crt"
-	badError := &badPermsError{badPerm, 0700, MaxCertPerm}
-	malformedError := fmt.Sprintf("%s does not contain PEM data", malformed)
-	toomanyError := "Only one cert allowed per file"
 
-	// Setup permissions for tests below.
-	if err := os.Chmod(goodPath, MaxCertPerm); err != nil {
-		t.Fatal(err)
-	}
-	// Intentionally safe cert perm as it should be incorrect
-	if err := os.Chmod(badPerm, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(malformed, MaxCertPerm); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(toomany, MaxCertPerm); err != nil {
-		t.Fatal(err)
-	}
-
-	testCases := []struct {
-		filename string
-		testname string
-		expected string
+func TestSecurity_LoadCertificate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		genCert func(t *testing.T, path string) *x509.Certificate
+		expErr  error
 	}{
-		{goodPath, "GoodKey", ""},
-		{badPerm, "ImproperPermissions", badError.Error()},
-		{malformed, "Malformed Key", malformedError},
-		{toomany, "InvalidPEMCount", toomanyError},
-	}
+		"rsa 3072": {
+			genCert: func(t *testing.T, path string) *x509.Certificate {
+				cert, _ := createCA(t, genRSAKeys)
+				writeCert(t, cert, path)
+				return cert
+			},
+		},
+		"ecdsa": {
+			genCert: func(t *testing.T, path string) *x509.Certificate {
+				cert, _ := createCA(t, genECDSAKeys)
+				writeCert(t, cert, path)
+				return cert
+			},
+		},
+		"ed25519": {
+			genCert: func(t *testing.T, path string) *x509.Certificate {
+				cert, _ := createCA(t, genED25519Keys)
+				writeCert(t, cert, path)
+				return cert
+			},
+		},
+		"bad permissions": {
+			genCert: func(t *testing.T, path string) *x509.Certificate {
+				cert, _ := createCA(t, genRSAKeys)
+				writeCert(t, cert, path)
+				if err := os.Chmod(path, 0777); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			},
+			expErr: errors.New("insecure permissions"),
+		},
+		"malformed": {
+			genCert: func(t *testing.T, path string) *x509.Certificate {
+				f, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
 
-	for _, tc := range testCases {
-		t.Run(tc.testname, func(t *testing.T) {
-			result := ""
-			_, err := LoadCertificate(tc.filename)
-			if err != nil {
-				result = err.Error()
-			}
-			if strings.Compare(result, tc.expected) != 0 {
-				t.Errorf("result %s; expected %s", result, tc.expected)
-			}
+				if _, err := f.Write([]byte("garbage")); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.Chmod(path, MaxUserOnlyKeyPerm); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			},
+			expErr: errors.New("does not contain PEM data"),
+		},
+		"multiple PEM blocks": {
+			genCert: func(t *testing.T, path string) *x509.Certificate {
+				cert1, _ := createCA(t, genRSAKeys)
+				cert2, _ := createCA(t, genRSAKeys)
+
+				f, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+
+				if err := pem.Encode(f, &pem.Block{
+					Type:  "CERTIFICATE",
+					Bytes: cert1.Raw,
+				}); err != nil {
+					t.Fatal(f)
+				}
+
+				if _, err := f.Write([]byte("\n")); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := pem.Encode(f, &pem.Block{
+					Type:  "CERTIFICATE",
+					Bytes: cert2.Raw,
+				}); err != nil {
+					t.Fatal(f)
+				}
+
+				if err := os.Chmod(path, MaxUserOnlyKeyPerm); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			},
+			expErr: errors.New("one cert"),
+		},
+		"not a cert": {
+			genCert: func(t *testing.T, path string) *x509.Certificate {
+				key, err := rsa.GenerateKey(rand.Reader, 3072)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				f, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+
+				if err := pem.Encode(f, &pem.Block{
+					Type:  "PRIVATE KEY",
+					Bytes: key.N.Bytes(),
+				}); err != nil {
+					t.Fatal(f)
+				}
+
+				if err := os.Chmod(path, MaxCertPerm); err != nil {
+					t.Fatal(err)
+				}
+
+				return nil
+			},
+			expErr: errors.New("malformed certificate"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, cleanup := test.CreateTestDir(t)
+			defer cleanup()
+
+			path := filepath.Join(dir, "test.crt")
+			wantCert := tc.genCert(t, path)
+
+			gotCert, err := LoadCertificate(path)
+
+			test.CmpErr(t, tc.expErr, err)
+			test.CmpAny(t, "unexpected cert returned", wantCert, gotCert)
 		})
 	}
 }
+
 func TestSecurity_Pem_ValidateCertDirectory(t *testing.T) {
 	for name, tc := range map[string]struct {
 		perms  fs.FileMode

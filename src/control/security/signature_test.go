@@ -106,7 +106,7 @@ func TestSecurity_TokenSigner_Sign_Verify(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return &pub, &priv
+				return pub, priv
 			},
 		},
 		"bad ed25519 sig": {
@@ -119,7 +119,7 @@ func TestSecurity_TokenSigner_Sign_Verify(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return &pub, &priv
+				return pub, priv
 			},
 			expVerifyErr: errors.New("invalid"),
 		},

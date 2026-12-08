@@ -75,8 +75,8 @@ func (s *TokenSigner) Sign(key crypto.PrivateKey, data []byte) ([]byte, error) {
 		return rsa.SignPSS(s.randPool, signingKey, crypto.SHA512, digest, nil)
 	case *ecdsa.PrivateKey:
 		return ecdsa.SignASN1(s.randPool, signingKey, digest)
-	case *ed25519.PrivateKey:
-		return ed25519.Sign(*signingKey, digest), nil
+	case ed25519.PrivateKey:
+		return ed25519.Sign(signingKey, digest), nil
 	default:
 		return nil, unsupportedKeyErr(key)
 	}
@@ -98,8 +98,8 @@ func (s *TokenSigner) Verify(key crypto.PublicKey, data []byte, sig []byte) erro
 			return errors.New("invalid ECDSA signature")
 		}
 		return nil
-	case *ed25519.PublicKey:
-		if valid := ed25519.Verify(*signingKey, digest, sig); !valid {
+	case ed25519.PublicKey:
+		if valid := ed25519.Verify(signingKey, digest, sig); !valid {
 			return errors.New("invalid ed25519 signature")
 		}
 		return nil

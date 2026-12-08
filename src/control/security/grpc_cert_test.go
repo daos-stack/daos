@@ -132,6 +132,18 @@ func genRSAKeys() (crypto.PublicKey, crypto.PrivateKey, error) {
 	return &key.PublicKey, key, nil
 }
 
+func genECDSAKeys() (crypto.PublicKey, crypto.PrivateKey, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &key.PublicKey, key, nil
+}
+
+func genED25519Keys() (crypto.PublicKey, crypto.PrivateKey, error) {
+	return ed25519.GenerateKey(rand.Reader)
+}
+
 // basic handshake to verify communications between server and client TLS configs in grpc
 func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -145,19 +157,11 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 			expSuite: tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
 		},
 		"ECDSA cert": {
-			genKey: func() (crypto.PublicKey, crypto.PrivateKey, error) {
-				key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
-				if err != nil {
-					return nil, nil, err
-				}
-				return &key.PublicKey, key, nil
-			},
+			genKey:   genECDSAKeys,
 			expSuite: tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 		},
 		"ed25519 cert": {
-			genKey: func() (crypto.PublicKey, crypto.PrivateKey, error) {
-				return ed25519.GenerateKey(rand.Reader)
-			},
+			genKey:   genED25519Keys,
 			expSuite: tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 		},
 		"client deprecated only": {
