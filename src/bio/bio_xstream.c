@@ -1411,44 +1411,60 @@ error:
 	return rc;
 }
 
-/* Find a device with the role of @st which isn't known to SMD, i.e. isn't assigned to any target */
-static struct bio_bdev *
-find_unassigned_bdev(enum smd_dev_type st)
+/*
+ * Count the devices which aren't known to SMD, i.e. aren't assigned to any target, and return the
+ * first one in @first.
+ */
+static int
+count_unassigned_bdevs(struct bio_bdev **first)
 {
 	struct bio_bdev     *d_bdev;
 	struct smd_dev_info *dev_info = NULL;
-	int                  rc;
+	int                  rc, cnt = 0;
 
+	*first = NULL;
 	d_list_for_each_entry(d_bdev, &nvme_glb.bd_bdevs, bb_link) {
-		if (!is_role_match(d_bdev->bb_roles, smd_dev_type2role(st)))
-			continue;
-
 		rc = smd_dev_get_by_id(d_bdev->bb_uuid, &dev_info);
 		if (rc == 0) {
 			smd_dev_free_info(dev_info);
 			continue;
 		}
 		/* Other failures are logged by SMD and don't prove the device is unassigned */
-		if (rc == -DER_NONEXIST)
-			return d_bdev;
+		if (rc != -DER_NONEXIST)
+			continue;
+
+		if (*first == NULL)
+			*first = d_bdev;
+		cnt++;
 	}
 
-	return NULL;
+	return cnt;
 }
 
 /*
- * A replacement device (see find_unassigned_bdev()) showing up while the assigned device @dev_info
+ * Unassigned devices (see count_unassigned_bdevs()) showing up while the assigned device @dev_info
  * is missing from the bdev list means the SSD was most likely replaced and the SMD entry is stale.
- * Raise the RAS event in that case. This is only a guess: any unassigned SSD (e.g. a spare)
- * matches, even if the assigned SSD was merely unplugged.
+ * Raise the RAS event in that case. The replacement can only be named when there is a single
+ * unassigned device, otherwise report how many there are. This is only a guess: any unassigned
+ * SSD (e.g. an idle one) matches, even if the assigned SSD was merely unplugged.
  */
 static void
 notify_smd_stale(struct smd_dev_info *dev_info, int tgt_id, enum smd_dev_type st)
 {
-	struct bio_bdev *new_bdev = find_unassigned_bdev(st);
+	struct bio_bdev *new_bdev;
+	int              cnt = count_unassigned_bdevs(&new_bdev);
 
-	if (new_bdev == NULL)
+	if (cnt == 0)
 		return;
+
+	if (cnt > 1) {
+		ras_notify_eventf(RAS_DEVICE_SMD_STALE, RAS_TYPE_INFO, RAS_SEV_ERROR, NULL, NULL,
+				  NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+				  "SMD stale: dev " DF_UUIDF
+				  " (tgt:%d type:%d), %d unassigned devices present",
+				  DP_UUID(dev_info->sdi_id), tgt_id, st, cnt);
+		return;
+	}
 
 	ras_notify_eventf(RAS_DEVICE_SMD_STALE, RAS_TYPE_INFO, RAS_SEV_ERROR, NULL, NULL, NULL,
 			  NULL, NULL, NULL, NULL, NULL, NULL,
