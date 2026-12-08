@@ -429,7 +429,7 @@ test__dlck_xstream_fini_ult__sys_without_nvme(void **state)
 	assert_int_equal(CTX_XSS_0->ult_rc, DER_SUCCESS);
 }
 
-/** verify a thread join failure is returned without freeing the TLS */
+/** verify a thread join failure is returned without freeing the ULT */
 static void
 test__dlck_xstream_fini_ult__thread_join_failure(void **state)
 {
