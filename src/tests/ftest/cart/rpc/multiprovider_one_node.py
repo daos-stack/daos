@@ -14,7 +14,10 @@ from apricot import Test
 
 
 class CartMultiproviderOneNodeTest(Test):
-    """Test primary/secondary CaRT RPCs and forwarded bound bulks on one node."""
+    """Test primary/secondary CaRT RPCs and forwarded bound bulks on one node.
+
+    :avocado: recursive
+    """
 
     def fabric(self, prefix, default_interface):
         """Return the configuration for one fabric."""
