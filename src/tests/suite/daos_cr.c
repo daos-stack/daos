@@ -451,6 +451,20 @@ cr_dci_fini(struct daos_check_info *dci)
 	D_FREE(dci->dci_reports);
 }
 
+/* CR21 assumes that a check query without pool UUIDs reports no pools. */
+static void
+cr_dci_drop_pools(struct daos_check_info *dci)
+{
+	int i;
+
+	for (i = 0; i < dci->dci_pool_nr; i++) {
+		D_FREE(dci->dci_pools[i].dcpi_status);
+		D_FREE(dci->dci_pools[i].dcpi_phase);
+	}
+	D_FREE(dci->dci_pools);
+	dci->dci_pool_nr = 0;
+}
+
 static void
 cr_cleanup(test_arg_t *arg, struct test_pool *pools, uint32_t nr)
 {
@@ -491,6 +505,8 @@ cr_ins_wait(uint32_t pool_nr, uuid_t uuids[], struct daos_check_info *dci)
 	print_message("CR: waiting check instance ...\n");
 
 	for (;;) {
+		/* An immediate query can keep the checker from destroying a pool. */
+		sleep(2);
 		cr_dci_fini(dci);
 
 		rc = ctl_check_query(dmg_config_file, pool_nr, uuids, dci);
@@ -505,8 +521,6 @@ cr_ins_wait(uint32_t pool_nr, uuid_t uuids[], struct daos_check_info *dci)
 			assert_rc_equal(rc, 0);
 			break;
 		}
-
-		sleep(2);
 	}
 }
 
@@ -520,6 +534,7 @@ cr_pool_wait(uint32_t pool_nr, uuid_t uuids[], struct daos_check_info *dci)
 	cr_dump_pools(pool_nr, uuids);
 
 	for (;;) {
+		sleep(2);
 		cr_dci_fini(dci);
 
 		rc = ctl_check_query(dmg_config_file, pool_nr, uuids, dci);
@@ -534,8 +549,6 @@ cr_pool_wait(uint32_t pool_nr, uuid_t uuids[], struct daos_check_info *dci)
 			assert_rc_equal(rc, 0);
 			break;
 		}
-
-		sleep(2);
 	}
 }
 
@@ -3099,6 +3112,8 @@ cr_engine_rejoin_succ(void **state)
 
 	rc = cr_ins_verify(&dci, TCIS_COMPLETED);
 	assert_rc_equal(rc, 0);
+
+	cr_dci_drop_pools(&dci);
 
 	/* Neither pools nor inconsistency reports. */
 	D_ASSERTF(dci.dci_pool_nr == 0, "The pool " DF_UUID "was not destroyed completedly (%d)\n",
