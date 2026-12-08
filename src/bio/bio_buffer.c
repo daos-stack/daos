@@ -1431,6 +1431,15 @@ out:
 	return rc;
 }
 
+/* The DMA buffer is not cleared when it is reserved, simulate the data of an earlier I/O. */
+static int
+iod_dirty_buf(struct bio_desc *biod, struct bio_iov *biov, void *data)
+{
+	if (bio_iov2raw_buf(biov) != NULL)
+		memset(bio_iov2raw_buf(biov), 0x5a, bio_iov2raw_len(biov));
+	return 0;
+}
+
 int
 iod_prep_internal(struct bio_desc *biod, unsigned int type, void *bulk_ctxt,
 		  unsigned int bulk_perm)
@@ -1457,6 +1466,9 @@ iod_prep_internal(struct bio_desc *biod, unsigned int type, void *bulk_ctxt,
 	rc = iod_map_iovs(biod, arg);
 	if (rc)
 		return rc;
+
+	if (type == BIO_CHK_TYPE_REBUILD && DAOS_FAIL_CHECK(DAOS_REBUILD_FETCH_HOLE))
+		iterate_biov(biod, iod_dirty_buf, NULL);
 
 	/* All direct SCM access, no DMA buffer prepared */
 	if (biod->bd_rsrvd.brd_rg_cnt == 0)

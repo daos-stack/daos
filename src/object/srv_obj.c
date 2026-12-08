@@ -1341,6 +1341,52 @@ daos_iod_recx_dup(daos_iod_t *iods, uint32_t iod_nr, daos_iod_t **iods_dup_ptr)
 	return 0;
 }
 
+/*
+ * The fetch of the data cells of a stripe with parity, to recover the cell of another shard
+ * for a migration: whether they are there.
+ *
+ * A parity exists only for a stripe which was written completely, so a hole in a data cell
+ * is what this shard lost (for example it was rebuilt with -DER_DATA_LOSS, which does not
+ * fail the rebuild). The hole is not transferred, and the cell would be recovered from
+ * whatever the buffer of the client holds for it, and stored with a valid checksum. The I/O
+ * map of the migration fetch cannot tell: it reports what the parity covers.
+ */
+static int
+obj_ec_recov_data_check(struct obj_rw_in *orw, daos_handle_t ioh, daos_iod_t *iods,
+			uint32_t iods_nr)
+{
+	uint32_t i, j;
+
+	for (i = 0; i < iods_nr; i++) {
+		struct bio_sglist *bsgl;
+		uint64_t           nr  = 0;
+		uint64_t           got = 0;
+
+		if (iods[i].iod_type != DAOS_IOD_ARRAY)
+			continue;
+
+		for (j = 0; j < iods[i].iod_nr; j++)
+			nr += iods[i].iod_recxs[j].rx_nr;
+		bsgl = vos_iod_sgl_at(ioh, i);
+		for (j = 0; iods[i].iod_size != 0 && bsgl != NULL && j < bsgl->bs_nr_out; j++) {
+			struct bio_iov *biov = &bsgl->bs_iovs[j];
+
+			if (!bio_addr_is_hole(&biov->bi_addr))
+				got += bio_iov2req_len(biov) / iods[i].iod_size;
+		}
+		if (got >= nr)
+			continue;
+
+		D_ERROR(DF_CONT " obj " DF_UOID " iod %u/%u epoch " DF_X64 ": " DF_U64 " of " DF_U64
+				" records to recover another shard for the migration\n",
+			DP_CONT(orw->orw_pool_uuid, orw->orw_co_uuid), DP_UOID(orw->orw_oid), i,
+			iods_nr, orw->orw_epoch, got, nr);
+		return -DER_DATA_LOSS;
+	}
+
+	return 0;
+}
+
 static bool
 obj_ec_recov_need_try_again(struct obj_rw_in *orw, struct obj_rw_out *orwo,
 			    struct obj_io_context *ioc)
@@ -1565,7 +1611,7 @@ obj_local_rw_internal(crt_rpc_t *rpc, struct obj_io_context *ioc, daos_iod_t *io
 		uint32_t			fetch_flags = 0;
 		bool				ec_deg_fetch;
 		bool				ec_recov;
-		bool				is_parity_shard;
+		bool                             is_parity_shard = false;
 		bool                             size_only = false;
 		struct daos_recx_ep_list	*shadows = NULL;
 
@@ -1660,6 +1706,11 @@ obj_local_rw_internal(crt_rpc_t *rpc, struct obj_io_context *ioc, daos_iod_t *io
 			}
 		}
 
+		/* fault injection only: for VOS to tell the fetch of a migration */
+		if ((orw->orw_flags & ORF_FOR_MIGRATION) &&
+		    DAOS_FAIL_CHECK(DAOS_REBUILD_FETCH_HOLE))
+			fetch_flags |= VOS_OF_REBUILD;
+
 		time = daos_get_ntime();
 		rc = vos_fetch_begin(ioc->ioc_vos_coh, orw->orw_oid,
 				     orw->orw_epoch, dkey, iods_nr, iods,
@@ -1675,6 +1726,13 @@ obj_local_rw_internal(crt_rpc_t *rpc, struct obj_io_context *ioc, daos_iod_t *io
 
 		obj_update_latency(ioc->ioc_opc, VOS_LATENCY, daos_get_ntime() - time,
 				   vos_get_io_size(ioh));
+
+		if (ec_recov && !is_parity_shard && !size_only &&
+		    (orw->orw_flags & ORF_FOR_MIGRATION)) {
+			rc = obj_ec_recov_data_check(orw, ioh, iods, iods_nr);
+			if (rc != 0)
+				goto out;
+		}
 
 		if (get_parity_list) {
 			parity_list = vos_ioh2recx_list(ioh);

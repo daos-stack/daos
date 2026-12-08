@@ -121,6 +121,8 @@ struct ec_agg_entry {
 	struct daos_shard_loc    ae_peer_pshards[OBJ_EC_MAX_P];
 	uint32_t		 ae_grp_idx;
 	uint32_t                 ae_is_leader : 1, ae_process_partial : 1;
+	/* A data shard does not have all the records of the stripe, see agg_fetch_cells() */
+	uint32_t                 ae_cell_missed   : 1;
 	/* The two flags below cache, for the current akey, the result of the scan for updates
 	 * newer than this round of aggregation, see agg_stripe_has_newer(). They are reset for
 	 * every akey by agg_akey().
@@ -567,6 +569,87 @@ out:
 	return rc;
 }
 
+/*
+ * Fetch the records of the stripe that are only on the data shards. A stripe with parity has
+ * no hole there, unless a data shard lost them (for example it was rebuilt with
+ * -DER_DATA_LOSS, which does not fail the rebuild). A hole is not transferred, and the buffer
+ * is used for one stripe after another, so the parity would be generated from the data of
+ * another stripe, and replace the one that can still recover the records. Clear the buffer,
+ * and tell the caller by ae_cell_missed to leave the stripe as it is, also when it cannot be
+ * told if all the records were fetched.
+ */
+static int
+agg_fetch_cells(struct ec_agg_entry *entry, daos_epoch_t epoch, daos_iod_t *iod, d_sg_list_t *sgl)
+{
+	daos_iom_t iom = {0};
+	uint64_t   nr  = 0;
+	uint64_t   got = 0;
+	uint32_t   iom_nr;
+	int        retry = 0;
+	int        i;
+	int        rc;
+
+	for (i = 0; i < iod->iod_nr; i++)
+		nr += iod->iod_recxs[i].rx_nr;
+	iom.iom_flags = DAOS_IOMF_DETAIL;
+again:
+	for (i = 0; i < sgl->sg_nr; i++)
+		memset(sgl->sg_iovs[i].iov_buf, 0, sgl->sg_iovs[i].iov_buf_len);
+
+	rc = dsc_obj_fetch(entry->ae_obj_hdl, epoch, &entry->ae_dkey, 1, iod, sgl, &iom,
+			   DIOF_FOR_EC_AGG | DIOF_EC_NO_DEGRADE, NULL, NULL);
+	if (rc) {
+		DL_ERROR(rc, DF_UOID " dsc_obj_fetch failed", DP_UOID(entry->ae_oid));
+		goto out;
+	}
+
+	/* iom_nr_out > iom_nr: the array for the extents of the map was too small, and only
+	 * a part of them was returned. Fetch once more with an array of the needed size.
+	 */
+	if (iom.iom_nr_out > iom.iom_nr && retry++ == 0) {
+		iom_nr = iom.iom_nr_out;
+		D_FREE(iom.iom_recxs);
+		memset(&iom, 0, sizeof(iom));
+		D_ALLOC_ARRAY(iom.iom_recxs, iom_nr);
+		if (iom.iom_recxs == NULL)
+			D_GOTO(out, rc = -DER_NOMEM);
+		iom.iom_nr    = iom_nr;
+		iom.iom_flags = DAOS_IOMF_DETAIL;
+		goto again;
+	}
+	/* Still too small: the extents changed between the two fetches. The fetched records
+	 * cannot be counted then, so it is unknown if some are missed. Do not take the risk,
+	 * leave the stripe for the next round of aggregation.
+	 */
+	if (iom.iom_nr_out > iom.iom_nr) {
+		D_INFO(DF_UOID " stripe " DF_U64 ": I/O map of %u extents does not fit in %u, "
+			       "leave the stripe\n",
+		       DP_UOID(entry->ae_oid), entry->ae_cur_stripe.as_stripenum, iom.iom_nr_out,
+		       iom.iom_nr);
+		entry->ae_cell_missed = 1;
+		goto out;
+	}
+
+	for (i = 0; i < iom.iom_nr_out; i++)
+		got += iom.iom_recxs[i].rx_nr;
+	if (got < nr) {
+		static __thread uint64_t last;
+		uint64_t                 now = daos_gettime_coarse();
+
+		entry->ae_cell_missed = 1;
+		if (now - last >= 60) {
+			last = now;
+			D_ERROR(DF_UOID " stripe " DF_U64 " epoch " DF_X64 ": " DF_U64 " of " DF_U64
+					" records are not on the data shards, leave the stripe\n",
+				DP_UOID(entry->ae_oid), entry->ae_cur_stripe.as_stripenum, epoch,
+				nr - got, nr);
+		}
+	}
+out:
+	D_FREE(iom.iom_recxs);
+	return rc;
+}
+
 /* Fetches the old data for the cells in the stripe undergoing a partial parity
  * update, or a parity recalculation. For update, the bit_map indicates the
  * cells that are present as replicas. In this case the parity epoch is used
@@ -625,10 +708,7 @@ agg_fetch_odata_cells(struct ec_agg_entry *entry, uint8_t *bit_map,
 	}
 	epoch = is_recalc ? stripe->as_hi_epoch :
 		entry->ae_par_extent.ape_epoch;
-	rc    = dsc_obj_fetch(entry->ae_obj_hdl, epoch, &entry->ae_dkey, 1, &iod, &sgl, NULL,
-			      DIOF_FOR_EC_AGG | DIOF_EC_NO_DEGRADE, NULL, NULL);
-	if (rc)
-		D_ERROR("dsc_obj_fetch failed: "DF_RC"\n", DP_RC(rc));
+	rc    = agg_fetch_cells(entry, epoch, &iod, &sgl);
 
 out:
 	D_FREE(recxs);
@@ -1165,9 +1245,13 @@ agg_process_partial_stripe_ult(void *arg)
 	 */
 	rc = agg_fetch_odata_cells(entry, bit_map, cell_cnt,
 				   stripe_ud->asu_recalc);
-	if (rc)
+	if (rc || entry->ae_cell_missed)
 		goto out;
 
+	/* Not reached for now, agg_process_partial_stripe() always asks for the recalculation.
+	 * Before it is used again: the peer parity is fetched into a buffer used for every
+	 * stripe, without checking that it was fetched, see agg_fetch_cells().
+	 */
 	if (p > 1 && !stripe_ud->asu_recalc) {
 		rc = agg_fetch_remote_parity(entry);
 		if (rc)
@@ -1704,14 +1788,9 @@ agg_process_holes_ult(void *arg)
 	if (ext_cnt) {
 		struct daos_csummer	*csummer;
 
-		rc = dsc_obj_fetch(entry->ae_obj_hdl, entry->ae_cur_stripe.as_hi_epoch,
-				   &entry->ae_dkey, 1, iod, &entry->ae_sgl, NULL,
-				   DIOF_FOR_EC_AGG | DIOF_EC_NO_DEGRADE, NULL, NULL);
-		if (rc) {
-			D_ERROR("dsc_obj_fetch failed: "DF_RC"\n", DP_RC(rc));
-			D_GOTO(out, rc);
+		rc = agg_fetch_cells(entry, entry->ae_cur_stripe.as_hi_epoch, iod, &entry->ae_sgl);
+		if (rc || entry->ae_cell_missed)
 			goto out;
-		}
 
 		csummer = ec_agg_param2csummer(agg_param);
 		rc = daos_csummer_calc_iods(csummer, &entry->ae_sgl, iod, NULL, 1, false,
@@ -1884,6 +1963,8 @@ agg_process_holes(struct ec_agg_entry *entry)
 	}
 	if (*status != 0)
 		D_GOTO(ev_out, rc = *status);
+	if (entry->ae_cell_missed)
+		goto ev_out;
 
 	/* If with valid hole (hole epoch >= parity epoch), update local vos with replicas
 	 * and delete parity.
@@ -2105,6 +2186,7 @@ agg_process_stripe(struct ec_agg_param *agg_param, struct ec_agg_entry *entry)
 	bool                    skip         = false;
 	int			rc = 0;
 
+	entry->ae_cell_missed = 0;
 	/* avoid race between EC aggregation and rebuild scanner */
 	agg_param->ap_cont->sc_ec_agg_updates++;
 	if (ds_pool_is_rebuilding(agg_param->ap_cont->sc_pool->spc_pool)) {
@@ -2205,7 +2287,7 @@ agg_process_stripe(struct ec_agg_param *agg_param, struct ec_agg_entry *entry)
 	if (ec_age_with_hole(entry)) {
 		entry->ae_process_partial = 0;
 		rc = agg_process_holes(entry);
-		if (rc != 0 || !entry->ae_process_partial) {
+		if (rc != 0 || !entry->ae_process_partial || entry->ae_cell_missed) {
 			update_vos = false;
 			goto out;
 		}
@@ -2213,6 +2295,14 @@ agg_process_stripe(struct ec_agg_param *agg_param, struct ec_agg_entry *entry)
 
 	rc = agg_process_partial_stripe(entry);
 out:
+	if (entry->ae_cell_missed) {
+		/* The replicas and the parity can still recover the records, keep them, and
+		 * the boundary below them, see agg_fetch_cells().
+		 */
+		update_vos = false;
+		agg_param->ap_min_unagg_eph =
+		    min(agg_param->ap_min_unagg_eph, entry->ae_cur_stripe.as_lo_epoch);
+	}
 	if (update_vos && rc == 0) {
 		if (ec_age2p(entry) > 1)  {
 			/* offload of ds_obj_update to push remote parity */

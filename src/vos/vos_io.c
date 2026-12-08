@@ -1084,6 +1084,17 @@ akey_fetch_recx(daos_handle_t toh, const daos_epoch_range_t *epr,
 		D_ASSERTF(hi >= lo, "hi < lo, filter.fr_ex: " DF_EXT ", ent: " DF_ENT "\n",
 			  DP_EXT(&filter.fr_ex), DP_ENT(ent));
 		nr = hi - lo + 1;
+		/* The tail of the extent then is a hole of this fetch, only for the extents
+		 * from the index of the fail value on, and only for the fetch of a migration:
+		 * ic_rebuild is set for a fetch only by DAOS_REBUILD_FETCH_HOLE, which is
+		 * checked once for the fetch, see obj_local_rw_internal().
+		 */
+		if (ioc->ic_rebuild && nr > 1 && lo >= daos_fail_value_get() &&
+		    !bio_addr_is_hole(&ent->en_addr)) {
+			nr /= 2;
+			/* for the checksums of the fetch to be those of what it returns */
+			ent->en_sel_ext.ex_hi = lo + nr - 1;
+		}
 
 		if (BIO_ADDR_IS_CORRUPTED(&ent->en_addr)) {
 			D_DEBUG(DB_CSUM, "Found corrupted entity: "DF_ENT"\n",
