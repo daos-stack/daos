@@ -92,15 +92,17 @@
 - Never use `__real_*()` variants.
 - Never pass fake `FILE *` values to real stdio.
 
-## DLCK Engine Batch
+## DLCK Engine Execution
 
-- Exercise batch initialization, execution, joining and finalization in `dlck_engine_ut`.
+- Exercise the `dlck_exec` lifecycle: initialization, execution, joining and finalization in
+  `dlck_engine_ut`.
 - Test `dlck_engine_exec_all()` orchestration in `dlck_engine_exec_all_ut`,
   mocking every function declared in `dlck_engine_internal.h`. The start message spans
   initialization and execution; joining reports its own result.
 - The caller owns and initializes `dlck_exec`, including its ULT callback, allocation callbacks,
   target count and optional checker. `dlck_exec_fini()` releases resources, not the structure.
-- After execution or joining, propagate the batch's `join_fail` to the engine before finalization.
+- After execution or joining, propagate the execution context's `join_fail` to the engine
+  before finalization.
 - Finalization must not free arguments belonging to ULTs that have not joined.
 - Test allocation and partial-start failures, join failures, and cleanup with distinct resources
   for each target.
