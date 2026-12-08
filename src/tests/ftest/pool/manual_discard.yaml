@@ -17,7 +17,7 @@ server_config:
       storage: auto
 
 pool:
-  size: 16GB
+  size: 32GB
   properties: rd_fac:2,reintegration:data_sync
   rebuild_timeout: 180
   pool_query_timeout: 30
