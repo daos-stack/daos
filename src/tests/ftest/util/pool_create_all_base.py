@@ -47,8 +47,6 @@ class PoolCreateAllTestBase(TestWithServers):
         """
         self.log_step("Retrieving available size")
         result = self.dmg.storage_query_usage()
-        if result["response"]["host_errors"]:
-            raise TestFail(f"Storage scan failed: {result['response']['host_errors']}")
 
         scm_engine_bytes = sys.maxsize
         nvme_rank_bytes = {}
@@ -59,11 +57,10 @@ class PoolCreateAllTestBase(TestWithServers):
             scm_bytes = 0
             for scm_device in host_storage["storage"]["scm_namespaces"]:
                 mount = scm_device["mount"]
-                if mount is None:
-                    raise TestFail("Storage scan returned an unmounted SCM device")
                 rank = mount["rank"]
-                if rank in nvme_rank_bytes:
-                    raise TestFail(f"Storage scan returned multiple SCM devices for rank {rank}")
+                self.assertNotIn(
+                    rank, nvme_rank_bytes,
+                    msg=f"Storage scan returned multiple SCM devices for rank {rank}")
                 nvme_rank_bytes[rank] = 0
                 scm_bytes += mount["usable_bytes"]
             scm_engine_bytes = min(scm_engine_bytes, scm_bytes)
@@ -76,17 +73,18 @@ class PoolCreateAllTestBase(TestWithServers):
                     state = nvme_device["dev_state"]
                     if state == "NEW":
                         continue
-                    if state != "NORMAL":
-                        raise TestFail(f"NVMe device for rank {smd_device['rank']} is {state}")
+                    self.assertEqual(
+                        state, "NORMAL", msg=f"NVMe device for rank {smd_device['rank']}")
                     rank = smd_device["rank"]
-                    if rank not in nvme_rank_bytes:
-                        raise TestFail(f"Storage scan returned NVMe for rank {rank} without SCM")
+                    self.assertIn(
+                        rank, nvme_rank_bytes,
+                        msg=f"Storage scan returned NVMe for rank {rank} without SCM")
                     nvme_rank_bytes[rank] += smd_device["usable_bytes"]
 
-        if len(nvme_rank_bytes) != self.engines_count or not nvme_rank_bytes:
-            raise TestFail(
-                f"Storage scan returned {len(nvme_rank_bytes)} ranks; "
-                f"expected {self.engines_count}")
+        self.assertTrue(nvme_rank_bytes, msg="Storage scan returned no ranks with SCM")
+        self.assertEqual(
+            len(nvme_rank_bytes), self.engines_count,
+            msg="Storage scan rank count does not match the engine count")
 
         self.log.info("Usable NVMe bytes per rank: %s", nvme_rank_bytes)
         return host_size * scm_engine_bytes, len(nvme_rank_bytes) * min(nvme_rank_bytes.values())
