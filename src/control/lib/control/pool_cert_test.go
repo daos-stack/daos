@@ -14,6 +14,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	mgmtpb "github.com/daos-stack/daos/src/control/common/proto/mgmt"
 	"github.com/daos-stack/daos/src/control/common/test"
@@ -251,6 +253,10 @@ func TestControl_GetPoolNodeAuthState(t *testing.T) {
 		"CA query fails": {
 			responses: []*UnaryResponse{MockMSResponse("host1", errors.New("ms unreachable"), nil)},
 			expErr:    errors.New("ms unreachable"),
+		},
+		"MS without node auth": {
+			responses: []*UnaryResponse{MockMSResponse("host1", status.Error(codes.Unimplemented, "unknown method PoolGetCA"), nil)},
+			expErr:    errors.New("servers do not support node authentication"),
 		},
 		"malformed CA bundle": {
 			responses: []*UnaryResponse{mockPoolGetCAResp([]byte("not a PEM"))},

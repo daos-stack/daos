@@ -28,6 +28,8 @@ import (
 var (
 	// ErrNodeAuthEnabled means the pool already has a CA installed.
 	ErrNodeAuthEnabled = errors.New("node authentication is already enabled")
+	// errNodeAuthUnsupported is returned when the servers predate node authentication.
+	errNodeAuthUnsupported = errors.New("servers do not support node authentication")
 )
 
 func respPoolUUID(s string) (uuid.UUID, error) {
@@ -131,6 +133,9 @@ func (s *PoolNodeAuthState) Installed(cert *x509.Certificate) bool {
 // GetPoolNodeAuthState reads a pool's node authentication state.
 func GetPoolNodeAuthState(ctx context.Context, rpcClient UnaryInvoker, id string) (*PoolNodeAuthState, error) {
 	caResp, err := PoolGetCA(ctx, rpcClient, &PoolGetCAReq{ID: id})
+	if isUnimplemented(err) {
+		return nil, errNodeAuthUnsupported
+	}
 	if err != nil {
 		return nil, err
 	}

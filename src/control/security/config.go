@@ -289,6 +289,24 @@ func (tc *TransportConfig) ReloadCertData() error {
 	return tc.PreLoadCertData()
 }
 
+// PrivateKeyOwner returns the uid of the private key's owner.
+func (tc *TransportConfig) PrivateKeyOwner() (uint32, error) {
+	fi, err := os.Stat(tc.PrivateKeyPath)
+	switch {
+	case os.IsNotExist(err):
+		return 0, FaultMissingCertFile(tc.PrivateKeyPath)
+	case os.IsPermission(err):
+		return 0, FaultUnreadableCertFile(tc.PrivateKeyPath)
+	case err != nil:
+		return 0, errors.Wrap(err, "could not stat key")
+	}
+	uid, ok := fileOwner(fi)
+	if !ok {
+		return 0, errors.Errorf("no owner for %s", tc.PrivateKeyPath)
+	}
+	return uid, nil
+}
+
 // CAPool returns the CA certificates loaded into the TransportConfig.
 func (tc *TransportConfig) CAPool() (*x509.CertPool, error) {
 	if tc.AllowInsecure {

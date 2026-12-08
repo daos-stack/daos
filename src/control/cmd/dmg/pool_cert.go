@@ -823,8 +823,7 @@ func reportClientCerts(log logging.Logger, results []clientCertResult, nodes, te
 		kind, count = "tenant", tenants
 	}
 	log.Infof("Certificates issued for %d %s(s)", count, kind)
-	log.Infof("Deploy each pair to its node in %s/ (readable by the daos_agent user; key mode 0400)",
-		security.DefaultNodeCertDir)
+	log.Info("Copy each pair to its node and install it there with: daos_agent node-cert install <certificate file>")
 }
 
 // poolNodeAuthGenerateCertCmd issues node or tenant certificates without contacting the system.
