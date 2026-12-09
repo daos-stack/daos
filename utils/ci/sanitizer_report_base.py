@@ -13,12 +13,17 @@
     - StackFrame class
     - FILE_LINE_COL / ADDR_FRAME_RE -- shared frame-regex fragments
     - SARIF 2.1.0 constants
+    - SarifLocation, SarifRule, SarifFlowStep, SarifCodeFlow, SarifResult, SarifLog
+                              -- the SARIF objects, each one with a to_dict() giving its JSON
     - collect_reports()       -- scan a log directory for <prefix>.<pid> files
-    - resolve_frame_path()    -- resolve an absolute path to source-root-relative
+    - resolve_frame_path()    -- set a frame's source-root-relative path (unset outside the root)
     - resolve_paths_frames()  -- resolve rel_file on a flat frames list (ASan/UBSan)
-    - resolve_paths_threaded() -- resolve rel_file in TSan's thread→frames structure
-    - sarif_location()        -- build a SARIF physicalLocation dict
-    - build_sarif_doc()       -- assemble the outer SARIF 2.1.0 skeleton
+    - resolve_paths_threaded() -- resolve rel_file in TSan's thread->frames structure
+    - sarif_location()        -- build a SarifLocation (None without a file)
+    - sarif_rule()            -- build a SarifRule for one error type
+    - sarif_result()          -- build a SarifResult
+    - sarif_code_flow()       -- build a SarifCodeFlow from (location, depth) pairs
+    - build_sarif_doc()       -- assemble the SarifLog of a run; its write() saves it as JSON
     - build_summary_md()      -- shared Markdown summary template for all parsers
     - report_heading()        -- shared per-report details block (used directly
                                  as build_summary_md's details_fn by all three)
@@ -31,7 +36,7 @@ import json
 import re
 from pathlib import Path
 
-# ── Shared data structure ─────────────────────────────────────────────────────
+# -- Shared data structure -----------------------------------------------------
 
 
 class StackFrame:
@@ -47,7 +52,7 @@ class StackFrame:
         self.rel_file = rel_file  # relative to source_root, filled in later
 
 
-# ── Shared frame-regex fragments ──────────────────────────────────────────────
+# -- Shared frame-regex fragments ----------------------------------------------
 
 # Recognized source file extensions when matching a frame's file:line[:col].
 _SRC_EXT = r"c|cc|cpp|cxx|h|hpp"
@@ -68,17 +73,14 @@ ADDR_FRAME_RE = re.compile(
 )
 
 
-# ── SARIF 2.1.0 constants ─────────────────────────────────────────────────────
+# -- SARIF 2.1.0 constants -----------------------------------------------------
 
-_SARIF_SCHEMA = (
-    "https://raw.githubusercontent.com/oasis-tcs/sarif-spec"
-    "/master/Schemata/sarif-schema-2.1.0.json"
-)
+_SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 _SARIF_VERSION = "2.1.0"
 _TOOL_VERSION = "1.0"
 
 
-# ── Log file collection ───────────────────────────────────────────────────────
+# -- Log file collection -------------------------------------------------------
 
 def collect_reports(report_dir, prefix, parse_fn):
     """Scan *report_dir* for files named ``<prefix>.<pid>`` and parse each one.
@@ -113,16 +115,25 @@ def collect_reports(report_dir, prefix, parse_fn):
     return reports
 
 
-# ── Source-path resolution ────────────────────────────────────────────────────
+# -- Source-path resolution ----------------------------------------------------
 
 def resolve_frame_path(frame, source_root):
-    """Populate *frame.rel_file* relative to *source_root*."""
+    """Populate *frame.rel_file* with the checkout-relative path of *frame.file*.
+
+    A relative path is taken as is: the DAOS build compiles with paths relative to the checkout
+    root. An absolute path below *source_root* is made relative to it. Any other absolute path
+    (libc, system headers, ...) lies outside the checkout and leaves ``rel_file`` unset, so
+    it is never used as a SARIF location nor as the primary location of a finding.
+    """
     if not frame.file:
         return
-    try:
-        frame.rel_file = str(Path(frame.file).relative_to(source_root))
-    except ValueError:
-        frame.rel_file = frame.file  # outside checkout — keep as-is
+    path = Path(frame.file)
+    if path.is_absolute():
+        try:
+            path = path.relative_to(source_root)
+        except ValueError:
+            return
+    frame.rel_file = str(path)
 
 
 def resolve_paths_frames(reports, source_root):
@@ -145,47 +156,233 @@ def resolve_paths_threaded(reports, source_root):
                 resolve_frame_path(frame, source_root)
 
 
-# ── SARIF helpers ─────────────────────────────────────────────────────────────
+# -- SARIF data model ----------------------------------------------------------
 
-def sarif_location(rel_file, line, col=None):
-    """Build a SARIF ``location`` dict for a given source position."""
+# The SARIF objects the parsers produce are small classes, not nested dicts: a misspelled attribute
+# fails at once, the constructors refuse what code scanning cannot use (a result without location,
+# a rule that is not declared, ...) and to_dict() is the only place that knows the JSON layout.
+# They are plain classes like StackFrame: DAOS Python code uses neither data classes nor type hints.
+# The checks only catch a misuse by a parser: a value read from a log is never refused, e.g. a line
+# 0 gives a location without region and a column 0 is the column 1.
+
+_SARIF_LEVELS = ("none", "note", "warning", "error")
+
+
+def _require(condition, message):
+    """Raise ValueError(*message*) unless *condition* holds."""
+    if not condition:
+        raise ValueError(message)
+
+
+def _is_count(value):
+    """Return True when *value* is an int that is not negative."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_name(value):
+    """Return True when *value* is a string that is not empty."""
+    return isinstance(value, str) and bool(value)
+
+
+class SarifLocation:
+    # pylint: disable=too-few-public-methods
+    """A SARIF ``location``: a file of the checkout with, optionally, a position and a symbol."""
+
+    def __init__(self, rel_file, line=None, column=None, logical_name=None,
+                 logical_kind="function"):
+        _require(_is_name(rel_file), f"a location needs a file, not {rel_file!r}")
+        _require(line is None or _is_count(line), f"invalid line {line!r}")
+        _require(column is None or _is_count(column), f"invalid column {column!r}")
+        self.rel_file = rel_file          # relative to the source root
+        self.line = line                  # no region when 0 or None
+        self.column = column              # 1 in the region when 0 or None
+        self.logical_name = logical_name  # the function or the variable at the location, if any
+        self.logical_kind = logical_kind
+
+    def to_dict(self):
+        """Return the JSON object of the location."""
+        physical = {"artifactLocation": {"uri": self.rel_file, "uriBaseId": "%SRCROOT%"}}
+        if self.line:
+            physical["region"] = {"startLine": self.line, "startColumn": self.column or 1}
+        loc = {"physicalLocation": physical}
+        if self.logical_name:
+            loc["logicalLocations"] = [{"name": self.logical_name, "kind": self.logical_kind}]
+        return loc
+
+
+class SarifRule:
+    # pylint: disable=too-few-public-methods
+    """A SARIF ``reportingDescriptor``: one error type of a tool."""
+
+    def __init__(self, rule_id, name, description, help_uri, tags):
+        _require(_is_name(rule_id), f"a rule needs an id, not {rule_id!r}")
+        _require(not isinstance(tags, str), f"the tags of a rule are a list, not {tags!r}")
+        self.rule_id = rule_id
+        self.name = name
+        self.description = description
+        self.help_uri = help_uri
+        self.tags = list(tags)
+
+    def to_dict(self):
+        """Return the JSON object of the rule."""
+        return {
+            "id": self.rule_id,
+            "name": self.name,
+            "shortDescription": {"text": self.description},
+            "helpUri": self.help_uri,
+            "properties": {"tags": self.tags},
+        }
+
+
+class SarifFlowStep:
+    # pylint: disable=too-few-public-methods
+    """One step of a code flow: a location and its depth in the call stack."""
+
+    def __init__(self, location, depth):
+        _require(isinstance(location, SarifLocation), f"a step needs a SarifLocation: {location!r}")
+        _require(_is_count(depth), f"invalid depth {depth!r}")
+        self.location = location
+        self.depth = depth
+
+    def to_dict(self):
+        """Return the JSON object of the step."""
+        return {
+            "location": self.location.to_dict(),
+            "nestingLevel": self.depth,
+            "executionOrder": self.depth,
+        }
+
+
+class SarifCodeFlow:
+    # pylint: disable=too-few-public-methods
+    """A SARIF ``codeFlow`` with one thread flow."""
+
+    def __init__(self, text, steps):
+        steps = list(steps)
+        _require(steps, "a code flow needs at least one step")
+        _require(all(isinstance(step, SarifFlowStep) for step in steps),
+                 "the steps of a code flow are SarifFlowStep objects")
+        self.text = text
+        self.steps = steps
+
+    def to_dict(self):
+        """Return the JSON object of the code flow."""
+        return {
+            "message": {"text": self.text},
+            "threadFlows": [{"locations": [step.to_dict() for step in self.steps]}],
+        }
+
+
+class SarifResult:
+    # pylint: disable=too-few-public-methods
+    """A SARIF ``result``: one finding, located in the checkout."""
+
+    def __init__(self, rule_id, text, locations, code_flows=None, level="error"):
+        locations = list(locations)
+        code_flows = list(code_flows or [])
+        _require(_is_name(rule_id), f"a result needs a rule id, not {rule_id!r}")
+        _require(level in _SARIF_LEVELS, f"invalid level {level!r}")
+        _require(locations, "a result needs at least one location")
+        _require(all(isinstance(loc, SarifLocation) for loc in locations),
+                 "the locations of a result are SarifLocation objects")
+        _require(all(isinstance(flow, SarifCodeFlow) for flow in code_flows),
+                 "the code flows of a result are SarifCodeFlow objects")
+        self.rule_id = rule_id
+        self.text = text
+        self.locations = locations
+        self.code_flows = code_flows
+        self.level = level
+
+    def to_dict(self):
+        """Return the JSON object of the result."""
+        result = {
+            "ruleId": self.rule_id,
+            "level": self.level,
+            "message": {"text": self.text},
+            "locations": [loc.to_dict() for loc in self.locations],
+        }
+        if self.code_flows:
+            result["codeFlows"] = [flow.to_dict() for flow in self.code_flows]
+        return result
+
+
+class SarifLog:
+    """A SARIF 2.1.0 document with one run: the rules of a tool and its results."""
+
+    def __init__(self, tool_name, tool_uri, rules, results):
+        rules = list(rules)
+        results = list(results)
+        _require(all(isinstance(rule, SarifRule) for rule in rules),
+                 "the rules of a log are SarifRule objects")
+        _require(all(isinstance(result, SarifResult) for result in results),
+                 "the results of a log are SarifResult objects")
+        rule_ids = {rule.rule_id for rule in rules}
+        _require(len(rule_ids) == len(rules), "a rule is declared twice")
+        for result in results:
+            _require(result.rule_id in rule_ids, f"the rule {result.rule_id!r} is not declared")
+        self.tool_name = tool_name
+        self.tool_uri = tool_uri
+        self.rules = rules
+        self.results = results
+
+    def to_dict(self):
+        """Return the JSON object of the whole document."""
+        return {
+            "$schema": _SARIF_SCHEMA,
+            "version": _SARIF_VERSION,
+            "runs": [
+                {
+                    "tool": {
+                        "driver": {
+                            "name": self.tool_name,
+                            "version": _TOOL_VERSION,
+                            "informationUri": self.tool_uri,
+                            "rules": [rule.to_dict() for rule in self.rules],
+                        }
+                    },
+                    "results": [result.to_dict() for result in self.results],
+                }
+            ],
+        }
+
+    def write(self, path):
+        """Write the document, as JSON, to the file *path*."""
+        Path(path).write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+
+
+# -- SARIF helpers -------------------------------------------------------------
+
+def sarif_location(rel_file, line, col=None, logical_name=None, logical_kind="function"):
+    """Build the SarifLocation of a source position; None when there is no *rel_file*.
+
+    *logical_name* names the function (or, with *logical_kind* "variable", the global) there.
+    """
     if not rel_file:
-        return {}
-    loc = {
-        "physicalLocation": {
-            "artifactLocation": {"uri": rel_file, "uriBaseId": "%SRCROOT%"},
-        }
-    }
-    if line:
-        loc["physicalLocation"]["region"] = {
-            "startLine": line,
-            "startColumn": col or 1,
-        }
-    return loc
+        return None
+    return SarifLocation(rel_file, line, col, logical_name, logical_kind)
+
+
+def sarif_rule(rule_id, name, description, help_uri, tags):
+    """Build the SarifRule of one error type."""
+    return SarifRule(rule_id, name, description, help_uri, tags)
+
+
+def sarif_result(rule_id, text, locations, code_flows=None, level="error"):
+    """Build a SarifResult; *locations* must not be empty to be shown by GitHub."""
+    return SarifResult(rule_id, text, locations, code_flows, level)
+
+
+def sarif_code_flow(text, steps):
+    """Build a SarifCodeFlow with one thread flow from (location, depth) pairs."""
+    return SarifCodeFlow(text, [SarifFlowStep(loc, depth) for loc, depth in steps])
 
 
 def build_sarif_doc(tool_name, tool_uri, rules, results):
-    """Assemble a complete SARIF 2.1.0 document."""
-    return {
-        "$schema": _SARIF_SCHEMA,
-        "version": _SARIF_VERSION,
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": tool_name,
-                        "version": _TOOL_VERSION,
-                        "informationUri": tool_uri,
-                        "rules": rules,
-                    }
-                },
-                "results": results,
-            }
-        ],
-    }
+    """Assemble the SarifLog of a run of the tool *tool_name*."""
+    return SarifLog(tool_name, tool_uri, rules, results)
 
 
-# ── Markdown summary template ─────────────────────────────────────────────────
+# -- Markdown summary template -------------------------------------------------
 
 def build_summary_md(
         tool_name,
@@ -204,14 +401,14 @@ def build_summary_md(
 
     Args:
         tool_name:    Human-readable tool name, e.g. ``"AddressSanitizer"``.
-        emoji:        Status emoji: ``"❌"`` when issues found, ``"✅"`` otherwise.
+        emoji:        Status emoji: ``"FAIL"`` when issues found, ``"PASS"`` otherwise.
         items:        List of items to render; may be plain reports or any objects
                       accepted by ``row_fn`` / ``details_fn`` (e.g. deduplicated
                       ``(report, count)`` tuples for UBSan).
         headers:      Column names for the summary table.
-        row_fn:       ``(index: int, item) → list[str]`` — returns the table cell
+        row_fn:       ``(index: int, item) -> list[str]`` -- returns the table cell
                       values (already Markdown-formatted) for one row.
-        details_fn:   ``(index: int, item) → list[str]`` — returns the Markdown
+        details_fn:   ``(index: int, item) -> list[str]`` -- returns the Markdown
                       lines that make up the ``#### Report N`` details block.
         note:         Optional Markdown note displayed above the summary table
                       (e.g. the Argobots false-positive warning for TSan).
@@ -219,10 +416,10 @@ def build_summary_md(
                       standard "no issues" line for *tool_name*.
     """
     if not items:
-        msg = no_items_msg or f"#### ✅ {tool_name} — No issues detected"
+        msg = no_items_msg or f"#### PASS {tool_name} -- No issues detected"
         return msg + "\n"
 
-    lines = [f"#### {emoji} {tool_name} — {len(items)} issue(s) detected", ""]
+    lines = [f"#### {emoji} {tool_name} -- {len(items)} issue(s) detected", ""]
 
     if note:
         lines += [note, ""]
@@ -249,7 +446,7 @@ def build_summary_md(
     return "\n".join(lines) + "\n"
 
 
-# ── Shared "#### Report N" details block ──────────────────────────────────────
+# -- Shared "#### Report N" details block --------------------------------------
 
 def report_heading(index, report):
     """Return the Markdown lines for one report's details block.
@@ -266,7 +463,7 @@ def report_heading(index, report):
     attributes, which AsanReport, UbsanReport, and TsanReport all provide.
     """
     return [
-        f"#### Report {index} — `{report.error_type}` in "
+        f"#### Report {index} -- `{report.error_type}` in "
         f"**{report.test_name or 'unknown'}** (pid {report.pid})",
         "",
         "```text",
@@ -276,7 +473,7 @@ def report_heading(index, report):
     ]
 
 
-# ── CLI helpers ───────────────────────────────────────────────────────────────
+# -- CLI helpers ---------------------------------------------------------------
 
 def get_args(description):
     """Parse the standard four CLI arguments shared by all sanitizer parsers."""
@@ -295,6 +492,8 @@ def get_args(description):
 def main_runner(args, collect_fn, resolve_fn, build_sarif_fn, build_summary_fn, tool_label):
     """Shared control flow for all sanitizer parsers.
 
+    *build_sarif_fn* returns the SarifLog of the reports (see ``build_sarif_doc()``).
+
     Returns 1 when violations are found (non-zero exit signals GHA step
     failure), 0 when the report directory is absent or empty.
     """
@@ -305,8 +504,7 @@ def main_runner(args, collect_fn, resolve_fn, build_sarif_fn, build_summary_fn, 
 
     if not report_dir.is_dir():
         print(f"::warning::{tool_label} log directory not found: {report_dir}")
-        sarif_out.write_text(json.dumps(build_sarif_fn([]), indent=2),
-                             encoding="utf-8")
+        build_sarif_fn([]).write(sarif_out)
         return 0
 
     reports = collect_fn(report_dir)
@@ -316,7 +514,6 @@ def main_runner(args, collect_fn, resolve_fn, build_sarif_fn, build_summary_fn, 
     if not reports:
         print(f"No {tool_label} violations found.")
 
-    sarif_out.write_text(json.dumps(build_sarif_fn(reports), indent=2),
-                         encoding="utf-8")
+    build_sarif_fn(reports).write(sarif_out)
     summary_out.write_text(build_summary_fn(reports), encoding="utf-8")
     return 1 if reports else 0

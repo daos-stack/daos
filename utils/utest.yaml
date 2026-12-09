@@ -244,6 +244,7 @@
   tests:
     - cmd: ["src/tests/ftest/tags.py", "unit"]
     - cmd: ["utils/unit/include_test.py"]
+    - cmd: ["utils/unit/sarif_output_test.py"]
 - name: Argobot performance testing
   base: "BUILD_DIR"
   asan: False
