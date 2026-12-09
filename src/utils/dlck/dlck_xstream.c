@@ -92,6 +92,7 @@ dlck_xstream_create(struct dlck_xstream *xs)
 	rc = ABT_xstream_get_main_pools(xs->xstream, 1, &xs->pool);
 	if (rc != ABT_SUCCESS) {
 		(void)ABT_xstream_free(&xs->xstream);
+		xs->pool = ABT_POOL_NULL;
 		return dss_abterr2der(rc);
 	}
 
@@ -284,7 +285,8 @@ dlck_xstream_stop_all_no_error(struct dlck_xstream *xss, unsigned targets)
 	int        rc_abt;
 
 	for (unsigned i = 0; i <= targets; ++i) {
-		if (xss[i].fini_called) {
+		/** Skip XSes that were never created (no pool) or already finalized. */
+		if (xss[i].fini_called || xss[i].pool == ABT_POOL_NULL) {
 			continue;
 		}
 		xss[i].fini_called = true;
@@ -310,6 +312,12 @@ dlck_xstream_stop(struct dlck_xstream *xs)
 	int        rc;
 	int        rc_abt;
 
+	if (xs->pool == ABT_POOL_NULL) {
+		return DER_SUCCESS;
+	}
+	if (xs->fini_called) {
+		return -DER_BUSY;
+	}
 	xs->fini_called = true;
 	rc              = dlck_ult_create(xs->pool, dlck_xstream_fini_ult, xs, &fini_ult);
 	if (rc != DER_SUCCESS) {

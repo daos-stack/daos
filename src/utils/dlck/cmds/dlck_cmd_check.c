@@ -397,7 +397,9 @@ dlck_cmd_check(struct dlck_control *ctrl)
 err_free_sts:
 	D_FREE(sts);
 err_stop_engine:
-	(void)dlck_engine_stop(engine);
+	if (dlck_engine_stop(engine) == DER_SUCCESS) {
+		(void)dlck_engine_fini(engine);
+	}
 err_free_template:
 	D_FREE(log_dir_template);
 
