@@ -16,18 +16,6 @@ import (
 	"github.com/daos-stack/daos/src/control/logging"
 )
 
-func checkCiphersuite(_ logging.Logger, cs uint16) error {
-	switch cs {
-	case tls.TLS_AES_256_GCM_SHA384, tls.TLS_AES_128_GCM_SHA256:
-		// Accepted TLS 1.3 ciphersuites
-	case tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:
-		// Valid TLS 1.2 ciphersuites
-	default:
-		return errors.Errorf("unsupported ciphersuite %s", tls.CipherSuiteName(cs))
-	}
-	return nil
-}
-
 func componentName(cs tls.ConnectionState) string {
 	return cs.PeerCertificates[0].Subject.CommonName
 }
@@ -77,11 +65,8 @@ func serverTLSConfig(log logging.Logger, cfg *TransportConfig) *tls.Config {
 				opts.Intermediates.AddCert(cert)
 			}
 			_, err := cs.PeerCertificates[0].Verify(opts)
-			if err != nil {
-				return err
-			}
 
-			return checkCiphersuite(log, cs.CipherSuite)
+			return err
 		},
 	}
 
@@ -128,7 +113,7 @@ func clientTLSConfig(log logging.Logger, cfg *TransportConfig) *tls.Config {
 				return errors.New("Server certificate does not identify as Server")
 			}
 
-			return checkCiphersuite(log, cs.CipherSuite)
+			return nil
 		},
 	}
 
