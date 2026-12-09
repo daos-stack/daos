@@ -2581,7 +2581,7 @@ chk_engine_start(uint64_t gen, uint32_t rank_nr, d_rank_t *ranks, uint32_t polic
 		 * some stale phase.
 		 */
 		rc = chk_bk_delete_leader();
-		if (rc != 0)
+		if (rc != 0 && rc != -DER_NONEXIST)
 			goto out_tree;
 
 		rc = chk_iv_ns_create(ins, iv_uuid, leader, ns_ver);
