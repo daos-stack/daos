@@ -325,7 +325,9 @@ dlck_exec_join(struct dlck_exec *de)
 		de->join_fail = true;
 		/** wait for the ULTs to conclude to make the output repeatable */
 		for (int i = 0; i < de->targets; ++i) {
-			(void)ABT_thread_join(de->ults[i]);
+			if (ABT_thread_join(de->ults[i]) == ABT_SUCCESS) {
+				(void)ABT_thread_free(&de->ults[i]);
+			}
 		}
 		return daos_errno2der(daos_fail_value_get());
 	}
