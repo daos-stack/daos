@@ -5286,7 +5286,7 @@ pool_list_cont_handler(crt_rpc_t *rpc, int handler_version)
 	}
 
 	/* Call container service to get the list */
-	rc = ds_cont_list(in->plci_op.pi_uuid, true /* include_destroying */, &cont_buf, &ncont);
+	rc = ds_cont_list(in->plci_op.pi_uuid, false /* include_destroying */, &cont_buf, &ncont);
 	if (rc != 0) {
 		D_GOTO(out_svc, rc);
 	} else if ((ncont_in > 0) && (ncont > ncont_in)) {
@@ -9636,6 +9636,35 @@ ds_pool_target_status(struct ds_pool *pool, uint32_t id)
 		return rc == 0 ? -DER_NONEXIST : rc;
 
 	return (int)target->ta_comp.co_status;
+}
+
+/*
+ * Check if the target has been excluded (DOWN/DOWNOUT) in the current pool
+ * map. If \a tgt_idx is -1, check if all the targets of \a rank have been
+ * excluded.
+ */
+bool
+ds_pool_tgt_excluded(struct ds_pool *pool, d_rank_t rank, int tgt_idx)
+{
+	struct pool_target *tgts     = NULL;
+	bool                excluded = false;
+	int                 nr;
+	int                 i;
+
+	ABT_rwlock_rdlock(pool->sp_lock);
+	if (unlikely(pool->sp_map == NULL))
+		goto out;
+	nr = pool_map_find_target_by_rank_idx(pool->sp_map, rank, tgt_idx, &tgts);
+	for (i = 0; i < nr; i++) {
+		excluded = tgts[i].ta_comp.co_status == PO_COMP_ST_DOWN ||
+			   tgts[i].ta_comp.co_status == PO_COMP_ST_DOWNOUT;
+		if (!excluded)
+			break;
+	}
+out:
+	ABT_rwlock_unlock(pool->sp_lock);
+
+	return excluded;
 }
 
 /* Check if the target(by id) matched the status */

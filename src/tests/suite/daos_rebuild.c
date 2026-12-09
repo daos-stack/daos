@@ -47,8 +47,7 @@ rebuild_drop_scan(void **state)
 	int              rc;
 	int              i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -86,8 +85,7 @@ rebuild_retry_rebuild(void **state)
 	int		tgt = DEFAULT_FAIL_TGT;
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -119,8 +117,7 @@ rebuild_retry_for_stale_pool(void **state)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -157,8 +154,7 @@ rebuild_drop_obj(void **state)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -189,8 +185,7 @@ rebuild_update_failed(void **state)
 	int		tgt = DEFAULT_FAIL_TGT;
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -220,8 +215,7 @@ rebuild_multiple_pools(void **state)
 	int		i;
 	int		rc;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	args[0] = arg;
 	/* create/connect another pool */
@@ -320,8 +314,7 @@ rebuild_destroy_container(void **state)
 	int		i;
 	int		rc;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	/* create/connect another pool */
 	rc = rebuild_pool_create(&new_arg, arg, SETUP_CONT_CONNECT, NULL);
@@ -352,8 +345,7 @@ rebuild_close_container(void **state)
 	int		i;
 	int		rc;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	/* create/connect another pool */
 	rc = rebuild_pool_create(&new_arg, arg, SETUP_CONT_CONNECT, NULL);
@@ -418,8 +410,7 @@ rebuild_destroy_pool_internal(void **state, uint64_t fail_loc)
 	int		i;
 	int		rc;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	rc = rebuild_pool_create(&new_arg, arg, SETUP_CONT_CONNECT, NULL);
 	if (rc)
@@ -466,8 +457,7 @@ rebuild_iv_tgt_fail(void **state)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -498,8 +488,7 @@ rebuild_tgt_start_fail(void **state)
 	d_rank_t	exclude_rank = 0;
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -528,8 +517,7 @@ rebuild_send_objects_fail(void **state)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -598,8 +586,7 @@ rebuild_tgt_pool_disconnect_internal(void **state, unsigned int fail_loc)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -668,8 +655,7 @@ rebuild_offline_pool_connect_internal(void **state, unsigned int fail_loc)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -720,8 +706,7 @@ rebuild_offline(void **state)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -751,8 +736,7 @@ rebuild_offline_empty(void **state)
 	test_arg_t	*new_arg = NULL;
 	int		rc;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	rc = rebuild_pool_create(&new_arg, arg, SETUP_POOL_CREATE, NULL);
 	if (rc)
@@ -793,8 +777,8 @@ rebuild_master_change_during_scan(void **state)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6) || arg->pool.alive_svc->rl_nr == 1)
-		return;
+	if (!test_runnable(arg, 6) || arg->pool.alive_svc->rl_nr == 1)
+		skip();
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -824,8 +808,8 @@ rebuild_master_change_during_rebuild(void **state)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6) || arg->pool.alive_svc->rl_nr == 1)
-		return;
+	if (!test_runnable(arg, 6) || arg->pool.alive_svc->rl_nr == 1)
+		skip();
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -874,8 +858,8 @@ rebuild_nospace(void **state)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6) || true) /* skip for now */
-		return;
+	if (!test_runnable(arg, 6) || true) /* skip for now */
+		skip();
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -912,8 +896,7 @@ rebuild_multiple_tgts(void **state)
 	int		rc;
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	oid = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0, 0,
 				arg->myrank);
@@ -996,6 +979,60 @@ rebuild_io_post_cb(void *arg)
 	return 0;
 }
 
+/*
+ * Drive the client-side pool map refresh hint: with a stale client map, probe a
+ * known-live replica (shard 1; shard 0 is on the failed rank) until that engine
+ * is on a newer map and replies -DER_STALE, which seeds the refresh with it.
+ * Each probe before the failed rank is excluded just succeeds and leaves the
+ * client stale. Stops as soon as the seeded refresh advances our cached map,
+ * read locally (no RPC) so the check does not itself close the stale window.
+ * Returns true if the cached map advanced within the probe window (a refresh
+ * was observed), false if no refresh happened before the probe gave up.
+ */
+static bool
+rebuild_hint_probe(test_arg_t *arg, daos_obj_id_t oid)
+{
+	struct ioreq    probe_req;
+	struct dc_pool *dcp;
+	char            dkey[32];
+	char            akey[32];
+	uint32_t        ver0      = 0;
+	bool            refreshed = false;
+	int             i;
+
+	dcp = dc_hdl2pool(arg->pool.poh);
+	if (dcp != NULL) {
+		ver0 = dc_pool_get_version(dcp);
+		dc_pool_put(dcp);
+	}
+
+	ioreq_init(&probe_req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
+	sprintf(dkey, "dkey_%d_0", arg->index);
+	sprintf(akey, "akey_%d_0", arg->index);
+	for (i = 0; i < 30; i++) {
+		char     buf[64] = {0};
+		uint32_t ver     = ver0;
+
+		daos_fail_value_set(1);
+		daos_fail_loc_set(DAOS_OBJ_TRY_SPECIAL_SHARD | DAOS_FAIL_ONCE);
+		lookup_single(dkey, akey, 0, buf, sizeof(buf), DAOS_TX_NONE, &probe_req);
+
+		dcp = dc_hdl2pool(arg->pool.poh);
+		if (dcp != NULL) {
+			ver = dc_pool_get_version(dcp);
+			dc_pool_put(dcp);
+		}
+		if (ver > ver0) {
+			refreshed = true;
+			break;
+		}
+		sleep(3);
+	}
+	daos_fail_loc_set(0);
+	ioreq_fini(&probe_req);
+	return refreshed;
+}
+
 static void
 rebuild_master_failure(void **state)
 {
@@ -1008,9 +1045,9 @@ rebuild_master_failure(void **state)
 	int			rc;
 
 	/* need 5 svc replicas, as will kill the leader 2 times */
-	if (!test_runable(arg, 6) || arg->pool.alive_svc->rl_nr < 5) {
+	if (!test_runnable(arg, 6) || arg->pool.alive_svc->rl_nr < 5) {
 		print_message("testing skipped ...\n");
-		return;
+		skip();
 	}
 
 	test_get_leader(arg, &ranks_to_kill[0]);
@@ -1023,9 +1060,32 @@ rebuild_master_failure(void **state)
 	/* prepare the data */
 	rebuild_io(arg, oids, 10 * OBJ_NR);
 
+	/*
+	 * Keep the client on its stale pool map: no_rebuild skips the harness
+	 * poll that would otherwise refresh it. The probe below then drives the
+	 * client-side pool map refresh (and its hint-rank seeding).
+	 */
+	arg->no_rebuild = 1;
 	rebuild_single_pool_rank(arg, ranks_to_kill[0], true);
+	arg->no_rebuild = 0;
 
-	/* Verify the data */
+	/*
+	 * Exercise the client pool map refresh hint. The client stays stale
+	 * (no_rebuild skipped the harness poll); probe until the killed leader's
+	 * exclusion bumps the map (SWIM detect + PS re-election, ~a minute).
+	 */
+	/*
+	 * Warn-only here: REBUILD21 relies on SWIM failure detection + PS
+	 * re-election timing, so the refresh may not land inside the probe
+	 * window on a loaded CI node. The deterministic assert lives in
+	 * REBUILD38 (exclude-based, synchronous map bump).
+	 */
+	if (!rebuild_hint_probe(arg, oids[0]))
+		print_message("WARNING: REBUILD21 observed no client pool map refresh "
+			      "within the probe window; hint seeding not exercised\n");
+
+	/* Let the rebuild finish, then verify the data with a current map. */
+	test_rebuild_wait(&arg, 1);
 	rebuild_io_verify(arg, oids, 10 * OBJ_NR);
 
 	/* Verify the POOL_QUERY get same rebuild status after leader change */
@@ -1080,6 +1140,55 @@ rebuild_master_failure(void **state)
 	rebuild_io_verify(arg, oids, 10 * OBJ_NR);
 }
 
+/*
+ * Fast variant: exclude (not kill) a shard-host rank so the map bumps
+ * synchronously, exercising the client stale-map refresh and its hint-rank
+ * seeding in seconds without waiting on SWIM failure detection.
+ */
+static void
+rebuild_map_refresh_hint(void **state)
+{
+	test_arg_t   *arg = *state;
+	daos_obj_id_t oids[OBJ_NR];
+	d_rank_t      exclude_rank = 1;
+	bool          refreshed;
+	int           i;
+
+	test_runnable_or_skip(arg, 4);
+
+	for (i = 0; i < OBJ_NR; i++) {
+		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0, 0, arg->myrank);
+		oids[i] = dts_oid_set_rank(oids[i], exclude_rank);
+	}
+
+	rebuild_io(arg, oids, OBJ_NR);
+
+	/* Stay stale (skip harness poll), then exclude the shard-0 host rank. */
+	arg->no_rebuild = 1;
+	rebuild_single_pool_rank(arg, exclude_rank, false);
+	arg->no_rebuild = 0;
+
+	/*
+	 * Excluding shard 0's host bumps the map synchronously, so a refresh
+	 * must be observed within the probe window. A miss means the seeded
+	 * hint never drove a refresh (round-robin would have stalled on the
+	 * excluded UPIN rank's CaRT timeouts), so assert rather than warn.
+	 *
+	 * TODO: prove the hint rank itself was used (see choose_map_refresh_rank()).
+	 */
+	refreshed = rebuild_hint_probe(arg, oids[0]);
+	if (!refreshed)
+		print_message("WARNING: REBUILD38 observed no client pool map refresh "
+			      "within the probe window; hint seeding not exercised\n");
+	assert_true(refreshed);
+
+	test_rebuild_wait(&arg, 1);
+	rebuild_io_verify(arg, oids, OBJ_NR);
+
+	reintegrate_single_pool_rank(arg, exclude_rank, false);
+	rebuild_io_verify(arg, oids, OBJ_NR);
+}
+
 static void
 rebuild_multiple_failures(void **state)
 {
@@ -1088,8 +1197,7 @@ rebuild_multiple_failures(void **state)
 	daos_obj_id_t	cb_arg_oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -1127,8 +1235,8 @@ rebuild_fail_all_replicas_before_rebuild(void **state)
 	struct daos_obj_shard *shard;
 	int		rc;
 
-	if (!test_runable(arg, 6) || arg->pool.alive_svc->rl_nr < 5)
-		return;
+	if (!test_runnable(arg, 6) || arg->pool.alive_svc->rl_nr < 5)
+		skip();
 
 	oid = daos_test_oid_gen(arg->coh, DAOS_OC_R2S_SPEC_RANK, 0, 0,
 				arg->myrank);
@@ -1188,9 +1296,9 @@ rebuild_fail_all_replicas(void **state)
 	 * in svcs, so make sure there are at least 7 ranks in svc, so
 	 * the new leader can be chosen.
 	 */
-	if (!test_runable(arg, 7) || arg->pool.alive_svc->rl_nr < 7) {
+	if (!test_runnable(arg, 7) || arg->pool.alive_svc->rl_nr < 7) {
 		print_message("need at least 7 svcs, -s7\n");
-		return;
+		skip();
 	}
 
 	oid = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0, 0,
@@ -1238,8 +1346,7 @@ multi_pools_rebuild_concurrently(void **state)
 	int			i;
 	int			rc;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	memset(args, 0, sizeof(args[0]) * POOL_NUM * CONT_PER_POOL);
 	for (i = 0; i < POOL_NUM * CONT_PER_POOL; i++) {
@@ -1302,8 +1409,7 @@ rebuild_kill_rank_during_rebuild(void **state)
 	daos_obj_id_t	oids[OBJ_NR];
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0,
@@ -1343,9 +1449,9 @@ rebuild_kill_PS_leader_during_rebuild(void **state)
 	if (arg->myrank != 0)
 		return;
 
-	if (!test_runable(arg, 7) || arg->pool.alive_svc->rl_nr < 5) {
+	if (!test_runnable(arg, 7) || arg->pool.alive_svc->rl_nr < 5) {
 		print_message("need at least 5 svcs, -s5\n");
-		return;
+		skip();
 	}
 
 	test_get_leader(arg, &leader);
@@ -1409,8 +1515,7 @@ reintegrate_failure_and_retry(void **state)
 
 	FAULT_INJECTION_REQUIRED();
 
-	if (!test_runable(arg, 4))
-		return;
+	test_runnable_or_skip(arg, 4);
 
 	for (i = 0; i < 20; i++)
 		oids[i] = daos_test_oid_gen(arg->coh, OC_RP_3GX, 0,
@@ -1443,9 +1548,9 @@ rebuild_kill_more_RF_ranks(void **state)
 	d_rank_t         ranks[3] = {7, 6, 5};
 	int		i;
 
-	if (!test_runable(arg, 7) || arg->pool.alive_svc->rl_nr < 7) {
+	if (!test_runnable(arg, 7) || arg->pool.alive_svc->rl_nr < 7) {
 		print_message("need at least 7 svcs, -s7\n");
-		return;
+		skip();
 	}
 
 	for (i = 0; i < OBJ_NR; i++) {
@@ -1500,8 +1605,7 @@ rebuild_delay_and_reintegrate(void **state)
 	int		rc;
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", "exclude\\;delay_rebuild");
 	assert_rc_equal(rc, 0);
@@ -1534,8 +1638,7 @@ rebuild_delay_and_extend(void **state)
 	int		rc;
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", "exclude\\;delay_rebuild");
 	assert_rc_equal(rc, 0);
@@ -1572,8 +1675,7 @@ rebuild_cont_destroy_and_reintegrate(void **state)
 	int		rc;
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, DAOS_OC_R3S_SPEC_RANK, 0, 0, arg->myrank);
@@ -1602,8 +1704,7 @@ rebuild_incr_reint_basic(void **state)
 	int		rc;
 	int		i;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	rc = daos_pool_set_prop(arg->pool.pool_uuid, "reintegration", "incremental");
 	assert_rc_equal(rc, 0);
@@ -1638,9 +1739,9 @@ rebuild_long_scan_hang(void **state)
 	d_rank_t    excl_rank  = 0;
 	int         rc;
 
-	if (!test_runable(arg, 7) || arg->pool.alive_svc->rl_nr < 5) {
+	if (!test_runnable(arg, 7) || arg->pool.alive_svc->rl_nr < 5) {
 		print_message("need at least 5 svcs, -s5\n");
-		return;
+		skip();
 	}
 
 	print_message("inject DAOS_REBUILD_TGT_SCAN_HANG fault into engine rank %u\n", fault_rank);
@@ -1739,6 +1840,8 @@ static const struct CMUnitTest rebuild_tests[] = {
      rebuild_sub_6nodes_rf1_setup, rebuild_sub_teardown},
     {"REBUILD37: single engine scan lengthy hang", rebuild_long_scan_hang, rebuild_sub_setup,
      rebuild_sub_teardown},
+    {"REBUILD38: map refresh hint rank (fast, exclude)", rebuild_map_refresh_hint,
+     rebuild_sub_setup, rebuild_sub_teardown},
 };
 
 /* TODO: Enable aggregation once stable view rebuild is done. */
