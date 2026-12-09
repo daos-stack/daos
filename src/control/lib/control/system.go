@@ -202,12 +202,21 @@ func SystemJoin(ctx context.Context, rpcClient UnaryInvoker, req *SystemJoinReq)
 	})
 	req.SetTimeout(SystemJoinTimeout)
 	req.retryTimeout = SystemJoinRetryTimeout
+	var lastErr error
 	req.retryTestFn = func(err error, _ uint) bool {
 		switch {
-		case IsRetryableConnErr(err), system.IsNotReady(err):
+		case IsRetryableConnErr(err), system.IsNotReady(err), err == errNoMsResponse:
+			lastErr = err
 			return true
 		}
-		return err == errNoMsResponse
+		return false
+	}
+	if req.OnRetry != nil {
+		// Called once per retried attempt, right after retryTestFn accepted lastErr.
+		req.retryFn = func(context.Context, uint) error {
+			req.OnRetry(lastErr)
+			return errNoRetryHandler
+		}
 	}
 	rpcClient.Debugf("DAOS system join request: %+v", pbReq)
 

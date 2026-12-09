@@ -55,7 +55,18 @@ var (
 
 // joinRetryLogger returns a SystemJoinReq.OnRetry callback for this instance.
 func (ei *EngineInstance) joinRetryLogger() func(error) {
-	return func(error) {}
+	start := joinRetryNow()
+	var lastLog time.Time
+	return func(err error) {
+		now := joinRetryNow()
+		if now.Sub(start) < joinRetryQuiet ||
+			(!lastLog.IsZero() && now.Sub(lastLog) < joinRetryLogInterval) {
+			return
+		}
+		lastLog = now
+		ei.log.Errorf("instance %d: system join retrying for %s: %s", ei.Index(),
+			now.Sub(start).Round(time.Second), err)
+	}
 }
 
 // EngineInstance encapsulates control-plane specific configuration
@@ -275,6 +286,7 @@ func (ei *EngineInstance) determineRank(ctx context.Context, ready *srvpb.Notify
 		Incarnation:          ready.GetIncarnation(),
 		CheckMode:            ready.GetCheckMode(),
 		Replace:              isReplace,
+		OnRetry:              ei.joinRetryLogger(),
 	}
 
 	resp, err := ei.joinSystem(ctx, joinReq)
