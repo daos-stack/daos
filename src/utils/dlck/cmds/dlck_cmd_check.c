@@ -335,12 +335,14 @@ dlck_cmd_check(struct dlck_control *ctrl)
 
 	CK_PRINTF(ck, "Start the engine... ");
 	rc = dlck_engine_init(&ctrl->engine, &engine);
-	if (rc == DER_SUCCESS) {
-		rc = dlck_engine_start(engine);
+	if (rc != DER_SUCCESS) {
+		CK_APPENDL_RC(ck, rc);
+		goto err_free_template;
 	}
+	rc = dlck_engine_start(engine);
 	CK_APPENDL_RC(ck, rc);
 	if (rc != DER_SUCCESS) {
-		goto err_free_template;
+		goto err_stop_engine;
 	}
 
 	if (d_list_empty(&ctrl->files.list)) {
