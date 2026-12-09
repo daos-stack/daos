@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -672,6 +673,7 @@ func TestDdb_closePoolIfOpen(t *testing.T) {
 	})
 
 	t.Run("pool open, close returns error", func(t *testing.T) {
+		log, buf := logging.NewTestCommandLineLogger()
 		ctx := newTestContext(t)
 		ddb_pool_is_open_RC = true
 		ddb_run_close_Fn = func() error {
@@ -679,5 +681,62 @@ func TestDdb_closePoolIfOpen(t *testing.T) {
 		}
 		// Should not panic; the error is only logged.
 		closePoolIfOpen(ctx, log)
+		test.AssertStringContains(t, buf.String(), "ERROR: Error closing pool: DER_UNKNOWN")
 	})
+}
+
+// TestDdb_runClosesAtExit verifies that run() closes a pool still open once the commands are
+// done, whatever opened it and whatever the mode, and that it does not close twice what a
+// command already closed.
+func TestDdb_runClosesAtExit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args          []string
+		cmdFile       string // content of a command file, run with the top-level flags of args
+		expPoolCloses int
+	}{
+		"Pool opened by a bare open": {
+			args:          []string{"open", "/foo/vos-0"},
+			expPoolCloses: 1,
+		},
+		"Pool opened by open in a command file": {
+			cmdFile:       "open /foo/vos-0\nls\n",
+			expPoolCloses: 1,
+		},
+		"Pool opened by vos_path": {
+			args:          []string{"-s", "/foo/vos-0", "ls"},
+			expPoolCloses: 1,
+		},
+		"Pool closed by close in a command file": {
+			cmdFile:       "open /foo/vos-0\nclose\n",
+			expPoolCloses: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := newTestContext(t)
+			var poolCloses int
+			ddb_run_open_Fn = func(_, _ string, _ bool) error {
+				ddb_pool_is_open_RC = true
+				return nil
+			}
+			ddb_run_close_Fn = func() error {
+				poolCloses++
+				ddb_pool_is_open_RC = false
+				return nil
+			}
+
+			args := tc.args
+			if tc.cmdFile != "" {
+				cmdFile := filepath.Join(t.TempDir(), "cmds.txt")
+				if err := os.WriteFile(cmdFile, []byte(tc.cmdFile), 0644); err != nil {
+					t.Fatalf("failed to write command file: %v", err)
+				}
+				args = append(slices.Clone(tc.args), "--cmd_file="+cmdFile)
+			}
+			_, err := captureStdout(func() error {
+				return runDdb(ctx, args)
+			})
+			test.CmpErr(t, nil, err)
+			test.AssertEqual(t, tc.expPoolCloses, poolCloses, "pool closes")
+		})
+	}
 }

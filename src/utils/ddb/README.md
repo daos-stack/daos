@@ -198,7 +198,7 @@ ddb rm_pool --db_path /path/to/sys/db /path/to/vos-0
 In interactive mode or when running a `-f` command file, `--vos_path`/`--db_path` are accepted: they
 only ever drive the one-time initial auto-open, and it is up to the user to close the pre-opened
 pool (or target a different one) before running a pool-lifecycle command from within that session or
-file that requires it to be closed.
+file that requires it to be closed. A pool still open when ddb exits is closed automatically.
 
 ## `prov_mem` command
 

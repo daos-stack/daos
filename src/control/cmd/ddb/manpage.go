@@ -123,7 +123,8 @@ directly to the command instead (see its own \fI--help\fR).
 In interactive mode or when running a \fI-f\fR command file, \fI--vos_path\fR/\fI--db_path\fR are
 accepted: they only ever drive the one-time initial auto-open, and it is up to the user to close the
 pre-opened pool (or target a different one) before running a pool-lifecycle command from within that
-session or file that requires it to be closed.
+session or file that requires it to be closed. A pool still open when ddb exits is closed
+automatically.
 .SS Examples
 Rejected: \fBrm_pool\fR manages its own pool lifecycle and does not accept the top-level flags
 as a bare command.

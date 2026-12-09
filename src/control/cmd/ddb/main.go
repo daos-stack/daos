@@ -345,6 +345,10 @@ func run(ctx *DdbContext, log *logging.LeveledLogger, opts cliOptions, parser *f
 	}
 	defer cleanup()
 	app := createGrumbleApp(ctx)
+	// A pool only lives within one ddb process: close what is still open before the ddb
+	// context is finalized, whatever opened it (--vos_path, open) and whatever the mode
+	// (single command, -f file, interactive).
+	defer closePoolIfOpen(ctx, log)
 
 	// !slices.Contains(...) is always true today (parseOpts rejects this
 	// combo for a bare command); kept as a safe fallback if that ever changes.
@@ -353,7 +357,6 @@ func run(ctx *DdbContext, log *logging.LeveledLogger, opts cliOptions, parser *f
 		if err := ctx.Open(string(opts.VosPath), string(opts.SysdbPath), opts.WriteMode); err != nil {
 			return errors.Wrapf(err, vosPathOpenErr, opts.VosPath)
 		}
-		defer closePoolIfOpen(ctx, log)
 	}
 
 	if opts.Args.RunCmd != "" || opts.CmdFile != "" {
@@ -374,10 +377,7 @@ func run(ctx *DdbContext, log *logging.LeveledLogger, opts cliOptions, parser *f
 	log.Infof("ddb version %s", build.DaosVersion)
 	// app.Run() uses the os.Args so need to clear them before running
 	os.Args = []string{}
-	result := app.Run()
-	// make sure pool is closed
-	closePoolIfOpen(ctx, log)
-	return result
+	return app.Run()
 }
 
 // runDdb contains the core ddb execution logic. It is separate from main() so
