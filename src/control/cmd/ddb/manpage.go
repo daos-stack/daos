@@ -127,7 +127,8 @@ session or file that requires it to be closed. A pool still open when ddb exits 
 automatically.
 .PP
 The WAL commands (\fBwal_open\fR, \fBwal_close\fR) do not belong to either category: they manage a
-WAL session, not a pool (see the WAL INSPECTION section).
+WAL session, not a pool. With the top-level \fI--wal\fR option, \fI--vos_path\fR/\fI--db_path\fR
+pre-open such a WAL session instead of a pool (see the WAL INSPECTION section).
 .SS Examples
 Rejected: \fBrm_pool\fR manages its own pool lifecycle and does not accept the top-level flags
 as a bare command.
@@ -242,7 +243,9 @@ WAL can be examined as it is on the device.
 \fBwal_open\fR starts a WAL session for the target designated by its VOS path
 ([/db_path/]<pool-uuid>/(vos-N|rdb-pool)); the VOS file does not need to exist on a tmpfs
 mount and \fBprov_mem\fR is not required. The pool and target are resolved through the system
-DB at \fIdb_path\fR, exactly as for \fBopen\fR. \fBwal_close\fR ends the session.
+DB at \fIdb_path\fR, exactly as for \fBopen\fR. \fBwal_close\fR ends the session. ddb can also open
+the session itself, before the first command runs, with the top-level \fI--wal\fR option (see
+Pre-opening a WAL session below).
 .PP
 A WAL session and an opened pool are mutually exclusive: \fBopen\fR fails while a WAL session is
 open and \fBwal_open\fR fails while a pool is open. Only one WAL session can exist at a time.
@@ -267,6 +270,43 @@ Works: provide \fBwal_open\fR's own db_path flag and path argument directly.
 .sp
 .EX
     ddb wal_open --db_path /path/to/sys/db /path/to/vos-0
+.EE
+.sp
+.SS Pre-opening a WAL session
+In interactive mode and when running a \fI-f\fR command file, the top-level
+\fI--vos_path\fR/\fI--db_path\fR pre-open a pool or a WAL session before the first command runs,
+depending on \fI--wal\fR:
+.IP "*" 4
+Without \fI--wal\fR: a \fBpool\fR, as \fBopen\fR does. The WAL commands cannot then be used:
+\fBwal_open\fR is refused while a pool is open. Closing the pool first (with \fBclose\fR) does not
+help if it is NVMe-backed: SPDK can be initialized only once per ddb process and opening the pool
+has already initialized it, so \fBwal_open\fR is still refused (see the SPDK RE-INITIALIZATION
+section).
+.IP "*" 4
+With \fI--wal\fR, which requires \fI--vos_path\fR: a \fBWAL session\fR, exactly as \fBwal_open\fR
+does. The commands that follow then find the session open: \fBwal_open\fR is not needed (and
+refused), \fBwal_close\fR ends it, and the pool-content commands cannot be used, as no pool is
+open.
+.PP
+So, to inspect a WAL, either run \fBwal_open\fR in a ddb process started without
+\fI--vos_path\fR/\fI--db_path\fR, or pre-open the session with \fI--wal\fR, but do not combine
+them. What is still open when ddb exits is closed automatically.
+.PP
+The \fBWAL-content commands\fR are the commands acting on an open WAL session (none is available
+yet). When \fI--wal\fR is given with a single bare command, this command must be a WAL-content
+command: any other command is rejected before anything is opened. Conversely, a WAL-content
+command given as a single bare command is rejected without \fI--wal\fR.
+.sp
+Pre-open the WAL session of a target for an interactive session:
+.sp
+.EX
+    ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0
+.EE
+.sp
+Pre-open it for the commands of a command file:
+.sp
+.EX
+    ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0 -f /path/to/cmd_file
 .EE
 .sp
 .SS Notes

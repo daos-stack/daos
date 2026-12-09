@@ -1068,6 +1068,7 @@ func TestDdb_ManPage(t *testing.T) {
 		".B open\n",
 		".B wal_open\n",
 		".B wal_close\n",
+		".SS Pre-opening a WAL session\n",
 	}
 
 	// manpage to stdout: must contain all section headers and known commands.

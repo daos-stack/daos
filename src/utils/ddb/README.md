@@ -206,7 +206,8 @@ pool (or target a different one) before running a pool-lifecycle command from wi
 file that requires it to be closed. A pool still open when ddb exits is closed automatically.
 
 The WAL commands (`wal_open`, `wal_close`) do not belong to either category: they manage a WAL
-session, not a pool (see [WAL inspection commands](#wal-inspection-commands)).
+session, not a pool. With the top-level `--wal` option, `--vos_path`/`--db_path` pre-open such a
+WAL session instead of a pool (see [WAL inspection commands](#wal-inspection-commands)).
 
 ## `prov_mem` command
 
@@ -270,7 +271,9 @@ wal_open   Open the WAL of the MD-on-SSD VOS target at <path> without replaying 
 wal_close  Close the currently opened WAL session
 ```
 
-A WAL session is started by `wal_open`.
+A WAL session is started either by `wal_open` or, before the first command runs, by ddb itself
+with the top-level `--wal` option (see
+[Pre-opening a WAL session with `--wal`](#pre-opening-a-wal-session-with---wal)).
 
 ### WAL-lifecycle commands
 
@@ -288,6 +291,37 @@ ddb --db_path /path/to/sys/db --vos_path /path/to/vos-0 wal_open
 # Works: provide wal_open's own db_path flag and path argument directly.
 ddb wal_open --db_path /path/to/sys/db /path/to/vos-0
 ```
+
+### Pre-opening a WAL session with `--wal`
+
+In interactive mode and when running a `-f` command file, the top-level `--vos_path`/`--db_path`
+pre-open a pool or a WAL session before the first command runs, depending on `--wal`:
+
+- Without `--wal`: a **pool**, as `open` does. The WAL commands cannot then be used: `wal_open` is
+  refused while a pool is open. Closing the pool first (with `close`) does not help if it is
+  NVMe-backed: SPDK can be initialized only once per ddb process and opening the pool has already
+  initialized it, so `wal_open` is still refused (see
+  [SPDK re-initialization](#spdk-re-initialization)).
+- With `--wal`, which requires `--vos_path`: a **WAL session**, exactly as `wal_open` does. The
+  commands that follow then find the session open: `wal_open` is not needed (and refused),
+  `wal_close` ends it, and the pool-content commands cannot be used, as no pool is open.
+
+So, to inspect a WAL, either run `wal_open` in a ddb process started without
+`--vos_path`/`--db_path`, or pre-open the session with `--wal`, but do not combine them. What is
+still open when ddb exits is closed automatically.
+
+```bash
+# Pre-open the WAL session of a target for an interactive session
+ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0
+
+# Pre-open it for the commands of a command file
+ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0 -f /path/to/cmd_file
+```
+
+The **WAL-content commands** are the commands acting on an open WAL session (none is available
+yet). When `--wal` is given with a single bare command, this command must be a WAL-content command:
+any other command is rejected before anything is opened. Conversely, a WAL-content command given as
+a single bare command is rejected without `--wal`.
 
 ### `wal_open` command
 
@@ -317,8 +351,8 @@ Usage:
   wal_close [flags]
 ```
 
-Ends the WAL session started with `wal_open`. A WAL session that is still open when ddb exits is
-closed automatically.
+Ends the WAL session started with `wal_open` or pre-opened with the top-level `--wal`. A WAL session
+that is still open when ddb exits is closed automatically.
 
 ### Examples
 
