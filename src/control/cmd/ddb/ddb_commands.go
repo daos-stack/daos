@@ -30,12 +30,12 @@ func onlyOne(bools ...bool) bool {
 	return count == 1
 }
 
-// lifecycleCmdHelpNote is appended to pool-lifecycle commands' LongHelp;
-// see lifecycleCommands in main.go for the full explanation. This text is
+// poolLifecycleCmdHelpNote is appended to pool-lifecycle commands' LongHelp;
+// see poolLifecycleCommands in main.go for the full explanation. This text is
 // embedded verbatim into the groff man page (see fprintManPage), so no
 // line may start with a quote character: groff treats a leading "'" as a
 // control character and silently drops the rest of that line.
-const lifecycleCmdHelpNote = `
+const poolLifecycleCmdHelpNote = `
 
 This command manages its own pool lifecycle: it does not accept the
 top-level --vos_path/--db_path when given as a single bare command
@@ -69,7 +69,7 @@ func addAppCommands(app *grumble.App, ctx *DdbContext) {
 		Help:    "Opens the VOS file at <path>",
 		LongHelp: `Opens the VOS file at <path>. The '-w' option allows for modifying the VOS file
 with the rm, load, commit_ilog, etc commands. The path <path> should be an absolute path to the
-pool shard. Part of the path is used to determine what the pool uuid is.` + lifecycleCmdHelpNote,
+pool shard. Part of the path is used to determine what the pool uuid is.` + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.Bool("w", "write_mode", false, "Open the VOS file in write mode.")
@@ -100,7 +100,7 @@ pool shard. Part of the path is used to determine what the pool uuid is.` + life
 		Name:      "close",
 		Aliases:   nil,
 		Help:      "Close the currently opened VOS file",
-		LongHelp:  "Close the currently opened VOS file." + lifecycleCmdHelpNote,
+		LongHelp:  "Close the currently opened VOS file." + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Run: func(c *grumble.Context) error {
 			return ctx.Close()
@@ -258,7 +258,7 @@ the path must include the extent, otherwise, it must not.`,
 	app.AddCommand(&grumble.Command{
 		Name:      "smd_sync",
 		Help:      "Restore the SMD file with backup from blob",
-		LongHelp:  "Restore the SMD file with backup from blob." + lifecycleCmdHelpNote,
+		LongHelp:  "Restore the SMD file with backup from blob." + poolLifecycleCmdHelpNote,
 		HelpGroup: "smd",
 		Flags: func(f *grumble.Flags) {
 			f.String("p", "db_path", "", "Path to the sys db. (default /mnt/daos)")
@@ -337,7 +337,7 @@ the path must include the extent, otherwise, it must not.`,
 		Aliases: nil,
 		Help:    "Manage VOS pool features",
 		LongHelp: `Manage VOS pool features. Exactly one of --enable, --disable, or --show must be provided.
-If --db_path is provided, a VOS file path must also be given as a positional argument.` + lifecycleCmdHelpNote,
+If --db_path is provided, a VOS file path must also be given as a positional argument.` + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.String("e", "enable", "", "Enable VOS pool features")
@@ -369,7 +369,7 @@ If --db_path is provided, a VOS file path must also be given as a positional arg
 		Name:      "rm_pool",
 		Aliases:   nil,
 		Help:      "Remove a VOS pool file.",
-		LongHelp:  "Remove a VOS pool file." + lifecycleCmdHelpNote,
+		LongHelp:  "Remove a VOS pool file." + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.String("p", "db_path", "", "Path to the sys db")
@@ -402,7 +402,7 @@ If --db_path is provided, a VOS file path must also be given as a positional arg
 	app.AddCommand(&grumble.Command{
 		Name:      "dev_list",
 		Help:      "List all devices",
-		LongHelp:  "List all devices." + lifecycleCmdHelpNote,
+		LongHelp:  "List all devices." + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.String("p", "db_path", "", "Path to the sys db.")
@@ -416,7 +416,7 @@ If --db_path is provided, a VOS file path must also be given as a positional arg
 	app.AddCommand(&grumble.Command{
 		Name:      "dev_replace",
 		Help:      "Replace an old device with a new unused device",
-		LongHelp:  "Replace an old device with a new unused device." + lifecycleCmdHelpNote,
+		LongHelp:  "Replace an old device with a new unused device." + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.String("p", "db_path", "", "Path to the sys db.")
@@ -452,7 +452,7 @@ If --db_path is provided, a VOS file path must also be given as a positional arg
 	app.AddCommand(&grumble.Command{
 		Name:      "prov_mem",
 		Help:      "Prepare the memory environment for md-on-ssd mode",
-		LongHelp:  "Prepare the memory environment for md-on-ssd mode." + lifecycleCmdHelpNote,
+		LongHelp:  "Prepare the memory environment for md-on-ssd mode." + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.String("p", "db_path", "", "Path to the sys db.")

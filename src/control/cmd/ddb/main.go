@@ -55,12 +55,12 @@ func exitWithError(err error) {
 	os.Exit(1)
 }
 
-// lifecycleCommands lists the pool-lifecycle commands (as opposed to
+// poolLifecycleCommands lists the pool-lifecycle commands (as opposed to
 // pool-content commands like ls/rm) -- see ddbLongDescription for the full
 // explanation of how --vos_path/--db_path apply to each category. Used to
 // skip auto-open in run() and to reject top-level flags for a bare command
 // in parseOpts() (see vosPathTopLevelLifecycleErr).
-var lifecycleCommands = []string{
+var poolLifecycleCommands = []string{
 	"feature",
 	"open",
 	"close",
@@ -330,8 +330,8 @@ func parseOpts(args []string, ctx *DdbContext) (cliOptions, *flags.Parser, error
 		return opts, nil, errors.New(vosPathMissErr)
 	}
 
-	// Reject --vos_path/--db_path for a bare pool-lifecycle command (see lifecycleCommands).
-	if opts.Args.RunCmd != "" && slices.Contains(lifecycleCommands, opts.Args.RunCmd) && opts.VosPath != "" {
+	// Reject --vos_path/--db_path for a bare pool-lifecycle command (see poolLifecycleCommands).
+	if opts.Args.RunCmd != "" && slices.Contains(poolLifecycleCommands, opts.Args.RunCmd) && opts.VosPath != "" {
 		return opts, nil, errors.Errorf(vosPathTopLevelLifecycleErr, opts.Args.RunCmd, opts.Args.RunCmd, opts.Args.RunCmd)
 	}
 
@@ -352,7 +352,7 @@ func run(ctx *DdbContext, log *logging.LeveledLogger, opts cliOptions, parser *f
 
 	// !slices.Contains(...) is always true today (parseOpts rejects this
 	// combo for a bare command); kept as a safe fallback if that ever changes.
-	if opts.VosPath != "" && !slices.Contains(lifecycleCommands, opts.Args.RunCmd) {
+	if opts.VosPath != "" && !slices.Contains(poolLifecycleCommands, opts.Args.RunCmd) {
 		log.Debugf("Connect to path: %s\n", opts.VosPath)
 		if err := ctx.Open(string(opts.VosPath), string(opts.SysdbPath), opts.WriteMode); err != nil {
 			return errors.Wrapf(err, vosPathOpenErr, opts.VosPath)
