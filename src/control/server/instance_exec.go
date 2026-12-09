@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2020-2023 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -15,6 +15,7 @@ import (
 
 	"github.com/pkg/errors"
 
+	"github.com/daos-stack/daos/src/control/build"
 	"github.com/daos-stack/daos/src/control/common"
 	srvpb "github.com/daos-stack/daos/src/control/common/proto/srv"
 	"github.com/daos-stack/daos/src/control/events"
@@ -57,6 +58,65 @@ func (ei *EngineInstance) format(ctx context.Context) error {
 	return nil
 }
 
+var errStartAborted = errors.New("engine start aborted")
+
+// awaitStart blocks a held engine start until NotifyStartReady() releases it
+// or abortStart() sends it back to format.
+func (ei *EngineInstance) awaitStart(ctx context.Context) error {
+	if !ei.waitStart.Load() {
+		return nil
+	}
+
+	released := func(start bool) error {
+		if !start {
+			return errStartAborted
+		}
+		ei.waitStart.SetFalse()
+		return nil
+	}
+
+	// A format with --replace releases the engine before it gets here.
+	select {
+	case start := <-ei.startReady:
+		return released(start)
+	default:
+	}
+
+	ei.log.Infof("%s instance %d awaiting start", build.DataPlaneName, ei.Index())
+	ei.onAwaitStart()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case start := <-ei.startReady:
+		return released(start)
+	}
+}
+
+// NotifyStartReady releases a held engine start, allowing it to proceed.
+func (ei *EngineInstance) NotifyStartReady() {
+	ei.Lock()
+	defer ei.Unlock()
+
+	// A parked abort wins; see abortStart.
+	select {
+	case ei.startReady <- true:
+	default:
+	}
+}
+
+// abortStart sends a held engine back to format.
+func (ei *EngineInstance) abortStart() {
+	ei.Lock()
+	defer ei.Unlock()
+
+	// Drain any previous release so that the next awaitStart() will block.
+	select {
+	case <-ei.startReady:
+	default:
+	}
+	ei.startReady <- false
+}
+
 func (ei *EngineInstance) initIncarnationFromSuperblock() error {
 	if ei.incarnation > 0 {
 		return nil
@@ -89,13 +149,30 @@ func (ei *EngineInstance) start(ctx context.Context) (chan *engine.RunnerExitInf
 	return ch, errors.Wrap(err, "runner Start")
 }
 
-// waitReady awaits ready signal from I/O Engine before starting
+// exitBeforeReadyError is returned by waitReady when the engine process exits before sending its
+// ready notification.
+type exitBeforeReadyError struct {
+	pid int
+	err error
+}
+
+func (e *exitBeforeReadyError) Error() string {
+	return fmt.Sprintf("pid %d exited before ready: %s", e.pid, e.err)
+}
+
+func (e *exitBeforeReadyError) Unwrap() error {
+	return e.err
+}
+
+// waitReady awaits ready signal from I/O Engine, or its exit if that comes first, before starting
 // management service on MS replicas immediately so other instances can join.
 // I/O Engine modules are then loaded.
-func (ei *EngineInstance) waitReady(ctx context.Context) error {
+func (ei *EngineInstance) waitReady(ctx context.Context, runnerExitCh engine.RunnerExitChan) error {
 	select {
 	case <-ctx.Done(): // propagated harness exit
 		return ctx.Err()
+	case runnerExit := <-runnerExitCh:
+		return &exitBeforeReadyError{pid: runnerExit.PID, err: runnerExit.Error}
 	case ready := <-ei.awaitDrpcReady():
 		if err := ei.finishStartup(ctx, ready); err != nil {
 			return err
@@ -149,7 +226,16 @@ func (ei *EngineInstance) handleExit(ctx context.Context, exitPid int, exitErr e
 		ei.log.Debugf("instance %d: no rank (%s)", engineIdx, err)
 	}
 
-	ei._lastErr = exitErr
+	// Only a requested stop reports a clean exit as stopped.
+	if exitErr == nil && !ei.stopRequested.Load() {
+		exitErr = errors.New("exited without a stop request")
+	}
+	// Don't overwrite an existing error, as we want to return the actual error to the admin.
+	ei.Lock()
+	if ei._lastErr == nil {
+		ei._lastErr = exitErr
+	}
+	ei.Unlock()
 
 	details := []string{fmt.Sprintf("instance %d", engineIdx)}
 	if exitPid != 0 {
@@ -190,8 +276,36 @@ func (ei *EngineInstance) startRunner(parent context.Context) (_ chan *engine.Ru
 		}
 	}()
 
-	if err = ei.format(ctx); err != nil {
+	for {
+		// Reinitialize the storageReady channel (and its closed-guard) for this engine start
+		// attempt. The channel may have been closed by a previous format operation and immediately
+		// returning when reading from closed channel would bypass the format wait in
+		// awaitStorageReady(). Giving each attempt its own channel object also ensures that a stray
+		// NotifyStorageReady() call left over from a previous, already-abandoned attempt (e.g. one
+		// that exited via ctx.Done() in awaitStorageReady()) can only ever signal that old channel.
+		ei.Lock()
+		ei.storageReady = make(chan struct{})
+		ei._storageReadyClosed = false
+		ei.Unlock()
+
+		if err = ei.format(ctx); err != nil {
+			return
+		}
+		if err = ei.awaitStart(ctx); err != errStartAborted {
+			break
+		}
+	}
+	if err != nil {
 		return
+	}
+
+	ei.stopRequested.SetFalse()
+
+	// A ready notification still queued here came from an engine that has since exited.
+	select {
+	case <-ei.drpcReady:
+		ei.log.Debugf("instance %d: discarding stale ready notification", ei.Index())
+	default:
 	}
 
 	runnerExitChan, err := ei.start(ctx)
@@ -200,12 +314,24 @@ func (ei *EngineInstance) startRunner(parent context.Context) (_ chan *engine.Ru
 	}
 	ei.waitDrpc.SetTrue()
 
-	return runnerExitChan, ei.waitReady(ctx)
+	if err = ei.waitReady(ctx, runnerExitChan); err != nil {
+		var exitErr *exitBeforeReadyError
+		if errors.As(err, &exitErr) {
+			// The runner closes the channel after its single send; it must not reach the loop.
+			return nil, err
+		}
+		return runnerExitChan, err
+	}
+
+	return runnerExitChan, nil
 }
 
 // requestStart makes a request to (re-)start the engine, and blocks
 // until the request is received.
 func (ei *EngineInstance) requestStart(ctx context.Context) {
+	ei.Lock()
+	ei._lastErr = nil
+	ei.Unlock()
 	select {
 	case <-ctx.Done():
 	case ei.startRequested <- true:
@@ -236,8 +362,14 @@ func (ei *EngineInstance) Run(ctx context.Context) {
 
 				runnerExitCh, err = ei.startRunner(ctx)
 				if err != nil {
-					ei.log.Errorf("runner exited without starting process: %+v", err)
-					ei.handleExit(ctx, 0, err)
+					var exitErr *exitBeforeReadyError
+					if errors.As(err, &exitErr) {
+						ei.log.Errorf("instance %d exited before signalling ready: %s", ei.Index(), exitErr.err)
+						ei.handleExit(ctx, exitErr.pid, exitErr.err)
+					} else {
+						ei.log.Errorf("runner exited without starting process: %+v", err)
+						ei.handleExit(ctx, 0, err)
+					}
 					continue
 				}
 			case runnerExit := <-runnerExitCh:
@@ -257,6 +389,7 @@ func (ei *EngineInstance) Run(ctx context.Context) {
 
 // Stop sends signal to stop EngineInstance runner (nonblocking).
 func (ei *EngineInstance) Stop(signal os.Signal) error {
+	ei.stopRequested.SetTrue()
 	ei.runner.Signal(signal)
 	return nil
 }

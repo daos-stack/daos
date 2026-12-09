@@ -600,8 +600,8 @@ crt_provider_get_ctx_idx(bool primary, crt_provider_t provider)
 		}
 	}
 
-	D_DEBUG(DB_ALL, "provider:%d allowed context limit = %d exceeded\n",
-		provider, CRT_SRV_CONTEXT_NUM);
+	D_DEBUG(DB_ALL, "provider:%d allowed context limit = %d exceeded\n", provider,
+		prov_data->cpg_ctx_max_num);
 
 	return -1;
 }
@@ -927,6 +927,12 @@ retry:
 		D_GOTO(out, rc);
 	}
 
+	if (HG_Class_set_data(hg_class, prov_data, NULL) != HG_SUCCESS) {
+		D_ERROR("Failed to associate provider data with Mercury class\n");
+		HG_Finalize(hg_class);
+		D_GOTO(out, rc = -DER_HG);
+	}
+
 out:
 	if (rc == 0)
 		*ret_hg_class = hg_class;
@@ -1038,8 +1044,10 @@ crt_hg_ctx_init(struct crt_hg_context *hg_ctx, crt_provider_t provider, int idx,
 	hg_ctx->chc_provider    = provider;
 
 	hg_ctx->chc_shared_hg_class = crt_provider_is_sep(true, provider);
-	hg_ctx->chc_thread_mode_single =
-	    (!hg_ctx->chc_shared_hg_class && crt_is_service()) || crt_gdata.cg_thread_mode_single;
+	/* Forwarded bulks can access either provider from another progress thread. */
+	hg_ctx->chc_thread_mode_single = (!hg_ctx->chc_shared_hg_class && crt_is_service() &&
+					  crt_gdata.cg_num_secondary_provs == 0) ||
+					 crt_gdata.cg_thread_mode_single;
 
 	/* In SEP mode all contexts share same hg_class*/
 	if (hg_ctx->chc_shared_hg_class) {
@@ -1253,11 +1261,12 @@ crt_rpc_handler_common(hg_handle_t hg_hdl)
 	rc = crt_hg_unpack_header(hg_hdl, &rpc_tmp, &proc);
 	if (unlikely(rc != 0)) {
 		D_ERROR("crt_hg_unpack_header failed, rc: %d.\n", rc);
-		D_GOTO(reply_error, rc = -DER_MISC);
+		HG_Destroy(rpc_tmp.crp_hg_hdl);
+		return HG_PROTOCOL_ERROR;
 	}
 
 	D_ASSERT(proc != NULL);
-	opc                    = rpc_tmp.crp_req_hdr.cch_opc;
+	opc                    = rpc_tmp.crp_req_hdr.crh_opc;
 	rpc_tmp.crp_pub.cr_opc = opc;
 
 	/* allocate rpc struct for a given opcode; in/out size will vary per opc */
@@ -1276,14 +1285,11 @@ crt_rpc_handler_common(hg_handle_t hg_hdl)
 	opc_info = rpc_priv->crp_opc_info;
 	rpc_pub = &rpc_priv->crp_pub;
 
-	/* populate rpc_priv based on raw header values in rpc_tmp.
-	 * perform conversion to either a timeout or deadline based on header
-	 * feature flag and set rpc_priv fields accordingly
-	 * returns error if an rpc is determined to be expired already
-	 */
+	/* Populate RPC state and reject requests whose absolute deadline has expired. */
 	rc = crt_hg_process_header(&rpc_tmp, rpc_priv);
 	if (unlikely(rc != 0)) {
-		RPC_WARN(rpc_priv, "RPC expired. Deadline was %d\n", rpc_priv->crp_deadline_sec);
+		RPC_WARN(rpc_priv, "RPC expired. Deadline was " DF_U64 " seconds\n",
+			 rpc_priv->crp_deadline_sec);
 
 		crt_hg_unpack_cleanup(proc);
 		crt_rpc_priv_free(rpc_priv);
@@ -1296,8 +1302,8 @@ crt_rpc_handler_common(hg_handle_t hg_hdl)
 	}
 
 	rpc_priv->crp_fail_hlc = rpc_tmp.crp_fail_hlc;
-	rpc_pub->cr_ep.ep_rank = rpc_priv->crp_req_hdr.cch_dst_rank;
-	rpc_pub->cr_ep.ep_tag = rpc_priv->crp_req_hdr.cch_dst_tag;
+	rpc_pub->cr_ep.ep_rank = crt_req_dst_rank(&rpc_priv->crp_req_hdr);
+	rpc_pub->cr_ep.ep_tag  = crt_req_dst_tag(&rpc_priv->crp_req_hdr);
 
 	RPC_TRACE(DB_ALL, rpc_priv, "(opc: %#x rpc_pub: %p) allocated per RPC request received.\n",
 		  rpc_priv->crp_opc_info->coi_opc, &rpc_priv->crp_pub);
@@ -1313,8 +1319,7 @@ crt_rpc_handler_common(hg_handle_t hg_hdl)
 		rc = crt_hg_unpack_body(rpc_priv, proc);
 		if (rc == 0) {
 			rpc_priv->crp_input_got = 1;
-			rpc_pub->cr_ep.ep_grp = NULL;
-			/* TODO lookup by rpc_priv->crp_req_hdr.cch_grp_id */
+			rpc_pub->cr_ep.ep_grp   = NULL;
 		} else {
 			DHL_ERROR(rpc_priv, rc, "crt_hg_unpack_body failed, opc: %#x",
 				  rpc_pub->cr_opc);
@@ -1522,7 +1527,7 @@ crt_hg_req_send_cb(const struct hg_cb_info *hg_cbinfo)
 			hg_ret = HG_Get_output(hg_cbinfo->info.forward.handle, &rpc_pub->cr_output);
 			if (hg_ret == HG_SUCCESS) {
 				rpc_priv->crp_output_got = 1;
-				rc = rpc_priv->crp_reply_hdr.cch_rc;
+				rc                       = rpc_priv->crp_reply_hdr.crh_status;
 			} else {
 				rc = crt_hgret_2_der(hg_ret);
 				RPC_ERROR(rpc_priv, "HG_Get_output failed, hg_ret: " DF_HG_RC "\n",
@@ -1708,7 +1713,7 @@ crt_hg_reply_error_send(struct crt_rpc_priv *rpc_priv, int error_code)
 	D_ASSERT(error_code != 0);
 
 	hg_out_struct = &rpc_priv->crp_pub.cr_output;
-	rpc_priv->crp_reply_hdr.cch_rc = error_code;
+	rpc_priv->crp_reply_hdr.crh_status = error_code;
 	hg_ret = HG_Respond(rpc_priv->crp_hg_hdl, NULL, NULL, hg_out_struct);
 	if (hg_ret != HG_SUCCESS) {
 		CRT_METRIC_INC(crt_ctx, CM_RPC_REPLY_FAILED);
@@ -2194,8 +2199,9 @@ out:
 }
 
 int
-crt_hg_bulk_transfer(struct crt_bulk_desc *bulk_desc, crt_bulk_cb_t verify_cb,
-		     crt_bulk_cb_t complete_cb, void *arg, crt_bulk_opid_t *opid, bool bind)
+crt_hg_bulk_transfer(crt_context_t crt_ctx, struct crt_bulk_desc *bulk_desc,
+		     crt_bulk_cb_t verify_cb, crt_bulk_cb_t complete_cb, void *arg,
+		     crt_bulk_opid_t *opid, bool bind)
 {
 	struct crt_context		*ctx;
 	struct crt_hg_context		*hg_ctx;
@@ -2215,7 +2221,7 @@ crt_hg_bulk_transfer(struct crt_bulk_desc *bulk_desc, crt_bulk_cb_t verify_cb,
 		 bulk_desc->bd_bulk_op == CRT_BULK_GET);
 	D_ASSERT(bulk_desc->bd_rpc != NULL);
 
-	ctx = bulk_desc->bd_rpc->cr_ctx;
+	ctx    = crt_ctx;
 	hg_ctx = &ctx->cc_hg_ctx;
 
 	crt_local_bulk  = ((struct crt_bulk *)(bulk_desc->bd_local_hdl));

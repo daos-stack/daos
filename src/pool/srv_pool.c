@@ -5286,7 +5286,7 @@ pool_list_cont_handler(crt_rpc_t *rpc, int handler_version)
 	}
 
 	/* Call container service to get the list */
-	rc = ds_cont_list(in->plci_op.pi_uuid, true /* include_destroying */, &cont_buf, &ncont);
+	rc = ds_cont_list(in->plci_op.pi_uuid, false /* include_destroying */, &cont_buf, &ncont);
 	if (rc != 0) {
 		D_GOTO(out_svc, rc);
 	} else if ((ncont_in > 0) && (ncont > ncont_in)) {
@@ -5672,10 +5672,8 @@ out_lock:
 
 	/* See comment above, rebuild doesn't connect the pool */
 	if (query_bits & DAOS_PO_QUERY_SPACE) {
-		uint64_t *mem_file_bytes = handler_version >= 7 ? &out->pqo_mem_file_bytes : NULL;
-
 		rc = pool_space_query_bcast(rpc->cr_ctx, svc, in->pqi_op.pi_hdl, &out->pqo_space,
-					    mem_file_bytes);
+					    &out->pqo_mem_file_bytes);
 		if (unlikely(rc))
 			goto out_svc;
 
@@ -5697,12 +5695,6 @@ out:
 	crt_reply_send(rpc);
 	if (prop)
 		daos_prop_free(prop);
-}
-
-void
-ds_pool_query_handler_v6(crt_rpc_t *rpc)
-{
-	pool_query_handler(rpc, 6);
 }
 
 void
@@ -5821,10 +5813,8 @@ pool_query_info_handler(crt_rpc_t *rpc, int handler_version)
 	ABT_rwlock_unlock(svc->ps_pool->sp_lock);
 
 	if (tgt_state == PO_COMP_ST_UPIN) {
-		uint64_t *mem_file_bytes = handler_version >= 7 ? &out->pqio_mem_file_bytes : NULL;
-
 		rc = pool_query_tgt_space(rpc->cr_ctx, svc, in->pqii_op.pi_hdl, rank, tgt,
-					  &out->pqio_space, mem_file_bytes);
+					  &out->pqio_space, &out->pqio_mem_file_bytes);
 		if (rc)
 			DL_ERROR(rc, DF_UUID ": Failed to query rank:%u, tgt:%d",
 				 DP_UUID(in->pqii_op.pi_uuid), rank, tgt);
@@ -5842,12 +5832,6 @@ out:
 	D_DEBUG(DB_MD, DF_UUID ": replying rpc: %p " DF_RC "\n", DP_UUID(in->pqii_op.pi_uuid), rpc,
 		DP_RC(rc));
 	crt_reply_send(rpc);
-}
-
-void
-ds_pool_query_info_handler_v6(crt_rpc_t *rpc)
-{
-	pool_query_info_handler(rpc, 6);
 }
 
 void
@@ -9652,6 +9636,35 @@ ds_pool_target_status(struct ds_pool *pool, uint32_t id)
 		return rc == 0 ? -DER_NONEXIST : rc;
 
 	return (int)target->ta_comp.co_status;
+}
+
+/*
+ * Check if the target has been excluded (DOWN/DOWNOUT) in the current pool
+ * map. If \a tgt_idx is -1, check if all the targets of \a rank have been
+ * excluded.
+ */
+bool
+ds_pool_tgt_excluded(struct ds_pool *pool, d_rank_t rank, int tgt_idx)
+{
+	struct pool_target *tgts     = NULL;
+	bool                excluded = false;
+	int                 nr;
+	int                 i;
+
+	ABT_rwlock_rdlock(pool->sp_lock);
+	if (unlikely(pool->sp_map == NULL))
+		goto out;
+	nr = pool_map_find_target_by_rank_idx(pool->sp_map, rank, tgt_idx, &tgts);
+	for (i = 0; i < nr; i++) {
+		excluded = tgts[i].ta_comp.co_status == PO_COMP_ST_DOWN ||
+			   tgts[i].ta_comp.co_status == PO_COMP_ST_DOWNOUT;
+		if (!excluded)
+			break;
+	}
+out:
+	ABT_rwlock_unlock(pool->sp_lock);
+
+	return excluded;
 }
 
 /* Check if the target(by id) matched the status */

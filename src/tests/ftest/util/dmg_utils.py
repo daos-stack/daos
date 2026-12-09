@@ -4,9 +4,9 @@
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 """
+# pylint: disable=too-many-lines
 import re
 import time
-# pylint: disable=too-many-lines
 from collections import defaultdict
 from grp import getgrgid
 from logging import getLogger
@@ -15,7 +15,7 @@ from pwd import getpwuid
 from dmg_utils_base import DmgCommandBase
 from dmg_utils_params import DmgTransportCredentials, DmgYamlParameters
 from exception_utils import CommandFailure
-from general_utils import dict_to_str, get_numeric_list
+from general_utils import dict_to_str, get_numeric_list, list_to_str
 
 
 class DmgJsonCommandFailure(CommandFailure):
@@ -782,7 +782,8 @@ class DmgCommand(DmgCommandBase):
 
         Args:
             pool (str): Pool for which to get the property.
-            name (str, optional): Get the Property value based on name.
+            name (str or list, optional): Name(s) of specific properties to get. Defaults to None,
+                which will get all properties.
 
         Returns:
             CmdResult: Object that contains exit status, stdout, and other
@@ -792,7 +793,12 @@ class DmgCommand(DmgCommandBase):
             CommandFailure: if the dmg pool get-prop command fails.
 
         """
-        return self._get_json_result(("pool", "get-prop"), pool=pool, name=name)
+        names = None
+        if isinstance(name, (list, tuple)):
+            names = list_to_str(name, ',')
+        elif name is not None:
+            names = str(name)
+        return self._get_json_result(("pool", "get-prop"), pool=pool, name=names)
 
     def pool_list(self, no_query=False, verbose=False):
         """List pools.
@@ -1383,6 +1389,44 @@ class DmgCommand(DmgCommandBase):
 
         """
         return self._get_json_result(("system", "set-prop"), properties=properties)
+
+    def system_initialize(self, hosts=None, timeout=None):
+        """Start the engines on the formatted hosts and wait for them to join.
+
+        Args:
+            hosts (NodeSet, optional): hosts whose engines to start. Defaults to None, which
+                uses the dmg host list.
+            timeout (str, optional): time to wait for the engines to join, e.g. "2m".
+                Defaults to None, which waits until the engines join.
+
+        Raises:
+            CommandFailure: if the dmg system initialize command fails.
+
+        Returns:
+            CmdResult: an avocado CmdResult object containing the dmg command
+                information, e.g. exit status, stdout, stderr, etc.
+
+        """
+        return self._get_result(("system", "initialize"), host_list=hosts, timeout=timeout)
+
+    def system_extend(self, hosts=None, timeout=None):
+        """Start the engines on newly formatted hosts and wait for them to join.
+
+        Args:
+            hosts (NodeSet, optional): hosts whose engines to start. Defaults to None, which
+                uses the dmg host list.
+            timeout (str, optional): time to wait for the engines to join, e.g. "2m".
+                Defaults to None, which waits until the engines join.
+
+        Raises:
+            CommandFailure: if the dmg system extend command fails.
+
+        Returns:
+            CmdResult: an avocado CmdResult object containing the dmg command
+                information, e.g. exit status, stdout, stderr, etc.
+
+        """
+        return self._get_result(("system", "extend"), host_list=hosts, timeout=timeout)
 
     def system_start(self, ranks=None, ignore_admin_excluded=False):
         """Start the system.
