@@ -172,7 +172,7 @@ func TestDdb_HelpCmds(t *testing.T) {
 }
 
 func TestDdb_Cmds(t *testing.T) {
-	// Helper factories for command stub functions — declared here to avoid
+	// Helper factories for command stub functions, declared here to avoid
 	// anonymous functions nested inside the test table.
 
 	lsFnChecking := func(t *testing.T, wantPath string, wantRecursive, wantDetails bool) func(string, bool, bool) error {
