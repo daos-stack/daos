@@ -263,7 +263,17 @@ struct vos_cache_metrics {
 	struct d_tm_node_t	*vcm_pg_evict;
 	struct d_tm_node_t	*vcm_pg_flush;
 	struct d_tm_node_t	*vcm_pg_load;
+	struct d_tm_node_t      *vcm_pg_ne_rsrv;
+	struct d_tm_node_t      *vcm_pg_evict_retry;
+	struct d_tm_node_t      *vcm_pg_evict_fail;
+	struct d_tm_node_t      *vcm_pg_wait;
+	struct d_tm_node_t      *vcm_pg_wait_time;
+	struct d_tm_node_t      *vcm_pg_load_time;
+	struct d_tm_node_t      *vcm_pg_flush_time;
 	struct d_tm_node_t	*vcm_obj_hit;
+	struct d_tm_node_t      *vcm_obj_miss;
+	struct d_tm_node_t      *vcm_spill_soe;
+	struct d_tm_node_t      *vcm_spill_ne;
 };
 
 void
@@ -2142,6 +2152,16 @@ update_page_stats(struct umem_store *store)
 	d_tm_set_counter(vcm->vcm_pg_evict, cache->ca_cache_stats[UMEM_CACHE_STATS_EVICT]);
 	d_tm_set_counter(vcm->vcm_pg_flush, cache->ca_cache_stats[UMEM_CACHE_STATS_FLUSH]);
 	d_tm_set_counter(vcm->vcm_pg_load, cache->ca_cache_stats[UMEM_CACHE_STATS_LOAD]);
+
+	d_tm_set_gauge(vcm->vcm_pg_ne_rsrv, cache->ca_pgs_stats[UMEM_PG_STATS_NE_RSRV]);
+	d_tm_set_counter(vcm->vcm_pg_evict_retry,
+			 cache->ca_cache_stats[UMEM_CACHE_STATS_EVICT_RETRY]);
+	d_tm_set_counter(vcm->vcm_pg_evict_fail,
+			 cache->ca_cache_stats[UMEM_CACHE_STATS_EVICT_FAIL]);
+	d_tm_set_counter(vcm->vcm_pg_wait, cache->ca_cache_stats[UMEM_CACHE_STATS_WAIT]);
+	d_tm_set_counter(vcm->vcm_pg_wait_time, cache->ca_cache_stats[UMEM_CACHE_STATS_WAIT_US]);
+	d_tm_set_counter(vcm->vcm_pg_load_time, cache->ca_cache_stats[UMEM_CACHE_STATS_LOAD_US]);
+	d_tm_set_counter(vcm->vcm_pg_flush_time, cache->ca_cache_stats[UMEM_CACHE_STATS_FLUSH_US]);
 }
 
 static inline int

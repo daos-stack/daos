@@ -2667,9 +2667,14 @@ cache_tfifo_exit(struct umem_cache *cache, unsigned int tier)
 static inline void
 cache_tfifo_wait(struct umem_cache *cache, unsigned int tier)
 {
+	uint64_t start;
+
 	if (cache_mode(cache) != 1) {
 		D_ASSERT(cache->ca_tfifo != NULL);
+		start = daos_getutime();
 		cache->ca_store->stor_ops->so_tfifo_wait(cache->ca_tfifo, tier);
+		cache->ca_cache_stats[UMEM_CACHE_STATS_WAIT] += 1;
+		cache->ca_cache_stats[UMEM_CACHE_STATS_WAIT_US] += daos_getutime() - start;
 	}
 }
 
@@ -3323,6 +3328,7 @@ cache_load_page(struct umem_cache *cache, struct umem_page_info *pinfo)
 	struct umem_store	*store = cache->ca_store;
 	uint64_t		 offset;
 	daos_size_t		 len;
+	uint64_t                 start;
 	int			 rc;
 
 	D_ASSERT(pinfo->pi_mapped == 1);
@@ -3331,6 +3337,8 @@ cache_load_page(struct umem_cache *cache, struct umem_page_info *pinfo)
 		page_wait_io(cache, pinfo);
 		return pinfo->pi_loaded ? 0 : -DER_IO;
 	}
+
+	start = daos_getutime();
 
 	offset = cache_id2off(cache, pinfo->pi_pg_id);
 	D_ASSERT(offset < store->stor_size);
@@ -3363,6 +3371,7 @@ cache_load_page(struct umem_cache *cache, struct umem_page_info *pinfo)
 
 	page_wakeup_io(cache, pinfo);
 	inc_cache_stats(cache, UMEM_CACHE_STATS_LOAD);
+	cache->ca_cache_stats[UMEM_CACHE_STATS_LOAD_US] += daos_getutime() - start;
 
 	return rc;
 }
@@ -3425,6 +3434,7 @@ cache_flush_page(struct umem_cache *cache, struct umem_page_info *pinfo)
 	struct umem_checkpoint_data	*chkpt_data_all;
 	d_list_t			 dirty_list;
 	uint64_t			 chkpt_id = 0;
+	uint64_t                         start    = daos_getutime();
 	int				 rc;
 
 	D_ALLOC_ARRAY(chkpt_data_all, 1);
@@ -3445,12 +3455,13 @@ cache_flush_page(struct umem_cache *cache, struct umem_page_info *pinfo)
 	D_FREE(chkpt_data_all);
 	D_ASSERT(d_list_empty(&dirty_list));
 	inc_cache_stats(cache, UMEM_CACHE_STATS_FLUSH);
+	cache->ca_cache_stats[UMEM_CACHE_STATS_FLUSH_US] += daos_getutime() - start;
 
 	return rc;
 }
 
 static int
-cache_evict_page(struct umem_cache *cache)
+cache_evict_page_internal(struct umem_cache *cache)
 {
 	struct umem_page_info	*pinfo;
 	d_list_t		*pg_list = &cache->ca_pgs_lru[1];
@@ -3499,6 +3510,20 @@ cache_evict_page(struct umem_cache *cache)
 	inc_cache_stats(cache, UMEM_CACHE_STATS_EVICT);
 
 	return 0;
+}
+
+static int
+cache_evict_page(struct umem_cache *cache)
+{
+	int rc;
+
+	rc = cache_evict_page_internal(cache);
+	if (rc == -DER_AGAIN)
+		inc_cache_stats(cache, UMEM_CACHE_STATS_EVICT_RETRY);
+	else if (rc)
+		inc_cache_stats(cache, UMEM_CACHE_STATS_EVICT_FAIL);
+
+	return rc;
 }
 
 static inline unsigned int

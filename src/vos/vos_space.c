@@ -432,6 +432,10 @@ vos_space_update_metrics(struct vos_pool *pool)
 	}
 	vpm->vp_space_metrics.vsm_last_update_ts = now;
 
+	/* Refresh page stats changed by eviction outside of vos_cache_pin() */
+	if (vos_pool_is_evictable(pool))
+		update_page_stats(vos_pool2store(pool));
+
 	if (vpm->vp_space_metrics.vsm_scm_used) {
 		daos_size_t	scm_used;
 		int		rc;
