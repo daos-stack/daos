@@ -138,6 +138,8 @@ type SystemJoinReq struct {
 	Incarnation          uint64              `json:"incarnation"`
 	CheckMode            bool                `json:"check_mode"`
 	Replace              bool                `json:"replace"`
+	// OnRetry, if set, is called with the error each time the join is retried.
+	OnRetry func(error) `json:"-"`
 }
 
 // MarshalJSON packs SystemJoinResp struct into a JSON message.

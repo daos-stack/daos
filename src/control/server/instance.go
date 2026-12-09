@@ -13,6 +13,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/pkg/errors"
 	"google.golang.org/protobuf/proto"
@@ -42,6 +43,19 @@ type (
 func errReplaceSuperblockHasRank(r ranklist.Rank) error {
 	return errors.Errorf("cannot replace: superblock already has valid rank %d (reformat "+
 		"required)", r)
+}
+
+var (
+	// joinRetryQuiet is how long a join may keep retrying before it is logged as an error.
+	joinRetryQuiet = 30 * time.Second
+	// joinRetryLogInterval is the minimum time between two join-retry error lines.
+	joinRetryLogInterval = time.Minute
+	joinRetryNow         = time.Now
+)
+
+// joinRetryLogger returns a SystemJoinReq.OnRetry callback for this instance.
+func (ei *EngineInstance) joinRetryLogger() func(error) {
+	return func(error) {}
 }
 
 // EngineInstance encapsulates control-plane specific configuration
