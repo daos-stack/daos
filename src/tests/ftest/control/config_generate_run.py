@@ -70,20 +70,15 @@ class ConfigGenerateRun(TestWithServers):
             "use_tmpfs_scm": use_tmpfs_scm,
             "control_metadata_path": control_metadata
         }
-        if self.allow_numa_imbalance and num_engines > 1:
-            # The --num-engines and --allow-numa-imbalance flags are mutually exclusive.
-            config_gen_args["allow_numa_imbalance"] = True
+        if self.allow_numa_imbalance and num_engines != 1:
+            # The --num-engines and --allow-numa-imbalance flags are mutually exclusive and
+            # the --allow-numa-imbalance flag is not needed with single engines.
+            config_gen_args["allow_numa_imbalance"] = num_engines is None or num_engines > 1
         else:
-            # The --allow-numa-imbalance flag is not needed with single engines
-            config_gen_args["allow_numa_imbalance"] = False
+            # Use --num-engines when not using --allow-numa-imbalance.
             config_gen_args["num_engines"] = num_engines
 
-        if not self.allow_numa_imbalance:
-            # The --num-engines and --allow-numa-imbalance flags are mutually exclusive, so only use
-            # --num-engines when not using --allow-numa-imbalance.
-            config_gen_args["num_engines"] = num_engines
         result = self.get_dmg_command().config_generate(**config_gen_args)
-
         try:
             generated_yaml = yaml.safe_load(result.stdout)
         except yaml.YAMLError as error:

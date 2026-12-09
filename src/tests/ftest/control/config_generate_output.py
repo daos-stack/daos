@@ -29,6 +29,7 @@ class ConfigGenerateOutput(TestWithServers):
         self.def_provider = "ofi+tcp"
         self.allow_numa_imbalance = not has_numa_balance(
             os.path.join(self.test_env.common_dir, "storage.yaml"), self.log)
+        self.use_tmpfs_scm = False
 
         # Data structure that store expected values.
         self.numa_node_to_pci_addrs = defaultdict(set)
@@ -67,16 +68,19 @@ class ConfigGenerateOutput(TestWithServers):
         struct_hash = list(temp_dict.keys())[0]
         nvme_devices = temp_dict[struct_hash]["storage"]["nvme_devices"]
         scm_namespaces = temp_dict[struct_hash]["storage"]["scm_namespaces"]
+        if scm_namespaces is None:
+            scm_namespaces = []
+            self.use_tmpfs_scm = True
 
         # 1. Create numa_node_to_pci_addrs. Key is socket_id from the output and value is
         # a set of pci_addr(s) from the output.
         for nvme_device in nvme_devices:
             socket_id = nvme_device["socket_id"]
             pci_addr = nvme_device["pci_addr"]
-            if not pci_addr.startswith("0000:"):
+            bus_dev_fn = pci_addr.split(":", 1)[0]
+            if len(bus_dev_fn) > 4:
                 # Convert a dmg VMD style address to a standard PCI address:
                 # e.g.,  -> d70605:01.00.0 -> 0000:d7:06.5
-                bus_dev_fn = pci_addr.split(":", 1)[0]
                 pci_addr = f"0000:{bus_dev_fn[0:2]}:{bus_dev_fn[2:4]}.{int(bus_dev_fn[4:6])}"
             self.numa_node_to_pci_addrs[socket_id].add(pci_addr)
             self.numa_node_to_pci_addrs["all"].add(pci_addr)
@@ -162,7 +166,7 @@ class ConfigGenerateOutput(TestWithServers):
         try:
             result = dmg.config_generate(
                 mgmt_svc_replicas=host_port_input, net_provider=self.def_provider,
-                allow_numa_imbalance=self.allow_numa_imbalance)
+                allow_numa_imbalance=self.allow_numa_imbalance, use_tmpfs_scm=self.use_tmpfs_scm)
         except CommandFailure as err:
             errors.append(f"Unexpected failure! {err}")
 
@@ -200,7 +204,8 @@ class ConfigGenerateOutput(TestWithServers):
             dict: the generated configuration.
         """
         result = self.get_dmg_command().config_generate(
-            num_engines=num_engines, allow_numa_imbalance=self.allow_numa_imbalance, **kwargs)
+            num_engines=num_engines, allow_numa_imbalance=self.allow_numa_imbalance,
+            use_tmpfs_scm=self.use_tmpfs_scm, **kwargs)
         if result.exit_status != 0:
             expected = ("ERROR: dmg: --num-engines and --allow-numa-imbalance flags are mutually "
                         "exclusive")
@@ -236,7 +241,7 @@ class ConfigGenerateOutput(TestWithServers):
         self.log_step("Generating server configuration")
         result = self.get_dmg_command().config_generate(
             mgmt_svc_replicas="wolf-a", net_provider=self.def_provider,
-            allow_numa_imbalance=self.allow_numa_imbalance)
+            allow_numa_imbalance=self.allow_numa_imbalance, use_tmpfs_scm=self.use_tmpfs_scm)
         generated_yaml = yaml.safe_load(result.stdout)
 
         errors = []
@@ -534,7 +539,7 @@ class ConfigGenerateOutput(TestWithServers):
         self.log_step("Generating server config with --scm-only=False")
         result = dmg.config_generate(
             mgmt_svc_replicas="wolf-a", scm_only=False, net_provider=self.def_provider,
-            allow_numa_imbalance=self.allow_numa_imbalance)
+            allow_numa_imbalance=self.allow_numa_imbalance, use_tmpfs_scm=self.use_tmpfs_scm)
         if result.exit_status != 0:
             errors.append("config generate failed with scm_only = False!")
         generated_yaml = yaml.safe_load(result.stdout)
