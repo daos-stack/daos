@@ -396,6 +396,14 @@ func TestDdb_runDdb(t *testing.T) {
 			args:   []string{"-s", "/foo/vos-0", "dev_replace", "-p", "/db", "old-uuid", "new-uuid"},
 			expErr: ddbTestErr(`"dev_replace" manages its own pool lifecycle`),
 		},
+		"Reject top-level flags for wal_open (WAL-lifecycle command)": {
+			args:   []string{"-s", "/foo/vos-0", "wal_open", "-p", "/db", "/foo/vos-0"},
+			expErr: ddbTestErr(`"wal_open" manages its own WAL session`),
+		},
+		"Reject top-level flags for wal_close (WAL-lifecycle command)": {
+			args:   []string{"-s", "/foo/vos-0", "wal_close"},
+			expErr: ddbTestErr(`"wal_close" manages its own WAL session`),
+		},
 		"Init failure": {
 			args:   []string{"ls"},
 			expErr: ddbTestErr(ctxInitErr),
@@ -685,14 +693,66 @@ func TestDdb_closePoolIfOpen(t *testing.T) {
 	})
 }
 
-// TestDdb_runClosesAtExit verifies that run() closes a pool still open once the commands are
-// done, whatever opened it and whatever the mode, and that it does not close twice what a
-// command already closed.
+// TestDdb_closeWalIfOpen verifies that closeWalIfOpen only calls WalClose when a
+// WAL session is actually open, and that it tolerates a WalClose error (log only, no panic).
+func TestDdb_closeWalIfOpen(t *testing.T) {
+	log := logging.NewCommandLineLogger()
+
+	t.Run("WAL not open, wal_close not called", func(t *testing.T) {
+		ctx := newTestContext(t)
+		ddb_wal_is_open_RC = false
+		ddb_run_wal_close_Fn = func() error {
+			t.Fatal("WalClose should not be called when no WAL session is open")
+			return nil
+		}
+		closeWalIfOpen(ctx, log)
+	})
+
+	t.Run("WAL open, wal_close called", func(t *testing.T) {
+		ctx := newTestContext(t)
+		ddb_wal_is_open_RC = true
+		closeCalled := false
+		ddb_run_wal_close_Fn = func() error {
+			closeCalled = true
+			return nil
+		}
+		closeWalIfOpen(ctx, log)
+		test.AssertTrue(t, closeCalled, "expected WalClose to have been called when a WAL session is open")
+	})
+
+	t.Run("WAL open, wal_close returns error", func(t *testing.T) {
+		log, buf := logging.NewTestCommandLineLogger()
+		ctx := newTestContext(t)
+		ddb_wal_is_open_RC = true
+		ddb_run_wal_close_Fn = func() error {
+			return fmt.Errorf("wal_close failed")
+		}
+		// Should not panic; the error is only logged.
+		closeWalIfOpen(ctx, log)
+		test.AssertStringContains(t, buf.String(), "ERROR: Error closing WAL session: DER_UNKNOWN")
+	})
+}
+
+// TestDdb_walLifecycleErr verifies that rejecting the top-level flags for a bare WAL-lifecycle
+// command does not advise to pre-open a pool: an opened pool makes wal_open fail.
+func TestDdb_walLifecycleErr(t *testing.T) {
+	for _, cmd := range walLifecycleCommands {
+		_, _, err := parseOpts([]string{"-s", "/foo/vos-0", cmd}, newTestContext(t))
+		test.AssertTrue(t, err != nil, fmt.Sprintf("expected %q to be rejected", cmd))
+		test.AssertFalse(t, strings.Contains(err.Error(), "pre-open"),
+			fmt.Sprintf("unexpected pool pre-open advice for %q: %s", cmd, err))
+	}
+}
+
+// TestDdb_runClosesAtExit verifies that run() closes a pool or a WAL session still open once the
+// commands are done, whatever opened it and whatever the mode, and that it does not close twice
+// what a command already closed.
 func TestDdb_runClosesAtExit(t *testing.T) {
 	for name, tc := range map[string]struct {
 		args          []string
 		cmdFile       string // content of a command file, run with the top-level flags of args
 		expPoolCloses int
+		expWalCloses  int
 	}{
 		"Pool opened by a bare open": {
 			args:          []string{"open", "/foo/vos-0"},
@@ -710,10 +770,22 @@ func TestDdb_runClosesAtExit(t *testing.T) {
 			cmdFile:       "open /foo/vos-0\nclose\n",
 			expPoolCloses: 1,
 		},
+		"WAL session opened by a bare wal_open": {
+			args:         []string{"wal_open", "/foo/vos-0"},
+			expWalCloses: 1,
+		},
+		"WAL session opened by wal_open in a command file": {
+			cmdFile:      "wal_open /foo/vos-0\n",
+			expWalCloses: 1,
+		},
+		"WAL session closed by wal_close in a command file": {
+			cmdFile:      "wal_open /foo/vos-0\nwal_close\n",
+			expWalCloses: 1,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := newTestContext(t)
-			var poolCloses int
+			var poolCloses, walCloses int
 			ddb_run_open_Fn = func(_, _ string, _ bool) error {
 				ddb_pool_is_open_RC = true
 				return nil
@@ -721,6 +793,15 @@ func TestDdb_runClosesAtExit(t *testing.T) {
 			ddb_run_close_Fn = func() error {
 				poolCloses++
 				ddb_pool_is_open_RC = false
+				return nil
+			}
+			ddb_run_wal_open_Fn = func(_, _ string, _ bool) error {
+				ddb_wal_is_open_RC = true
+				return nil
+			}
+			ddb_run_wal_close_Fn = func() error {
+				walCloses++
+				ddb_wal_is_open_RC = false
 				return nil
 			}
 
@@ -737,6 +818,7 @@ func TestDdb_runClosesAtExit(t *testing.T) {
 			})
 			test.CmpErr(t, nil, err)
 			test.AssertEqual(t, tc.expPoolCloses, poolCloses, "pool closes")
+			test.AssertEqual(t, tc.expWalCloses, walCloses, "WAL session closes")
 		})
 	}
 }
