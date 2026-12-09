@@ -17,6 +17,9 @@
 #include "dfs_internal.h"
 
 /** protect against concurrent dfs_init/fini calls */
+/** Mount attempts on a just-opened container whose SB its creator may not have written yet */
+#define DFS_MOUNT_ATTEMPTS 7
+
 static pthread_mutex_t      module_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /** refcount on how many times dfs_init has been called */
@@ -430,12 +433,13 @@ lookup_cont:
 	 * the SB yet (cont create and sb create are not transactional), so try a
 	 * few times to mount with some backoff.
 	 */
-	for (b = 0; b < 7; b++) {
+	for (b = 0; b < DFS_MOUNT_ATTEMPTS; b++) {
 		if (epoch == DAOS_EPOCH_MAX)
 			rc = dfs_mount(poh, cont_hdl->handle, amode, &dfs);
 		else
 			rc = dfs_mount_snap(poh, cont_hdl->handle, amode, epoch, name, &dfs);
-		if (rc == ENOENT)
+		/** a cached handle is not waited on: if it fails it is stale and reopened below */
+		if (rc == ENOENT && !cached)
 			usleep(pow(10, b));
 		else
 			break;
