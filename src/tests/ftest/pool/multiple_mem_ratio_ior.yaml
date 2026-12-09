@@ -1,0 +1,52 @@
+hosts:
+  test_servers: 3
+  test_clients: 1
+
+timeout: 300
+
+server_config:
+  name: daos_server
+  engines_per_host: 2
+  crt_timeout: 10
+  engines:
+    0:
+      pinned_numa_node: 0
+      targets: 8
+      nr_xs_helpers: 1
+      fabric_iface_port: 31317
+      log_file: daos_server0.log
+      storage: auto
+    1:
+      pinned_numa_node: 1
+      targets: 8
+      nr_xs_helpers: 1
+      fabric_iface_port: 31417
+      log_file: daos_server1.log
+      storage: auto
+
+pool:
+  size: 35%
+  properties: rd_fac:0,space_rb:0
+  pool_specs:
+    - [PoolA, 10]
+    - [PoolB, 25]
+    - [PoolC, 50]
+    - [PoolD, 100]
+
+container:
+  type: POSIX
+  properties: cksum:off,srv_cksum:off
+
+ior:
+  api: DFS
+  client_processes:
+    np: 1
+  ior_timeout: 900
+  dfs_destroy: false
+  dfs_oclass: SX
+  transfer_size: 4K
+  block_size: 1G
+  repetitions: 1
+  iorflags:
+    write_flags: "-w -k -G 1 -v"
+    read_flags: "-r -R -k -G 1 -v"
