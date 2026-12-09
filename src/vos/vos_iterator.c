@@ -266,6 +266,13 @@ vos_iter_prepare(vos_iter_type_t type, vos_iter_param_t *param,
 
 	*ih = vos_iter2hdl(iter);
 out:
+	if (rc == 0 && type >= VOS_ITER_DKEY && type <= VOS_ITER_RECX &&
+	    param->ip_flags != VOS_IT_KEY_TREE &&
+	    (param->ip_flags & (VOS_IT_FOR_AGG | VOS_IT_FOR_DISCARD | VOS_IT_FOR_PURGE)) == 0) {
+		iter = vos_hdl2iter(*ih);
+		vos_obj_iter_hold(vos_iter2oiter(iter)->it_obj);
+		iter->it_obj_pinned = 1;
+	}
 	if (rc == -DER_NONEXIST && dtx_is_valid_handle(dth)) {
 		if (vos_ts_wcheck(ts_set, dth->dth_epoch, dth->dth_epoch_bound))
 			rc = -DER_TX_RESTART;
@@ -290,6 +297,8 @@ iter_decref(struct vos_iterator *iter)
 
 	vos_ts_set_free(iter->it_ts_set);
 	D_ASSERT(iter->it_ops != NULL);
+	if (iter->it_obj_pinned)
+		vos_obj_iter_release(vos_iter2oiter(iter)->it_obj);
 	return iter->it_ops->iop_finish(iter);
 }
 
@@ -351,6 +360,28 @@ vos_iter_sched_check(struct vos_iterator *iter)
 	return ret;
 }
 
+static inline bool
+vos_iter_obj_evicted(struct vos_iterator *iter)
+{
+	struct vos_obj_iter *oiter;
+
+	switch (iter->it_type) {
+	case VOS_ITER_DKEY:
+	case VOS_ITER_AKEY:
+	case VOS_ITER_SINGLE:
+	case VOS_ITER_RECX:
+		break;
+	default:
+		return false;
+	}
+
+	oiter = vos_iter2oiter(iter);
+	if (oiter->it_flags == VOS_IT_KEY_TREE || oiter->it_obj == NULL)
+		return false;
+
+	return vos_obj_is_evicted(oiter->it_obj);
+}
+
 static int
 vos_iter_validate_internal(struct vos_iterator *iter)
 {
@@ -362,6 +393,12 @@ vos_iter_validate_internal(struct vos_iterator *iter)
 	bool               is_sysdb = !!iter->it_for_sysdb;
 
 	D_ASSERT(iter->it_anchors != NULL);
+
+	/* An object eviction invalidates nested tree cursors even without a yield. */
+	if (vos_iter_obj_evicted(iter)) {
+		iter->it_anchors->ia_probe_level = VOS_ITER_OBJ;
+		return VOS_ITER_OBJ;
+	}
 
 	if (!vos_iter_sched_check(iter))
 		return 0; /* No interleaving operations so no need to revalidate */
@@ -788,6 +825,10 @@ vos_iter_cb(vos_iter_cb_t iter_cb, daos_handle_t ih, vos_iter_entry_t *iter_ent,
 	vos_iter_sched_sync(iter);
 	D_ASSERT(iter_cb != NULL);
 	rc = iter_cb(ih, iter_ent, type, param, arg, acts);
+	if (rc == 0 && vos_iter_obj_evicted(iter)) {
+		iter->it_anchors->ia_probe_level = VOS_ITER_OBJ;
+		*acts |= VOS_ITER_CB_YIELD;
+	}
 	if (vos_iter_sched_check(iter)) {
 		*acts |= VOS_ITER_CB_YIELD;
 		if (rc == 0 && iter->it_parent != NULL &&
@@ -980,8 +1021,13 @@ probe:
 					 recursive, anchors, pre_cb, post_cb,
 					 arg, dth);
 
+			if (rc == 0 && vos_iter_obj_evicted(iter)) {
+				anchors->ia_probe_level = VOS_ITER_OBJ;
+				acts |= VOS_ITER_CB_YIELD;
+			}
+
 			if (evictable && vos_iter_sched_check(iter))
-				acts = VOS_ITER_CB_YIELD;
+				acts |= VOS_ITER_CB_YIELD;
 
 			if (rc != 0)
 				D_GOTO(out, rc);
@@ -991,6 +1037,15 @@ probe:
 			if (anchors->ia_probe_level != 0 &&
 			    anchors->ia_probe_level != iter->it_type)
 				goto finish;
+
+			if (anchors->ia_probe_level == VOS_ITER_OBJ && type == VOS_ITER_OBJ) {
+				/* The current object was deleted; restart at the next object. */
+				anchors->ia_probe_level = 0;
+				need_reprobe(type, anchors);
+				stage       = VOS_ITER_STAGE_FILTER;
+				probe_flags = VOS_ITER_PROBE_NEXT;
+				goto probe;
+			}
 
 			rc = advance_stage(type, acts, param, anchors, anchor, &stage,
 					   VOS_ITER_STAGE_POST, &probe_flags);
