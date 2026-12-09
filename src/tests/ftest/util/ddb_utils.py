@@ -4,7 +4,6 @@
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 """
-
 from command_utils_base import BasicParameter, CommandWithParameters, FormattedParameter
 from run_utils import run_remote
 
@@ -301,5 +300,22 @@ class DdbCommand(DdbCommandBase):
         self.vos_path.value = '""'
         cmd = ["prov_mem", db_path, tmpfs_mount]
         self.single_command.value = " ".join(cmd)
+
+        return self.run()
+
+    def rm_pool(self, db_path, removing_path):
+        """Call ddb --db_path <db_path> rm_pool <removing_path>.
+
+        Args:
+            db_path (str): Path to the system database.
+            removing_path (str): Pool file path to remove.
+
+        Returns:
+            CommandResult: groups of command results from the same hosts with the same return status
+        """
+        self.write_mode.value = False
+        self.db_path.value = " ".join(["--db_path", db_path])
+        self.vos_path.value = None
+        self.single_command.value = " ".join(["rm_pool", removing_path])
 
         return self.run()
