@@ -1,0 +1,26 @@
+hosts:
+  test_servers: 1
+
+timeout: 300
+
+setup:
+  start_servers_once: false
+  start_agents: false
+
+server_config:
+  name: daos_server
+  engines_per_host: 2
+  disable_engine_auto_restart: true
+  engines:
+    0:
+      pinned_numa_node: 0
+      targets: 2
+      nr_xs_helpers: 0
+      log_file: daos_server0.log
+      storage: auto
+    1:
+      pinned_numa_node: 1
+      targets: 2
+      nr_xs_helpers: 0
+      log_file: daos_server1.log
+      storage: auto
