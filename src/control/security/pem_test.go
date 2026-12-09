@@ -178,7 +178,7 @@ func TestSecurity_LoadPrivateKey(t *testing.T) {
 					Type:  "PRIVATE KEY",
 					Bytes: key1.N.Bytes(),
 				}); err != nil {
-					t.Fatal(f)
+					t.Fatal(err)
 				}
 
 				if _, err := f.Write([]byte("\n")); err != nil {
@@ -189,7 +189,7 @@ func TestSecurity_LoadPrivateKey(t *testing.T) {
 					Type:  "PRIVATE KEY",
 					Bytes: key2.N.Bytes(),
 				}); err != nil {
-					t.Fatal(f)
+					t.Fatal(err)
 				}
 
 				if err := os.Chmod(path, MaxUserOnlyKeyPerm); err != nil {
@@ -213,7 +213,7 @@ func TestSecurity_LoadPrivateKey(t *testing.T) {
 					Type:  "CERTIFICATE",
 					Bytes: cert.Raw,
 				}); err != nil {
-					t.Fatal(f)
+					t.Fatal(err)
 				}
 
 				if err := os.Chmod(path, MaxUserOnlyKeyPerm); err != nil {
@@ -311,7 +311,7 @@ func TestSecurity_LoadCertificate(t *testing.T) {
 					Type:  "CERTIFICATE",
 					Bytes: cert1.Raw,
 				}); err != nil {
-					t.Fatal(f)
+					t.Fatal(err)
 				}
 
 				if _, err := f.Write([]byte("\n")); err != nil {
@@ -322,7 +322,7 @@ func TestSecurity_LoadCertificate(t *testing.T) {
 					Type:  "CERTIFICATE",
 					Bytes: cert2.Raw,
 				}); err != nil {
-					t.Fatal(f)
+					t.Fatal(err)
 				}
 
 				if err := os.Chmod(path, MaxUserOnlyKeyPerm); err != nil {
@@ -349,7 +349,7 @@ func TestSecurity_LoadCertificate(t *testing.T) {
 					Type:  "PRIVATE KEY",
 					Bytes: key.N.Bytes(),
 				}); err != nil {
-					t.Fatal(f)
+					t.Fatal(err)
 				}
 
 				if err := os.Chmod(path, MaxCertPerm); err != nil {
