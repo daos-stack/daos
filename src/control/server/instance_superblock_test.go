@@ -16,6 +16,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/daos-stack/daos/src/control/common/test"
+	"github.com/daos-stack/daos/src/control/lib/ranklist"
 	"github.com/daos-stack/daos/src/control/logging"
 	sysprov "github.com/daos-stack/daos/src/control/provider/system"
 	"github.com/daos-stack/daos/src/control/server/engine"
@@ -23,6 +24,89 @@ import (
 	"github.com/daos-stack/daos/src/control/server/storage/scm"
 	"github.com/daos-stack/daos/src/control/system"
 )
+
+func TestServer_Instance_ReadLocalSuperblock(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mutate   func(*Superblock)
+		corrupt  bool
+		missing  bool
+		expError string
+	}{
+		"rank zero": {},
+		"rank unset": {
+			mutate: func(sb *Superblock) { sb.ValidRank = false; sb.Rank = nil },
+		},
+		"wrong system": {
+			mutate:   func(sb *Superblock) { sb.System = "other-system" },
+			expError: "system",
+		},
+		"invalid UUID": {
+			mutate:   func(sb *Superblock) { sb.UUID = "invalid" },
+			expError: "uuid",
+		},
+		"nil UUID": {
+			mutate:   func(sb *Superblock) { sb.UUID = "00000000-0000-0000-0000-000000000000" },
+			expError: "uuid",
+		},
+		"missing valid rank": {
+			mutate:   func(sb *Superblock) { sb.Rank = nil },
+			expError: "rank",
+		},
+		"nil rank sentinel": {
+			mutate:   func(sb *Superblock) { sb.Rank = ranklist.NewRankPtr(uint32(ranklist.NilRank)) },
+			expError: "rank",
+		},
+		"malformed": {corrupt: true, expError: "invalid superblock"},
+		"missing":   {missing: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+			cfg := engine.MockConfig().WithSystemName("test-system").WithStorage(
+				storage.NewTierConfig().WithStorageClass("ram").WithScmMountPoint(t.TempDir()))
+			provider := storage.DefaultProvider(log, 0, &cfg.Storage)
+			provider.Sys = sysprov.NewMockSysProvider(log, &sysprov.MockSysConfig{
+				RealReadFile: true,
+				IsMountedErr: errors.New("must not mount"),
+			})
+			ei := NewEngineInstance(log, provider, nil, engine.NewRunner(log, cfg), nil)
+			cached := &Superblock{UUID: test.MockUUID(99)}
+			ei.setSuperblock(cached)
+			sb := &Superblock{
+				Version: 1, UUID: test.MockUUID(1), System: cfg.SystemName,
+				ValidRank: true, Rank: ranklist.NewRankPtr(0),
+			}
+			if tc.mutate != nil {
+				tc.mutate(sb)
+			}
+			data, err := sb.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.corrupt {
+				data = []byte("invalid: [")
+			}
+			if !tc.missing {
+				if err := os.WriteFile(ei.SuperblockPath(), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := ei.ReadLocalSuperblock()
+			switch {
+			case tc.missing:
+				test.AssertTrue(t, os.IsNotExist(err), "expected missing file")
+			case tc.expError != "":
+				test.AssertTrue(t, IsInvalidSuperblock(err), "expected invalid superblock")
+				test.CmpErr(t, errors.New(tc.expError), err)
+			default:
+				test.CmpErr(t, nil, err)
+				test.AssertEqual(t, got.UUID, sb.UUID, "read superblock")
+				test.AssertEqual(t, got.ValidRank, sb.ValidRank, "rank validity")
+			}
+			test.AssertEqual(t, ei.getSuperblock().UUID, cached.UUID, "must not update cache")
+		})
+	}
+}
 
 func TestServer_Instance_createSuperblock(t *testing.T) {
 	log, buf := logging.NewTestLogger(t.Name())

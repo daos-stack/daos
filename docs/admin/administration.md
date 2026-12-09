@@ -1157,42 +1157,54 @@ DAOS I/O Engines will be started, and all DAOS pools will have been removed.
 
 ### Storage Prepare Reformat
 
-`daos_server storage prepare-reformat` removes a single
-engine's on-disk superblock, forcing that engine to request a storage format the next time it is
-started. It is intended for recovery scenarios where an engine's storage has failed and must be
-replaced offline (e.g. a failed SSD), and provides a safe alternative to manually deleting the
-superblock file (see the
+`daos_server storage prepare-reformat` removes one engine's superblock so that it waits for
+format on its next start. Use it instead of manually deleting the file during offline
+storage replacement; see
 [SSD Failure Recovery in MD-on-SSD Mode](#ssd-failure-recovery-in-md-on-ssd-mode) and
-[SysXS Device Failure Recovery](#sysxs-device-failure-recovery) workflows below for example
-usage in context).
+[SysXS Device Failure Recovery](#sysxs-device-failure-recovery).
 
-Run the following on the affected host with `daos_server` stopped, using the same configuration
-file as the daemon. After an offline hardware replacement, run it before starting `daos_server`
-again:
+Run locally with `daos_server` stopped, using the daemon's configuration. Before removing
+metadata, verify that the rank is disabled in every pool; this local command does not check
+membership or pool state. For example, to prepare rank 2 on engine index 0:
 
 ```bash
-$ daos_server storage prepare-reformat --config /etc/daos/daos_server.yml --engine-index 0
-Engine instance 0 prepared for reformat (superblock removed).
+$ daos_server storage prepare-reformat --config /etc/daos/daos_server.yml --rank 2
+Engine instance 0 (rank 2) prepared for reformat (superblock /mnt/daos0/superblock removed).
 Start the instance by starting daos_server; the engine will then wait for "dmg storage format".
 ```
 
-- `--engine-index`/`-e` is the 0-based position of the engine in the `engines:` list of the
-  `daos_server` config file; the first engine listed is index 0.
-- `--config`/`-o` selects the server configuration file. If omitted, the standard server config
-  search path is used; `--ignore-config` is not supported.
-- The command does not use gRPC and refuses to run while another `daos_server` process is
-  running. Run it with permission to remove the engine's superblock.
-- PMem or a configured `control_metadata.device` must already be mounted at its configured path;
-  the command does not mount or format storage. For path-only control metadata, ensure the
-  persistent filesystem containing that path is accessible. This allows preparation after an
-  offline hardware replacement without starting an engine with stale metadata.
-- Repeating the command for an engine whose superblock has already been removed succeeds.
-- Only the selected engine's superblock is removed, other engines on the host are untouched.
+- Specify exactly one of `--rank`/`-r` or `--engine-index`/`-e`, not both.
+  Prefer `--rank`: it reads all configured superblocks and requires one valid match, with no
+  unreadable or invalid files or duplicate UUIDs. Rank zero is valid; a rank is not an engine index.
+- `--engine-index` selects the zero-based entry in `engines:` and checks that engine's superblock.
+  It shows the path, UUID and rank (if set), then asks for confirmation against your
+  pre-maintenance record. Do not confirm a conflicting identity or a newly created replacement
+  superblock. This is not a force option: malformed files, invalid UUIDs and wrong-system
+  superblocks are rejected.
+- `--config`/`-o` selects the configuration file; otherwise the standard search path is used.
+  `--ignore-config` is not supported.
+- The command refuses to run while another `daos_server` process is running. It neither contacts
+  the MS nor mounts or formats storage. Run it with permission to read and remove the superblock.
+- PMem or a configured `control_metadata.device` must already be mounted. For path-only metadata,
+  verify the backing filesystem yourself; the command checks directory access, not mount identity.
+- Rank lookup failures leave all files unchanged and list each engine's expected path and read
+  result. Examine existing files and compare their UUIDs with your pre-maintenance record.
+- With the metadata directory accessible, `--engine-index` succeeds without changes if its
+  superblock is absent. `--rank` fails because it cannot identify a rank from a missing file.
+- Only the selected superblock is removed, followed by an fsync of its parent directory.
+  No replacement marker is written. An fsync error can occur after removal; inspect the reported
+  path before retrying.
 
-To find the engine index of a rank, take the host reported for that rank by `dmg system query -v`
-(the Control Address) and find the engine's position in that host's `engines:` list. The
-`daos_server` log also shows an engine's index and rank together when the engine exits, e.g.
-`instance 0, pid 12274, rank 2 exited with status: ...` (engine index 0 has rank 2).
+Record the mapping before stopping the server. `dmg system query --ranks=2 -v` shows rank 2's
+UUID and Control Address, but not its engine index. While the rank is queryable, match either:
+
+- `TrAddr` from `dmg storage query list-devices --host-list=HOST --rank=2` to `bdev_list`.
+- The SCM rank and path from `dmg --json storage query usage --host-list=HOST` to `scm_mount`.
+
+Use the matching entry's position in the host's active `engines:` configuration. A target ID or
+output row number is not an engine index. A stopped rank may be absent from query results; do not
+infer a mapping from a failed query. Server logs can also confirm the association:
+`instance 0, pid 12274, rank 2 exited with status: ...` means engine index 0 hosted rank 2.
 
 #### Starting the Engine After Preparing It
 
@@ -1200,8 +1212,9 @@ The command neither starts the engine nor formats storage. After it succeeds:
 
 1. Start `daos_server` on the host, for example `systemctl start daos_server`.
 2. The engine finds no superblock on start-up and waits for a format request.
-3. Run `dmg storage format` (with `--replace` if the engine should rejoin with its previous rank) to
-   complete the format as described in [Storage Format Replace](#storage-format-replace) below.
+3. To reuse its rank, run `dmg storage format --replace -l HOST` as described below.
+4. Verify that the rank has joined before reintegrating it into its pools. Format success alone
+   does not confirm membership.
 
 ### Storage Format Replace
 
@@ -1212,25 +1225,26 @@ metadata regenerated. If other hardware on the storage server has not changed, t
 
 #### Selecting the Rank to Replace
 
-By default, `dmg storage format --replace` auto-detects which excluded rank to reuse by matching
-the joining engine's control address, fabric URIs/contexts, and fault domain against the existing
-system membership. A specific rank may instead be supplied explicitly with `--rank`:
+Replacement matches the joining engine's control address, fabric URIs/context counts and fault
+domain against membership. Specify exactly one host with `-l`; optionally use `--rank` to
+request a particular existing rank:
 
 ```bash
 $ dmg storage format -l storage-server-16 --replace --rank 2
 ```
 
-- `--rank` is only valid in combination with `--replace`; it is rejected otherwise.
-- When `--rank` is supplied, the Management Service verifies the given rank is excluded from all
-  pools it belongs to and that the joining engine's UUID differs from the existing member's (i.e.
-  this is a genuine replacement, not a duplicate join).
-- When `--rank` is omitted, the same validation is performed against whichever member is found to
-  match the joining engine's connection details; if no unique match can be found, the join is
-  rejected.
-- As a safety check, if the engine's on-disk superblock already has a valid rank assigned, the
-  replace request is refused with `cannot replace: superblock already has valid rank <N>
-  (reformat required)` rather than silently reusing or overwriting it. This guards against
-  accidentally running `--replace` against an engine that was never actually reset.
+- `--rank` requires `--replace`; `--replace` cannot be combined with `--force`.
+- An explicit rank must belong to the target host and be Stopped, Excluded, Errored or
+  Unresponsive. At replacement join, the MS checks identity, requires a different UUID, and
+  rejects ranks enabled in any pool or in `AdminExcluded` state.
+- Without `--rank`, the MS searches for a matching member. Specify the rank when the intended
+  identity is known; auto-detection selects the first match, not necessarily a unique match.
+- `--rank` selects the identity requested at join, **not an engine to format**. The format RPC
+  still processes the host's engines and passes that rank to each engine released from its format
+  wait. Use an explicit rank only when the intended engine is the sole engine awaiting format.
+- If replacement startup encounters a superblock with a valid rank, it fails with
+  `cannot replace: superblock already has valid rank <N> (reformat required)`. This is a startup
+  guard, not a guarantee that the format RPC rejects the request before touching storage.
 
 #### PMem (DCPM) Failure Recovery Workflow
 
@@ -1242,140 +1256,101 @@ An example workflow for PMem failure would be:
 4. Storage server is rebooted after running `daos_server scm prepare` and command is run again.
 5. Now PMem is intact, clear with `wipefs -a /dev/pmemX` where "X" refers to the repaired PMem ID.
 6. `daos_server` can be started again. On start-up repaired engine prompts for "SCM format required".
-7. Run `dmg storage format --replace` to rejoin with existing rank (if --replace isn't used, a new
-   rank will be created).
-8. Formatted engine will join using the existing (old) rank which is mapped to the engine's hardware.
+7. Run `dmg storage format --replace -l HOST` to request the existing rank. Omitting `--replace`
+   does not authorize reuse of the old rank.
+8. Verify that the engine rejoins with its previous rank before reintegrating it into its pools.
 
 #### SSD Failure Recovery in MD-on-SSD Mode
 
-In MD-on-SSD mode, when an SSD fails, the recovery process depends on which SSD failed and what
-data was stored on it. The control_metadata can be stored on any persistent local path (a dedicated
-SSD, shared storage device, or any mounted filesystem), and it stores critical engine metadata
-including superblocks separately from the data/meta/wal SSDs used for pool storage.
+In MD-on-SSD mode, `control_metadata.path` holds engine superblocks separately from the
+data/meta/wal SSDs. The workflow below assumes this path is accessible on an existing persistent
+local filesystem, with no `control_metadata.device` configured.
 
 !!! warning
-    This workflow is intended for offline device replacement scenarios where the storage server must
-    be powered down to replace the failed SSD. For SSD failures that support online replacement, use
-    the online device replacement procedures documented in the [SSD Management](#ssd-management)
-    section (see `dmg storage set nvme-faulty` and `dmg storage replace nvme`). Only use the
-    `dmg storage format --replace` workflow when hot-plug or online replacement is not available or
-    not suitable for the failure scenario.
+    The standalone preparation command never formats the metadata device. However, the subsequent
+    `dmg storage format` metadata-device path calls `mkfs` on the entire configured
+    `control_metadata.device`, even when only some engine directories were selected. Do not use
+    this as a single-engine recovery procedure on a shared metadata device: sibling metadata and
+    any MS database on that filesystem are at risk.
 
-`dmg storage format` (with or without `--replace`) safely handles control metadata formatting in
-MD-on-SSD mode. When an engine's data/meta/wal SSD fails and is replaced offline, the administrator
-must remove the engine's superblock to trigger a format request, using
-`daos_server storage prepare-reformat` locally with the server stopped
-(see [Storage Prepare Reformat](#storage-prepare-reformat) above).
-The subsequent `dmg storage format` command selectively
-reformats only the affected engine's control_metadata
-subdirectory, preserving healthy engines' metadata on the same host; `--replace` is only required if
-the engine should rejoin using its previous rank rather than a newly-assigned one. Reusing the
-previous rank is the common case (e.g. after swapping a failed SSD on the same hardware); a new rank
-is appropriate when the replacement should not inherit the old rank's identity, for example when
-permanently decommissioning that engine slot in favor of different hardware.
+!!! warning
+    Use this workflow only when the server must be powered down to replace the SSD.
+    For online replacement, follow [SSD Management](#ssd-management), including
+    `dmg storage set nvme-faulty` and `dmg storage replace nvme`.
+
+After replacing a data/meta/wal SSD offline, use
+`daos_server storage prepare-reformat` to remove the affected engine's superblock. With the
+path-only metadata root intact, the subsequent format recreates engine directories whose
+superblocks are missing and leaves other engine directories intact. Use `--replace` to request
+the previous rank; it does not bypass identity or pool-state checks.
 
 An example workflow for SSD failure in MD-on-SSD mode would be:
 
 1. `daos_server` is running and an SSD (data/meta/wal role) fails, causing one or more engines to become excluded.
 2. `daos_server` is stopped on the affected storage server.
 3. Storage server is powered down and the faulty SSD is physically replaced.
-4. After powering up storage server, prepare the new SSD (partition, filesystem if needed).
-5. Update server configuration if the SSD device path changed.
+4. Power up the host without starting `daos_server`; restore access to its metadata filesystem.
+5. Update the SSD address in the server configuration if needed, without reordering `engines:`.
 6. **With `daos_server` still stopped, remove the failed engine's superblock** to trigger a
    format request on next start. Run on the affected host, with metadata storage mounted:
-   `daos_server storage prepare-reformat --config /etc/daos/daos_server.yml --engine-index <index>`
-   - For a host with multiple engines, both engines will be excluded (server was powered down)
+   `daos_server storage prepare-reformat --config /etc/daos/daos_server.yml --rank <rank>`
+   - All engines on the host are stopped; that alone does not prove exclusion from every pool
    - The control_metadata path remains intact; only the failed engine's superblock is removed
    - Only the engine whose data/meta/wal SSD failed needs to be reformatted
    - The healthy engine's control_metadata subdirectory should be preserved (do not remove its superblock)
 7. Start `daos_server` again. The engine with the removed superblock will now prompt for format.
-8. Run `dmg storage format --replace` to format only the affected engine(s).
-   - The command automatically identifies which engines need formatting based on missing superblocks
-   - If control_metadata path is intact: selectively removes subdirectories for engines with missing superblocks only
-   - If control_metadata path itself is inaccessible: the entire directory must be recreated (all engines on that path need formatting)
-9. Formatted engine(s) will rejoin using their existing rank(s) mapped to the server's hardware.
+8. Run `dmg storage format --replace -l HOST`. Missing superblocks identify the engine metadata
+   directories to recreate; the host-wide format is not scoped by the offline command's selector.
+9. Verify the replacement rank(s) have joined, then reintegrate them into their pools.
 
-**Example Scenario 1**: `storage-server-13` has two engines and a data SSD fails:
-- Engine 0 (rank 2): Data SSD fails, making the engine invalid
-- Engine 1 (rank 3): All storage healthy
-- Control_metadata path: Intact with both engines' metadata (stored on any persistent local storage)
-- Server is powered down for SSD replacement
-- Both rank 2 and rank 3 become excluded (server offline)
-- After powering up with new data SSD:
-  - Engine 0: Still has superblock in control_metadata, but data SSD is new/empty
-  - Engine 1: Healthy, superblock intact in control_metadata
-- **Before starting the server, administrator prepares engine 0 for reformat on that host**:
-  ```bash
-  $ daos_server storage prepare-reformat --config /etc/daos/daos_server.yml --engine-index 0
-  ```
-- Start `daos_server` and engine 0 detects missing superblock and prompts for format
-- Formatting without `--replace` will succeed, but engine 0 will rejoin with a **new** rank rather
-  than reusing rank 2 (missing per-engine `control_metadata` subdirectories/superblocks are always
-  tolerated and recreated as needed, regardless of `--replace`; e.g. this is also the case
-  following a `dmg system erase`, which deliberately preserves the shared `control_metadata` root
-  while removing per-engine subdirectories). To reuse the old rank, use `--replace`:
-  ```bash
-  $ dmg storage format -l storage-server-13 --replace
-  Format Summary:
-    Hosts              SCM Devices NVMe Devices
-    -----              ----------- ------------
-    storage-server-13  2           2
-  ```
-- The command will:
-  - Detect engine 0 needs formatting (no superblock)
-  - Remove only `/path/to/control_metadata/daos_control/engine0/` subdirectory
-  - Preserve `/path/to/control_metadata/daos_control/engine1/` subdirectory
-  - Reinitialize engine 0's metadata with the old rank (rank 2)
-  - Engine 0 rejoins with rank 2, engine 1 with rank 3
-- Verify both engines rejoin the system:
-  ```bash
-  $ dmg system query -v --ranks 2,3
-  Rank UUID                                 Control Address      Fault Domain                State   Reason
-  ----  ----                                ---------------      ------------                -----   ------
-  2     b72d6ac6-7805-4f1c-a408-adb1be3b2c39 10.8.1.13:10001     /storage-server-13          Joined
-  3     fc53495f-53cb-4c43-b26e-aec6cca17574 10.8.1.13:10001     /storage-server-13          Joined
-  ```
+**Example Scenario 1**: A data SSD fails on engine 0 (rank 2) of `storage-server-13`.
+Engine 1 (rank 3) is healthy. Both superblocks remain intact on accessible, path-only control
+metadata storage. After replacing the SSD offline, **before starting the server**, prepare
+engine 0 locally:
 
-**Example Scenario 2**: Server where the control_metadata storage path itself becomes inaccessible:
-- The storage hosting control_metadata path (e.g., `/mnt/control_metadata/daos_control/`) becomes inaccessible
-- All engines lose access to their superblocks and metadata
-- After resolving the storage issue (or changing control_metadata path): the control_metadata directory doesn't exist
-- `dmg storage format --replace` will:
-  - Create the control_metadata directory structure
-  - Format all engines that were stored on that path
-  - All engines rejoin with their previous ranks
+```bash
+$ daos_server storage prepare-reformat --config /etc/daos/daos_server.yml --rank 2
+```
+
+Start `daos_server`. With only engine 0 awaiting format, request its previous rank explicitly:
+
+```bash
+$ dmg storage format -l storage-server-13 --replace --rank 2
+```
+
+Formatting recreates `/path/to/control_metadata/daos_control/engine0/` and preserves the
+`engine1/` directory. Engine 0 requests rank 2 with a new UUID; the MS must accept its replacement
+join. Engine 1 retains rank 3. Verify both ranks have joined:
+
+```bash
+$ dmg system query -v --ranks 2,3
+Rank UUID                                 Control Address      Fault Domain                State   Reason
+----  ----                                ---------------      ------------                -----   ------
+2     b72d6ac6-7805-4f1c-a408-adb1be3b2c39 10.8.1.13:10001     /storage-server-13          Joined
+3     fc53495f-53cb-4c43-b26e-aec6cca17574 10.8.1.13:10001     /storage-server-13          Joined
+```
+
+**Example Scenario 2**: The control metadata path is inaccessible:
+
+Restore access before deciding that metadata is lost. A missing mount or permission error does
+not justify deleting or recreating the directory. If metadata is confirmed lost on accessible
+path-only storage, format can recreate the directories, but every affected engine needs recovery.
+Replacement also requires a reachable MS with the old member records; it does not reconstruct a
+lost MS database. Verify each replacement join rather than assuming that format restores ranks.
 
 !!! note
-    In MD-on-SSD mode, the control_metadata path stores critical rank metadata including superblocks.
-    This path can be on any persistent local storage (dedicated SSD, shared device, or any mounted
-    filesystem) and is separate from the data/meta/wal SSDs used for pool storage. When an engine's
-    data/meta/wal SSD fails and is replaced offline, the administrator must remove the
-    failed engine's superblock before the next server start, using
-    `daos_server storage prepare-reformat` with the server stopped
-    (see [Storage Prepare Reformat](#storage-prepare-reformat)).
-    Any engine whose `control_metadata` subdirectory or superblock is found missing has its
-    subdirectory (re)created automatically, whether or not `--replace` is supplied; `--replace`
-    additionally causes the engine to rejoin with its previous rank instead of being assigned a
-    new one. If only a data/meta/wal SSD fails, the control_metadata path remains intact and the
-    command will selectively reformat only the subdirectories for engines with missing
-    superblocks (i.e., only those where the administrator removed the superblock before the
-    server restart). If the control_metadata storage path itself becomes inaccessible, all engine
-    metadata is lost and must be recreated during format.
+    Preparing an engine only removes its superblock. Formatting recreates storage, and the MS
+    separately decides whether to admit the replacement UUID. These are distinct operations;
+    neither preparation nor format success guarantees a successful replacement join.
 
 !!! note
-    `dmg storage format --replace` can not be used to replace a rank in `AdminExcluded` state. An
-    administrator is required to run `dmg system clear-exclude` to remove the `AdminExcluded` state
-    before being able to assign an engine it's previous rank.
+    Replacement is refused while the rank is `AdminExcluded`. An administrator must first run
+    `dmg system clear-exclude`. The rank must still be disabled in every pool.
 
 !!! note
-    If `dmg storage format --replace` succeeds at the format level but the subsequent rank join
-    fails (e.g. due to a misconfigured fabric URI), the engine's superblock is automatically
-    removed to prevent a new rank from being unintentionally created on the next restart. On DCPM
-    systems the PMem device (`/dev/pmemX`) will remain mounted after the failure; this is
-    intentional so that the next `dmg storage format --replace` can write the new superblock onto
-    the PMEM correctly.  Resolve the configuration issue and re-run `dmg storage format --replace`
-    or run `dmg storage format` without `--replace` to create a new rank with a different fabric
-    URI (for example).
+    On a replacement join RPC error, the server attempts to stop the engine and remove its new
+    superblock. Cleanup can fail; inspect server logs, membership and the superblock before
+    retrying. DCPM is deliberately left mounted for a later format attempt.
 
 #### SysXS Device Failure Recovery
 
@@ -1454,9 +1429,11 @@ systemctl disable daos_server
 
 4. Prepare To Trigger Format Request By Removing Superblock
 With `daos_server` stopped and its metadata storage mounted, run the command on the affected host
-(see [Storage Prepare Reformat](#storage-prepare-reformat) for how to find the engine index):
+(see [Storage Prepare Reformat](#storage-prepare-reformat) for the engine-index fallback).
+For MD-on-SSD, check the
+[metadata-device warning](#ssd-failure-recovery-in-md-on-ssd-mode) before proceeding to format.
 ```bash
-daos_server storage prepare-reformat --config /etc/daos/daos_server.yml --engine-index <index>
+daos_server storage prepare-reformat --config /etc/daos/daos_server.yml --rank <rank>
 ```
 
 5. Restart Server
@@ -1472,15 +1449,14 @@ dmg storage format --replace -l <storage-server-hostname>
 ```
 
 7. Verify Recovery
-After waiting for storage format command to complete and engine to start/join.
+Format success does not confirm a join. Wait for the expected rank to rejoin and verify it:
 ```bash
 dmg system query -v  # Check engine is "Joined"
 dmg storage query list-devices --health  # Verify new device health
 ```
 
 8. Reintegrate Rank Into Pools
-Reintegrate the replaced rank into it's pools (retrieve rank identifier from
-'dmg system query' output).
+Reintegrate the verified rank into its pools:
 ```bash
 dmg system reintegrate -r <engine_rank>
 ```
@@ -1502,7 +1478,7 @@ dmg system reintegrate -r <engine_rank>
    - `dmg storage replace nvme` - Requires online hotplug support, command will fail
 
 2. **❌ Do NOT restart daos_server without removing superblock**
-   - Run `daos_server storage prepare-reformat --engine-index <index>` locally once the server is
+   - Run `daos_server storage prepare-reformat --rank <rank>` locally once the server is
      stopped (do not edit control_metadata files directly)
    - Engine won't trigger format request
    - May use wrong rank assignment
@@ -1512,7 +1488,7 @@ dmg system reintegrate -r <engine_rank>
    - Preserve other engines' metadata
 
 4. **❌ Do NOT use dmg storage format without --replace flag**
-   - Will create a NEW rank instead of reusing the old one
+   - Does not authorize reuse of the old rank
    - Orphaned ranks are generally considered undesirable
 
 ### System Erase

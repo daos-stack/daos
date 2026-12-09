@@ -60,6 +60,63 @@ func (ei *EngineInstance) superblockPath() string {
 	return filepath.Join(ei.fsRoot, storagePath, "superblock")
 }
 
+// SuperblockPath returns the location of the engine's superblock file.
+func (ei *EngineInstance) SuperblockPath() string {
+	return ei.superblockPath()
+}
+
+func (ei *EngineInstance) superblockSystemName() string {
+	if name := ei.runner.GetConfig().SystemName; name != "" {
+		return name
+	}
+	return defaultGroupName
+}
+
+// InvalidSuperblockError indicates that a superblock file exists but its
+// contents do not identify an engine in this system.
+type InvalidSuperblockError struct {
+	Reason string
+}
+
+func (e *InvalidSuperblockError) Error() string {
+	return "invalid superblock: " + e.Reason
+}
+
+// IsInvalidSuperblock returns true if the error is an InvalidSuperblockError.
+func IsInvalidSuperblock(err error) bool {
+	_, ok := errors.Cause(err).(*InvalidSuperblockError)
+	return ok
+}
+
+// ReadLocalSuperblock reads and checks the engine's superblock file without
+// mounting storage or updating the cached superblock. File access errors are
+// returned unchanged; undecodable contents, an invalid UUID or a different
+// system name are returned as InvalidSuperblockError.
+func (ei *EngineInstance) ReadLocalSuperblock() (*Superblock, error) {
+	data, err := ei.storage.Sys.ReadFile(ei.superblockPath())
+	if err != nil {
+		return nil, err
+	}
+
+	sb := &Superblock{}
+	if err := sb.Unmarshal(data); err != nil {
+		return nil, &InvalidSuperblockError{Reason: err.Error()}
+	}
+	if id, err := uuid.Parse(sb.UUID); err != nil || id == uuid.Nil {
+		return nil, &InvalidSuperblockError{Reason: fmt.Sprintf("uuid %q", sb.UUID)}
+	}
+	if expSys := ei.superblockSystemName(); sb.System != expSys {
+		return nil, &InvalidSuperblockError{
+			Reason: fmt.Sprintf("system %q, expected %q", sb.System, expSys),
+		}
+	}
+	if sb.ValidRank && (sb.Rank == nil || *sb.Rank > ranklist.MaxRank) {
+		return nil, &InvalidSuperblockError{Reason: "valid rank flag with missing or invalid rank"}
+	}
+
+	return sb, nil
+}
+
 func (ei *EngineInstance) setSuperblock(sb *Superblock) {
 	ei.Lock()
 	defer ei.Unlock()
@@ -136,16 +193,10 @@ func (ei *EngineInstance) createSuperblock() error {
 		return errors.Wrap(err, "Failed to generate instance UUID")
 	}
 
-	cfg := ei.runner.GetConfig()
-	systemName := cfg.SystemName
-	if systemName == "" {
-		systemName = defaultGroupName
-	}
-
 	superblock := &Superblock{
 		Version: superblockVersion,
 		UUID:    u.String(),
-		System:  systemName,
+		System:  ei.superblockSystemName(),
 	}
 
 	if ei.hostFaultDomain != nil {
