@@ -13,7 +13,7 @@
 #define D_LOGFAC DD_FAC(tests)
 
 #include <unistd.h>
-#include <sys/wait.h>
+#include <pthread.h>
 
 #include "daos_test.h"
 #include <daos_prop.h>
@@ -95,7 +95,7 @@ ir_rank_restart(test_arg_t *arg, d_rank_t rank, uint64_t fail_loc)
 		for (i = 0; i < 10; i++) {
 			rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, fail_loc, 0,
 						   NULL);
-			if (rc == 0 || rc != -DER_TIMEDOUT)
+			if (rc == 0 || (rc != -DER_TIMEDOUT && rc != -DER_CANCELED))
 				break;
 
 			sleep(2);
@@ -108,25 +108,48 @@ ir_rank_restart(test_arg_t *arg, d_rank_t rank, uint64_t fail_loc)
 }
 
 static int
-ir_rank_reint(test_arg_t *arg, d_rank_t rank, bool restart)
+ir_rank_reint(test_arg_t *arg, d_rank_t rank)
 {
 	int rc;
 
-	if (restart) {
-		rc = ir_rank_restart(arg, rank, 0);
-		if (rc != 0)
-			return rc;
-	}
+	rc = ir_rank_restart(arg, rank, 0);
+	if (rc != 0)
+		return rc;
 
 	print_message("IR: reintegrating rank %d\n", rank);
 
 	rc = dmg_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank, -1);
-	if (rc != 0)
+	if (rc != 0) {
 		print_message("IR: fail to reintegrate rank %d: " DF_RC "\n", rank, DP_RC(rc));
-	else
-		print_message("IR: reintegrated rank %d\n", rank);
+		return rc;
+	}
 
-	return rc;
+	test_rebuild_wait(&arg, 1);
+	print_message("IR: reintegrated rank %d\n", rank);
+
+	return 0;
+}
+
+struct ir_reint_args {
+	test_arg_t *ira_arg;
+	d_rank_t    ira_rank;
+	int         ira_rc;
+};
+
+/*
+ * Only run the dmg command (as external process) in the thread, then the caller thread can
+ * trigger RPC in parallel without the restriction of sending RPC from forked child process.
+ */
+static void *
+ir_reint_thread(void *data)
+{
+	struct ir_reint_args *ira = data;
+	test_arg_t           *arg = ira->ira_arg;
+
+	ira->ira_rc = dmg_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group,
+					   ira->ira_rank, -1);
+
+	return NULL;
 }
 
 static void
@@ -160,7 +183,7 @@ inc_reint1(void **state)
 	print_message("Incrementally reintegrate rank 1 for pool " DF_UUID "\n",
 		      DP_UUID(pool->pool_uuid));
 
-	rc = ir_rank_reint(arg, 1, true);
+	rc = ir_rank_reint(arg, 1);
 	assert_rc_equal(rc, 0);
 
 	test_verify_cont(arg, pool, conts, 7);
@@ -190,7 +213,7 @@ inc_reint2(void **state)
 	print_message("Incrementally reintegrate rank 1 for pool " DF_UUID "\n",
 		      DP_UUID(pool->pool_uuid));
 
-	rc = ir_rank_reint(arg, 1, true);
+	rc = ir_rank_reint(arg, 1);
 	assert_rc_equal(rc, 0);
 
 	test_verify_cont(arg, pool, conts, 5);
@@ -222,7 +245,7 @@ inc_reint3(void **state)
 	print_message("Incrementally reintegrate rank 1 for pool " DF_UUID "\n",
 		      DP_UUID(pool->pool_uuid));
 
-	rc = ir_rank_reint(arg, 1, true);
+	rc = ir_rank_reint(arg, 1);
 	assert_rc_equal(rc, 0);
 
 	test_verify_cont(arg, pool, conts, 256);
@@ -232,59 +255,54 @@ inc_reint3(void **state)
 static void
 ir_race(test_arg_t *arg, bool create)
 {
-	struct test_pool *pool     = &arg->pool;
-	struct test_cont  conts[4] = {0};
-	pid_t             pid;
-	int               rc;
-	int               i;
+	struct test_pool    *pool     = &arg->pool;
+	struct test_cont     conts[3] = {0};
+	struct ir_reint_args ira      = {.ira_arg = arg, .ira_rank = 1};
+	pthread_t            thread;
+	int                  rc;
+	int                  i;
 
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < 2; i++)
 		ir_cont_create(arg, &conts[i]);
 
 	ir_rank_exclude(arg, 1);
 
+	/*
+	 * With DAOS_POOL_REINT_SLOW, the container recovery on the rank to be reintegrated will
+	 * be blocked for about 6 seconds after the PS leader collected the containers list.
+	 */
 	rc = ir_rank_restart(arg, 1, DAOS_POOL_REINT_SLOW | DAOS_FAIL_ALWAYS);
 	assert_rc_equal(rc, 0);
 
-	pid = fork();
-	assert_true(pid >= 0);
+	print_message("IR: async reintegrating rank 1\n");
 
-	if (pid == 0) {
-		/* Wait for ir_rank_reint can be run firstly on parent. */
-		sleep(3);
+	rc = pthread_create(&thread, NULL, ir_reint_thread, &ira);
+	assert_int_equal(rc, 0);
 
-		if (!create)
-			daos_fail_loc_set(DAOS_CONT_DESTROY_AFTER_FORK | DAOS_FAIL_ALWAYS);
+	/* Wait for the reintegration to be blocked inside above time window. */
+	sleep(3);
 
-		rc = daos_reinit();
-		assert_rc_equal(rc, 0);
+	/*
+	 * Create or destroy container to race with the inflight container recovery. That makes
+	 * the containers list on the rank to be reintegrated to be stale, then the incremental
+	 * reintegration will internally repeat to handle the race.
+	 */
+	if (create)
+		ir_cont_create(arg, &conts[2]);
+	else
+		ir_cont_destroy(arg, &conts[1]);
 
-		if (create)
-			ir_cont_create(arg, &conts[3]);
-		else
-			ir_cont_destroy(arg, &conts[1]);
-
-		/* Do NOT exit immediately, otherwise, the pipeline for parent may be broken. */
-		sleep(15);
-		print_message("Child process complete and exit\n");
-
-		if (!create)
-			daos_fail_loc_reset();
-
-		daos_fini();
-		exit(0);
-	} else {
-		/* Incremental reintegration will internally repeat to handle the race. */
-		rc = ir_rank_reint(arg, 1, false);
-		assert_rc_equal(rc, 0);
-		waitpid(pid, &rc, 0);
-		print_message("Parent process wait child %d, got %d\n", pid, rc);
-	}
+	rc = pthread_join(thread, NULL);
+	assert_int_equal(rc, 0);
+	assert_rc_equal(ira.ira_rc, 0);
 
 	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
 	assert_rc_equal(rc, 0);
 
-	test_verify_cont(arg, pool, conts, 4);
+	test_rebuild_wait(&arg, 1);
+	print_message("IR: reintegrated rank 1\n");
+
+	test_verify_cont(arg, pool, conts, 3);
 }
 
 static void
