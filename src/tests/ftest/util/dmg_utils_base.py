@@ -729,6 +729,7 @@ class DmgCommandBase(YamlCommand):
                 """Create a dmg storage nvme-rebind command object."""
                 super().__init__("/run/dmg/storage/nvme_rebind/*", "nvme-rebind")
                 self.pci_address = FormattedParameter("--pci-address {}", None)
+                self.host_list = FormattedParameter("--host-list={}", None)
 
         class ReplaceSubCommand(CommandWithSubCommand):
             """Defines an object for the dmg storage replace sub command"""

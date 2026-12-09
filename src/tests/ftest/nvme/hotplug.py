@@ -229,11 +229,7 @@ class NvmeHotplug(TestWithServers):
 
         """
         self.log_step(f"Rebinding device {pci_addr} to the user space driver on {host}")
-        self.dmg.hostlist = NodeSet(host)
-        try:
-            self.dmg.storage_nvme_rebind(pci_address=pci_addr)
-        finally:
-            self.dmg.hostlist = NodeSet(self.hostlist_servers[0])
+        self.dmg.storage_nvme_rebind(host=host, pci_address=pci_addr)
 
     def test_nvme_online_disk_replug(self):
         """Verify a basic, live NVMe hotplug: with the owning engine kept running throughout,
