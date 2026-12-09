@@ -57,7 +57,7 @@ func TestSecurity_TokenSigner_Sign_Verify(t *testing.T) {
 	}{
 		"rsa": {
 			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
-				key, err := rsa.GenerateKey(crand.Reader, 1024)
+				key, err := rsa.GenerateKey(crand.Reader, 3072)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -66,11 +66,11 @@ func TestSecurity_TokenSigner_Sign_Verify(t *testing.T) {
 		},
 		"bad rsa sig": {
 			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
-				key1, err := rsa.GenerateKey(crand.Reader, 1024)
+				key1, err := rsa.GenerateKey(crand.Reader, 3072)
 				if err != nil {
 					t.Fatal(err)
 				}
-				key2, err := rsa.GenerateKey(crand.Reader, 1024)
+				key2, err := rsa.GenerateKey(crand.Reader, 3072)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -80,7 +80,7 @@ func TestSecurity_TokenSigner_Sign_Verify(t *testing.T) {
 		},
 		"ecdsa": {
 			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
-				key, err := ecdsa.GenerateKey(elliptic.P224(), crand.Reader)
+				key, err := ecdsa.GenerateKey(elliptic.P384(), crand.Reader)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -89,11 +89,11 @@ func TestSecurity_TokenSigner_Sign_Verify(t *testing.T) {
 		},
 		"bad ecdsa sig": {
 			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
-				key1, err := ecdsa.GenerateKey(elliptic.P224(), crand.Reader)
+				key1, err := ecdsa.GenerateKey(elliptic.P384(), crand.Reader)
 				if err != nil {
 					t.Fatal(err)
 				}
-				key2, err := ecdsa.GenerateKey(elliptic.P224(), crand.Reader)
+				key2, err := ecdsa.GenerateKey(elliptic.P384(), crand.Reader)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -126,7 +126,7 @@ func TestSecurity_TokenSigner_Sign_Verify(t *testing.T) {
 		},
 		"ml-dsa": {
 			genKeys: func(t *testing.T) (crypto.PublicKey, crypto.PrivateKey) {
-				priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+				priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 				if err != nil {
 					t.Fatal(err)
 				}

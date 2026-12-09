@@ -22,6 +22,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,28 +170,45 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 		clientOverride   *tlsCfgOverride
 		serverOverride   *tlsCfgOverride
 		expErr           error
-		expSuite         uint16
+		expSuite         []uint16
 		expCurveID       tls.CurveID
 	}{
 		"TLS 1.3 RSA": {
-			genKey:     genRSAKeys,
-			expSuite:   tls.TLS_AES_128_GCM_SHA256, //tls.TLS_AES_256_GCM_SHA384,
-			expCurveID: tls.X25519MLKEM768,
+			genKey: genRSAKeys,
+			expSuite: []uint16{
+				// Automatically chosen by Go crypto library. Could be any of these.
+				tls.TLS_AES_256_GCM_SHA384,
+				tls.TLS_AES_128_GCM_SHA256,
+				tls.TLS_CHACHA20_POLY1305_SHA256,
+			},
+			expCurveID: tls.SecP384r1MLKEM1024,
 		},
 		"TLS 1.3 ECDSA": {
-			genKey:     genECDSAKeys,
-			expSuite:   tls.TLS_AES_128_GCM_SHA256, //tls.TLS_AES_256_GCM_SHA384,
-			expCurveID: tls.X25519MLKEM768,
+			genKey: genECDSAKeys,
+			expSuite: []uint16{
+				tls.TLS_AES_256_GCM_SHA384,
+				tls.TLS_AES_128_GCM_SHA256,
+				tls.TLS_CHACHA20_POLY1305_SHA256,
+			},
+			expCurveID: tls.SecP384r1MLKEM1024,
 		},
 		"TLS 1.3 ED25519": {
-			genKey:     genED25519Keys,
-			expSuite:   tls.TLS_AES_128_GCM_SHA256, //tls.TLS_AES_256_GCM_SHA384,
-			expCurveID: tls.X25519MLKEM768,
+			genKey: genED25519Keys,
+			expSuite: []uint16{
+				tls.TLS_AES_256_GCM_SHA384,
+				tls.TLS_AES_128_GCM_SHA256,
+				tls.TLS_CHACHA20_POLY1305_SHA256,
+			},
+			expCurveID: tls.SecP384r1MLKEM1024,
 		},
 		"TLS 1.3 ML-DSA": {
-			genKey:     genMLDSAKeys,
-			expSuite:   tls.TLS_AES_128_GCM_SHA256, //tls.TLS_AES_256_GCM_SHA384,
-			expCurveID: tls.X25519MLKEM768,
+			genKey: genMLDSAKeys,
+			expSuite: []uint16{
+				tls.TLS_AES_256_GCM_SHA384,
+				tls.TLS_AES_128_GCM_SHA256,
+				tls.TLS_CHACHA20_POLY1305_SHA256,
+			},
+			expCurveID: tls.SecP384r1MLKEM1024,
 		},
 		"TLS 1.2 server no interop": {
 			genKey:           genRSAKeys,
@@ -206,22 +224,22 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 			genKey:           genRSAKeys,
 			clientForceTLS12: true,
 			serverForceTLS12: true,
-			expSuite:         tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-			expCurveID:       tls.X25519,
+			expSuite:         []uint16{tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384},
+			expCurveID:       tls.CurveP384,
 		},
 		"force TLS 1.2 ECDSA": {
 			genKey:           genECDSAKeys,
 			clientForceTLS12: true,
 			serverForceTLS12: true,
-			expSuite:         tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-			expCurveID:       tls.X25519,
+			expSuite:         []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384},
+			expCurveID:       tls.CurveP384,
 		},
 		"force TLS 1.2 ed25519": {
 			genKey:           genED25519Keys,
 			clientForceTLS12: true,
 			serverForceTLS12: true,
-			expSuite:         tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-			expCurveID:       tls.X25519,
+			expSuite:         []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384},
+			expCurveID:       tls.CurveP384,
 		},
 		"force TLS 1.2 ML-DSA does not work": {
 			genKey:           genMLDSAKeys,
@@ -358,7 +376,19 @@ func TestSecurity_grpc_TLS_handshake(t *testing.T) {
 				t.Fatalf("unexpected auth info type %T", peerInfo.AuthInfo)
 			}
 			t.Logf("ciphersuite: %s", tls.CipherSuiteName(tlsInfo.State.CipherSuite))
-			test.CmpAny(t, "unexpected ciphersuite", tls.CipherSuiteName(tc.expSuite), tls.CipherSuiteName(tlsInfo.State.CipherSuite))
+			var foundSuite bool
+			expSuiteStrs := make([]string, 0, len(tc.expSuite))
+			for _, expSuite := range tc.expSuite {
+				if expSuite == tlsInfo.State.CipherSuite {
+					foundSuite = true
+					break
+				}
+				expSuiteStrs = append(expSuiteStrs, tls.CipherSuiteName(expSuite))
+			}
+			if !foundSuite {
+				t.Fatalf("did not find negotiated ciphersuite %s in list of expected ciphersuites: %s",
+					tls.CipherSuiteName(tlsInfo.State.CipherSuite), strings.Join(expSuiteStrs, ", "))
+			}
 
 			t.Logf("key exchange mechanism: %s", tlsInfo.State.CurveID)
 			test.CmpAny(t, "unexpected curve ID", tc.expCurveID, tlsInfo.State.CurveID)

@@ -5,9 +5,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
 
-//go:build go1.15
-// +build go1.15
-
 package security
 
 import (
@@ -19,7 +16,7 @@ import (
 	"github.com/daos-stack/daos/src/control/logging"
 )
 
-func checkCiphersuite(log logging.Logger, cs uint16) error {
+func checkCiphersuite(_ logging.Logger, cs uint16) error {
 	switch cs {
 	case tls.TLS_AES_256_GCM_SHA384, tls.TLS_AES_128_GCM_SHA256:
 		// Accepted TLS 1.3 ciphersuites
@@ -35,6 +32,9 @@ func componentName(cs tls.ConnectionState) string {
 	return cs.PeerCertificates[0].Subject.CommonName
 }
 
+// forceTLS12 changes the configuration to support only TLS 1.2. The subset of ciphersuites and key
+// exchange curve preferences allow a deployment with these settings to adhere to CNSA 1.0.
+// See: https://media.defense.gov/2021/Sep/27/2002862527/-1/-1/0/CNSS%20WORKSHEET.PDF
 func forceTLS12(tlsCfg *tls.Config) {
 	tlsCfg.MinVersion = tls.VersionTLS12
 	tlsCfg.MaxVersion = tls.VersionTLS12
@@ -42,6 +42,7 @@ func forceTLS12(tlsCfg *tls.Config) {
 		tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
 		tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 	}
+	tlsCfg.CurvePreferences = []tls.CurveID{tls.CurveP384}
 }
 
 // As of Go 1.15 default certificate validation does not allow certificates
@@ -63,6 +64,9 @@ func serverTLSConfig(log logging.Logger, cfg *TransportConfig) *tls.Config {
 		ClientCAs:    cfg.caPool,
 		MinVersion:   tls.VersionTLS13,
 		MaxVersion:   tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{
+			tls.SecP384r1MLKEM1024,
+		},
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			opts := x509.VerifyOptions{
 				Roots:         cfg.caPool,
