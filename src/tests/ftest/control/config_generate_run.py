@@ -64,20 +64,14 @@ class ConfigGenerateRun(TestWithServers):
         server_host = self.hostlist_servers[0]
         config_gen_args = {
             "mgmt_svc_replicas": server_host,
+            "num_engines": num_engines,
             "scm_only": scm_only,
             "net_class": net_class,
             "net_provider": net_provider,
             "use_tmpfs_scm": use_tmpfs_scm,
-            "control_metadata_path": control_metadata
+            "control_metadata_path": control_metadata,
+            "allow_numa_imbalance": self.allow_numa_imbalance,
         }
-        if self.allow_numa_imbalance and num_engines != 1:
-            # The --num-engines and --allow-numa-imbalance flags are mutually exclusive and
-            # the --allow-numa-imbalance flag is not needed with single engines.
-            config_gen_args["allow_numa_imbalance"] = num_engines is None or num_engines > 1
-        else:
-            # Use --num-engines when not using --allow-numa-imbalance.
-            config_gen_args["num_engines"] = num_engines
-
         result = self.get_dmg_command().config_generate(**config_gen_args)
         try:
             generated_yaml = yaml.safe_load(result.stdout)
