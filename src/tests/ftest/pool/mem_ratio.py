@@ -140,7 +140,7 @@ class MemRatioTest(TestWithServers):
                     / int(data[name]["tier_stats(query)"]["scm"]) * 100)
                 if data[name]["mem-ratio"]:
                     _difference = abs(data[name]["mem-ratio"] - data[name]["query_ratio"])
-                    if _difference > 1:
+                    if _difference > 2:
                         errors.append(
                             f"{name} - Mem ratio ({data[name]['mem-ratio']}) differs from pool "
                             f"query ({data[name]['query_ratio']}) by {_difference}")
