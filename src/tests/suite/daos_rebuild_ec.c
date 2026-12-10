@@ -2482,7 +2482,7 @@ rebuild_ec_global_agg_pause(void **state)
 
 	print_message("hold EC pause on rank %u, exclude rank %u\n", fault_rank, excl_rank);
 	test_set_engine_fail_loc(arg, fault_rank, DAOS_REBUILD_EC_PAUSE_HANG | DAOS_FAIL_ALWAYS);
-	rc = dmg_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group, excl_rank, -1);
+	rc = ctl_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group, excl_rank, -1);
 	assert_success(rc);
 	test_rebuild_wait_to_start(&arg, 1);
 
