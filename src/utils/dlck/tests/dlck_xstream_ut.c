@@ -511,7 +511,7 @@ test__dlck_xstream_stop__success(void **state)
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	CTX_XSS_0->xstream = MOCK_XSTREAM_0;
+	CTX_XSS_0->xstream     = MOCK_XSTREAM_0;
 	CTX_XSS_0->initialized = true;
 	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
@@ -532,7 +532,7 @@ test__dlck_xstream_stop__fini_failure(void **state)
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	CTX_XSS_0->tgt_id = 0;
+	CTX_XSS_0->tgt_id      = 0;
 	CTX_XSS_0->initialized = true;
 	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, -DER_INVAL);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
@@ -540,7 +540,7 @@ test__dlck_xstream_stop__fini_failure(void **state)
 	rc = dlck_xstream_stop(CTX_XSS_0);
 
 	assert_int_equal(rc, -DER_INVAL);
-	assert_false(CTX_XSS_0->initialized);
+	assert_true(CTX_XSS_0->initialized);
 }
 
 /** verify a nonempty pool prevents the xstream from being freed */
@@ -558,7 +558,7 @@ test__dlck_xstream_stop__pool_not_empty(void **state)
 	rc = dlck_xstream_stop(CTX_XSS_0);
 
 	assert_int_equal(rc, -DER_BUSY);
-	assert_false(CTX_XSS_0->initialized);
+	assert_true(CTX_XSS_0->initialized);
 }
 
 /** verify an ABT xstream free failure is returned after finalization */
@@ -568,7 +568,7 @@ test__dlck_xstream_stop__free_failure(void **state)
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	CTX_XSS_0->xstream = MOCK_XSTREAM_0;
+	CTX_XSS_0->xstream     = MOCK_XSTREAM_0;
 	CTX_XSS_0->initialized = true;
 	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, DER_SUCCESS);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
@@ -591,6 +591,7 @@ test__dlck_xstream_stop_all_no_error__mixed_states(void **state)
 	CTX_XSS(1)->initialized = false;
 	CTX_XSS(1)->xstream     = MOCK_XSTREAM(1);
 	CTX_XSS(1)->ult_rc      = -DER_INVAL;
+	EXPECT_ABT_XSTREAM_FREE(&CTX_XSS(1)->xstream, ABT_SUCCESS);
 	for (unsigned i = 2; i <= ctx->engine.targets; ++i) {
 		CTX_XSS(i)->initialized = true;
 		CTX_XSS(i)->xstream     = MOCK_XSTREAM(i);
@@ -603,9 +604,8 @@ test__dlck_xstream_stop_all_no_error__mixed_states(void **state)
 
 	assert_ptr_equal(CTX_XSS(0)->xstream, ABT_XSTREAM_NULL);
 	assert_false(CTX_XSS(0)->initialized);
-	assert_ptr_equal(CTX_XSS(1)->xstream, MOCK_XSTREAM(1));
+	assert_ptr_equal(CTX_XSS(1)->xstream, ABT_XSTREAM_NULL);
 	assert_false(CTX_XSS(1)->initialized);
-	assert_int_equal(CTX_XSS(1)->ult_rc, -DER_INVAL);
 	for (unsigned i = 2; i <= ctx->engine.targets; ++i) {
 		assert_ptr_equal(CTX_XSS(i)->xstream, ABT_XSTREAM_NULL);
 		assert_false(CTX_XSS(i)->initialized);
@@ -619,18 +619,21 @@ test__dlck_xstream_stop_all_no_error__skips_failed_stop(void **state)
 	struct ut_ctx *ctx = *state;
 	int            rc;
 
-	CTX_XSS_0->xstream = MOCK_XSTREAM_0;
+	CTX_XSS_0->xstream     = MOCK_XSTREAM_0;
 	CTX_XSS_0->initialized = true;
 	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, -DER_INVAL);
 	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 
 	rc = dlck_xstream_stop(CTX_XSS_0);
 	assert_int_equal(rc, -DER_INVAL);
-	assert_false(CTX_XSS_0->initialized);
+	assert_true(CTX_XSS_0->initialized);
 
+	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, DER_SUCCESS, Mock_thread, -DER_INVAL);
+	EXPECT_ABT_THREAD_FREE(Mock_thread, ABT_SUCCESS);
 	dlck_xstream_stop_all_no_error(ctx->xss, ctx->engine.targets);
 
 	assert_ptr_equal(CTX_XSS_0->xstream, MOCK_XSTREAM_0);
+	assert_true(CTX_XSS_0->initialized);
 }
 
 /** verify allocation returns a per-target XStream argument */

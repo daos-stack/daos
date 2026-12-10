@@ -5,6 +5,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #include <daos/mem.h>
 #include <daos_srv/bio.h>
@@ -103,6 +104,8 @@ int
 dlck_xstream_free(struct dlck_xstream *xs)
 {
 	int rc;
+
+	D_ASSERT(xs->initialized == false);
 
 	if (xs->xstream == ABT_XSTREAM_NULL) {
 		return DER_SUCCESS;
@@ -284,21 +287,22 @@ dlck_xstream_stop_all_no_error(struct dlck_xstream *xss, unsigned targets)
 	int        rc_abt;
 
 	for (unsigned i = 0; i <= targets; ++i) {
-		/** Skip XSes that were never created (no pool) or already finalized. */
-		if (!xss[i].initialized) {
-			continue;
-		}
-		xss[i].initialized = false;
-		rc = dlck_ult_create(xss[i].pool, dlck_xstream_fini_ult, &xss[i], &fini_ult);
-		if (rc != DER_SUCCESS) {
-			/** Cannot free a thread possibly with running NVMe polling ULT. */
-			continue;
-		}
+		if (xss[i].initialized) {
+			rc =
+			    dlck_ult_create(xss[i].pool, dlck_xstream_fini_ult, &xss[i], &fini_ult);
+			if (rc != DER_SUCCESS) {
+				/** Cannot free a thread possibly with running NVMe polling ULT. */
+				continue;
+			}
 
-		/* ABT_thread_free() waits for the ULT to join internally. */
-		rc_abt = ABT_thread_free(&fini_ult);
-		D_ASSERT(rc_abt == ABT_SUCCESS);
-
+			/* ABT_thread_free() waits for the ULT to join internally. */
+			rc_abt = ABT_thread_free(&fini_ult);
+			D_ASSERT(rc_abt == ABT_SUCCESS);
+			if (xss[i].ult_rc != DER_SUCCESS) {
+				continue;
+			}
+			xss[i].initialized = false;
+		}
 		(void)dlck_xstream_free(&xss[i]);
 	}
 }
@@ -312,7 +316,6 @@ dlck_xstream_stop(struct dlck_xstream *xs)
 	int        rc_abt;
 
 	D_ASSERT(xs->initialized == true);
-	xs->initialized = false;
 	rc              = dlck_ult_create(xs->pool, dlck_xstream_fini_ult, xs, &fini_ult);
 	if (rc != DER_SUCCESS) {
 		D_ERROR(ULT_FINI_FAIL_FMT, xs->tgt_id, DP_RC(rc));
@@ -341,7 +344,7 @@ dlck_xstream_stop(struct dlck_xstream *xs)
 		D_ERROR("[%d] cannot free XS - it is busy\n", xs->tgt_id);
 		return -DER_BUSY;
 	}
-
+	xs->initialized = false;
 	rc = dlck_xstream_free(xs);
 	if (rc != DER_SUCCESS) {
 		D_ERROR("[%d] XS free failed: " DF_RC "\n", xs->tgt_id, DP_RC(rc));
