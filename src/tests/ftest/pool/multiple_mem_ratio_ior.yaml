@@ -1,0 +1,47 @@
+hosts:
+  test_servers: 3
+  test_clients: 1
+
+timeout: 600
+
+server_config:
+  name: daos_server
+  engines_per_host: 2
+  engines:
+    0:
+      pinned_numa_node: 0
+      targets: 8
+      nr_xs_helpers: 1
+      fabric_iface_port: 31317
+      log_file: daos_server0.log
+      storage: auto
+    1:
+      pinned_numa_node: 1
+      targets: 8
+      nr_xs_helpers: 1
+      fabric_iface_port: 31417
+      log_file: daos_server1.log
+      storage: auto
+
+pool:
+  size: 35%
+  mem_ratios:
+    - 10
+    - 25
+    - 50
+    - 100
+
+container:
+  type: POSIX
+
+ior:
+  api: DFS
+  client_processes:
+    np: 1
+  ior_timeout: 120
+  dfs_oclass: EC_2P2GX
+  transfer_size: 4K
+  block_size: 1G
+  iorflags:
+    write_flags: "-w -k -G 1 -v"
+    read_flags: "-r -R -k -G 1 -v"
