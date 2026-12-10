@@ -376,7 +376,7 @@ ddb wal_open -p /mnt/daos/daos_sys /mnt/daos/3550f5df-e6b1-4415-947e-82e15cf769a
 - Like the pool-lifecycle commands, `wal_open` is subject to the SPDK re-initialization
   limitation described above: a second `wal_open` in the same ddb process is refused once the
   SPDK/VOS environment has been torn down by `wal_close` (or by `close`, `rm_pool`, ...).
-- `wal_open` fails with `DER_NOTSUPPORTED` on a PMEM target (no WAL), and with `DER_NONEXIST`
+- `wal_open` fails with `DER_NOTAPPLICABLE` on a PMEM target (no WAL), and with `DER_NONEXIST`
   when the sys db at `db_path` has no meta/WAL blob for the target.
 - `wal_open` validates the meta and WAL headers (magic, version, checksum and content) and fails
   with `DER_UNINIT`, `DER_DF_INCOMPT` or `DER_CSUM` when they are invalid, and with `DER_DF_INVAL`
