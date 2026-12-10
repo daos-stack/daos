@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2019-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -125,6 +125,7 @@ func (m MgmtMethod) String() string {
 		MethodPoolRebuildStop:      "PoolRebuildStop",
 		MethodGroupStatusGet:       "GroupStatusGet",
 		MethodPoolSelfHealEval:     "PoolSelfHealEval",
+		MethodObjBktsQuery:         "ObjBktsQuery",
 	}[m]; ok {
 		return s
 	}
@@ -223,6 +224,8 @@ const (
 	MethodGroupStatusGet MgmtMethod = C.DRPC_METHOD_MGMT_GROUP_STATUS_GET
 	// MethodPoolSelfHealEval defines a method for evaluating self_heal property on a pool
 	MethodPoolSelfHealEval MgmtMethod = C.DRPC_METHOD_MGMT_POOL_SELF_HEAL_EVAL
+	// MethodObjBktsQuery defines a method for querying the memory buckets of an object
+	MethodObjBktsQuery MgmtMethod = C.DRPC_METHOD_MGMT_OBJ_BKTS_QUERY
 )
 
 type SrvMethod int32

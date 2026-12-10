@@ -1,6 +1,6 @@
 /*
  * (C) Copyright 2019-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -174,6 +174,18 @@ extern int    ds_mgmt_pool_self_heal_eval_return;
 extern uuid_t ds_mgmt_pool_self_heal_eval_uuid;
 void
 		mock_ds_mgmt_pool_self_heal_eval_setup(void);
+
+/*
+ * Mock ds_mgmt_obj_bkts_query
+ */
+extern int           ds_mgmt_obj_bkts_query_return;
+extern uuid_t        ds_mgmt_obj_bkts_query_pool_uuid;
+extern uuid_t        ds_mgmt_obj_bkts_query_cont_uuid;
+extern daos_obj_id_t ds_mgmt_obj_bkts_query_oid;
+extern size_t        ds_mgmt_obj_bkts_query_tgt_nr;
+extern uint32_t      ds_mgmt_obj_bkts_query_tgt_id;
+void
+		mock_ds_mgmt_obj_bkts_query_setup(void);
 
 /*
  * Mock ds_mgmt_dev_manage_led

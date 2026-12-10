@@ -2409,6 +2409,84 @@ out:
 	D_FREE(resp);
 }
 
+static void
+obj_bkts_rank_resp_free(Ctl__ObjBktsRankResp *resp)
+{
+	Ctl__ObjBktsTarget *tgt;
+	Ctl__ObjShardBkts  *shard;
+	size_t              i, j, k;
+
+	for (i = 0; i < resp->n_targets; i++) {
+		tgt = resp->targets[i];
+		for (j = 0; j < tgt->n_shards; j++) {
+			shard = tgt->shards[j];
+			for (k = 0; k < shard->n_bkts; k++)
+				D_FREE(shard->bkts[k]);
+			D_FREE(shard->bkts);
+			D_FREE(shard);
+		}
+		D_FREE(tgt->shards);
+		D_FREE(tgt);
+	}
+	D_FREE(resp->targets);
+	resp->n_targets = 0;
+}
+
+void
+ds_mgmt_drpc_obj_bkts_query(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
+{
+	struct drpc_alloc     alloc = PROTO_ALLOCATOR_INIT(alloc);
+	Ctl__ObjBktsQueryReq *req   = NULL;
+	Ctl__ObjBktsRankResp  resp  = CTL__OBJ_BKTS_RANK_RESP__INIT;
+	uuid_t                pool_uuid;
+	uuid_t                cont_uuid;
+	daos_obj_id_t         oid;
+	uint8_t              *body;
+	size_t                len;
+	int                   rc;
+
+	req =
+	    ctl__obj_bkts_query_req__unpack(&alloc.alloc, drpc_req->body.len, drpc_req->body.data);
+	if (alloc.oom || req == NULL) {
+		drpc_resp->status = DRPC__STATUS__FAILED_UNMARSHAL_PAYLOAD;
+		D_ERROR("Failed to unpack req (obj bkts query)\n");
+		return;
+	}
+
+	if (uuid_parse(req->pool_uuid, pool_uuid) != 0 ||
+	    uuid_parse(req->cont_uuid, cont_uuid) != 0) {
+		D_ERROR("Invalid pool UUID '%s' or container UUID '%s'\n", req->pool_uuid,
+			req->cont_uuid);
+		D_GOTO(out, rc = -DER_INVAL);
+	}
+
+	oid.hi = req->oid_hi;
+	oid.lo = req->oid_lo;
+
+	D_INFO(DF_UUID "/" DF_UUID ": Received request to query buckets of obj " DF_OID "\n",
+	       DP_UUID(pool_uuid), DP_UUID(cont_uuid), DP_OID(oid));
+
+	rc = ds_mgmt_obj_bkts_query(pool_uuid, cont_uuid, oid, req->target_idx, req->n_target_idx,
+				    &resp);
+	if (rc != 0)
+		DL_ERROR(rc, DF_UUID "/" DF_UUID ": Failed to query buckets of obj " DF_OID,
+			 DP_UUID(pool_uuid), DP_UUID(cont_uuid), DP_OID(oid));
+out:
+	resp.status = rc;
+	len         = ctl__obj_bkts_rank_resp__get_packed_size(&resp);
+	D_ALLOC(body, len);
+	if (body == NULL) {
+		drpc_resp->status = DRPC__STATUS__FAILED_MARSHAL;
+	} else {
+		ctl__obj_bkts_rank_resp__pack(&resp, body);
+		drpc_resp->body.len  = len;
+		drpc_resp->body.data = body;
+	}
+
+	obj_bkts_rank_resp_free(&resp);
+	ctl__obj_bkts_query_req__free_unpacked(req, &alloc.alloc);
+}
+
 void
 ds_mgmt_drpc_bio_health_query(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
 {
