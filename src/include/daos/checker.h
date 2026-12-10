@@ -11,6 +11,8 @@
 #include <daos/common.h>
 #include <gurt/common.h>
 
+#define CK_IDX_FMT         "[%" PRIu64 "]"
+
 #define CHECKER_INDENT_MAX 10
 
 /**
@@ -52,6 +54,7 @@ struct checker {
 	uint8_t                ck_level;
 	char                  *ck_prefix;
 	void (*ck_indent_set)(struct checker *ck);
+	uint64_t ck_idx; /** current index in the iteration */
 	/** output */
 	int (*ck_vprintf)(struct checker *ck, const char *fmt, va_list ap);
 	struct checker_status ck_status;
@@ -279,6 +282,24 @@ checker_fi_proxy(uint64_t fail_loc_in)
 		return DAOS_FAULT_BTREE_FEATURES;
 	case DLCK_FAULT_CONT_DOES_NOT_EXIST:
 		return DAOS_FAULT_CONT_DOES_NOT_EXIST;
+	case DLCK_FAULT_OBJ_ILOG_MAGIC:
+		return DAOS_FAULT_ILOG_MAGIC;
+	case DLCK_FAULT_DKEY_TREE_INV_CLASS:
+		return DAOS_FAULT_BTREE_OPEN_INV_CLASS;
+	case DLCK_FAULT_DKEY_TREE_UNREG_CLASS:
+		return DAOS_FAULT_BTREE_OPEN_UNREG_CLASS;
+	case DLCK_FAULT_DKEY_TREE_FEATURES:
+		return DAOS_FAULT_BTREE_FEATURES;
+	case DLCK_FAULT_DKEY_ILOG_MAGIC:
+		return DAOS_FAULT_ILOG_MAGIC;
+	case DLCK_FAULT_AKEY_TREE_INV_CLASS:
+		return DAOS_FAULT_BTREE_OPEN_INV_CLASS;
+	case DLCK_FAULT_AKEY_TREE_UNREG_CLASS:
+		return DAOS_FAULT_BTREE_OPEN_UNREG_CLASS;
+	case DLCK_FAULT_AKEY_TREE_FEATURES:
+		return DAOS_FAULT_BTREE_FEATURES;
+	case DLCK_FAULT_AKEY_ILOG_MAGIC:
+		return DAOS_FAULT_ILOG_MAGIC;
 	default:
 		D_ASSERTF(0, "Unknown fail location: %lu\n", fail_loc_in);
 		return 0;

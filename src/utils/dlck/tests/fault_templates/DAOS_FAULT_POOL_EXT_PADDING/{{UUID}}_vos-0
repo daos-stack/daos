@@ -74,3 +74,5 @@ Check pool:
 Check pool: ok.
 Check container(s): skipped.
 Check oid(s): skipped.
+Check dkey(s): skipped.
+Check dkey(s): skipped.

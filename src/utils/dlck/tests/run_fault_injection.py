@@ -82,6 +82,9 @@ class FaultCatalog:
         # add here if necessary
     ]
 
+    # template directory name for a run without any fault injected
+    NO_FAULT_NAME = "no_fault"
+
     # '  # - id: 131333 # DLCK_FAULT_CREATE_LOG_DIR'
     _FAULT_RE = re.compile(r"^\s*#?\s*-\s*id:\s*(\d+)\s*#\s*(\w+)")
 
@@ -94,6 +97,11 @@ class FaultCatalog:
         """Return the complete dictionary of faults (id, name) in the catalog."""
         return self._faults
 
+    @property
+    def faults_list(self):
+        """Return the complete list of fault names in the catalog."""
+        return [fault[1] for fault in self._faults]
+
     def _read_faults(self):
         """Return the (id, name) of each fault in the template config."""
         faults = []
@@ -103,6 +111,8 @@ class FaultCatalog:
                 faults.append((match.group(1), match.group(2)))
         if not faults:
             raise SystemExit(f"No faults found in {self._config_path}")
+        # append no-fault entry to the list of faults
+        faults.append((None, self.NO_FAULT_NAME))
         return faults
 
     def find(self, key):
@@ -163,8 +173,12 @@ class DlckRunner:
         return self._nvme is not None
 
     def run(self, config, env):
-        """Run dlck with the fault config; return the exit code and stdout."""
-        env = dict(os.environ, D_FI_CONFIG=str(config), **env)
+        """Run dlck with the fault config (or without faults if config is None)."""
+        env = dict(os.environ, **env)
+        if config is not None:
+            env["D_FI_CONFIG"] = str(config)
+        else:
+            env.pop("D_FI_CONFIG", None)
         cmd = ["sudo", "-E", str(self._dlck), "--file", self._file_arg,
                "--storage", self._storage, "--targets", "1"]
         if self._nvme is not None:
@@ -292,18 +306,36 @@ class FaultInjectionTest:
         # Note some key-words overlap on these lists, so the order of checks matters.
         pool_faults = ["ENGINE", "POOL", "CONT_TREE", "GC_TREE"]
         cont_faults = ["CONT", "OBJ_ILOG", "DAE", "DBD"]
+        obj_faults = ["OBJ_FETCH", "DKEY_TREE", "DKEY_ILOG"]
+        dkey_faults = ["DKEY_FETCH", "AKEY_TREE", "AKEY_ILOG"]
         env_check_pool_only = {
             "DLCK_CHECK_CONTAINERS": "0",
             "DLCK_CHECK_OBJECTS": "0",
+            "DLCK_CHECK_DKEYS": "0",
         }
         env_check_cont_only = {
             "DLCK_CHECK_POOLS": "0",
+            "DLCK_CHECK_OBJECTS": "0",
+            "DLCK_CHECK_DKEYS": "0",
+        }
+        env_check_obj_only = {
+            "DLCK_CHECK_POOLS": "0",
+            "DLCK_CHECK_CONTAINERS": "0",
+            "DLCK_CHECK_DKEYS": "0",
+        }
+        env_check_dkey_only = {
+            "DLCK_CHECK_POOLS": "0",
+            "DLCK_CHECK_CONTAINERS": "0",
             "DLCK_CHECK_OBJECTS": "0",
         }
         if any(fault in name for fault in pool_faults):
             return env_check_pool_only
         if any(fault in name for fault in cont_faults):
             return env_check_cont_only
+        if any(fault in name for fault in obj_faults):
+            return env_check_obj_only
+        if any(fault in name for fault in dkey_faults):
+            return env_check_dkey_only
         return {}
 
     @staticmethod
@@ -332,9 +364,12 @@ class FaultInjectionTest:
         return None
 
     def run_fault(self, fault):
-        """Run one fault test."""
+        """Run one fault test; fault=None runs dlck without any fault injected."""
 
-        fault_id, name = fault
+        if fault is None:
+            fault_id, name = None, FaultCatalog.NO_FAULT_NAME
+        else:
+            fault_id, name = fault
         # skip faults that cannot run here
         skip_code = self._skip_code(name)
         if skip_code is not None:
@@ -342,9 +377,12 @@ class FaultInjectionTest:
 
         # generate result directory, config, and env for the fault
         result_dir = Path(tempfile.mkdtemp(prefix=f"{name}_"))
-        config = result_dir / "fault_injection_dlck.yaml"
-        config.write_text(self._make_config(fault_id))
-        env = self._env(name)
+        config = None
+        env = {}
+        if fault_id is not None:
+            config = result_dir / "fault_injection_dlck.yaml"
+            config.write_text(self._make_config(fault_id))
+            env = self._env(name)
 
         # run dlck with the generated config and capture output
         rc, output, errors = self._runner.run(config, env)
@@ -422,9 +460,23 @@ def main():
     failed = [name for name, code in results.items() if code == ReturnCode.FAIL]
     passed = sum(1 for code in results.values() if code == ReturnCode.OK)
     skipped = len(results) - passed - len(failed)
-    print(f"\nTotal: {len(results)}, pass: {passed}, skip: {skipped}, failed: {len(failed)}")
+    print(f"\nTests total: {len(results)}, pass: {passed}, skip: {skipped}, failed: {len(failed)}")
     if failed:
         print("\nFailed:\n  " + "\n  ".join(failed))
+
+    # detect orphaned templates
+    orphaned = []
+    for template_dir in TEMPLATE_DIR.iterdir():
+        if template_dir.is_dir() and template_dir.name not in catalog.faults_list:
+            orphaned.append(template_dir.name)
+    if orphaned:
+        print("\nOrphaned templates:\n  " + "\n  ".join(orphaned))
+        # mark the test as failed due to orphaned templates
+        failed = True
+    else:
+        print("\nNo orphaned templates.")
+
+    # print the final result
     print(f"\nResult: {'FAIL' if failed else 'OK'}")
     if failed:
         raise SystemExit(1)

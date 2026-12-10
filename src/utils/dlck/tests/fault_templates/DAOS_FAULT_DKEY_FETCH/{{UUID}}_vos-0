@@ -1,0 +1,22 @@
+VOS file allocation: ok.
+Check pool(s): skipped.
+Check container(s): skipped.
+Check oid(s): skipped.
+Check dkey[0]...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey[0]: DER_INVAL(-1003): 'Invalid parameters'
+Check dkey[1]...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey[1]: DER_INVAL(-1003): 'Invalid parameters'
+Check dkey[2]...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey[2]: DER_INVAL(-1003): 'Invalid parameters'
+Check dkey[3]...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey[3]: DER_INVAL(-1003): 'Invalid parameters'
+Check dkey[4]...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey[4]: DER_INVAL(-1003): 'Invalid parameters'
+Check dkey[5]...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey[5]: DER_INVAL(-1003): 'Invalid parameters'
