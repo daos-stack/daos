@@ -898,13 +898,8 @@ oi_iter_check(struct vos_iterator *iter, struct checker *ck)
 	struct vos_obj_df  *obj;
 	int                 rc;
 
-	if (DAOS_FAIL_CHECK(DLCK_FAULT_OBJ_FETCH)) {
-		rc = daos_errno2der(daos_fail_value_get());
-	} else {
-		rc = dbtree_iter_fetch(oiter->oit_hdl, NULL, &iov, NULL);
-	}
+	rc = dbtree_iter_fetch(oiter->oit_hdl, NULL, &iov, NULL);
 	if (rc != DER_SUCCESS) {
-		CK_PRINTF_ERR(ck, "Fetch failed: " DF_RC "\n", DP_RC(rc));
 		return rc;
 	}
 
