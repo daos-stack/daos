@@ -2839,8 +2839,13 @@ vos_obj_dkey_iter_check(struct vos_iterator *iter, struct checker *ck)
 
 	tree_rec_bundle2iov(&rbund, &riov);
 
-	rc = dbtree_iter_fetch(oiter->it_hdl, NULL, &riov, NULL);
+	if (DAOS_FAIL_CHECK(DAOS_FAULT_DKEY_FETCH)) {
+		rc = daos_errno2der(daos_fail_value_get());
+	} else {
+		rc = dbtree_iter_fetch(oiter->it_hdl, NULL, &riov, NULL);
+	}
 	if (rc != DER_SUCCESS) {
+		CK_PRINTF_ERR(ck, "Fetch failed: " DF_RC "\n", DP_RC(rc));
 		return rc;
 	}
 

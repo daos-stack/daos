@@ -125,6 +125,8 @@ obj_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 		CK_PRINTF(ck, CK_OID_FMT "...\n", DP_UOID(entry->ie_oid));
 		CK_INDENT(ck, rc = vos_iter_check(ih, ck));
 		CK_PRINTFL_RC(ck, rc, CK_OID_FMT, DP_UOID(entry->ie_oid));
+		/** vos_iter_check() callback for objects is fully instrumented, so rc is already
+		 * accounted for in the checker's status. */
 		dlck_status_set(&bndl->xa->status, &ck->ck_status);
 		checker_fi_exit(fi_reenable);
 	}

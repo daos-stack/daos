@@ -306,8 +306,8 @@ class FaultInjectionTest:
         # Note some key-words overlap on these lists, so the order of checks matters.
         pool_faults = ["ENGINE", "POOL", "CONT_TREE", "GC_TREE"]
         cont_faults = ["CONT", "OBJ_ILOG", "DAE", "DBD"]
-        obj_faults = ["DKEY_TREE", "DKEY_ILOG"]
-        dkey_faults = ["AKEY_TREE", "AKEY_ILOG"]
+        obj_faults = ["OBJ_FETCH", "DKEY_TREE", "DKEY_ILOG"]
+        dkey_faults = ["DKEY_FETCH", "AKEY_TREE", "AKEY_ILOG"]
         env_check_pool_only = {
             "DLCK_CHECK_CONTAINERS": "0",
             "DLCK_CHECK_OBJECTS": "0",

@@ -1044,7 +1044,7 @@ enum {
 #define DAOS_FAULT_GC_TREE_UNREG_CLASS     (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x20f)
 #define DAOS_FAULT_GC_TREE_FEATURES        (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x210)
 
-/** Container open fault injection */
+/** Container open, object and dkey check fault injection */
 #define DAOS_FAULT_CONT_DOES_NOT_EXIST     (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x300)
 #define DAOS_FAULT_CONT_OPEN_UUID          (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x301)
 #define DAOS_FAULT_CONT_INV_PAD            (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x302)
@@ -1055,6 +1055,8 @@ enum {
 #define DAOS_FAULT_DAE_ALLOC               (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x307)
 #define DAOS_FAULT_DBD_COUNT               (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x308)
 #define DAOS_FAULT_ILOG_MAGIC              (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x309)
+#define DAOS_FAULT_OBJ_FETCH               (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x30a)
+#define DAOS_FAULT_DKEY_FETCH              (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x30b)
 
 /** DDB fault injection */
 #define DDB_CSUM_NR_INJECT                 (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x400)

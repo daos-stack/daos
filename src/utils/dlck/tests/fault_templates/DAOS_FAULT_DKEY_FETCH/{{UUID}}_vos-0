@@ -1,0 +1,22 @@
+VOS file allocation: ok.
+Check pool(s): skipped.
+Check container(s): skipped.
+Check oid(s): skipped.
+Check dkey: [8] 'uint64:400144679'...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey: [8] 'uint64:400144679': DER_INVAL(-1003): 'Invalid parameters'
+Check dkey: [8] 'uint64:511817567'...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey: [8] 'uint64:511817567': DER_INVAL(-1003): 'Invalid parameters'
+Check dkey: [8] 'uint64:873026844'...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey: [8] 'uint64:873026844': DER_INVAL(-1003): 'Invalid parameters'
+Check dkey: [8] 'uint64:511817567'...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey: [8] 'uint64:511817567': DER_INVAL(-1003): 'Invalid parameters'
+Check dkey: [8] 'uint64:873026844'...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey: [8] 'uint64:873026844': DER_INVAL(-1003): 'Invalid parameters'
+Check dkey: [8] 'R"&S uint64:1395008082'...
+- error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
+error: Check dkey: [8] 'R"&S uint64:1395008082': DER_INVAL(-1003): 'Invalid parameters'
