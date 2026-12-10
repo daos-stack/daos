@@ -253,6 +253,24 @@ ik_rec_stat(struct btr_instance *tins, struct btr_record *rec,
 	return 0;
 }
 
+static int
+ik_rec_check(struct btr_instance *tins, struct btr_record *rec, struct checker *ck)
+{
+	d_iov_t  key_iov;
+	d_iov_t  val_iov;
+	uint64_t key;
+	int      rc;
+
+	d_iov_set(&key_iov, &key, sizeof(key));
+	d_iov_set(&val_iov, NULL, 0);
+
+	rc = ik_rec_fetch(tins, rec, &key_iov, &val_iov);
+	assert_rc_equal(rc, 0);
+	check_expected(key);
+
+	return rc;
+}
+
 static btr_ops_t ik_ops = {
     .to_hkey_size  = ik_hkey_size,
     .to_hkey_gen   = ik_hkey_gen,
@@ -263,6 +281,7 @@ static btr_ops_t ik_ops = {
     .to_rec_update = ik_rec_update,
     .to_rec_string = ik_rec_string,
     .to_rec_stat   = ik_rec_stat,
+    .to_rec_check  = ik_rec_check,
 };
 
 #define IK_SEP		','
@@ -1063,6 +1082,121 @@ run_cmd_line_test(char *test_name, struct btr_test_state *initial_state)
 					   NULL);
 }
 
+static int
+group_setup(void **state)
+{
+	ik_btr_class_register(NULL);
+	ik_btr_memory_register(NULL);
+	return 0;
+}
+
+static int
+group_teardown(void **state)
+{
+	int rc = utest_utx_destroy(ik_utx);
+	ik_utx = NULL;
+	return rc;
+}
+
+#define CHECK_ORDER 3
+
+static int
+setup(void **state)
+{
+	uint64_t      feats = BTR_FEAT_EMBED_FIRST;
+	daos_handle_t toh;
+	int           rc;
+
+	rc = dbtree_create_inplace(IK_TREE_CLASS, feats, CHECK_ORDER, ik_uma, ik_root, &toh);
+	assert_int_equal(rc, 0);
+
+	rc = dbtree_close(toh);
+	assert_int_equal(rc, 0);
+
+	return 0;
+}
+
+static int
+teardown(void **state)
+{
+	daos_handle_t toh;
+	int           rc;
+
+	rc = dbtree_open_inplace(ik_root, ik_uma, &toh);
+	assert_int_equal(rc, 0);
+
+	rc = dbtree_destroy(toh, NULL);
+	assert_int_equal(rc, 0);
+
+	return 0;
+}
+
+static int
+mock_vprintf(struct checker *ck, const char *fmt, va_list ap)
+{
+	return 0;
+}
+
+static void
+mock_indent_set(struct checker *ck)
+{
+	/** nop */
+}
+
+static void
+test__dbtree_check_inplace(void **state)
+{
+	uint64_t       key_num = (uint64_t)*state;
+	daos_handle_t  toh;
+	d_iov_t        key_iov;
+	d_iov_t        val_iov;
+	uint64_t       key;
+	char           val[] = "abba";
+	struct checker ck    = {.ck_indent_set = mock_indent_set, .ck_vprintf = mock_vprintf};
+	int            rc;
+
+	/** open */
+	rc = dbtree_open_inplace(ik_root, ik_uma, &toh);
+	assert_int_equal(rc, 0);
+
+	/** populate */
+	d_iov_set(&key_iov, &key, sizeof(key));
+	d_iov_set(&val_iov, val, strlen(val) + 1);
+
+	for (key = 0; key < key_num; ++key) {
+		rc = dbtree_update(toh, &key_iov, &val_iov);
+		assert_int_equal(rc, 0);
+		expect_value(ik_rec_check, key, key);
+	}
+
+	/** close */
+	rc = dbtree_close(toh);
+	assert_int_equal(rc, 0);
+
+	/** check */
+	rc = dbtree_check_inplace(ik_root, ik_uma, NULL, &ck);
+	assert_int_equal(rc, 0);
+}
+
+#define TEST(ID, FUNC, DESC, STATE)                                                                \
+	{"BTREE_" #ID ": " #FUNC " - " DESC, FUNC, setup, teardown, (void *)(STATE)}
+
+static int
+run_btree_tests()
+{
+	const struct CMUnitTest btree_test[] = {
+	    TEST(100, test__dbtree_check_inplace, "single embedded value", 1),
+	    TEST(101, test__dbtree_check_inplace, "#values gt order", CHECK_ORDER - 1),
+	    TEST(102, test__dbtree_check_inplace, "#values == order", CHECK_ORDER),
+	    TEST(103, test__dbtree_check_inplace, "(2x order) gt #values gt order",
+		 CHECK_ORDER + 1),
+	    TEST(104, test__dbtree_check_inplace, "(3x order) gt #values gt (2x order)",
+		 2 * CHECK_ORDER + 1),
+	};
+
+	return cmocka_run_group_tests_name("Btree tests", btree_test, group_setup, group_teardown);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1073,11 +1207,6 @@ main(int argc, char **argv)
 	struct btr_test_state initial_state = {.argc = argc, .argv = argv};
 
 	d_register_alt_assert(mock_assert);
-
-	if (argc == 1) {
-		print_message("No parameters provided.\n");
-		return -1;
-	}
 
 	/* Check for --start-test parameter and verify that all parameters are in place */
 	while ((opt = getopt_long(argc, argv, BTR_SHORTOPTS, btr_ops, NULL)) != -1) {
@@ -1112,7 +1241,13 @@ main(int argc, char **argv)
 	if (rc != 0) {
 		fail_msg("daos_debug_init() failed: %d\n", rc);
 	}
-	rc = run_cmd_line_test(test_name, &initial_state);
+
+	if (argc == 1) {
+		rc = run_btree_tests();
+	} else {
+		rc = run_cmd_line_test(test_name, &initial_state);
+	}
+
 	daos_debug_fini();
 	if (ik_utx) {
 		rc += utest_utx_destroy(ik_utx);
