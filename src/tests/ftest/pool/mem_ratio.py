@@ -76,10 +76,10 @@ class MemRatioTest(TestWithServers):
                 100,
                 None,
                 self.random.randint(1, 99) + self.random.randint(1, 99) / 100,
-                self.random.randint(76, 99),
-                self.random.randint(51, 75),
+                self.random.randint(1, 25),
                 self.random.randint(26, 50),
-                self.random.randint(1, 25)]
+                self.random.randint(51, 75),
+                self.random.randint(76, 99)]
             _sizes = get_pool_create_percentages(len(_ratios), self.params.get("size",
                                                                                POOL_NAMESPACE))
 
