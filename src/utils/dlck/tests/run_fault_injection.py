@@ -332,9 +332,9 @@ class FaultInjectionTest:
             return env_check_pool_only
         if any(fault in name for fault in cont_faults):
             return env_check_cont_only
-        elif any(fault in name for fault in obj_faults):
+        if any(fault in name for fault in obj_faults):
             return env_check_obj_only
-        elif any(fault in name for fault in dkey_faults):
+        if any(fault in name for fault in dkey_faults):
             return env_check_dkey_only
         return {}
 
