@@ -40,6 +40,7 @@ const (
 	CtlSvc_StartRanks_FullMethodName           = "/ctl.CtlSvc/StartRanks"
 	CtlSvc_CollectLog_FullMethodName           = "/ctl.CtlSvc/CollectLog"
 	CtlSvc_CheckEngineRepair_FullMethodName    = "/ctl.CtlSvc/CheckEngineRepair"
+	CtlSvc_ObjBktsQuery_FullMethodName         = "/ctl.CtlSvc/ObjBktsQuery"
 )
 
 // CtlSvcClient is the client API for CtlSvc service.
@@ -80,6 +81,8 @@ type CtlSvcClient interface {
 	CollectLog(ctx context.Context, in *CollectLogReq, opts ...grpc.CallOption) (*CollectLogResp, error)
 	// Send the desired action to repair an inconsistency on a given engine.
 	CheckEngineRepair(ctx context.Context, in *CheckEngineActReq, opts ...grpc.CallOption) (*CheckEngineActResp, error)
+	// Query the evictable memory buckets used by an object on engines of a host.
+	ObjBktsQuery(ctx context.Context, in *ObjBktsQueryReq, opts ...grpc.CallOption) (*ObjBktsQueryResp, error)
 }
 
 type ctlSvcClient struct {
@@ -230,6 +233,16 @@ func (c *ctlSvcClient) CheckEngineRepair(ctx context.Context, in *CheckEngineAct
 	return out, nil
 }
 
+func (c *ctlSvcClient) ObjBktsQuery(ctx context.Context, in *ObjBktsQueryReq, opts ...grpc.CallOption) (*ObjBktsQueryResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ObjBktsQueryResp)
+	err := c.cc.Invoke(ctx, CtlSvc_ObjBktsQuery_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CtlSvcServer is the server API for CtlSvc service.
 // All implementations must embed UnimplementedCtlSvcServer
 // for forward compatibility.
@@ -268,6 +281,8 @@ type CtlSvcServer interface {
 	CollectLog(context.Context, *CollectLogReq) (*CollectLogResp, error)
 	// Send the desired action to repair an inconsistency on a given engine.
 	CheckEngineRepair(context.Context, *CheckEngineActReq) (*CheckEngineActResp, error)
+	// Query the evictable memory buckets used by an object on engines of a host.
+	ObjBktsQuery(context.Context, *ObjBktsQueryReq) (*ObjBktsQueryResp, error)
 	mustEmbedUnimplementedCtlSvcServer()
 }
 
@@ -319,6 +334,9 @@ func (UnimplementedCtlSvcServer) CollectLog(context.Context, *CollectLogReq) (*C
 }
 func (UnimplementedCtlSvcServer) CheckEngineRepair(context.Context, *CheckEngineActReq) (*CheckEngineActResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method CheckEngineRepair not implemented")
+}
+func (UnimplementedCtlSvcServer) ObjBktsQuery(context.Context, *ObjBktsQueryReq) (*ObjBktsQueryResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method ObjBktsQuery not implemented")
 }
 func (UnimplementedCtlSvcServer) mustEmbedUnimplementedCtlSvcServer() {}
 func (UnimplementedCtlSvcServer) testEmbeddedByValue()                {}
@@ -593,6 +611,24 @@ func _CtlSvc_CheckEngineRepair_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CtlSvc_ObjBktsQuery_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ObjBktsQueryReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CtlSvcServer).ObjBktsQuery(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CtlSvc_ObjBktsQuery_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CtlSvcServer).ObjBktsQuery(ctx, req.(*ObjBktsQueryReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CtlSvc_ServiceDesc is the grpc.ServiceDesc for CtlSvc service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -655,6 +691,10 @@ var CtlSvc_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CheckEngineRepair",
 			Handler:    _CtlSvc_CheckEngineRepair_Handler,
+		},
+		{
+			MethodName: "ObjBktsQuery",
+			Handler:    _CtlSvc_ObjBktsQuery_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

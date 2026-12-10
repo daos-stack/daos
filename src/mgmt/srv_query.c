@@ -12,6 +12,8 @@
 #include <daos_srv/bio.h>
 #include <daos_srv/smd.h>
 #include <daos_srv/control.h>
+#include <daos_srv/container.h>
+#include <daos_srv/vos.h>
 
 #include "srv_internal.h"
 
@@ -885,4 +887,130 @@ ds_mgmt_dev_replace(uuid_t old_dev_uuid, uuid_t new_dev_uuid, Ctl__DevManageResp
 		DL_ERROR(rc, "ULT did not complete storage_dev_replace");
 
 	return rc;
+}
+
+struct obj_bkts_query_arg {
+	uuid_t              oq_pool_uuid;
+	uuid_t              oq_cont_uuid;
+	daos_obj_id_t       oq_oid;
+	Ctl__ObjBktsTarget *oq_tgt;
+};
+
+/* Partially filled shard is attached to the target, it'll be freed along with the response */
+static int
+obj_bkts_query_cb(struct vos_obj_bkts *bkts, void *data)
+{
+	Ctl__ObjBktsTarget *tgt = data;
+	Ctl__ObjShardBkts  *shard;
+	Ctl__ObjShardBkts **shards;
+	Ctl__ObjBkt        *bkt;
+	uint32_t            i;
+
+	D_REALLOC_ARRAY(shards, tgt->shards, tgt->n_shards, tgt->n_shards + 1);
+	if (shards == NULL)
+		return -DER_NOMEM;
+	tgt->shards = shards;
+
+	D_ALLOC_PTR(shard);
+	if (shard == NULL)
+		return -DER_NOMEM;
+	ctl__obj_shard_bkts__init(shard);
+	tgt->shards[tgt->n_shards++] = shard;
+
+	shard->shard          = bkts->ob_oid.id_shard;
+	shard->layout_ver     = bkts->ob_oid.id_layout_ver;
+	shard->bkt_cnt        = bkts->ob_cnt;
+	shard->cached         = bkts->ob_cached;
+	shard->cached_bkt_cnt = bkts->ob_cached_cnt;
+	shard->mismatch       = bkts->ob_mismatch;
+
+	if (bkts->ob_nr == 0)
+		return 0;
+
+	D_ALLOC_ARRAY(shard->bkts, bkts->ob_nr);
+	if (shard->bkts == NULL)
+		return -DER_NOMEM;
+
+	for (i = 0; i < bkts->ob_nr; i++) {
+		D_ALLOC_PTR(bkt);
+		if (bkt == NULL)
+			return -DER_NOMEM;
+		ctl__obj_bkt__init(bkt);
+		bkt->id                      = bkts->ob_bkts[i].obi_id;
+		bkt->shared                  = bkts->ob_bkts[i].obi_shared;
+		bkt->allocated               = bkts->ob_bkts[i].obi_allocated;
+		bkt->max_size                = bkts->ob_bkts[i].obi_maxsz;
+		shard->bkts[shard->n_bkts++] = bkt;
+	}
+
+	return 0;
+}
+
+static int
+obj_bkts_query_ult(void *data)
+{
+	struct obj_bkts_query_arg *arg = data;
+	struct ds_cont_child      *cont;
+	int                        rc;
+
+	rc = ds_cont_child_lookup(arg->oq_pool_uuid, arg->oq_cont_uuid, &cont);
+	if (rc != 0)
+		return rc;
+
+	rc = vos_obj_bkts_query(cont->sc_hdl, arg->oq_oid, obj_bkts_query_cb, arg->oq_tgt);
+	ds_cont_child_put(cont);
+
+	return rc;
+}
+
+/**
+ * Query the evictable memory buckets used by an object on the specified (or all) targets
+ * of the engine. The per-target status is returned in \a resp, which is allocated even
+ * on failure and must be freed by the caller.
+ */
+int
+ds_mgmt_obj_bkts_query(uuid_t pool_uuid, uuid_t cont_uuid, daos_obj_id_t oid, uint32_t *tgt_ids,
+		       size_t tgt_nr, Ctl__ObjBktsRankResp *resp)
+{
+	struct obj_bkts_query_arg arg;
+	Ctl__ObjBktsTarget       *tgt;
+	size_t                    nr = (tgt_nr != 0) ? tgt_nr : dss_tgt_nr;
+	uint32_t                  tgt_id;
+	size_t                    i;
+	int                       rc;
+
+	for (i = 0; i < tgt_nr; i++) {
+		if (tgt_ids[i] >= dss_tgt_nr) {
+			D_ERROR("Invalid target index %u, target nr %u\n", tgt_ids[i], dss_tgt_nr);
+			return -DER_INVAL;
+		}
+	}
+
+	D_ALLOC_ARRAY(resp->targets, nr);
+	if (resp->targets == NULL)
+		return -DER_NOMEM;
+
+	uuid_copy(arg.oq_pool_uuid, pool_uuid);
+	uuid_copy(arg.oq_cont_uuid, cont_uuid);
+	arg.oq_oid = oid;
+
+	for (i = 0; i < nr; i++) {
+		tgt_id = (tgt_nr != 0) ? tgt_ids[i] : i;
+
+		D_ALLOC_PTR(tgt);
+		if (tgt == NULL)
+			return -DER_NOMEM;
+		ctl__obj_bkts_target__init(tgt);
+		tgt->target_idx                  = tgt_id;
+		resp->targets[resp->n_targets++] = tgt;
+
+		arg.oq_tgt = tgt;
+		rc = dss_ult_execute(obj_bkts_query_ult, &arg, NULL, NULL, DSS_XS_VOS, tgt_id, 0);
+		if (rc != 0)
+			DL_ERROR(rc, DF_UUID "/" DF_UUID ": query obj " DF_OID " on tgt %u failed",
+				 DP_UUID(pool_uuid), DP_UUID(cont_uuid), DP_OID(oid), tgt_id);
+		tgt->status = rc;
+	}
+
+	return 0;
 }

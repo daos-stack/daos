@@ -115,6 +115,7 @@ test_mgmt_drpc_handlers_bad_call_payload(void **state)
 	expect_failure_for_bad_call_payload(ds_mgmt_drpc_pool_query_targets);
 	expect_failure_for_bad_call_payload(ds_mgmt_drpc_smd_list_devs);
 	expect_failure_for_bad_call_payload(ds_mgmt_drpc_smd_list_pools);
+	expect_failure_for_bad_call_payload(ds_mgmt_drpc_obj_bkts_query);
 	expect_failure_for_bad_call_payload(ds_mgmt_drpc_bio_health_query);
 	expect_failure_for_bad_call_payload(ds_mgmt_drpc_dev_set_faulty);
 	expect_failure_for_bad_call_payload(ds_mgmt_drpc_dev_manage_led);
@@ -3090,6 +3091,124 @@ test_drpc_pool_self_heal_eval_success(void **state)
 	D_FREE(resp.body.data);
 }
 
+/*
+ * Object buckets query tests
+ */
+static int
+drpc_obj_bkts_query_setup(void **state)
+{
+	mock_ds_mgmt_obj_bkts_query_setup();
+	return 0;
+}
+
+static void
+setup_obj_bkts_query_drpc_call(Drpc__Call *call, char *pool_uuid, char *cont_uuid,
+			       uint32_t *tgt_ids, size_t tgt_nr)
+{
+	Ctl__ObjBktsQueryReq req = CTL__OBJ_BKTS_QUERY_REQ__INIT;
+	size_t               len;
+	uint8_t             *body;
+
+	req.pool_uuid    = pool_uuid;
+	req.cont_uuid    = cont_uuid;
+	req.oid_hi       = 123;
+	req.oid_lo       = 456;
+	req.target_idx   = tgt_ids;
+	req.n_target_idx = tgt_nr;
+
+	len = ctl__obj_bkts_query_req__get_packed_size(&req);
+	D_ALLOC(body, len);
+	assert_non_null(body);
+	ctl__obj_bkts_query_req__pack(&req, body);
+
+	call->body.data = body;
+	call->body.len  = len;
+}
+
+static Ctl__ObjBktsRankResp *
+expect_drpc_obj_bkts_query_resp_with_status(Drpc__Response *resp, int exp_status)
+{
+	Ctl__ObjBktsRankResp *pc_resp;
+
+	assert_int_equal(resp->status, DRPC__STATUS__SUCCESS);
+	assert_non_null(resp->body.data);
+
+	pc_resp = ctl__obj_bkts_rank_resp__unpack(NULL, resp->body.len, resp->body.data);
+	assert_non_null(pc_resp);
+	assert_int_equal(pc_resp->status, exp_status);
+
+	return pc_resp;
+}
+
+static void
+test_drpc_obj_bkts_query_bad_uuid(void **state)
+{
+	Drpc__Call            call = DRPC__CALL__INIT;
+	Drpc__Response        resp = DRPC__RESPONSE__INIT;
+	Ctl__ObjBktsRankResp *pc_resp;
+
+	setup_obj_bkts_query_drpc_call(&call, TEST_UUID, "BAD", NULL, 0);
+	ds_mgmt_drpc_obj_bkts_query(&call, &resp);
+
+	pc_resp = expect_drpc_obj_bkts_query_resp_with_status(&resp, -DER_INVAL);
+	assert_int_equal(pc_resp->n_targets, 0);
+	ctl__obj_bkts_rank_resp__free_unpacked(pc_resp, NULL);
+
+	D_FREE(call.body.data);
+	D_FREE(resp.body.data);
+}
+
+static void
+test_drpc_obj_bkts_query_fails(void **state)
+{
+	Drpc__Call            call = DRPC__CALL__INIT;
+	Drpc__Response        resp = DRPC__RESPONSE__INIT;
+	Ctl__ObjBktsRankResp *pc_resp;
+
+	setup_obj_bkts_query_drpc_call(&call, TEST_UUID, TEST_UUID, NULL, 0);
+	ds_mgmt_obj_bkts_query_return = -DER_NOTSUPPORTED;
+	ds_mgmt_drpc_obj_bkts_query(&call, &resp);
+
+	pc_resp = expect_drpc_obj_bkts_query_resp_with_status(&resp, -DER_NOTSUPPORTED);
+	ctl__obj_bkts_rank_resp__free_unpacked(pc_resp, NULL);
+
+	D_FREE(call.body.data);
+	D_FREE(resp.body.data);
+}
+
+static void
+test_drpc_obj_bkts_query_success(void **state)
+{
+	Drpc__Call            call = DRPC__CALL__INIT;
+	Drpc__Response        resp = DRPC__RESPONSE__INIT;
+	Ctl__ObjBktsRankResp *pc_resp;
+	uint32_t              tgt_id = 3;
+	uuid_t                uuid;
+
+	setup_obj_bkts_query_drpc_call(&call, TEST_UUID, TEST_UUID, &tgt_id, 1);
+	ds_mgmt_drpc_obj_bkts_query(&call, &resp);
+
+	uuid_parse(TEST_UUID, uuid);
+	assert_int_equal(uuid_compare(uuid, ds_mgmt_obj_bkts_query_pool_uuid), 0);
+	assert_int_equal(uuid_compare(uuid, ds_mgmt_obj_bkts_query_cont_uuid), 0);
+	assert_int_equal(ds_mgmt_obj_bkts_query_oid.hi, 123);
+	assert_int_equal(ds_mgmt_obj_bkts_query_oid.lo, 456);
+	assert_int_equal(ds_mgmt_obj_bkts_query_tgt_nr, 1);
+	assert_int_equal(ds_mgmt_obj_bkts_query_tgt_id, tgt_id);
+
+	pc_resp = expect_drpc_obj_bkts_query_resp_with_status(&resp, 0);
+	assert_int_equal(pc_resp->n_targets, 1);
+	assert_int_equal(pc_resp->targets[0]->target_idx, tgt_id);
+	assert_int_equal(pc_resp->targets[0]->n_shards, 1);
+	assert_int_equal(pc_resp->targets[0]->shards[0]->n_bkts, 1);
+	assert_int_equal(pc_resp->targets[0]->shards[0]->bkts[0]->id, 5);
+	assert_true(pc_resp->targets[0]->shards[0]->bkts[0]->shared);
+	ctl__obj_bkts_rank_resp__free_unpacked(pc_resp, NULL);
+
+	D_FREE(call.body.data);
+	D_FREE(resp.body.data);
+}
+
 /*/
  * LED manage test setup
  */
@@ -3543,6 +3662,7 @@ test_drpc_check_act_success(void **state)
 #define POOL_REBUILD_TEST(x)    cmocka_unit_test_setup(x, drpc_rebuild_setup)
 
 #define POOL_SELF_HEAL_TEST(x)  cmocka_unit_test_setup(x, drpc_self_heal_eval_setup)
+#define OBJ_BKTS_QUERY_TEST(x)  cmocka_unit_test_setup(x, drpc_obj_bkts_query_setup)
 
 #define PING_RANK_TEST(x)	cmocka_unit_test(x)
 
@@ -3652,6 +3772,9 @@ main(void)
 	    POOL_SELF_HEAL_TEST(test_drpc_pool_self_heal_eval_bad_uuid),
 	    POOL_SELF_HEAL_TEST(test_drpc_pool_self_heal_eval_mgmt_svc_fails),
 	    POOL_SELF_HEAL_TEST(test_drpc_pool_self_heal_eval_success),
+	    OBJ_BKTS_QUERY_TEST(test_drpc_obj_bkts_query_bad_uuid),
+	    OBJ_BKTS_QUERY_TEST(test_drpc_obj_bkts_query_fails),
+	    OBJ_BKTS_QUERY_TEST(test_drpc_obj_bkts_query_success),
 	    LED_MANAGE_TEST(test_drpc_dev_manage_led_bad_tr_addr),
 	    LED_MANAGE_TEST(test_drpc_dev_manage_led_fails),
 	    LED_MANAGE_TEST(test_drpc_dev_manage_led_success),

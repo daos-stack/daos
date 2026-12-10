@@ -39,6 +39,7 @@ var methodAuthorizations = map[string][]Component{
 	"/ctl.CtlSvc/CollectLog":                 {ComponentAdmin},
 	"/ctl.CtlSvc/SmdQuery":                   {ComponentAdmin},
 	"/ctl.CtlSvc/SmdManage":                  {ComponentAdmin},
+	"/ctl.CtlSvc/ObjBktsQuery":               {ComponentAdmin},
 	"/ctl.CtlSvc/SetEngineLogMasks":          {ComponentAdmin},
 	"/ctl.CtlSvc/PrepShutdownRanks":          {ComponentServer},
 	"/ctl.CtlSvc/StopRanks":                  {ComponentServer},

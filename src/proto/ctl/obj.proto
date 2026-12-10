@@ -1,0 +1,61 @@
+//
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+//
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+//
+
+syntax = "proto3";
+package ctl;
+
+option  go_package = "github.com/daos-stack/daos/src/control/common/proto/ctl";
+
+// Control Service Protobuf Definitions related to interactions between
+// DAOS control server and DAOS engine for querying VOS objects.
+
+message ObjBktsQueryReq
+{
+	string          pool_uuid  = 1; // UUID of the pool
+	string          cont_uuid  = 2; // UUID of the container
+	uint64          oid_hi     = 3; // Object ID high
+	uint64          oid_lo     = 4; // Object ID low
+	uint32          rank       = 5; // Engine rank to query, all ranks on host if NilRank
+	repeated uint32 target_idx = 6; // Targets to query, all targets if empty
+}
+
+// Evictable memory bucket used by an object shard
+message ObjBkt
+{
+	uint32 id        = 1; // Bucket ID
+	bool   shared    = 2; // Bucket holds object shared data
+	uint64 allocated = 3; // Allocated bytes in the bucket
+	uint64 max_size  = 4; // Maximum size of the bucket
+}
+
+message ObjShardBkts
+{
+	uint32          shard          = 1; // Object shard ID
+	uint32          layout_ver     = 2; // Object layout version
+	uint32          bkt_cnt        = 3; // Durable bucket count
+	repeated ObjBkt bkts           = 4; // Durable bucket chain
+	bool            cached         = 5; // Bucket chain is loaded in object cache
+	uint32          cached_bkt_cnt = 6; // In-memory bucket count
+	bool            mismatch       = 7; // In-memory bucket chain differs from durable one
+}
+
+message ObjBktsTarget
+{
+	uint32                target_idx = 1; // Target index
+	int32                 status     = 2; // DAOS error code
+	repeated ObjShardBkts shards     = 3; // Local shards of the object on the target
+}
+
+// Response of an engine rank (dRPC response)
+message ObjBktsRankResp
+{
+	int32                  status  = 1; // DAOS error code
+	uint32                 rank    = 2; // Engine rank
+	repeated ObjBktsTarget targets = 3;
+}
+
+// Response of all engine ranks on a host (gRPC response)
+message ObjBktsQueryResp { repeated ObjBktsRankResp ranks = 1; }

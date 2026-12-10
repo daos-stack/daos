@@ -585,6 +585,69 @@ ds_mgmt_smd_list_pools(Ctl__SmdPoolResp *resp)
 	return 0;
 }
 
+int           ds_mgmt_obj_bkts_query_return;
+uuid_t        ds_mgmt_obj_bkts_query_pool_uuid;
+uuid_t        ds_mgmt_obj_bkts_query_cont_uuid;
+daos_obj_id_t ds_mgmt_obj_bkts_query_oid;
+size_t        ds_mgmt_obj_bkts_query_tgt_nr;
+uint32_t      ds_mgmt_obj_bkts_query_tgt_id;
+
+int
+ds_mgmt_obj_bkts_query(uuid_t pool_uuid, uuid_t cont_uuid, daos_obj_id_t oid, uint32_t *tgt_ids,
+		       size_t tgt_nr, Ctl__ObjBktsRankResp *resp)
+{
+	Ctl__ObjBktsTarget *tgt;
+	Ctl__ObjShardBkts  *shard;
+	Ctl__ObjBkt        *bkt;
+
+	uuid_copy(ds_mgmt_obj_bkts_query_pool_uuid, pool_uuid);
+	uuid_copy(ds_mgmt_obj_bkts_query_cont_uuid, cont_uuid);
+	ds_mgmt_obj_bkts_query_oid    = oid;
+	ds_mgmt_obj_bkts_query_tgt_nr = tgt_nr;
+	if (tgt_nr > 0)
+		ds_mgmt_obj_bkts_query_tgt_id = tgt_ids[0];
+
+	if (ds_mgmt_obj_bkts_query_return != 0)
+		return ds_mgmt_obj_bkts_query_return;
+
+	/* One target with one shard using one bucket */
+	D_ALLOC_ARRAY(resp->targets, 1);
+	D_ALLOC_PTR(tgt);
+	ctl__obj_bkts_target__init(tgt);
+	tgt->target_idx  = ds_mgmt_obj_bkts_query_tgt_id;
+	resp->targets[0] = tgt;
+	resp->n_targets  = 1;
+
+	D_ALLOC_ARRAY(tgt->shards, 1);
+	D_ALLOC_PTR(shard);
+	ctl__obj_shard_bkts__init(shard);
+	shard->bkt_cnt = 1;
+	tgt->shards[0] = shard;
+	tgt->n_shards  = 1;
+
+	D_ALLOC_ARRAY(shard->bkts, 1);
+	D_ALLOC_PTR(bkt);
+	ctl__obj_bkt__init(bkt);
+	bkt->id        = 5;
+	bkt->shared    = true;
+	shard->bkts[0] = bkt;
+	shard->n_bkts  = 1;
+
+	return 0;
+}
+
+void
+mock_ds_mgmt_obj_bkts_query_setup(void)
+{
+	ds_mgmt_obj_bkts_query_return = 0;
+	uuid_clear(ds_mgmt_obj_bkts_query_pool_uuid);
+	uuid_clear(ds_mgmt_obj_bkts_query_cont_uuid);
+	ds_mgmt_obj_bkts_query_oid.hi = 0;
+	ds_mgmt_obj_bkts_query_oid.lo = 0;
+	ds_mgmt_obj_bkts_query_tgt_nr = 0;
+	ds_mgmt_obj_bkts_query_tgt_id = 0;
+}
+
 int	ds_mgmt_pool_upgrade_return;
 uuid_t  ds_mgmt_pool_upgrade_uuid;
 
