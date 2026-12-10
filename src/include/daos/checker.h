@@ -11,16 +11,7 @@
 #include <daos/common.h>
 #include <gurt/common.h>
 
-char *
-daos_key2str_insecure(daos_key_t *key);
-
-/**
- * Do NOT use the following format to print DKEYs outside code paths dedicated SOLELY to local
- * consistency checks. Regular code paths use a less verbose format for security reasons.
- * See daos-stack/daos#2932.
- */
-#define CK_DKEY_FMT         "[%d] '%s'"
-#define CK_DKEY_PRINT(DKEY) (int)(DKEY)->iov_len, daos_key2str_insecure(DKEY)
+#define CK_IDX_FMT         "[%" PRIu64 "]"
 
 #define CHECKER_INDENT_MAX 10
 
@@ -63,6 +54,7 @@ struct checker {
 	uint8_t                ck_level;
 	char                  *ck_prefix;
 	void (*ck_indent_set)(struct checker *ck);
+	uint64_t ck_idx; /** current index in the iteration */
 	/** output */
 	int (*ck_vprintf)(struct checker *ck, const char *fmt, va_list ap);
 	struct checker_status ck_status;

@@ -30,14 +30,14 @@ Check container:
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xa7a6c0)... ok.
---- Record fetch (off=0xac05c0)... ok.
----- Object (oid=1185667690.2136093645.0.0)... 
------ ILOG... ok.
----- Object (oid=1185667690.2136093645.0.0)... ok.
---- Record fetch (off=0xac0540)... ok.
----- Object (oid=471378945.1581695481.0.0)... 
------ ILOG... ok.
----- Object (oid=471378945.1581695481.0.0)... ok.
+-- Record fetch (off=0xac05c0)... ok.
+--- Object (oid=1185667690.2136093645.0.0)... 
+---- ILOG... ok.
+--- Object (oid=1185667690.2136093645.0.0)... ok.
+-- Record fetch (off=0xac0540)... ok.
+--- Object (oid=471378945.1581695481.0.0)... 
+---- ILOG... ok.
+--- Object (oid=471378945.1581695481.0.0)... ok.
 - Object index tree: ok.
 - Active DTX blob list...
 -- DTX blob (off=0x514650)... 
@@ -65,110 +65,110 @@ Check oid: 1185667690.2136093645.0.0...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb01820)... ok.
---- Record fetch (off=0xb017c0)... ok.
----- DKEY: [8] 'uint64:400144679'... 
------ ILOG... ok.
----- DKEY: [8] 'uint64:400144679'... : ok.
---- Record fetch (off=0xb01700)... ok.
----- DKEY: [8] 'uint64:511817567'... 
------ ILOG... ok.
----- DKEY: [8] 'uint64:511817567'... : ok.
---- Record fetch (off=0xb018e0)... ok.
----- DKEY: [8] 'uint64:873026844'... 
------ ILOG... ok.
----- DKEY: [8] 'uint64:873026844'... : ok.
+-- Record fetch (off=0xb017c0)... ok.
+--- DKEY[0]...
+---- ILOG... ok.
+--- DKEY[0]: ok.
+-- Record fetch (off=0xb01700)... ok.
+--- DKEY[1]...
+---- ILOG... ok.
+--- DKEY[1]: ok.
+-- Record fetch (off=0xb018e0)... ok.
+--- DKEY[2]...
+---- ILOG... ok.
+--- DKEY[2]: ok.
 - Dkey tree: ok.
 Check oid: 1185667690.2136093645.0.0: ok.
-Check dkey: [8] 'uint64:400144679'...
+Check dkey[0]...
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb01a00)... ok.
---- Record fetch (off=0xb019a0)... ok.
----- AKEY: [8] 'uint64:400144679'... 
------ ILOG... ok.
----- AKEY: [8] 'uint64:400144679'... : ok.
---- Record fetch (off=0xb01880)... ok.
----- AKEY: [8] 'R"&S uint64:1395008082'... 
------ ILOG... ok.
----- AKEY: [8] 'R"&S uint64:1395008082'... : ok.
+-- Record fetch (off=0xb019a0)... ok.
+--- AKEY[0]...
+---- ILOG... ok.
+--- AKEY[0]: ok.
+-- Record fetch (off=0xb01880)... ok.
+--- AKEY[1]...
+---- ILOG... ok.
+--- AKEY[1]: ok.
 - Akey tree: ok.
-Check dkey: [8] 'uint64:400144679': ok.
-Check dkey: [8] 'uint64:511817567'...
+Check dkey[0]: ok.
+Check dkey[1]...
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
 --- Record fetch (off=0xb01760)... ok.
----- AKEY: [8] 'uint64:873026844'... 
+---- AKEY[0]...
 ----- ILOG... ok.
----- AKEY: [8] 'uint64:873026844'... : ok.
+---- AKEY[0]: ok.
 - Akey tree: ok.
-Check dkey: [8] 'uint64:511817567': ok.
-Check dkey: [8] 'uint64:873026844'...
+Check dkey[1]: ok.
+Check dkey[2]...
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
 --- Record fetch (off=0xb01940)... ok.
----- AKEY: [8] 'uint64:873026844'... 
+---- AKEY[0]...
 ----- ILOG... ok.
----- AKEY: [8] 'uint64:873026844'... : ok.
+---- AKEY[0]: ok.
 - Akey tree: ok.
-Check dkey: [8] 'uint64:873026844': ok.
+Check dkey[2]: ok.
 Check oid: 471378945.1581695481.0.0...
 - Dkey tree...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb01ac0)... ok.
---- Record fetch (off=0xb01a60)... ok.
----- DKEY: [8] 'uint64:511817567'... 
------ ILOG... ok.
----- DKEY: [8] 'uint64:511817567'... : ok.
---- Record fetch (off=0xb01b80)... ok.
----- DKEY: [8] 'uint64:873026844'... 
------ ILOG... ok.
----- DKEY: [8] 'uint64:873026844'... : ok.
---- Record fetch (off=0xb01580)... ok.
----- DKEY: [8] 'R"&S uint64:1395008082'... 
------ ILOG... ok.
----- DKEY: [8] 'R"&S uint64:1395008082'... : ok.
+-- Record fetch (off=0xb01a60)... ok.
+--- DKEY[0]...
+---- ILOG... ok.
+--- DKEY[0]: ok.
+-- Record fetch (off=0xb01b80)... ok.
+--- DKEY[1]...
+---- ILOG... ok.
+--- DKEY[1]: ok.
+-- Record fetch (off=0xb01580)... ok.
+--- DKEY[2]...
+---- ILOG... ok.
+--- DKEY[2]: ok.
 - Dkey tree: ok.
 Check oid: 471378945.1581695481.0.0: ok.
-Check dkey: [8] 'uint64:511817567'...
+Check dkey[3]...
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
 --- Record fetch (off=0xb01b20)... ok.
----- AKEY: [8] 'R"&S uint64:1395008082'... 
+---- AKEY[0]...
 ----- ILOG... ok.
----- AKEY: [8] 'R"&S uint64:1395008082'... : ok.
+---- AKEY[0]: ok.
 - Akey tree: ok.
-Check dkey: [8] 'uint64:511817567': ok.
-Check dkey: [8] 'uint64:873026844'...
+Check dkey[3]: ok.
+Check dkey[4]...
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
 --- Record fetch (off=0xb01be0)... ok.
----- AKEY: [8] 'R"&S uint64:1395008082'... 
+---- AKEY[0]...
 ----- ILOG... ok.
----- AKEY: [8] 'R"&S uint64:1395008082'... : ok.
+---- AKEY[0]: ok.
 - Akey tree: ok.
-Check dkey: [8] 'uint64:873026844': ok.
-Check dkey: [8] 'R"&S uint64:1395008082'...
+Check dkey[4]: ok.
+Check dkey[5]...
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb016a0)... ok.
---- Record fetch (off=0xb015e0)... ok.
----- AKEY: [8] 'uint64:873026844'... 
------ ILOG... ok.
----- AKEY: [8] 'uint64:873026844'... : ok.
---- Record fetch (off=0xb01640)... ok.
----- AKEY: [8] 'R"&S uint64:1395008082'... 
------ ILOG... ok.
----- AKEY: [8] 'R"&S uint64:1395008082'... : ok.
+-- Record fetch (off=0xb015e0)... ok.
+--- AKEY[0]...
+---- ILOG... ok.
+--- AKEY[0]: ok.
+-- Record fetch (off=0xb01640)... ok.
+--- AKEY[1]...
+---- ILOG... ok.
+--- AKEY[1]: ok.
 - Akey tree: ok.
-Check dkey: [8] 'R"&S uint64:1395008082': ok.
+Check dkey[5]: ok.

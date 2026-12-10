@@ -40,9 +40,11 @@
 struct bundle {
 	struct xstream_arg *xa;
 	struct checker     *ck;
+	/** indices for tracking the current position in the iteration */
+	uint64_t            dkey_idx;
 };
 
-#define DLCK_DKEY_FMT "Check dkey: " CK_DKEY_FMT
+#define DLCK_DKEY_FMT "Check dkey" CK_IDX_FMT
 
 static int
 dkey_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
@@ -58,12 +60,14 @@ dkey_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 
 	if (bndl->xa->ctrl->scope.dkeys) {
 		checker_fi_entry(exp_fail_locs, &fi_reenable);
-		CK_PRINTF(ck, DLCK_DKEY_FMT "...\n", CK_DKEY_PRINT(&entry->ie_key));
+		CK_PRINTF(ck, DLCK_DKEY_FMT "...\n", bndl->dkey_idx);
 		CK_INDENT(ck, rc = vos_iter_check(ih, ck));
-		CK_PRINTFL_RC(ck, rc, DLCK_DKEY_FMT, CK_DKEY_PRINT(&entry->ie_key));
+		CK_PRINTFL_RC(ck, rc, DLCK_DKEY_FMT, bndl->dkey_idx);
 		dlck_status_set(&bndl->xa->status, &ck->ck_status);
 		checker_fi_exit(fi_reenable);
 	}
+
+	++bndl->dkey_idx;
 
 	/** continue checking other DKEYs even if this one failed */
 	return 0;

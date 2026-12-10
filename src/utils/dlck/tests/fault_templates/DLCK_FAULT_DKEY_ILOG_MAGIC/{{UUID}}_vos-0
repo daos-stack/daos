@@ -6,18 +6,18 @@ Check oid: 1185667690.2136093645.0.0...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb01820)... ok.
---- Record fetch (off=0xb017c0)... ok.
----- DKEY: [8] 'uint64:400144679'... 
------ ILOG... error: invalid magic (0x66).
----- error: DKEY: [8] 'uint64:400144679'... : DER_DF_INVAL(-2022): 'Unsupported durable format'
---- Record fetch (off=0xb01700)... ok.
----- DKEY: [8] 'uint64:511817567'... 
------ ILOG... ok.
----- DKEY: [8] 'uint64:511817567'... : ok.
---- Record fetch (off=0xb018e0)... ok.
----- DKEY: [8] 'uint64:873026844'... 
------ ILOG... ok.
----- DKEY: [8] 'uint64:873026844'... : ok.
+-- Record fetch (off=0xb017c0)... ok.
+--- DKEY[0]...
+---- ILOG... error: invalid magic (0x66).
+--- error: DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+-- Record fetch (off=0xb01700)... ok.
+--- DKEY[1]...
+---- ILOG... ok.
+--- DKEY[1]: ok.
+-- Record fetch (off=0xb018e0)... ok.
+--- DKEY[2]...
+---- ILOG... ok.
+--- DKEY[2]: ok.
 - error: Dkey tree: DER_DF_INVAL(-2022): 'Unsupported durable format'
 error: Check oid: 1185667690.2136093645.0.0: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check oid: 471378945.1581695481.0.0...
@@ -25,17 +25,17 @@ Check oid: 471378945.1581695481.0.0...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb01ac0)... ok.
---- Record fetch (off=0xb01a60)... ok.
----- DKEY: [8] 'uint64:511817567'... 
------ ILOG... error: invalid magic (0x36).
----- error: DKEY: [8] 'uint64:511817567'... : DER_DF_INVAL(-2022): 'Unsupported durable format'
---- Record fetch (off=0xb01b80)... ok.
----- DKEY: [8] 'uint64:873026844'... 
------ ILOG... ok.
----- DKEY: [8] 'uint64:873026844'... : ok.
---- Record fetch (off=0xb01580)... ok.
----- DKEY: [8] 'R"&S uint64:1395008082'... 
------ ILOG... ok.
----- DKEY: [8] 'R"&S uint64:1395008082'... : ok.
+-- Record fetch (off=0xb01a60)... ok.
+--- DKEY[0]...
+---- ILOG... error: invalid magic (0x36).
+--- error: DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+-- Record fetch (off=0xb01b80)... ok.
+--- DKEY[1]...
+---- ILOG... ok.
+--- DKEY[1]: ok.
+-- Record fetch (off=0xb01580)... ok.
+--- DKEY[2]...
+---- ILOG... ok.
+--- DKEY[2]: ok.
 - error: Dkey tree: DER_DF_INVAL(-2022): 'Unsupported durable format'
 error: Check oid: 471378945.1581695481.0.0: DER_DF_INVAL(-2022): 'Unsupported durable format'

@@ -366,7 +366,7 @@ ktr_node_alloc(struct btr_instance *tins, int size)
 	return vos_obj_alloc(&tins->ti_umm, tins->ti_priv, size, true);
 }
 
-#define REP_XKEY_FMT "%s: " CK_DKEY_FMT "... "
+#define REP_XKEY_FMT "%s" CK_IDX_FMT
 
 static int
 ktr_df_rec_check(struct btr_instance *tins, struct btr_record *rec, struct checker *ck)
@@ -405,9 +405,9 @@ ktr_df_rec_check(struct btr_instance *tins, struct btr_record *rec, struct check
 	}
 
 	checker_print_indent_inc(ck);
-	CK_PRINTF(ck, REP_XKEY_FMT "\n", XKEY, CK_DKEY_PRINT(&key));
+	CK_PRINTF(ck, REP_XKEY_FMT "...\n", XKEY, ck->ck_idx);
 	CK_INDENT(ck, rc = ilog_root_is_valid(&krec->kr_ilog, ck));
-	CK_PRINTFL_RC(ck, rc, REP_XKEY_FMT, XKEY, CK_DKEY_PRINT(&key));
+	CK_PRINTFL_RC(ck, rc, REP_XKEY_FMT, XKEY, ck->ck_idx);
 	checker_print_indent_dec(ck);
 
 	return rc;
