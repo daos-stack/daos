@@ -308,15 +308,13 @@ func (svc *mgmtSvc) makePoolCheckLeaderCall(ctx context.Context, req poolChecker
 }
 
 func (svc *mgmtSvc) startSystemRanks(ctx context.Context, sys string) error {
-	// Use the group membership to determine the set of ranks
-	// that are available to be started.
-	gm, err := svc.sysdb.GroupMap()
+	// Every member that is not excluded restarts in checker mode.
+	ranks, err := svc.sysdb.MemberRanks(system.AllMemberFilter &^ system.ExcludedMemberFilter)
 	if err != nil {
-		return errors.Wrap(err, "failed to get group map")
+		return err
 	}
-	availRanks := ranklist.NewRankSet()
-	for rank := range gm.RankEntries {
-		availRanks.Add(rank)
+	if len(ranks) == 0 {
+		return errors.New("no ranks to start")
 	}
 
 	checkMode, err := svc.checkerIsEnabled()
@@ -324,12 +322,10 @@ func (svc *mgmtSvc) startSystemRanks(ctx context.Context, sys string) error {
 		return err
 	}
 
-	// Finally, restart all of the ranks so that they join in
-	// checker mode.
 	startReq := &mgmtpb.SystemStartReq{
 		Sys:       sys,
 		CheckMode: checkMode,
-		Ranks:     availRanks.String(),
+		Ranks:     ranklist.RankSetFromRanks(ranks).String(),
 	}
 	startResp, err := svc.SystemStart(ctx, startReq)
 	if err != nil {

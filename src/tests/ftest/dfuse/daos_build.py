@@ -94,6 +94,7 @@ def run_build_test(self, cache_mode, il_lib=None):
     remote_env['COVFILE'] = os.environ['COVFILE']
     remote_env['HTTPS_PROXY'] = os.environ.get('HTTPS_PROXY', '')
     remote_env['NO_PROXY'] = os.environ.get('NO_PROXY', '')
+    remote_env['REPO_FILE_URL'] = os.environ.get('REPO_FILE_URL', '')
 
     if il_lib is not None:
         remote_env['LD_PRELOAD'] = os.path.join(self.prefix, 'lib64', il_lib)
@@ -115,11 +116,14 @@ def run_build_test(self, cache_mode, il_lib=None):
         distro = f"leap{distro_info.version}"
     elif "ubuntu" in distro_info.name.lower():
         distro = "ubuntu"
+    repo_distro = re.sub(r"([A-Za-z])(?=\d)", r"\1-", distro, count=1).replace('leap', 'sl')
+    disable_distro = f"daos-stack-deps-{repo_distro}-stable-local-artifactory"
 
     cmds = [f'{sys.executable} -m venv {mount_dir}/venv',
             f'git clone https://github.com/daos-stack/daos.git {build_dir}',
             f'git -C {build_dir} checkout {__get_daos_build_checkout(self)}',
             f'git -C {build_dir} submodule update --init --recursive',
+            f'sudo dnf config-manager --set-disabled {disable_distro}',
             f'cp {build_dir}/utils/scripts/install-{distro}.sh /tmp/install.sh',
             'sudo -E NO_OPENMPI_DEVEL=1 /tmp/install.sh -y',
             'python3 -m pip install pip --upgrade',
@@ -132,24 +136,21 @@ def run_build_test(self, cache_mode, il_lib=None):
             f'scons -C {build_dir} --jobs {build_jobs} install --implicit-deps-unchanged',
             f'daos filesystem query {mount_dir}']
     for cmd in cmds:
-        command = '{} {}'.format(preload_cmd, cmd)
         # Use a short timeout for most commands, but vary the build timeout based on dfuse mode.
         timeout = 10 * 60
         if cmd.startswith('scons'):
             timeout = build_time * 60
         elif cmd.endswith('install.sh -y'):
             timeout *= 2
-        self.log_step(f"Running '{cmd}' with a {timeout}s timeout")
-        start = time.time()
-        result = run_remote(
-            self.log, self.hostlist_clients, command, verbose=True, timeout=timeout)
-        elapsed = time.time() - start
-        (minutes, seconds) = divmod(elapsed, 60)
-        self.log.info(
-            'Command %s completed in %d:%02d (%d%% of timeout)',
-            command, minutes, seconds, elapsed / timeout * 100)
+        result = __run_command(self, preload_cmd, cmd, timeout)
         if result.passed:
             continue
+        if result.timeout and cmd.startswith('git'):
+            self.log.info('Retrying command due to timeout')
+            result = __run_command(self, preload_cmd, cmd, timeout)
+            if result.passed:
+                continue
+            self.log.info('Retrying command failed')
 
         self.log.info('Failure detected - debug information:')
         fail_type = 'Failure to build'
@@ -168,6 +169,30 @@ def run_build_test(self, cache_mode, il_lib=None):
             self.fail(f'{fail_type} over dfuse in mode {cache_mode}')
 
     self.log.info('Test passed')
+
+
+def __run_command(self, preload_cmd, cmd, timeout):
+    """Run a command with a preload command and a timeout.
+
+    Args:
+        self (object): The test class instance.
+        preload_cmd (str): The command to preload before running the main command.
+        cmd (str): The command to run.
+        timeout (int): The timeout for the command in seconds.
+
+    Returns:
+        CommandResult: groups of command results from the same hosts with the same return status
+    """
+    command = f'{preload_cmd} {cmd}'
+    self.log_step(f"Running '{cmd}' with a {timeout}s timeout")
+    start = time.time()
+    result = run_remote(self.log, self.hostlist_clients, command, verbose=True, timeout=timeout)
+    elapsed = time.time() - start
+    (minutes, seconds) = divmod(elapsed, 60)
+    self.log.info(
+        'Command %s completed in %d:%02d (%d%% of timeout)',
+        command, minutes, seconds, elapsed / timeout * 100)
+    return result
 
 
 def __get_daos_build_checkout(self):

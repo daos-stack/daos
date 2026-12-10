@@ -2512,6 +2512,24 @@ func TestServer_mgmtSvc_SystemCheckEnable(t *testing.T) {
 			expInvokeCount: 1,
 			expEnabled:     true,
 		},
+		"stopped members start in checker mode": {
+			members: system.Members{
+				mockMember(t, 0, 1, "stopped"),
+				mockMember(t, 1, 1, "stopped"),
+				mockMember(t, 2, 2, "adminexcluded"),
+			},
+			mResps: [][]*control.HostResponse{{
+				hr(1, mockRankSuccess("start", 0, 1), mockRankSuccess("start", 1, 1)),
+			}},
+			expResp:        &mgmtpb.DaosResp{},
+			expInvokeCount: 1,
+			expEnabled:     true,
+		},
+		"nothing to start": {
+			members:    system.Members{mockMember(t, 0, 1, "adminexcluded")},
+			expErr:     errors.New("no ranks to start"),
+			expEnabled: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			log, buf := logging.NewTestLogger(t.Name())
