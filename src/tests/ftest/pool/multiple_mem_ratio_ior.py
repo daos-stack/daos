@@ -7,13 +7,13 @@ from ior_test_base import IorTestBase
 from test_utils_pool import POOL_NAMESPACE, get_pool_create_percentages
 
 
-class MultipleMemRatioIor(IorTestBase):
+class MultipleMemRatio(IorTestBase):
     """Test IOR data integrity across pools with different memory ratios.
 
     :avocado: recursive
     """
 
-    def test_multiple_mem_ratio_ior(self):
+    def test_multiple_mem_ratio(self):
         """Create pools with different memory ratios and verify IOR data.
 
         Test steps:
@@ -25,7 +25,7 @@ class MultipleMemRatioIor(IorTestBase):
         :avocado: tags=all,full_regression
         :avocado: tags=hw,medium
         :avocado: tags=pool,ior
-        :avocado: tags=MultipleMemRatioIor,test_multiple_mem_ratio_ior
+        :avocado: tags=MultipleMemRatio,test_multiple_mem_ratio
         """
         if not self.server_managers[0].manager.job.using_control_metadata:
             self.cancel("This test requires metadata on SSD.")
