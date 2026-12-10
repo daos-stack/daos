@@ -17,9 +17,8 @@ from ClusterShell.NodeSet import NodeSet
 from util.run_utils import run_remote
 from util.yaml_utils import write_yaml_file
 
-# TEMPORARY - revert to False before merging: forces the NVMe reset/missing
-# device failure paths so they can be exercised in a PR run.
-# Referenced by collection_utils and server_utils.
+# Debug-only fault injection: set True to exercise NVMe reset diagnostics and
+# missing-device reporting. Keep False for normal test runs.
 FORCE_NVME_FAILURE = False
 
 
