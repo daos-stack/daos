@@ -133,6 +133,7 @@
    fun:__tz_convert
 }
 
+# release-type binaries related suppression
 {
    setenv()-calloc() at process startup leak in release version
    Memcheck:Leak
@@ -243,6 +244,7 @@
    fun:runtime.systemstack.abi0
    obj:*
 }
+
 # libfabric (OFI)
 {
    libfabric: provider init (fi_ini)
