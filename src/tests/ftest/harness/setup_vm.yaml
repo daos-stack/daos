@@ -14,3 +14,6 @@ server_config:
 server_manager:
   storage_prepare_timeout: 60
   storage_format_timeout: 60
+  storage_reset_timeout: 60
+  collect_log_timeout: 60
+  system_initialize_timeout: 60

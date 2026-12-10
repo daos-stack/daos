@@ -25,6 +25,7 @@ import (
 	"github.com/daos-stack/daos/src/control/fault"
 	"github.com/daos-stack/daos/src/control/fault/code"
 	"github.com/daos-stack/daos/src/control/lib/hostlist"
+	"github.com/daos-stack/daos/src/control/logging"
 	"github.com/daos-stack/daos/src/control/security"
 	"github.com/daos-stack/daos/src/control/system"
 )
@@ -126,7 +127,7 @@ type (
 	// API methods to invoke RPCs.
 	Client struct {
 		config    *Config
-		log       debugLogger
+		log       logging.Logger
 		component build.Component
 	}
 
@@ -141,8 +142,8 @@ func WithClientComponent(comp build.Component) ClientOption {
 	}
 }
 
-// WithClientLogger sets the client's debugLogger.
-func WithClientLogger(log debugLogger) ClientOption {
+// WithClientLogger sets the client's logger.
+func WithClientLogger(log logging.Logger) ClientOption {
 	return func(c *Client) {
 		c.log = log
 	}
@@ -219,7 +220,7 @@ func (c *Client) dialOptions() ([]grpc.DialOption, error) {
 		grpc.FailOnNonTempDialError(true),
 	}
 
-	creds, err := security.DialOptionForTransportConfig(c.config.TransportConfig)
+	creds, err := security.DialOptionForTransportConfig(c.log, c.config.TransportConfig)
 	if err != nil {
 		return nil, err
 	}

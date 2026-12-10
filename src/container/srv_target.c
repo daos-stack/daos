@@ -691,6 +691,14 @@ cont_child_alloc_ref(void *co_uuid, unsigned int ksize, void *po_uuid,
 	if (cont == NULL)
 		return -DER_NOMEM;
 
+	/* What was written before is not known, e.g. after a restart: it is older than now, so EC
+	 * aggregation is not idle until its epoch passes this time. The same for what was written
+	 * without DTX: the write timestamp cache of the keys can be older than this container
+	 * child, it belongs to the xstream.
+	 */
+	cont->sc_ec_update_timestamp = d_hlc_get();
+	cont->sc_ec_nontx_timestamp  = cont->sc_ec_update_timestamp;
+
 	rc = ABT_mutex_create(&cont->sc_open_mutex);
 	if (rc != ABT_SUCCESS) {
 		rc = dss_abterr2der(rc);
@@ -996,11 +1004,11 @@ ds_cont_child_reset_ec_agg_eph_all(struct ds_pool_child *pool_child)
 
 #define WAIT_EC_PAUSE_MAX 600
 
-void
+int
 ds_cont_child_wait_ec_agg_pause(struct ds_pool_child *pool_child, int wait_timeout)
 {
 	uint64_t start_time = daos_wallclock_secs();
-	int      wait_intv  = 10;
+	int      wait_intv  = 1;
 	int      waited     = 0;
 
 	D_DEBUG(DB_MD, DF_UUID "[%d]: wait for pausing EC aggregation\n",
@@ -1013,9 +1021,8 @@ ds_cont_child_wait_ec_agg_pause(struct ds_pool_child *pool_child, int wait_timeo
 		struct ds_cont_child *coc;
 		bool                  paused = true;
 
-		/* Wait for pausing aggregation
-		 * XXX: There is no global barrier so we always wait for at least 10 seconds to
-		 * lower the chance that remote targets are still running EC aggregation.
+		/* Wait for pausing aggregation on local targets, the global barrier is done by
+		 * the caller (rebuild).
 		 */
 		if (wait_intv > wait_timeout - waited)
 			wait_intv = wait_timeout - waited;
@@ -1029,12 +1036,12 @@ ds_cont_child_wait_ec_agg_pause(struct ds_pool_child *pool_child, int wait_timeo
 			}
 		}
 		if (paused)
-			return;
+			return 0;
 
 		waited = daos_wallclock_secs() - start_time;
 		if (waited >= wait_timeout) {
 			D_WARN("can't pause EC aggregation after %d seconds\n", waited);
-			return; /* XXX what can I do? */
+			return -DER_TIMEDOUT;
 		}
 
 		if (waited % 60 == 0) {
@@ -2834,13 +2841,16 @@ ds_cont_eph_report(struct ds_pool *pool)
 		    (min_ec_agg_eph != 0 && ec_eph->cte_last_ec_agg_epoch != 0 &&
 		     min_ec_agg_eph <= ec_eph->cte_last_ec_agg_epoch &&
 		     min_stable_eph <= ec_eph->cte_last_stable_epoch)) {
+			/* The EC aggregation epoch of a target can go back: a scan finds a replica
+			 * to be visited again below it, or a forced scan reports its ranges one by
+			 * one. Only the stable epoch is not expected to.
+			 */
 			if (min_ec_agg_eph > 0 && min_stable_eph > 0 &&
-			    (min_ec_agg_eph < ec_eph->cte_last_ec_agg_epoch ||
-			     min_stable_eph < ec_eph->cte_last_stable_epoch))
-				D_ERROR("ignore for now, min_ec_agg_eph " DF_X64 " < " DF_X64 ", "
-					"or min_stable_eph " DF_X64 " < " DF_X64 ", " DF_UUID "\n",
-					min_ec_agg_eph, ec_eph->cte_last_ec_agg_epoch,
+			    min_stable_eph < ec_eph->cte_last_stable_epoch)
+				D_ERROR("ignore for now, min_stable_eph " DF_X64 " < " DF_X64 ", "
+					"min_ec_agg_eph " DF_X64 "/" DF_X64 ", " DF_UUID "\n",
 					min_stable_eph, ec_eph->cte_last_stable_epoch,
+					min_ec_agg_eph, ec_eph->cte_last_ec_agg_epoch,
 					DP_UUID(ec_eph->cte_cont_uuid));
 			else
 				D_DEBUG(DB_MD,
@@ -2964,4 +2974,11 @@ void
 ds_cont_ec_timestamp_update(struct ds_cont_child *cont)
 {
 	cont->sc_ec_update_timestamp = d_hlc_get();
+}
+
+void
+ds_cont_ec_nontx_timestamp_update(struct ds_cont_child *cont)
+{
+	cont->sc_ec_update_timestamp = d_hlc_get();
+	cont->sc_ec_nontx_timestamp  = cont->sc_ec_update_timestamp;
 }

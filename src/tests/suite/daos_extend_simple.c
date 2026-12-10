@@ -37,8 +37,7 @@ extend_dkeys(void **state)
 
 	T_BEGIN();
 
-	if (!test_runable(arg, 3))
-		return;
+	test_runnable_or_skip(arg, 3);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, OC_RP_3G1, 0, 0, arg->myrank);
@@ -79,8 +78,7 @@ extend_akeys(void **state)
 
 	T_BEGIN();
 
-	if (!test_runable(arg, 3))
-		return;
+	test_runnable_or_skip(arg, 3);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, OC_RP_3G1, 0, 0, arg->myrank);
@@ -121,8 +119,7 @@ extend_indexes(void **state)
 
 	T_BEGIN();
 
-	if (!test_runable(arg, 3))
-		return;
+	test_runnable_or_skip(arg, 3);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, OC_RP_3G1, 0, 0, arg->myrank);
@@ -165,8 +162,7 @@ extend_large_rec(void **state)
 
 	T_BEGIN();
 
-	if (!test_runable(arg, 3))
-		return;
+	test_runnable_or_skip(arg, 3);
 
 	memset(buffer, 'a', 5000);
 	for (i = 0; i < OBJ_NR; i++) {
@@ -204,8 +200,7 @@ extend_objects(void **state)
 
 	T_BEGIN();
 
-	if (!test_runable(arg, 3))
-		return;
+	test_runnable_or_skip(arg, 3);
 
 	for (i = 0; i < OBJ_NR; i++) {
 		oids[i] = daos_test_oid_gen(arg->coh, OC_S1, 0, 0, arg->myrank);
@@ -269,7 +264,7 @@ extend_cb_internal(void *arg)
 		/* Extend another rank during extend */
 		print_message("extend pool " DF_UUID " rank %u\n",
 			      DP_UUID(test_arg->pool.pool_uuid), cb_arg->rank);
-		rc = dmg_pool_extend(test_arg->dmg_config, test_arg->pool.pool_uuid,
+		rc = ctl_pool_extend(test_arg->dmg_config, test_arg->pool.pool_uuid,
 				     test_arg->group, &cb_arg->rank, 1);
 		assert_int_equal(rc, 0);
 	}
