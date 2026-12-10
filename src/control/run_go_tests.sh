@@ -166,10 +166,11 @@ EOF
 function check_formatting()
 {
 	srcdir=${1:-"./"}
+	rc=0
 	output=$(find "$srcdir/" -name '*.go' -and -not -path '*vendor*' \
 		-and -not -name '*.pb.go' \
-		-print0 | xargs -0 gofmt -d)
-	if [ -n "$output" ]; then
+		-print0 | xargs -0 gofmt -d 2>&1) || rc=$?
+	if [ -n "$output" ] || [ "$rc" -ne 0 ]; then
 		errmsg="ERROR: Your code hasn't been run through gofmt!
 Please configure your editor to run gofmt on save.
 Alternatively, at a minimum, run the following command:

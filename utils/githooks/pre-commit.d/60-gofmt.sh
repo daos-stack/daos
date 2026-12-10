@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Copyright 2022-2024 Intel Corporation.
-# Copyright 2025 Hewlett Packard Enterprise Development LP
+# Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 #
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 #
@@ -26,8 +26,9 @@ if ! which gofmt >/dev/null 2>&1; then
 	exit 1
 fi
 
-output=$(echo "$go_files" | xargs gofmt -d)
-if [ -n "$output" ]; then
+rc=0
+output=$(echo "$go_files" | xargs gofmt -d 2>&1) || rc=$?
+if [ -n "$output" ] || [ "$rc" -ne 0 ]; then
     echo "  ERROR: Your code hasn't been run through gofmt!"
     echo "  Please configure your editor to run gofmt on save."
     echo "  Alternatively, at a minimum, run the following command:"
