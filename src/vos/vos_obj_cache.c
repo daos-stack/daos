@@ -438,6 +438,7 @@ static int
 obj_pin_bkt(struct vos_pool *pool, struct vos_object *obj)
 {
 	struct umem_store	*store = vos_pool2store(pool);
+	struct vos_cache_metrics *vcm   = store2cache_metrics(store);
 	struct dtx_handle	*cur_dth;
 	struct vos_bkt_array     bkts;
 	int			 rc;
@@ -470,12 +471,13 @@ obj_pin_bkt(struct vos_pool *pool, struct vos_object *obj)
 	}
 
 	if (obj->obj_pin_hdl != NULL) {
-		struct vos_cache_metrics *vcm = store2cache_metrics(store);
-
 		if (vcm)
 			d_tm_inc_counter(vcm->vcm_obj_hit, 1);
 		goto out;
 	}
+
+	if (vcm)
+		d_tm_inc_counter(vcm->vcm_obj_miss, 1);
 
 	obj->obj_bkt_loading = 1;
 	rc                   = vos_bkt_array_pin(pool, &bkts, &obj->obj_pin_hdl, true);
@@ -1333,6 +1335,15 @@ out:
 	return rc;
 }
 
+static inline void
+obj_spill_inc(struct vos_object *obj, bool to_ne)
+{
+	struct vos_cache_metrics *vcm = store2cache_metrics(vos_pool2store(vos_obj2pool(obj)));
+
+	if (vcm != NULL)
+		d_tm_inc_counter(to_ne ? vcm->vcm_spill_ne : vcm->vcm_spill_soe, 1);
+}
+
 static int
 obj_bkt_update(struct vos_object *obj, umem_off_t umoff, bool shared, bool *changed)
 {
@@ -1342,8 +1353,11 @@ obj_bkt_update(struct vos_object *obj, umem_off_t umoff, bool shared, bool *chan
 	int                      i, shared_cnt = 1, idx = 0;
 
 	bkt_id = umem_get_mb_from_offset(umm, umoff);
-	if (bkt_id == UMEM_DEFAULT_MBKT_ID)
+	if (bkt_id == UMEM_DEFAULT_MBKT_ID) {
+		if (obj->obj_bkt_id0 != UMEM_DEFAULT_MBKT_ID)
+			obj_spill_inc(obj, true);
 		return 0;
+	}
 
 	if (obj->obj_bkt_id0 == UMEM_DEFAULT_MBKT_ID) {
 		/* The object has no E bucket yet, the spillover bucket becomes the primary one */
@@ -1370,6 +1384,7 @@ obj_bkt_update(struct vos_object *obj, umem_off_t umoff, bool shared, bool *chan
 	if (found_node != NULL)
 		goto found;
 
+	obj_spill_inc(obj, false);
 	if ((shared_cnt == VOS_OBJ_BKTS_MAX) && shared)
 		return -DER_NOTSUPPORTED;
 

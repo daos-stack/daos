@@ -228,7 +228,7 @@ enum umem_page_stats {
 
 enum umem_cache_stats {
 	/* How many page cache hit */
-	UMEM_CACHE_STATS_HIT	= 0,
+	UMEM_CACHE_STATS_HIT = 0,
 	/* How many page cache miss */
 	UMEM_CACHE_STATS_MISS,
 	/* How many pages are evicted */
@@ -237,6 +237,18 @@ enum umem_cache_stats {
 	UMEM_CACHE_STATS_FLUSH,
 	/* How many pages are loaded on cache miss */
 	UMEM_CACHE_STATS_LOAD,
+	/* How many page evictions were retried (page busy, under IO or re-dirtied) */
+	UMEM_CACHE_STATS_EVICT_RETRY,
+	/* How many page evictions failed */
+	UMEM_CACHE_STATS_EVICT_FAIL,
+	/* How many times waited for pinned pages being unpinned to get free page */
+	UMEM_CACHE_STATS_WAIT,
+	/* Accumulated time (us) of waiting for pinned pages being unpinned */
+	UMEM_CACHE_STATS_WAIT_US,
+	/* Accumulated time (us) of page loading */
+	UMEM_CACHE_STATS_LOAD_US,
+	/* Accumulated time (us) of dirty page flushing on evicting */
+	UMEM_CACHE_STATS_FLUSH_US,
 	UMEM_CACHE_STATS_MAX,
 };
 

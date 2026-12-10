@@ -510,11 +510,69 @@ vos_cache_metrics_init(struct vos_cache_metrics *vc_metrics, const char *path, i
 	if (rc)
 		DL_WARN(rc, "Failed to create page load telemetry.");
 
+	rc = d_tm_add_metric(&vc_metrics->vcm_pg_ne_rsrv, D_TM_GAUGE,
+			     "Free pages reserved for non-evictable growth", "pages",
+			     "%s/%s/page_ne_rsrv/tgt_%d", path, VOS_CACHE_DIR, tgt_id);
+	if (rc)
+		DL_WARN(rc, "Failed to create NE reserved pages telemetry.");
+
+	rc =
+	    d_tm_add_metric(&vc_metrics->vcm_pg_evict_retry, D_TM_COUNTER,
+			    "Page evictions retried (page busy, under IO or re-dirtied)", "retries",
+			    "%s/%s/page_evict_retry/tgt_%d", path, VOS_CACHE_DIR, tgt_id);
+	if (rc)
+		DL_WARN(rc, "Failed to create page evict retry telemetry.");
+
+	rc = d_tm_add_metric(&vc_metrics->vcm_pg_evict_fail, D_TM_COUNTER, "Page evictions failed",
+			     "errors", "%s/%s/page_evict_fail/tgt_%d", path, VOS_CACHE_DIR, tgt_id);
+	if (rc)
+		DL_WARN(rc, "Failed to create page evict failure telemetry.");
+
+	rc = d_tm_add_metric(&vc_metrics->vcm_pg_wait, D_TM_COUNTER,
+			     "Waits for pinned pages being unpinned", "waits",
+			     "%s/%s/page_wait/tgt_%d", path, VOS_CACHE_DIR, tgt_id);
+	if (rc)
+		DL_WARN(rc, "Failed to create page wait telemetry.");
+
+	rc = d_tm_add_metric(&vc_metrics->vcm_pg_wait_time, D_TM_COUNTER,
+			     "Accumulated time waiting for pinned pages being unpinned", "us",
+			     "%s/%s/page_wait_time/tgt_%d", path, VOS_CACHE_DIR, tgt_id);
+	if (rc)
+		DL_WARN(rc, "Failed to create page wait time telemetry.");
+
+	rc = d_tm_add_metric(&vc_metrics->vcm_pg_load_time, D_TM_COUNTER,
+			     "Accumulated page load time", "us", "%s/%s/page_load_time/tgt_%d",
+			     path, VOS_CACHE_DIR, tgt_id);
+	if (rc)
+		DL_WARN(rc, "Failed to create page load time telemetry.");
+
+	rc = d_tm_add_metric(&vc_metrics->vcm_pg_flush_time, D_TM_COUNTER,
+			     "Accumulated page flush time on evicting", "us",
+			     "%s/%s/page_flush_time/tgt_%d", path, VOS_CACHE_DIR, tgt_id);
+	if (rc)
+		DL_WARN(rc, "Failed to create page flush time telemetry.");
+
 	rc = d_tm_add_metric(&vc_metrics->vcm_obj_hit, D_TM_COUNTER, "Object cache hit",
 			     "hits", "%s/%s/obj_hit/tgt_%d", path, VOS_CACHE_DIR, tgt_id);
 	if (rc)
 		DL_WARN(rc, "Failed to create object hit telemetry.");
 
+	rc = d_tm_add_metric(&vc_metrics->vcm_obj_miss, D_TM_COUNTER, "Object cache miss", "misses",
+			     "%s/%s/obj_miss/tgt_%d", path, VOS_CACHE_DIR, tgt_id);
+	if (rc)
+		DL_WARN(rc, "Failed to create object miss telemetry.");
+
+	rc = d_tm_add_metric(&vc_metrics->vcm_spill_soe, D_TM_COUNTER,
+			     "Allocations spilled over from object E buckets to SOE buckets",
+			     "allocs", "%s/%s/spill_soe/tgt_%d", path, VOS_CACHE_DIR, tgt_id);
+	if (rc)
+		DL_WARN(rc, "Failed to create SOE spill-over telemetry.");
+
+	rc = d_tm_add_metric(&vc_metrics->vcm_spill_ne, D_TM_COUNTER,
+			     "Allocations spilled over from object E buckets to NE bucket",
+			     "allocs", "%s/%s/spill_ne/tgt_%d", path, VOS_CACHE_DIR, tgt_id);
+	if (rc)
+		DL_WARN(rc, "Failed to create NE spill-over telemetry.");
 }
 
 static inline struct vos_wal_metrics *
