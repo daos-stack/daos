@@ -56,7 +56,7 @@ dkey_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 	const uint64_t  exp_fail_locs[] = {
             DLCK_FAULT_AKEY_TREE_INV_CLASS, DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
             DLCK_FAULT_AKEY_TREE_FEATURES, DLCK_FAULT_AKEY_ILOG_MAGIC, 0};
-	int             rc;
+	int rc;
 
 	if (bndl->xa->ctrl->scope.dkeys) {
 		checker_fi_entry(exp_fail_locs, &fi_reenable);
@@ -122,7 +122,7 @@ obj_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 	const uint64_t  exp_fail_locs[] = {
             DLCK_FAULT_DKEY_TREE_INV_CLASS, DLCK_FAULT_DKEY_TREE_UNREG_CLASS,
             DLCK_FAULT_DKEY_TREE_FEATURES, DLCK_FAULT_DKEY_ILOG_MAGIC, 0};
-	int             rc = DER_SUCCESS;
+	int rc = DER_SUCCESS;
 
 	if (bndl->xa->ctrl->scope.objects) {
 		checker_fi_entry(exp_fail_locs, &fi_reenable);
