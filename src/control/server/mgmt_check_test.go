@@ -2490,7 +2490,7 @@ func TestServer_mgmtSvc_SystemCheckEnable(t *testing.T) {
 			mResps: [][]*control.HostResponse{{
 				hr(1, mockRankSuccess("start", 0), mockRankFail("start", 1)),
 			}},
-			expErr:     errors.New("failed to start rank(s) 1"),
+			expErr:     checker.FaultRanksNotStarted("1"),
 			expEnabled: true,
 		},
 		"bad member states": {
@@ -2604,7 +2604,7 @@ func TestServer_mgmtSvc_SystemCheckDisable(t *testing.T) {
 			mResps: [][]*control.HostResponse{{
 				hr(1, mockRankSuccess("stop", 0), mockRankFail("stop", 1)),
 			}},
-			expErr:     errors.New("failed to stop rank(s) 1"),
+			expErr:     checker.FaultRanksNotStopped("1"),
 			expEnabled: true,
 		},
 		"success": {
@@ -2676,7 +2676,7 @@ func TestServer_mgmtSvc_SystemCheckDisable(t *testing.T) {
 			test.AssertEqual(t, tc.expInvokeCount, mi.GetInvokeCount(), "rpc client invoke count")
 			if tc.expInvokeCount > 0 {
 				stopReqSent := mi.SentReqs[0].(*control.RanksReq)
-				test.AssertEqual(t, true, stopReqSent.Force, "stop request force flag")
+				test.AssertEqual(t, control.DefaultSystemStopForce, stopReqSent.Force, "stop request force flag")
 				test.AssertEqual(t, tc.expFanoutRanks, stopReqSent.Ranks, "stop request ranks")
 			}
 		})

@@ -24,8 +24,6 @@ import (
 	mgmtpb "github.com/daos-stack/daos/src/control/common/proto/mgmt"
 	sharedpb "github.com/daos-stack/daos/src/control/common/proto/shared"
 	"github.com/daos-stack/daos/src/control/drpc"
-	"github.com/daos-stack/daos/src/control/fault"
-	"github.com/daos-stack/daos/src/control/fault/code"
 	"github.com/daos-stack/daos/src/control/lib/control"
 	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/lib/ranklist"
@@ -332,7 +330,7 @@ func (svc *mgmtSvc) startSystemRanks(ctx context.Context, sys string) error {
 		return errors.Wrap(err, "failed to start all ranks")
 	}
 	if failed := erroredRanks(startResp.Results); failed.Count() > 0 {
-		return errors.Errorf("failed to start rank(s) %s", failed)
+		return checker.FaultRanksNotStarted(failed.String())
 	}
 
 	return nil
@@ -500,9 +498,10 @@ func (svc *mgmtSvc) SystemCheckEnable(ctx context.Context, req *mgmtpb.CheckEnab
 		if err == nil {
 			return &mgmtpb.DaosResp{Status: int32(daos.Already)}, nil
 		}
-		if !fault.IsFaultCode(err, code.SystemCheckerInvalidMemberStates) {
+		if !checker.IsIncorrectMemberStates(err) {
 			return nil, err
 		}
+		// An earlier enable did not get every rank started; resume it below.
 	} else {
 		if err := svc.checkMemberStates(system.MemberStateAdminExcluded, system.MemberStateStopped); err != nil {
 			return nil, err
@@ -544,9 +543,8 @@ func (svc *mgmtSvc) SystemCheckDisable(ctx context.Context, req *mgmtpb.CheckDis
 	}
 	if len(stopRanks) > 0 {
 		stopReq := &mgmtpb.SystemStopReq{
-			Sys: req.Sys,
-			// dmg system stop is a force stop by default; match it.
-			Force: true,
+			Sys:   req.Sys,
+			Force: control.DefaultSystemStopForce,
 			Ranks: ranklist.RankSetFromRanks(stopRanks).String(),
 		}
 		stopResp, err := svc.SystemStop(ctx, stopReq)
@@ -554,7 +552,7 @@ func (svc *mgmtSvc) SystemCheckDisable(ctx context.Context, req *mgmtpb.CheckDis
 			return nil, errors.Wrap(err, "failed to stop ranks")
 		}
 		if failed := erroredRanks(stopResp.Results); failed.Count() > 0 {
-			return nil, errors.Errorf("failed to stop rank(s) %s", failed)
+			return nil, checker.FaultRanksNotStopped(failed.String())
 		}
 	}
 

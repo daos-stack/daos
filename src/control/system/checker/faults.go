@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2022 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -39,6 +40,22 @@ func FaultIncorrectMemberStates(stopRequired bool, members, expectedStates strin
 		code.SystemCheckerInvalidMemberStates,
 		"members not in expected states ("+expectedStates+"): "+members,
 		fmt.Sprintf("%s and/or administratively exclude members as appropriate", remedy),
+	)
+}
+
+func FaultRanksNotStarted(ranks string) *fault.Fault {
+	return modeChangeFault("failed to start rank(s) " + ranks + " in checker mode")
+}
+
+func FaultRanksNotStopped(ranks string) *fault.Fault {
+	return modeChangeFault("checker mode is still enabled: failed to stop rank(s) " + ranks)
+}
+
+func modeChangeFault(desc string) *fault.Fault {
+	return checkerFault(
+		code.SystemCheckerModeChangeFailed,
+		desc,
+		"retry when the rank(s) are available, or administratively exclude them and retry",
 	)
 }
 
