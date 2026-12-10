@@ -30,9 +30,11 @@ class MultipleMemRatioIor(IorTestBase):
         if not self.server_managers[0].manager.job.using_control_metadata:
             self.cancel("This test requires metadata on SSD.")
 
-        pool_specs = self.params.get("pool_specs", POOL_NAMESPACE)
+        mem_ratios = self.params.get("mem_ratios", POOL_NAMESPACE)
+        if not mem_ratios:
+            self.fail("No pool memory ratios configured")
         sizes = get_pool_create_percentages(
-            len(pool_specs), self.params.get("size", POOL_NAMESPACE))
+            len(mem_ratios), self.params.get("size", POOL_NAMESPACE))
         write_flags = self.params.get("write_flags", "/run/ior/iorflags/*")
         read_flags = self.params.get("read_flags", "/run/ior/iorflags/*")
         if not write_flags or not read_flags:
@@ -40,25 +42,24 @@ class MultipleMemRatioIor(IorTestBase):
 
         self.log_step("Create the pools")
         pools = []
-        for (name, ratio), size in zip(pool_specs, sizes):
-            self.log.info("Creating %s with mem-ratio=%s and size=%s", name, ratio, size)
+        for ratio, size in zip(mem_ratios, sizes):
+            self.log.info("Creating pool with mem-ratio=%s and size=%s", ratio, size)
             pool = self.get_pool(
                 connect=False,
-                label=name,
                 mem_ratio=ratio,
                 size=size)
-            pools.append((name, ratio, pool))
+            pools.append((ratio, pool))
 
         self.log_step("Create a container on each pool")
         datasets = [
-            (name, ratio, pool, self.get_container(pool))
-            for name, ratio, pool in pools
+            (ratio, pool, self.get_container(pool))
+            for ratio, pool in pools
         ]
 
         self.log_step("Write data to every container with 4 KiB transfers")
         self.ior_cmd.flags.update(write_flags)
-        for name, ratio, pool, container in datasets:
-            self.log.info("Writing to %s, mem-ratio=%s", name, ratio)
+        for ratio, pool, container in datasets:
+            self.log.info("Writing to %s, mem-ratio=%s", pool.identifier, ratio)
             self.pool = pool
             self.container = container
             self.ior_cmd.set_daos_params(pool, container.identifier)
@@ -66,8 +67,8 @@ class MultipleMemRatioIor(IorTestBase):
 
         self.log_step("Read and verify data from every container")
         self.ior_cmd.flags.update(read_flags)
-        for name, ratio, pool, container in datasets:
-            self.log.info("Reading and verifying %s, mem-ratio=%s", name, ratio)
+        for ratio, pool, container in datasets:
+            self.log.info("Reading and verifying %s, mem-ratio=%s", pool.identifier, ratio)
             self.pool = pool
             self.container = container
             self.ior_cmd.set_daos_params(pool, container.identifier)

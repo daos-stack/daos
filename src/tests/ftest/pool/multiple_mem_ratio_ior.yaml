@@ -2,7 +2,7 @@ hosts:
   test_servers: 3
   test_clients: 1
 
-timeout: 300
+timeout: 600
 
 server_config:
   name: daos_server
@@ -26,27 +26,23 @@ server_config:
 
 pool:
   size: 35%
-  properties: rd_fac:0,space_rb:0
-  pool_specs:
-    - [PoolA, 10]
-    - [PoolB, 25]
-    - [PoolC, 50]
-    - [PoolD, 100]
+  mem_ratios:
+    - 10
+    - 25
+    - 50
+    - 100
 
 container:
   type: POSIX
-  properties: cksum:off,srv_cksum:off
 
 ior:
   api: DFS
   client_processes:
     np: 1
-  ior_timeout: 900
-  dfs_destroy: false
-  dfs_oclass: SX
+  ior_timeout: 120
+  dfs_oclass: EC_2P2GX
   transfer_size: 4K
   block_size: 1G
-  repetitions: 1
   iorflags:
     write_flags: "-w -k -G 1 -v"
     read_flags: "-r -R -k -G 1 -v"
