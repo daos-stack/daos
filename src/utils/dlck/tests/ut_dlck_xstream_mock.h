@@ -45,4 +45,10 @@
 		expect_value(dlck_xstream_stop_all_no_error, targets, TARGETS);                    \
 	} while (0)
 
+#define EXPECT_DLCK_XSTREAM_FREE(XS, RC)                                                           \
+	do {                                                                                       \
+		expect_value(dlck_xstream_free, xs, XS);                                           \
+		will_return(dlck_xstream_free, RC);                                                \
+	} while (0)
+
 #endif /* __UT_DLCK_XSTREAM_MOCK_H__ */

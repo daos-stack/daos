@@ -82,7 +82,7 @@ dlck_xstream_create(struct dlck_xstream *xs)
 {
 	int rc;
 
-	xs->fini_called = false;
+	xs->initialized = false;
 
 	rc = ABT_xstream_create(ABT_SCHED_NULL, &xs->xstream);
 	if (rc != ABT_SUCCESS) {
@@ -92,7 +92,7 @@ dlck_xstream_create(struct dlck_xstream *xs)
 	rc = ABT_xstream_get_main_pools(xs->xstream, 1, &xs->pool);
 	if (rc != ABT_SUCCESS) {
 		(void)ABT_xstream_free(&xs->xstream);
-		xs->pool = ABT_POOL_NULL;
+		D_ASSERT(xs->xstream == ABT_XSTREAM_NULL);
 		return dss_abterr2der(rc);
 	}
 
@@ -112,8 +112,6 @@ dlck_xstream_free(struct dlck_xstream *xs)
 	if (rc != ABT_SUCCESS) {
 		return dss_abterr2der(rc);
 	}
-
-	xs->pool = ABT_POOL_NULL;
 
 	return DER_SUCCESS;
 }
@@ -220,6 +218,7 @@ dlck_xstream_init(struct dlck_xstream *xs)
 		D_ERROR("[%d] Initialization of XS failed\n", xs->tgt_id);
 	} else {
 		D_EMIT("[%d] Initialization of XS succeeded\n", xs->tgt_id);
+		xs->initialized = true;
 	}
 
 	return xs->ult_rc;
@@ -286,10 +285,10 @@ dlck_xstream_stop_all_no_error(struct dlck_xstream *xss, unsigned targets)
 
 	for (unsigned i = 0; i <= targets; ++i) {
 		/** Skip XSes that were never created (no pool) or already finalized. */
-		if (xss[i].fini_called || xss[i].pool == ABT_POOL_NULL) {
+		if (!xss[i].initialized) {
 			continue;
 		}
-		xss[i].fini_called = true;
+		xss[i].initialized = false;
 		rc = dlck_ult_create(xss[i].pool, dlck_xstream_fini_ult, &xss[i], &fini_ult);
 		if (rc != DER_SUCCESS) {
 			/** Cannot free a thread possibly with running NVMe polling ULT. */
@@ -312,13 +311,8 @@ dlck_xstream_stop(struct dlck_xstream *xs)
 	int        rc;
 	int        rc_abt;
 
-	if (xs->pool == ABT_POOL_NULL) {
-		return DER_SUCCESS;
-	}
-	if (xs->fini_called) {
-		return -DER_BUSY;
-	}
-	xs->fini_called = true;
+	D_ASSERT(xs->initialized == true);
+	xs->initialized = false;
 	rc              = dlck_ult_create(xs->pool, dlck_xstream_fini_ult, xs, &fini_ult);
 	if (rc != DER_SUCCESS) {
 		D_ERROR(ULT_FINI_FAIL_FMT, xs->tgt_id, DP_RC(rc));

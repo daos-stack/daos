@@ -342,7 +342,7 @@ dlck_cmd_check(struct dlck_control *ctrl)
 	rc = dlck_engine_start(engine);
 	CK_APPENDL_RC(ck, rc);
 	if (rc != DER_SUCCESS) {
-		goto err_stop_engine;
+		goto err_engine_fini;
 	}
 
 	if (d_list_empty(&ctrl->files.list)) {
@@ -351,12 +351,12 @@ dlck_cmd_check(struct dlck_control *ctrl)
 		rc = dlck_pool_list(&ctrl->files.list);
 		CK_APPENDL_RC(ck, rc);
 		if (rc != DER_SUCCESS) {
-			goto err_stop_engine;
+			goto err_engine_stop;
 		}
 		/** no files exist */
 		if (d_list_empty(&ctrl->files.list)) {
 			CK_PRINTF(ck, "No pools exist. Exiting...\n");
-			goto err_stop_engine;
+			goto err_engine_stop;
 		}
 	}
 
@@ -364,7 +364,7 @@ dlck_cmd_check(struct dlck_control *ctrl)
 	rc = dlck_pool_mkdir_all(ctrl->engine.storage_path, &ctrl->files.list, ck);
 	CK_APPENDL_RC(ck, rc);
 	if (rc != DER_SUCCESS) {
-		goto err_stop_engine;
+		goto err_engine_stop;
 	}
 
 	/** allocate an array of return statuses for targets */
@@ -372,7 +372,7 @@ dlck_cmd_check(struct dlck_control *ctrl)
 	if (sts == NULL) {
 		rc = -DER_NOMEM;
 		CK_PRINTFL_RC(ck, rc, "");
-		goto err_stop_engine;
+		goto err_engine_stop;
 	}
 
 	rc = dlck_engine_exec_all(engine, dlck_xstream_arg_alloc, ctrl, dlck_xstream_arg_free, sts,
@@ -398,10 +398,13 @@ dlck_cmd_check(struct dlck_control *ctrl)
 
 err_free_sts:
 	D_FREE(sts);
-err_stop_engine:
+err_engine_stop:
 	if (dlck_engine_stop(engine) == DER_SUCCESS) {
 		(void)dlck_engine_fini(engine);
 	}
+	goto err_free_template;
+err_engine_fini:
+	(void)dlck_engine_fini(engine);
 err_free_template:
 	D_FREE(log_dir_template);
 

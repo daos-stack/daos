@@ -25,7 +25,7 @@ struct dlck_xstream {
 	ABT_thread   nvme_poll;
 	ABT_eventual nvme_poll_done;
 	int          ult_rc;
-	bool         fini_called;
+	bool         initialized;
 };
 
 int

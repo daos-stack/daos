@@ -736,7 +736,7 @@ test__dlck_engine_start__success(void **state)
 	assert_int_equal(rc, DER_SUCCESS);
 }
 
-/** verify an xstream creation failure requests best-effort cleanup */
+/** verify an xstream creation failure frees all xstreams */
 static void
 test__dlck_engine_start__create_failure(void **state)
 {
@@ -745,14 +745,16 @@ test__dlck_engine_start__create_failure(void **state)
 
 	EXPECT_DLCK_XSTREAM_CREATE(CTX_XSS_0, 0, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
 	EXPECT_DLCK_XSTREAM_CREATE(CTX_XSS(1), -1, -DER_NOMEM, ABT_XSTREAM_NULL, ABT_POOL_NULL);
-	EXPECT_DLCK_XSTREAM_STOP_ALL_NO_ERROR(ctx->xss, ctx->args.targets);
+	for (int i = 0; i <= ctx->args.targets; ++i) {
+		EXPECT_DLCK_XSTREAM_FREE(CTX_XSS(i), DER_SUCCESS);
+	}
 
 	rc = dlck_engine_start(&ctx->engine);
 
 	assert_int_equal(rc, -DER_NOMEM);
 }
 
-/** verify a system xstream init failure requests best-effort cleanup */
+/** verify a system xstream init failure frees all xstreams */
 static void
 test__dlck_engine_start__sys_init_failure(void **state)
 {
@@ -761,7 +763,9 @@ test__dlck_engine_start__sys_init_failure(void **state)
 
 	EXPECT_DLCK_XSTREAM_CREATE(CTX_XSS_0, -1, DER_SUCCESS, MOCK_XSTREAM(0), MOCK_POOL(0));
 	EXPECT_DLCK_XSTREAM_INIT(CTX_XSS_0, -DER_NOMEM);
-	EXPECT_DLCK_XSTREAM_STOP_ALL_NO_ERROR(ctx->xss, ctx->args.targets);
+	for (int i = 0; i <= ctx->args.targets; ++i) {
+		EXPECT_DLCK_XSTREAM_FREE(CTX_XSS(i), DER_SUCCESS);
+	}
 
 	rc = dlck_engine_start(&ctx->engine);
 

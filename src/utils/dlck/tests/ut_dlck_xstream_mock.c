@@ -48,3 +48,11 @@ dlck_xstream_stop_all_no_error(struct dlck_xstream *xss, unsigned targets)
 	check_expected_ptr(xss);
 	check_expected(targets);
 }
+
+int
+dlck_xstream_free(struct dlck_xstream *xs)
+{
+	check_expected_ptr(xs);
+
+	return mock_type(int);
+}

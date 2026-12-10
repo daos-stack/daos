@@ -84,7 +84,7 @@ dlck_engine_start(struct dlck_engine *engine)
 		xs->tgt_id = (i == daos_sys_idx ? -1 : i);
 		rc         = dlck_xstream_create(xs);
 		if (rc != DER_SUCCESS) {
-			goto xstream_stop_all;
+			goto xstream_free_all;
 		}
 	}
 
@@ -92,7 +92,7 @@ dlck_engine_start(struct dlck_engine *engine)
 	xs = &engine->xss[daos_sys_idx];
 	rc = dlck_xstream_init(xs);
 	if (rc != DER_SUCCESS) {
-		goto xstream_stop_all;
+		goto xstream_free_all;
 	}
 
 	/**
@@ -111,6 +111,13 @@ dlck_engine_start(struct dlck_engine *engine)
 
 xstream_stop_all:
 	dlck_xstream_stop_all_no_error(engine->xss, engine->targets);
+
+	return rc;
+
+xstream_free_all:
+	for (unsigned i = 0; i <= engine->targets; ++i) {
+		dlck_xstream_free(&engine->xss[i]);
+	}
 
 	return rc;
 }
