@@ -1186,11 +1186,12 @@ run_btree_tests()
 {
 	const struct CMUnitTest btree_test[] = {
 	    TEST(100, test__dbtree_check_inplace, "single embedded value", 1),
-	    TEST(101, test__dbtree_check_inplace, "# values < order", CHECK_ORDER - 1),
-	    TEST(102, test__dbtree_check_inplace, "# values == order", CHECK_ORDER),
-	    TEST(103, test__dbtree_check_inplace, "(2x order) > # values > order", CHECK_ORDER + 1),
-	    TEST(104, test__dbtree_check_inplace, "(3x order) > # values > (2x order)",
+	    TEST(101, test__dbtree_check_inplace, "#values gt order", CHECK_ORDER - 1),
+	    TEST(102, test__dbtree_check_inplace, "#values == order", CHECK_ORDER),
+	    TEST(103, test__dbtree_check_inplace, "(2x order) gt #values gt order",
 		 CHECK_ORDER + 1),
+	    TEST(104, test__dbtree_check_inplace, "(3x order) gt #values gt (2x order)",
+		 2 * CHECK_ORDER + 1),
 	};
 
 	return cmocka_run_group_tests_name("Btree tests", btree_test, group_setup, group_teardown);
