@@ -4587,12 +4587,21 @@ finish_rebuild_by_version(void **state)
 	map_ver = pool_map_get_version(po_map);
 	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver, &ids[1], 1) > map_ver);
 	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
-	/* no child of the rank is UP any more: it does not stay UP */
-	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UPIN);
+	/* No child of the rank is UP any more, it does not stay UP; and none is in the pool, it
+	 * is not UPIN: DOWNOUT, as before the reintegration.
+	 */
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_DOWNOUT);
 	/* once more: nothing left, the map does not change */
 	map_ver = pool_map_get_version(po_map);
 	assert_int_equal(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver, &ids[1], 1), 0);
 	assert_int_equal(pool_map_get_version(po_map), map_ver);
+	/* and can be reintegrated like any DOWNOUT rank */
+	jtc_scope_update(po_map, &ids[1], 1, MAP_REINT, false);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UP);
+	in_ver = pool_map_get_version(po_map);
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, in_ver, &ids[1], 1) > 0);
+	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_UPIN);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UPIN);
 
 	/*
 	 * (d) target 6 is excluded while rebuilds are disabled, so that it is in the list of

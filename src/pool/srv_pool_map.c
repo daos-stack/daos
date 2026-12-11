@@ -384,10 +384,11 @@ update_one_dom(struct pool_map *map, struct pool_domain *dom, struct pool_target
  *
  * - an UP domain stays UP as long as one of its children is UP: that child is reintegrated or
  *   extended by another, newer, rebuild, which is the one to complete or to revert it.
- *   Otherwise the completion makes it UPIN, and so does the revert if a child of it is UPIN or
- *   DRAIN, i.e. was completed by an earlier rebuild. Else the revert takes it back to what it
- *   was before, which the domain tells by (co_fseq, co_ver, co_flags) like a target does, see
- *   update_one_tgt().
+ *   Otherwise it is UPIN if a child of it is UPIN or DRAIN, i.e. was completed by this or by
+ *   an earlier rebuild. Else the completion makes it DOWNOUT if all its children are DOWN or
+ *   DOWNOUT, which is the case if the child being reintegrated was excluded again, and UPIN
+ *   if not, as it always did. And the revert takes it back to what it was before, which the
+ *   domain tells by (co_fseq, co_ver, co_flags) like a target does, see update_one_tgt().
  *
  * - a DOWN domain is DOWNOUT once the rebuild of an excluded rank completed and all its
  *   children are DOWN or DOWNOUT.
@@ -431,18 +432,29 @@ dom_derive_one(struct pool_domain *dom, struct dom_derive_arg *arg)
 		if (dom_child_match(dom, PO_COMP_ST_UP, false /* any */))
 			return;
 
-		if (arg->dda_opc == MAP_FINISH_REBUILD ||
-		    dom_child_match(dom, PO_COMP_ST_UPIN | PO_COMP_ST_DRAIN, false /* any */)) {
+		if (dom_child_match(dom, PO_COMP_ST_UPIN | PO_COMP_ST_DRAIN, false /* any */)) {
 			/* Also on a revert, if an earlier rebuild completed another child: the
 			 * domain is in the pool with that one.
-			 *
-			 * A completion makes the domain UPIN whatever its children are, as it
-			 * always did: also if the one being reintegrated was excluded again
-			 * and all of them are DOWNOUT now, like those of a domain of which the
-			 * targets were excluded one by one.
 			 */
 			status          = PO_COMP_ST_UPIN;
 			comp->co_in_ver = arg->dda_version;
+		} else if (arg->dda_opc == MAP_FINISH_REBUILD) {
+			if (dom_child_match(dom, down, true /* all */)) {
+				/* The child which was being reintegrated was excluded again, and
+				 * that is what was completed: nothing of the domain is in the
+				 * pool, it is DOWNOUT as it was, or as it would have become,
+				 * without the reintegration.
+				 */
+				status = PO_COMP_ST_DOWNOUT;
+				if (comp->co_flags == PO_COMPF_DOWN2UP)
+					comp->co_flags = PO_COMPF_DOWN2OUT;
+			} else {
+				/* children which are NEW, which no request leaves under an UP
+				 * domain without an UP one: as it always was
+				 */
+				status          = PO_COMP_ST_UPIN;
+				comp->co_in_ver = arg->dda_version;
+			}
 		} else if (comp->co_fseq < comp->co_ver) {
 			status          = PO_COMP_ST_NEW;
 			comp->co_in_ver = 0;
