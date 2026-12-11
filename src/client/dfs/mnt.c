@@ -17,6 +17,9 @@
 #include "dfs_internal.h"
 
 /** protect against concurrent dfs_init/fini calls */
+/** Mount attempts on a just-opened container whose SB its creator may not have written yet */
+#define DFS_MOUNT_ATTEMPTS 7
+
 static pthread_mutex_t      module_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /** refcount on how many times dfs_init has been called */
@@ -227,6 +230,17 @@ dfs_hdl_release(struct dfs_mnt_hdls *hdl)
 		d_hash_rec_decref(coh_hash, &hdl->entry);
 }
 
+/** Remove a handle from the cache so the next lookup opens a new one; holders keep theirs */
+static void
+dfs_hdl_evict(struct dfs_mnt_hdls *hdl)
+{
+	struct d_hash_table *htable = (hdl->type == DFS_H_POOL) ? poh_hash : coh_hash;
+
+	/** the cache's own reference (ref starts at 2) goes with the entry */
+	if (d_hash_rec_delete_at(htable, &hdl->entry))
+		d_hash_rec_decref(htable, &hdl->entry);
+}
+
 int
 dfs_hdl_insert(const char *str, int type, const char *pool, daos_handle_t *oh,
 	       struct dfs_mnt_hdls **_hdl)
@@ -341,8 +355,10 @@ dfs_connect_int(const char *pool, const char *sys, const char *cont, int flags, 
 	struct dfs_mnt_hdls *pool_hdl    = NULL;
 	struct dfs_mnt_hdls *cont_hdl    = NULL;
 	dfs_t               *dfs         = NULL;
+	bool                 cached      = false;
+	bool                 retried     = false;
 	int                  amode, cmode;
-	int                  rc, rc2;
+	int                  rc, rc2, b;
 
 	if (_dfs == NULL || pool == NULL || cont == NULL)
 		return EINVAL;
@@ -374,13 +390,16 @@ dfs_connect_int(const char *pool, const char *sys, const char *cont, int flags, 
 
 	cmode = (amode == O_RDWR) ? DAOS_COO_RW : DAOS_COO_RO;
 
+lookup_cont:
 	cont_hdl = dfs_hdl_lookup(cont, DFS_H_CONT, pool);
+	cached   = (cont_hdl != NULL);
 	if (cont_hdl == NULL) {
 		rc = daos_cont_open(poh, cont, cmode, &coh, NULL, NULL);
 		if (rc == -DER_NONEXIST && (flags & O_CREAT)) {
 			uuid_t cuuid;
 
-			rc = dfs_cont_create_with_label(poh, cont, attr, &cuuid, &coh, &dfs);
+			/** mounted below, once the handle is cached */
+			rc = dfs_cont_create_with_label(poh, cont, attr, &cuuid, &coh, NULL);
 			/** if someone got there first, re-open */
 			if (rc == EEXIST) {
 				rc = daos_cont_open(poh, cont, cmode, &coh, NULL, NULL);
@@ -389,50 +408,61 @@ dfs_connect_int(const char *pool, const char *sys, const char *cont, int flags, 
 						DP_RC(rc));
 					D_GOTO(err, rc = daos_der2errno(rc));
 				}
-				goto mount;
 			} else if (rc) {
 				D_ERROR("Failed to create DFS container: %d\n", rc);
-			}
-		} else if (rc == 0) {
-			int b;
-mount:
-			/*
-			 * It could be that someone has created the container but has not created
-			 * the SB yet (cont create and sb create are not transactional), so try a
-			 * few times to mount with some backoff.
-			 */
-			for (b = 0; b < 7; b++) {
-				if (epoch == DAOS_EPOCH_MAX)
-					rc = dfs_mount(poh, coh, amode, &dfs);
-				else
-					rc = dfs_mount_snap(poh, coh, amode, epoch, name, &dfs);
-				if (rc == ENOENT)
-					usleep(pow(10, b));
-				else
-					break;
-			}
-			if (rc) {
-				D_ERROR("Failed to mount DFS: %d (%s)\n", rc, strerror(rc));
 				D_GOTO(err, rc);
 			}
-		} else {
+		} else if (rc) {
 			D_ERROR("Failed to open container %s " DF_RC "\n", cont, DP_RC(rc));
 			D_GOTO(err, rc = daos_der2errno(rc));
 		}
 
+		/*
+		 * Cache before mounting: if another thread cached its handle first, ours is
+		 * closed and coh becomes theirs, so a mount made earlier would be left on a
+		 * closed handle (DAOS-20178).
+		 */
 		rc = dfs_hdl_insert(cont, DFS_H_CONT, pool, &coh, &cont_hdl);
 		if (rc)
 			D_GOTO(err, rc);
-	} else {
-		cont_h_bump = true;
+	}
+	cont_h_bump = true;
+
+	/*
+	 * It could be that someone has created the container but has not created
+	 * the SB yet (cont create and sb create are not transactional), so try a
+	 * few times to mount with some backoff.
+	 */
+	for (b = 0; b < DFS_MOUNT_ATTEMPTS; b++) {
 		if (epoch == DAOS_EPOCH_MAX)
 			rc = dfs_mount(poh, cont_hdl->handle, amode, &dfs);
 		else
 			rc = dfs_mount_snap(poh, cont_hdl->handle, amode, epoch, name, &dfs);
-		if (rc) {
-			D_ERROR("Failed to mount DFS: %d (%s)\n", rc, strerror(rc));
-			D_GOTO(err, rc);
-		}
+		/** a cached handle is not waited on: if it fails it is stale and reopened below */
+		if (rc == ENOENT && !cached)
+			usleep(pow(10, b));
+		else
+			break;
+	}
+	if (rc && cached && !retried) {
+		/*
+		 * A cached handle outlives its container if that is destroyed (and maybe
+		 * recreated under the same label) behind this process: drop it, open anew.
+		 */
+		D_DEBUG(DB_ALL, "Mount on cached handle of %s/%s failed (%d), reopening\n", pool,
+			cont, rc);
+		dfs_hdl_evict(cont_hdl);
+		dfs_hdl_release(cont_hdl);
+		cont_hdl    = NULL;
+		cont_h_bump = false;
+		retried     = true;
+		goto lookup_cont;
+	}
+	if (rc) {
+		D_ERROR("Failed to mount DFS: %d (%s)\n", rc, strerror(rc));
+		/** don't keep a handle nothing could mount */
+		dfs_hdl_evict(cont_hdl);
+		D_GOTO(err, rc);
 	}
 
 	dfs->pool_hdl = pool_hdl;
