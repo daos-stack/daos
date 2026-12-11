@@ -831,6 +831,9 @@ vos_dtx_commit_internal(struct vos_container *cont, struct dtx_id dtis[], int co
 int
 vos_dtx_abort_internal(struct vos_container *cont, struct vos_dtx_act_ent *dae, bool force);
 
+bool
+vos_dtx_delay_abort(struct vos_container *cont, struct dtx_handle *dth, int rc);
+
 void
 vos_dtx_post_handle(struct vos_container *cont, struct vos_dtx_act_ent **daes, bool cmts[],
 		    int count, bool abort, bool rollback, bool keep_act);

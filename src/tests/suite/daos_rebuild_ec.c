@@ -1369,7 +1369,7 @@ rebuild_ec_combined_ops(void **state)
 	print_message("BEGIN %s\n", __FUNCTION__);
 	test_runnable_or_skip(arg, 6);
 
-	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", "exclude\\;delay_rebuild");
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", "exclude;delay_rebuild");
 	assert_int_equal(rc, 0);
 	oid = daos_test_oid_gen(arg->coh, OC_EC_4P2GX, 0, 0, arg->myrank);
 	ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
@@ -1800,7 +1800,7 @@ rcl_reint_ranks(struct rcl_ctx *ctx, d_rank_t *ranks, int nr, const char *stage)
 	if (arg->myrank == 0) {
 		for (i = 0; i < nr; i++) {
 			for (retry = 0; retry < 30; retry++) {
-				rc = dmg_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid,
+				rc = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid,
 							  arg->group, ranks[i], -1);
 				print_message("dmg pool reintegrate rank %u rc=%d\n", ranks[i], rc);
 				if (rc == 0)
@@ -2482,7 +2482,7 @@ rebuild_ec_global_agg_pause(void **state)
 
 	print_message("hold EC pause on rank %u, exclude rank %u\n", fault_rank, excl_rank);
 	test_set_engine_fail_loc(arg, fault_rank, DAOS_REBUILD_EC_PAUSE_HANG | DAOS_FAIL_ALWAYS);
-	rc = dmg_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group, excl_rank, -1);
+	rc = ctl_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group, excl_rank, -1);
 	assert_success(rc);
 	test_rebuild_wait_to_start(&arg, 1);
 
