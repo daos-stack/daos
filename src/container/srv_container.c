@@ -121,6 +121,28 @@ cont_destroyer_fini(struct cont_destroyer *destroyer)
 	ABT_mutex_free(&destroyer->csd_mutex);
 }
 
+static inline struct cont_track_eph_leader *
+eph_ldr_hlink2ptr(d_list_t *hlink)
+{
+	return container_of(hlink, struct cont_track_eph_leader, cte_hlink);
+}
+
+static bool
+eph_ldr_ht_cmp_keys(struct d_hash_table *ht, d_list_t *hlink, const void *key, unsigned int ksize)
+{
+	struct cont_track_eph_leader *eph_ldr = eph_ldr_hlink2ptr(hlink);
+
+	D_ASSERT(ksize == sizeof(uuid_t));
+	return uuid_compare(eph_ldr->cte_cont_uuid, key) == 0;
+}
+
+/* The records are owned by cont_svc::cs_cont_ephs_leader_list, no refcount in the hash table. */
+static d_hash_table_ops_t eph_ldr_hops = {
+    .hop_key_cmp = eph_ldr_ht_cmp_keys,
+};
+
+#define EPH_LDR_HT_BITS 12
+
 static int
 cont_svc_init(struct cont_svc *svc, const uuid_t pool_uuid, uint64_t id,
 	      struct ds_rsvc *rsvc)
@@ -143,9 +165,17 @@ cont_svc_init(struct cont_svc *svc, const uuid_t pool_uuid, uint64_t id,
 		D_GOTO(err_rwlock, rc = dss_abterr2der(rc));
 	}
 
+	/* Only accessed by xstream 0. */
+	rc = d_hash_table_create_inplace(D_HASH_FT_NOLOCK, EPH_LDR_HT_BITS, NULL /* priv */,
+					 &eph_ldr_hops, &svc->cs_cont_ephs_leader_hash);
+	if (rc != 0) {
+		DL_ERROR(rc, "failed to create cs_cont_ephs_leader_hash");
+		goto err_mutex;
+	}
+
 	rc = cont_destroyer_init(&svc->cs_destroyer);
 	if (rc != 0)
-		goto err_mutex;
+		goto err_hash;
 
 	/* cs_root */
 	rc = rdb_path_init(&svc->cs_root);
@@ -191,6 +221,8 @@ err_root:
 	rdb_path_fini(&svc->cs_root);
 err_destroyer:
 	cont_destroyer_fini(&svc->cs_destroyer);
+err_hash:
+	d_hash_table_destroy_inplace(&svc->cs_cont_ephs_leader_hash, true);
 err_mutex:
 	ABT_mutex_free(&svc->cs_cont_ephs_mutex);
 err_rwlock:
@@ -207,6 +239,7 @@ cont_svc_fini(struct cont_svc *svc)
 	rdb_path_fini(&svc->cs_uuids);
 	rdb_path_fini(&svc->cs_root);
 	cont_destroyer_fini(&svc->cs_destroyer);
+	d_hash_table_destroy_inplace(&svc->cs_cont_ephs_leader_hash, true);
 	ABT_mutex_free(&svc->cs_cont_ephs_mutex);
 	ABT_rwlock_free(&svc->cs_lock);
 }
@@ -2343,15 +2376,27 @@ cont_destroyer_stop(struct cont_svc *svc)
 struct cont_track_eph_leader *
 cont_track_eph_leader_lookup(struct cont_svc *cont_svc, uuid_t cont_uuid)
 {
-	struct cont_track_eph_leader *eph_ldr;
+	d_list_t *hlink;
 
-	d_list_for_each_entry(eph_ldr, &cont_svc->cs_cont_ephs_leader_list, cte_list) {
-		if (eph_ldr->cte_deleted)
-			continue;
-		if (uuid_compare(eph_ldr->cte_cont_uuid, cont_uuid) == 0)
-			return eph_ldr;
-	}
-	return NULL;
+	/* The deleted ones are not in the hash table, see cont_track_eph_leader_mark_deleted(). */
+	hlink = d_hash_rec_find(&cont_svc->cs_cont_ephs_leader_hash, cont_uuid, sizeof(uuid_t));
+	if (hlink == NULL)
+		return NULL;
+
+	return eph_ldr_hlink2ptr(hlink);
+}
+
+/* Set cte_deleted flag to destroy it inside cont_track_eph_leader_ult() to avoid list
+ * iteration broken, and make it invisible to cont_track_eph_leader_lookup().
+ */
+static void
+cont_track_eph_leader_mark_deleted(struct cont_svc *svc, struct cont_track_eph_leader *eph_ldr)
+{
+	if (eph_ldr->cte_deleted)
+		return;
+
+	eph_ldr->cte_deleted = 1;
+	d_hash_rec_delete_at(&svc->cs_cont_ephs_leader_hash, &eph_ldr->cte_hlink);
 }
 
 static int
@@ -2389,6 +2434,11 @@ cont_track_eph_leader_alloc(struct cont_svc *cont_svc, uuid_t cont_uuid,
 		eph_ldr->cte_server_ephs[i].re_ec_agg_eph_update_ts =
 		    eph_ldr->cte_ec_agg_warn_slug_ts;
 	}
+	D_INIT_LIST_HEAD(&eph_ldr->cte_hlink);
+	rc = d_hash_rec_insert(&cont_svc->cs_cont_ephs_leader_hash, eph_ldr->cte_cont_uuid,
+			       sizeof(uuid_t), &eph_ldr->cte_hlink, true /* exclusive */);
+	if (rc != 0)
+		D_GOTO(out, rc);
 	d_list_add(&eph_ldr->cte_list, &cont_svc->cs_cont_ephs_leader_list);
 	*leader_p = eph_ldr;
 out:
@@ -2410,10 +2460,7 @@ cont_track_eph_leader_delete(struct cont_svc *svc, uuid_t cont_uuid)
 	if (eph_ldr == NULL)
 		return;
 
-	/* Set cte_deleted flag to destroy it inside cont_track_eph_leader_ult()
-	 * to avoid list iteration broken.
-	 */
-	eph_ldr->cte_deleted = 1;
+	cont_track_eph_leader_mark_deleted(svc, eph_ldr);
 }
 
 /**
@@ -2487,7 +2534,7 @@ retry:
 				" retry for"DF_CONT"\n", rank, ec_agg_eph, stable_eph,
 				DP_CONT(pool_uuid, cont_uuid));
 			retried = true;
-			eph_ldr->cte_deleted = 1;
+			cont_track_eph_leader_mark_deleted(svc, eph_ldr);
 			goto retry;
 		} else {
 			D_WARN("rank %u ec_agg_eph "DF_X64", stable_eph "DF_X64
@@ -2953,6 +3000,7 @@ out:
 		DP_UUID(svc->cs_pool_uuid), rc);
 
 	d_list_for_each_entry_safe(eph_ldr, tmp, &svc->cs_cont_ephs_leader_list, cte_list) {
+		cont_track_eph_leader_mark_deleted(svc, eph_ldr);
 		d_list_del(&eph_ldr->cte_list);
 		D_FREE(eph_ldr->cte_server_ephs);
 		D_FREE(eph_ldr);
