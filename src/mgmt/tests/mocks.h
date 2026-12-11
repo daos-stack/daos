@@ -1,6 +1,6 @@
 /*
  * (C) Copyright 2019-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -15,6 +15,7 @@
 #include <gurt/types.h>
 #include <daos_types.h>
 #include <daos_security.h>
+#include <daos/pool_map.h>
 #include "../rpc.h"
 
 /*
@@ -93,6 +94,31 @@ extern daos_prop_t	*ds_mgmt_pool_get_prop_out;
 
 void mock_ds_mgmt_pool_get_prop_setup(void);
 void mock_ds_mgmt_pool_get_prop_teardown(void);
+
+/*
+ * Mock ds_mgmt_pool_discard
+ */
+#define MOCK_DISCARD_RANKS_MAX 16
+extern int                              ds_mgmt_pool_discard_return;
+extern uuid_t                           ds_mgmt_pool_discard_uuid;
+extern uint32_t                         ds_mgmt_pool_discard_nranks;
+extern uint32_t                         ds_mgmt_pool_discard_quiesce_sec;
+extern d_rank_t                         ds_mgmt_pool_discard_ranks[MOCK_DISCARD_RANKS_MAX];
+extern struct pool_discard_rank_result *ds_mgmt_pool_discard_results_out;
+extern uint32_t                         ds_mgmt_pool_discard_result_nr_out;
+void
+				       mock_ds_mgmt_pool_discard_setup(void);
+
+/*
+ * Mock ds_mgmt_pool_discard_query
+ */
+extern int                             ds_mgmt_pool_discard_query_return;
+extern uuid_t                          ds_mgmt_pool_discard_query_uuid;
+extern uint32_t                        ds_mgmt_pool_discard_query_nranks;
+extern struct pool_discard_rank_state *ds_mgmt_pool_discard_query_states_out;
+extern uint32_t                        ds_mgmt_pool_discard_query_states_nr_out;
+void
+					 mock_ds_mgmt_pool_discard_query_setup(void);
 
 /*
  * Mock ds_mgmt_pool_extend

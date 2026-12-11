@@ -459,6 +459,101 @@ mock_ds_mgmt_tgt_update_setup(void)
 	uuid_clear(ds_mgmt_target_update_uuid);
 }
 
+int                              ds_mgmt_pool_discard_return;
+uuid_t                           ds_mgmt_pool_discard_uuid;
+uint32_t                         ds_mgmt_pool_discard_nranks;
+uint32_t                         ds_mgmt_pool_discard_quiesce_sec;
+d_rank_t                         ds_mgmt_pool_discard_ranks[MOCK_DISCARD_RANKS_MAX];
+struct pool_discard_rank_result *ds_mgmt_pool_discard_results_out;
+uint32_t                         ds_mgmt_pool_discard_result_nr_out = UINT32_MAX;
+int
+ds_mgmt_pool_discard(uuid_t pool_uuid, d_rank_list_t *svc_ranks, d_rank_list_t *ranks,
+		     uint32_t quiesce_sec, struct pool_discard_rank_result *results,
+		     uint32_t *result_nr)
+{
+	uint32_t i;
+	uint32_t nr;
+
+	*result_nr = 0;
+	uuid_copy(ds_mgmt_pool_discard_uuid, pool_uuid);
+	ds_mgmt_pool_discard_nranks      = ranks->rl_nr;
+	ds_mgmt_pool_discard_quiesce_sec = quiesce_sec;
+	for (i = 0; i < ranks->rl_nr && i < MOCK_DISCARD_RANKS_MAX; i++)
+		ds_mgmt_pool_discard_ranks[i] = ranks->rl_ranks[i];
+	if (ds_mgmt_pool_discard_return != 0)
+		return ds_mgmt_pool_discard_return;
+
+	nr = ranks->rl_nr;
+	if (ds_mgmt_pool_discard_result_nr_out != UINT32_MAX)
+		nr = ds_mgmt_pool_discard_result_nr_out;
+	D_ASSERT(nr <= ranks->rl_nr);
+	for (i = 0; i < nr; i++) {
+		if (ds_mgmt_pool_discard_results_out != NULL) {
+			results[i] = ds_mgmt_pool_discard_results_out[i];
+		} else {
+			results[i].pdrr_rank    = ranks->rl_ranks[i];
+			results[i].pdrr_status  = 0;
+			results[i].pdrr_outcome = POOL_DISCARD_ACCEPTED;
+		}
+	}
+	*result_nr = nr;
+	return 0;
+}
+
+void
+mock_ds_mgmt_pool_discard_setup(void)
+{
+	ds_mgmt_pool_discard_return = 0;
+	uuid_clear(ds_mgmt_pool_discard_uuid);
+	ds_mgmt_pool_discard_nranks        = 0;
+	ds_mgmt_pool_discard_quiesce_sec   = 0;
+	ds_mgmt_pool_discard_results_out   = NULL;
+	ds_mgmt_pool_discard_result_nr_out = UINT32_MAX;
+	memset(ds_mgmt_pool_discard_ranks, 0, sizeof(ds_mgmt_pool_discard_ranks));
+}
+
+int                             ds_mgmt_pool_discard_query_return;
+uuid_t                          ds_mgmt_pool_discard_query_uuid;
+uint32_t                        ds_mgmt_pool_discard_query_nranks;
+struct pool_discard_rank_state *ds_mgmt_pool_discard_query_states_out;
+uint32_t                        ds_mgmt_pool_discard_query_states_nr_out = UINT32_MAX;
+int
+ds_mgmt_pool_discard_query(uuid_t pool_uuid, d_rank_list_t *svc_ranks, d_rank_list_t *ranks,
+			   struct pool_discard_rank_state *states, uint32_t *states_nr)
+{
+	uint32_t i;
+	uint32_t nr;
+
+	*states_nr = 0;
+	uuid_copy(ds_mgmt_pool_discard_query_uuid, pool_uuid);
+	ds_mgmt_pool_discard_query_nranks = ranks->rl_nr;
+	if (ds_mgmt_pool_discard_query_return != 0)
+		return ds_mgmt_pool_discard_query_return;
+
+	nr = ranks->rl_nr;
+	if (ds_mgmt_pool_discard_query_states_nr_out != UINT32_MAX)
+		nr = ds_mgmt_pool_discard_query_states_nr_out;
+	D_ASSERT(nr <= ranks->rl_nr);
+	for (i = 0; i < nr; i++) {
+		if (ds_mgmt_pool_discard_query_states_out != NULL)
+			states[i] = ds_mgmt_pool_discard_query_states_out[i];
+		else
+			states[i].pdrs_rank = ranks->rl_ranks[i];
+	}
+	*states_nr = nr;
+	return 0;
+}
+
+void
+mock_ds_mgmt_pool_discard_query_setup(void)
+{
+	ds_mgmt_pool_discard_query_return = 0;
+	uuid_clear(ds_mgmt_pool_discard_query_uuid);
+	ds_mgmt_pool_discard_query_nranks        = 0;
+	ds_mgmt_pool_discard_query_states_out    = NULL;
+	ds_mgmt_pool_discard_query_states_nr_out = UINT32_MAX;
+}
+
 int     ds_mgmt_pool_extend_return;
 uuid_t  ds_mgmt_pool_extend_uuid;
 int

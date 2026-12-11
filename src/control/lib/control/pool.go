@@ -1116,6 +1116,251 @@ func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanks
 	return getPoolRanksResp(ctx, rpcClient, req, poolReintegrateRank)
 }
 
+// PoolDiscardReq contains the inputs for a pool discard request: emptying
+// DOWN/DOWNOUT ranks and optionally waiting for NVMe garbage collection, as a
+// preparation step before their reintegration. The discard always covers all
+// targets of each rank; early reintegration skips the remaining quiesce.
+type PoolDiscardReq struct {
+	poolRequest
+	ID         string          `json:"id"`
+	Ranks      []ranklist.Rank `json:"ranks"`
+	QuiesceSec uint32          `json:"quiesce_sec"`
+}
+
+const (
+	PoolDiscardOutcomeUnknown  = uint32(mgmtpb.PoolDiscardResp_RankResult_UNKNOWN)
+	PoolDiscardOutcomeAccepted = uint32(mgmtpb.PoolDiscardResp_RankResult_ACCEPTED)
+	PoolDiscardOutcomeReused   = uint32(mgmtpb.PoolDiscardResp_RankResult_REUSED)
+	PoolDiscardOutcomeRejected = uint32(mgmtpb.PoolDiscardResp_RankResult_REJECTED)
+	PoolDiscardOutcomeNotSent  = uint32(mgmtpb.PoolDiscardResp_RankResult_NOT_SENT)
+)
+
+type PoolDiscardRankResult struct {
+	Rank    ranklist.Rank `json:"rank"`
+	Status  int32         `json:"status"`
+	Outcome uint32        `json:"outcome"`
+}
+
+type PoolDiscardResp struct {
+	Results []*PoolDiscardRankResult `json:"results"`
+}
+
+func (resp *PoolDiscardResp) Errors() error {
+	if resp == nil {
+		return errors.Errorf("nil %T", resp)
+	}
+	if len(resp.Results) == 0 {
+		return errors.New("no pool discard submission results")
+	}
+
+	ranks := ranklist.NewRankSet()
+	for _, result := range resp.Results {
+		if result == nil {
+			return errors.New("nil pool discard submission result")
+		}
+		if result.Status == 0 && (result.Outcome == PoolDiscardOutcomeAccepted ||
+			result.Outcome == PoolDiscardOutcomeReused) {
+			continue
+		}
+		ranks.Add(result.Rank)
+	}
+	if ranks.Count() > 0 {
+		return errors.Errorf("pool discard acceptance not confirmed on rank(s) %s", ranks.RangedString())
+	}
+	return nil
+}
+
+// PoolDiscard starts an admin-initiated discard of DOWN/DOWNOUT ranks. The
+// discard (and the follow-up NVMe GC quiesce) runs asynchronously on the
+// involved ranks; poll the progress with PoolDiscardQuery.
+func PoolDiscard(ctx context.Context, rpcClient UnaryInvoker, req *PoolDiscardReq) (*PoolDiscardResp, error) {
+	if req == nil {
+		return nil, errors.New("nil request")
+	}
+	if req.ID == "" {
+		return nil, errors.New("empty pool id")
+	}
+	if len(req.Ranks) == 0 {
+		return nil, errors.New("no ranks in request")
+	}
+	if req.QuiesceSec > daos.PoolDiscardMaxQuiesceSec {
+		return nil, errors.Errorf("quiesce-sec must not exceed %d", daos.PoolDiscardMaxQuiesceSec)
+	}
+
+	ranks := ranklist.RankSetFromRanks(req.Ranks)
+	pbReq := &mgmtpb.PoolDiscardReq{
+		Sys:        req.getSystem(rpcClient),
+		Id:         req.ID,
+		Ranks:      ranklist.RanksToUint32(ranks.Ranks()),
+		QuiesceSec: req.QuiesceSec,
+	}
+
+	req.setRPC(func(ctx context.Context, conn *grpc.ClientConn) (proto.Message, error) {
+		return mgmtpb.NewMgmtSvcClient(conn).PoolDiscard(ctx, pbReq)
+	})
+	submissionError := func(err error) error {
+		return errors.Wrap(err, "pool discard submission failed; some ranks may have accepted the request; "+
+			"check 'query-discard' before resubmitting")
+	}
+
+	rpcClient.Debugf("Discard DAOS pool ranks request: %s\n", pbUtil.Debug(pbReq))
+	ur, err := rpcClient.InvokeUnaryRPC(ctx, req)
+	if err != nil {
+		return nil, submissionError(err)
+	}
+
+	msResp, err := ur.getMSResponse()
+	if err != nil {
+		return nil, submissionError(err)
+	}
+	pbResp, ok := msResp.(*mgmtpb.PoolDiscardResp)
+	if !ok || pbResp == nil {
+		return nil, submissionError(errors.New("unable to extract PoolDiscardResp from MS response"))
+	}
+	rpcClient.Debugf("Discard DAOS pool ranks response: %+v\n", *pbResp)
+
+	if s := daos.Status(pbResp.Status); s != daos.Success {
+		return nil, submissionError(s)
+	}
+
+	if len(pbResp.Results) != ranks.Count() {
+		return nil, submissionError(errors.Errorf("expected %d discard results, got %d", ranks.Count(), len(pbResp.Results)))
+	}
+	resp := &PoolDiscardResp{Results: make([]*PoolDiscardRankResult, 0, ranks.Count())}
+	for _, result := range pbResp.Results {
+		if result == nil || !ranks.Contains(ranklist.Rank(result.Rank)) {
+			return nil, submissionError(errors.Errorf("invalid discard result for some rank"))
+		}
+		ranks.Delete(ranklist.Rank(result.Rank))
+		accepted := false
+		switch uint32(result.Outcome) {
+		case PoolDiscardOutcomeAccepted, PoolDiscardOutcomeReused:
+			accepted = true
+		case PoolDiscardOutcomeUnknown, PoolDiscardOutcomeRejected, PoolDiscardOutcomeNotSent:
+		default:
+			return nil, submissionError(errors.Errorf("invalid discard outcome %d for rank %d", result.Outcome, result.Rank))
+		}
+		if (result.Status == 0) != accepted {
+			return nil, submissionError(errors.Errorf("invalid discard status %d for rank %d outcome %d", result.Status, result.Rank, result.Outcome))
+		}
+		resp.Results = append(resp.Results, &PoolDiscardRankResult{
+			Rank:    ranklist.Rank(result.Rank),
+			Status:  result.Status,
+			Outcome: uint32(result.Outcome),
+		})
+	}
+	return resp, nil
+}
+
+// Phase of the local discard flow of one rank (PoolDiscardRankState.Phase),
+// mirroring the wire enum (PoolDiscardQueryResp.RankState.Phase) so that the
+// client stays aligned with the server by construction.
+const (
+	// PoolDiscardNever indicates no discard has run since the engine started.
+	PoolDiscardNever = uint32(mgmtpb.PoolDiscardQueryResp_RankState_NEVER)
+	// PoolDiscardDiscarding indicates the VOS discard is in progress.
+	PoolDiscardDiscarding = uint32(mgmtpb.PoolDiscardQueryResp_RankState_DISCARDING)
+	// PoolDiscardQuiescing indicates the discard is done and the rank is
+	// waiting for the NVMe garbage collection to settle.
+	PoolDiscardQuiescing = uint32(mgmtpb.PoolDiscardQueryResp_RankState_QUIESCING)
+	// PoolDiscardDone indicates cleanup succeeded and quiesce ended or was skipped.
+	PoolDiscardDone = uint32(mgmtpb.PoolDiscardQueryResp_RankState_DONE)
+	// PoolDiscardFailed indicates the last discard failed (see Status).
+	PoolDiscardFailed = uint32(mgmtpb.PoolDiscardQueryResp_RankState_FAILED)
+)
+
+// Source of the recorded discard, retained after completion.
+const (
+	PoolDiscardSourceUnknown   = uint32(mgmtpb.PoolDiscardQueryResp_RankState_UNKNOWN)
+	PoolDiscardSourceManual    = uint32(mgmtpb.PoolDiscardQueryResp_RankState_MANUAL)
+	PoolDiscardSourceAutomatic = uint32(mgmtpb.PoolDiscardQueryResp_RankState_AUTOMATIC)
+)
+
+// PoolDiscardRankState describes the last local discard state of one rank.
+type PoolDiscardRankState struct {
+	Rank        ranklist.Rank `json:"rank"`
+	QueryStatus int32         `json:"query_status"`
+	Phase       uint32        `json:"phase"`        // see the PoolDiscard* constants
+	DoneAgeSec  uint64        `json:"done_age_sec"` // only valid when Phase is done
+	Status      int32         `json:"status"`       // DAOS error code; only valid when Phase is failed
+	MapVersion  uint32        `json:"map_version"`  // manual: leader validation; automatic: local snapshot; 0: unknown
+	Source      uint32        `json:"source"`       // see the PoolDiscardSource* constants
+}
+
+// PoolDiscardQueryReq contains the inputs for a pool discard query.
+type PoolDiscardQueryReq struct {
+	poolRequest
+	ID    string          `json:"id"`
+	Ranks []ranklist.Rank `json:"ranks"`
+}
+
+// PoolDiscardQueryResp returns the per-rank discard progress.
+type PoolDiscardQueryResp struct {
+	States []*PoolDiscardRankState `json:"states"`
+}
+
+// PoolDiscardQuery collects the per-rank state of the last local discard,
+// whether manual or automatic.
+func PoolDiscardQuery(ctx context.Context, rpcClient UnaryInvoker, req *PoolDiscardQueryReq) (*PoolDiscardQueryResp, error) {
+	if req == nil {
+		return nil, errors.New("nil request")
+	}
+	if req.ID == "" {
+		return nil, errors.New("empty pool id")
+	}
+	if len(req.Ranks) == 0 {
+		return nil, errors.New("no ranks in request")
+	}
+
+	ranks := ranklist.RankSetFromRanks(req.Ranks)
+	pbReq := &mgmtpb.PoolDiscardQueryReq{
+		Sys:   req.getSystem(rpcClient),
+		Id:    req.ID,
+		Ranks: ranklist.RanksToUint32(ranks.Ranks()),
+	}
+
+	req.setRPC(func(ctx context.Context, conn *grpc.ClientConn) (proto.Message, error) {
+		return mgmtpb.NewMgmtSvcClient(conn).PoolDiscardQuery(ctx, pbReq)
+	})
+
+	rpcClient.Debugf("Query DAOS pool discard request: %s\n", pbUtil.Debug(pbReq))
+	ur, err := rpcClient.InvokeUnaryRPC(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	pbResp := new(mgmtpb.PoolDiscardQueryResp)
+	if err := convertMSResponse(ur, pbResp); err != nil {
+		return nil, err
+	}
+	rpcClient.Debugf("Query DAOS pool discard response: %+v\n", *pbResp)
+
+	if s := daos.Status(pbResp.Status); s != daos.Success {
+		return nil, errors.Wrap(s, "pool discard query failed")
+	}
+
+	if len(pbResp.States) != ranks.Count() {
+		return nil, errors.Errorf("expected %d discard query states, got %d", ranks.Count(), len(pbResp.States))
+	}
+	resp := &PoolDiscardQueryResp{States: make([]*PoolDiscardRankState, 0, ranks.Count())}
+	for _, s := range pbResp.States {
+		if s == nil || !ranks.Contains(ranklist.Rank(s.Rank)) {
+			return nil, errors.Errorf("invalid discard query state for some rank")
+		}
+		ranks.Delete(ranklist.Rank(s.Rank))
+		resp.States = append(resp.States, &PoolDiscardRankState{
+			Rank:        ranklist.Rank(s.Rank),
+			QueryStatus: s.QueryStatus,
+			Phase:       uint32(s.Phase),
+			DoneAgeSec:  s.DoneAgeSec,
+			Status:      s.Status,
+			MapVersion:  s.MapVersion,
+			Source:      uint32(s.Source),
+		})
+	}
+	return resp, nil
+}
+
 // ListPoolsReq contains the inputs for the list pools command.
 type ListPoolsReq struct {
 	unaryRequest

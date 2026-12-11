@@ -865,6 +865,65 @@ func TestDmg_PoolCommands(t *testing.T) {
 			nil,
 		},
 		{
+			"Discard ranks with default quiesce",
+			"pool discard 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 0,2",
+			strings.Join([]string{
+				printRequest(t, &control.PoolDiscardReq{
+					ID:         "031bcaf8-f0f5-42ef-b3c5-ee048676dceb",
+					Ranks:      []ranklist.Rank{0, 2},
+					QuiesceSec: 180,
+				}),
+			}, " "),
+			nil,
+		},
+		{
+			"Discard ranks with no quiesce",
+			"pool discard 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 1 --quiesce-sec 0",
+			strings.Join([]string{
+				printRequest(t, &control.PoolDiscardReq{
+					ID:         "031bcaf8-f0f5-42ef-b3c5-ee048676dceb",
+					Ranks:      []ranklist.Rank{1},
+					QuiesceSec: 0,
+				}),
+			}, " "),
+			nil,
+		},
+		{
+			"Discard ranks with maximum quiesce",
+			"pool discard 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 1 --quiesce-sec 1800",
+			strings.Join([]string{
+				printRequest(t, &control.PoolDiscardReq{
+					ID:         "031bcaf8-f0f5-42ef-b3c5-ee048676dceb",
+					Ranks:      []ranklist.Rank{1},
+					QuiesceSec: daos.PoolDiscardMaxQuiesceSec,
+				}),
+			}, " "),
+			nil,
+		},
+		{
+			"Discard rejects excessive quiesce",
+			"pool discard 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 1 --quiesce-sec 1801",
+			"",
+			errors.New("quiesce-sec must not exceed 1800"),
+		},
+		{
+			"Discard rejects target idx",
+			"pool discard 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 1 --target-idx 1,2",
+			"",
+			errors.New("unknown flag `target-idx'"),
+		},
+		{
+			"Query the discard progress of ranks",
+			"pool query-discard 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 0,1",
+			strings.Join([]string{
+				printRequest(t, &control.PoolDiscardQueryReq{
+					ID:    "031bcaf8-f0f5-42ef-b3c5-ee048676dceb",
+					Ranks: []ranklist.Rank{0, 1},
+				}),
+			}, " "),
+			nil,
+		},
+		{
 			"Destroy pool with force",
 			"pool destroy 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --force",
 			strings.Join([]string{
@@ -1449,6 +1508,89 @@ func TestDmg_PoolCommands(t *testing.T) {
 			errors.New("Unknown command"),
 		},
 	})
+}
+
+func TestDmg_PoolDiscardCmd_PartialJSON(t *testing.T) {
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+	pbResp := &mgmtpb.PoolDiscardResp{Results: []*mgmtpb.PoolDiscardResp_RankResult{
+		{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+		{Rank: 2, Outcome: mgmtpb.PoolDiscardResp_RankResult_REJECTED, Status: int32(daos.MiscError)},
+	}}
+	cmd := new(poolDiscardCmd)
+	cmd.setInvoker(control.NewMockInvoker(log, &control.MockInvokerConfig{
+		UnaryResponse: control.MockMSResponse("host1", nil, pbResp),
+	}))
+	cmd.SetLog(log)
+	if err := cmd.Args.Pool.UnmarshalFlag(test.MockUUID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.RankList.UnmarshalFlag("1-2"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	cmd.EnableJSONOutput(&out, nil)
+	expErr := errors.New("pool discard acceptance not confirmed on rank(s) 2")
+	test.CmpErr(t, expErr, cmd.Execute(nil))
+	var got struct {
+		Response *control.PoolDiscardResp `json:"response"`
+		Error    *string                  `json:"error"`
+		Status   int                      `json:"status"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	expected := &control.PoolDiscardResp{Results: []*control.PoolDiscardRankResult{
+		{Rank: 1, Outcome: control.PoolDiscardOutcomeAccepted},
+		{Rank: 2, Outcome: control.PoolDiscardOutcomeRejected, Status: int32(daos.MiscError)},
+	}}
+	if diff := cmp.Diff(expected, got.Response); diff != "" {
+		t.Fatalf("unexpected JSON response (-want, +got):\n%s", diff)
+	}
+	if got.Error == nil || !strings.Contains(*got.Error, expErr.Error()) || got.Status == 0 {
+		t.Fatalf("partial submission lost error/status: %+v", got)
+	}
+}
+
+func TestDmg_PoolQueryDiscardCmd_QueryFailure(t *testing.T) {
+	log, buf := logging.NewTestCommandLineLogger()
+	log.WithLogLevel(logging.LogLevelInfo)
+	defer test.ShowBufferOnFailure(t, buf)
+	pbResp := &mgmtpb.PoolDiscardQueryResp{States: []*mgmtpb.PoolDiscardQueryResp_RankState{
+		{
+			Rank: 1, Phase: mgmtpb.PoolDiscardQueryResp_RankState_DONE, DoneAgeSec: 42,
+			Source: mgmtpb.PoolDiscardQueryResp_RankState_MANUAL, MapVersion: 7,
+		},
+		{
+			Rank: 2, QueryStatus: int32(daos.MiscError),
+			Phase: mgmtpb.PoolDiscardQueryResp_RankState_DONE, DoneAgeSec: 999,
+			Source: mgmtpb.PoolDiscardQueryResp_RankState_MANUAL, MapVersion: 99,
+		},
+	}}
+	cmd := new(poolQueryDiscardCmd)
+	cmd.setInvoker(control.NewMockInvoker(log, &control.MockInvokerConfig{
+		UnaryResponse: control.MockMSResponse("host1", nil, pbResp),
+	}))
+	cmd.SetLog(log)
+	if err := cmd.Args.Pool.UnmarshalFlag(test.MockUUID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.RankList.UnmarshalFlag("1-2"); err != nil {
+		t.Fatal(err)
+	}
+	test.CmpErr(t, nil, cmd.Execute(nil))
+	text := buf.String()
+	for _, line := range []string{
+		"rank 1: done (42 sec ago); source manual, leader map version 7",
+		fmt.Sprintf("rank 2: query failed: %s; discard state unknown", daos.MiscError),
+	} {
+		if strings.Count(text, line) != 1 {
+			t.Fatalf("missing or duplicated query result %q in %q", line, text)
+		}
+	}
+	if strings.Contains(text, "999") || strings.Contains(text, "version 99") {
+		t.Fatalf("query failure interpreted stale discard metadata: %q", text)
+	}
 }
 
 func TestPoolGetACLToFile_Success(t *testing.T) {
