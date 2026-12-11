@@ -67,6 +67,7 @@
 	X(RAS_DEVICE_LINK_SPEED_CHANGED, "device_link_speed_changed")                              \
 	X(RAS_DEVICE_LINK_WIDTH_CHANGED, "device_link_width_changed")                              \
 	X(RAS_OBJ_CSUM_ERR, "obj_csum_error")                                                      \
+	X(RAS_DEVICE_SMD_STALE, "device_smd_stale")                                                \
 	X(RAS_DEVICE_LED_SET, "device_led_set")
 
 /** Define RAS event enum */

@@ -1411,6 +1411,67 @@ error:
 	return rc;
 }
 
+/*
+ * Count the devices which aren't known to SMD, i.e. aren't assigned to any target, and return the
+ * first one in @first.
+ */
+static int
+count_unassigned_bdevs(struct bio_bdev **first)
+{
+	struct bio_bdev     *d_bdev;
+	struct smd_dev_info *dev_info = NULL;
+	int                  rc, cnt = 0;
+
+	*first = NULL;
+	d_list_for_each_entry(d_bdev, &nvme_glb.bd_bdevs, bb_link) {
+		rc = smd_dev_get_by_id(d_bdev->bb_uuid, &dev_info);
+		if (rc == 0) {
+			smd_dev_free_info(dev_info);
+			continue;
+		}
+		/* Other failures are logged by SMD and don't prove the device is unassigned */
+		if (rc != -DER_NONEXIST)
+			continue;
+
+		if (*first == NULL)
+			*first = d_bdev;
+		cnt++;
+	}
+
+	return cnt;
+}
+
+/*
+ * Unassigned devices (see count_unassigned_bdevs()) showing up while the assigned device @dev_info
+ * is missing from the bdev list means the SSD was most likely replaced and the SMD entry is stale.
+ * Raise the RAS event in that case. The replacement can only be named when there is a single
+ * unassigned device, otherwise report how many there are. This is only a guess: any unassigned
+ * SSD (e.g. an idle one) matches, even if the assigned SSD was merely unplugged.
+ */
+static void
+notify_smd_stale(struct smd_dev_info *dev_info, int tgt_id, enum smd_dev_type st)
+{
+	struct bio_bdev *new_bdev;
+	int              cnt = count_unassigned_bdevs(&new_bdev);
+
+	if (cnt == 0)
+		return;
+
+	if (cnt > 1) {
+		ras_notify_eventf(RAS_DEVICE_SMD_STALE, RAS_TYPE_INFO, RAS_SEV_ERROR, NULL, NULL,
+				  NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+				  "SMD stale: dev " DF_UUIDF
+				  " (tgt:%d type:%d), %d unassigned devices present",
+				  DP_UUID(dev_info->sdi_id), tgt_id, st, cnt);
+		return;
+	}
+
+	ras_notify_eventf(RAS_DEVICE_SMD_STALE, RAS_TYPE_INFO, RAS_SEV_ERROR, NULL, NULL, NULL,
+			  NULL, NULL, NULL, NULL, NULL, NULL,
+			  "SMD stale: dev " DF_UUIDF " (tgt:%d type:%d) replaced by " DF_UUIDF,
+			  DP_UUID(dev_info->sdi_id), tgt_id, st, DP_UUID(new_bdev->bb_uuid));
+}
+
 static struct bio_bdev *
 assign_xs_bdev(struct bio_xs_context *ctxt, int tgt_id, enum smd_dev_type st,
 	       unsigned int *dev_state)
@@ -1450,17 +1511,21 @@ assign_xs_bdev(struct bio_xs_context *ctxt, int tgt_id, enum smd_dev_type st,
 	 *    configuration but old SMD data are not erased) or corrupted.
 	 * 2. The device is not plugged.
 	 *
-	 * We can't differentiate these two cases for now, so let's just abort
-	 * starting and ask admin to plug the device or fix the SMD manually.
+	 * We can't reliably differentiate these two cases, so let's report the device as unplugged,
+	 * plus a stale SMD if a replacement device is present (see notify_smd_stale()), and abort
+	 * starting, which makes the engine exit. Then ask admin to plug the device or fix the SMD
+	 * manually.
 	 */
 	d_bdev = lookup_dev_by_id(dev_info->sdi_id);
-	if (d_bdev == NULL)
+	if (d_bdev == NULL) {
 		ras_notify_eventf(RAS_DEVICE_UNPLUGGED, RAS_TYPE_INFO, RAS_SEV_ERROR, NULL, NULL,
 				  NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 				  "Device: " DF_UUID " "
 				  "[model:%s, serial:%s] for target:%d type:%d is unplugged",
 				  DP_UUID(dev_info->sdi_id), dev_info->sdi_model,
 				  dev_info->sdi_serial, tgt_id, st);
+		notify_smd_stale(dev_info, tgt_id, st);
+	}
 	smd_dev_free_info(dev_info);
 
 	return d_bdev;
