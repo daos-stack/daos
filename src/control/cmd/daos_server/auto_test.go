@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2022-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -570,6 +570,7 @@ func TestDaosServer_Auto_confGen(t *testing.T) {
 					return x.Equals(y)
 				}),
 				cmpopts.IgnoreUnexported(
+					security.TransportConfig{},
 					security.CertificateConfig{},
 					config.Server{},
 				),
