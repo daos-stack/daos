@@ -949,6 +949,7 @@ dtx_handle_init(struct dtx_id *dti, daos_handle_t xoh, struct dtx_epoch *epoch, 
 	dth->dth_prepared           = (flags & DTX_PREPARED) ? 1 : 0;
 	dth->dth_epoch_owner        = (flags & DTX_EPOCH_OWNER) ? 1 : 0;
 	dth->dth_aborted            = 0;
+	dth->dth_delay_aborted      = 0;
 	dth->dth_already            = 0;
 	dth->dth_need_validation    = 0;
 	dth->dth_local              = (flags & DTX_LOCAL) ? 1 : 0;
