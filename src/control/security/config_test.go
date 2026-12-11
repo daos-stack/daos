@@ -26,6 +26,7 @@ import (
 
 	"github.com/daos-stack/daos/src/control/common/test"
 	"github.com/daos-stack/daos/src/control/fault"
+	sectest "github.com/daos-stack/daos/src/control/security/test"
 )
 
 func InsecureTC() *TransportConfig {
@@ -379,6 +380,70 @@ func TestPublicKey(t *testing.T) {
 	}
 }
 
+func TestSecurity_TransportConfig_CAPool(t *testing.T) {
+	rootPEM, rootKey := sectest.NewCA(t, "DAOS Test Root", nil, nil)
+	otherPEM, _ := sectest.NewCA(t, "Other Root", nil, nil)
+	bothRoots := certPool(sectest.ParseCert(t, rootPEM))
+	bothRoots.AddCert(sectest.ParseCert(t, otherPEM))
+
+	for name, tc := range map[string]struct {
+		caPEM   []byte
+		expPool *x509.CertPool
+	}{
+		"insecure": {},
+		"one CA": {
+			caPEM:   rootPEM,
+			expPool: certPool(sectest.ParseCert(t, rootPEM)),
+		},
+		"trailing blank line": {
+			caPEM:   append(bytes.Clone(rootPEM), '\n'),
+			expPool: certPool(sectest.ParseCert(t, rootPEM)),
+		},
+		"two CAs": {
+			caPEM:   append(bytes.Clone(rootPEM), otherPEM...),
+			expPool: bothRoots,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, cleanup := test.CreateTestDir(t)
+			defer cleanup()
+
+			cfg := InsecureTC()
+			if tc.caPEM != nil {
+				cfg = DefaultAgentTransportConfig()
+				cfg.CARootPath, cfg.CertificatePath, cfg.PrivateKeyPath =
+					sectest.WriteTransportCerts(t, dir, tc.caPEM, rootKey)
+			}
+
+			pool, err := cfg.CAPool()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !pool.Equal(tc.expPool) {
+				t.Fatalf("unexpected CA pool for %s", name)
+			}
+		})
+	}
+}
+
+func TestSecurity_TransportConfig_Validate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg    *TransportConfig
+		expErr error
+	}{
+		"nil":             {expErr: errors.New("nil TransportConfig")},
+		"default":         {cfg: DefaultServerTransportConfig()},
+		"zero skew":       {cfg: &TransportConfig{}},
+		"one second skew": {cfg: &TransportConfig{CertificateConfig: CertificateConfig{CertMaxClockSkew: time.Second}}},
+		"negative skew":   {cfg: &TransportConfig{CertificateConfig: CertificateConfig{CertMaxClockSkew: -time.Second}}, expErr: errors.New("must not be negative")},
+		"sub-second skew": {cfg: &TransportConfig{CertificateConfig: CertificateConfig{CertMaxClockSkew: 300}}, expErr: errors.New("below 1s")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			test.CmpErr(t, tc.expErr, tc.cfg.Validate())
+		})
+	}
+}
+
 func TestSecurity_DefaultTransportConfigs(t *testing.T) {
 	for name, tc := range map[string]struct {
 		genTransportConfig func() *TransportConfig
@@ -418,6 +483,8 @@ func TestSecurity_DefaultTransportConfigs(t *testing.T) {
 					CertificatePath: defaultServerCert,
 					PrivateKeyPath:  defaultServerKey,
 					maxKeyPerms:     MaxUserOnlyKeyPerm,
+
+					CertMaxClockSkew: DefaultCertMaxClockSkew,
 				},
 			},
 		},

@@ -152,6 +152,24 @@ type CertificateConfig struct {
 	caPool          *x509.CertPool   `yaml:"-"`
 	maxKeyPerms     fs.FileMode      `yaml:"-"`
 	verifyTime      time.Time        `yaml:"-"` // for testing
+
+	CertMaxClockSkew time.Duration `yaml:"cert_max_clock_skew,omitempty"`
+}
+
+// Validate checks the TransportConfig for valid values.
+func (tc *TransportConfig) Validate() error {
+	if tc == nil {
+		return errors.New("nil TransportConfig")
+	}
+	if tc.CertMaxClockSkew < 0 {
+		return errors.Errorf("cert_max_clock_skew must not be negative (got %s)",
+			tc.CertMaxClockSkew)
+	}
+	if s := tc.CertMaxClockSkew; s > 0 && s < time.Second {
+		return errors.Errorf("cert_max_clock_skew %s is below 1s; bare integers "+
+			"parse as nanoseconds, use a unit suffix (e.g. 300s)", s)
+	}
+	return nil
 }
 
 // DefaultAgentTransportConfig provides a default transport config disabling
@@ -206,6 +224,8 @@ func DefaultServerTransportConfig() *TransportConfig {
 			tlsKeypair:      nil,
 			caPool:          nil,
 			maxKeyPerms:     MaxUserOnlyKeyPerm,
+
+			CertMaxClockSkew: DefaultCertMaxClockSkew,
 		},
 	}
 }
@@ -267,6 +287,19 @@ func (tc *TransportConfig) ReloadCertData() error {
 	tc.tlsKeypair = nil
 	tc.caPool = nil
 	return tc.PreLoadCertData()
+}
+
+// CAPool returns the CA certificates loaded into the TransportConfig.
+func (tc *TransportConfig) CAPool() (*x509.CertPool, error) {
+	if tc.AllowInsecure {
+		return nil, nil
+	}
+	if tc.tlsKeypair == nil || tc.caPool == nil {
+		if err := tc.ReloadCertData(); err != nil {
+			return nil, err
+		}
+	}
+	return tc.caPool, nil
 }
 
 // PrivateKey returns the private key stored in the certificates loaded into the TransportConfig

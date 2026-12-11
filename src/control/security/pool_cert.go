@@ -126,16 +126,15 @@ func CheckPoolCAIdentity(cert *x509.Certificate, poolUUID uuid.UUID) error {
 }
 
 // VerifyPoolCAChain confirms cert chains to the DAOS CA.
-func VerifyPoolCAChain(cert, root *x509.Certificate) error {
-	if root == nil {
+func VerifyPoolCAChain(cert *x509.Certificate, roots *x509.CertPool) error {
+	// Nil roots would mean the host's trust store to crypto/x509.
+	if roots == nil {
 		return errors.Wrap(ErrInvalidInput, "no trust anchor")
 	}
-	pool := x509.NewCertPool()
-	pool.AddCert(root)
 
 	// Only the chain to the DAOS CA matters here; usage is enforced at connect.
 	_, err := cert.Verify(x509.VerifyOptions{
-		Roots:     pool,
+		Roots:     roots,
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
 	if err != nil {
