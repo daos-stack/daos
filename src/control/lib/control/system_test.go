@@ -2000,6 +2000,54 @@ func TestControl_SystemJoin_NonRetryableErrors(t *testing.T) {
 	}
 }
 
+func TestControl_SystemJoin_OnRetry(t *testing.T) {
+	for name, tc := range map[string]struct {
+		responses []*UnaryResponse
+		expErr    error
+		expRetry  []error
+	}{
+		"called once per retried attempt": {
+			responses: []*UnaryResponse{
+				MockMSResponse("", FaultConnectionNetUnreachable(""), nil),
+				MockMSResponse("", nil, &mgmtpb.JoinResp{Rank: 42}),
+			},
+			expRetry: []error{FaultConnectionNetUnreachable("")},
+		},
+		"not called when the join succeeds at once": {
+			responses: []*UnaryResponse{
+				MockMSResponse("", nil, &mgmtpb.JoinResp{Rank: 42}),
+			},
+		},
+		"not called for a non-retryable error": {
+			responses: []*UnaryResponse{
+				MockMSResponse("", FaultConnectionNoRoute("10.0.0.1"), nil),
+			},
+			expErr: FaultConnectionNoRoute("10.0.0.1"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(name)
+			defer test.ShowBufferOnFailure(t, buf)
+
+			client := NewMockInvoker(log, &MockInvokerConfig{
+				UnaryResponseSet: tc.responses,
+			})
+
+			var gotRetry []error
+			req := &SystemJoinReq{
+				OnRetry: func(err error) { gotRetry = append(gotRetry, err) },
+			}
+			_, gotErr := SystemJoin(test.Context(t), client, req)
+			test.CmpErr(t, tc.expErr, gotErr)
+
+			test.AssertEqual(t, len(tc.expRetry), len(gotRetry), "number of OnRetry calls")
+			for i := range gotRetry {
+				test.CmpErr(t, tc.expRetry[i], gotRetry[i])
+			}
+		})
+	}
+}
+
 func TestControl_SystemJoin_Timeouts(t *testing.T) {
 	for name, tc := range map[string]struct {
 		mic     *MockInvokerConfig

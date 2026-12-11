@@ -138,6 +138,8 @@ type SystemJoinReq struct {
 	Incarnation          uint64              `json:"incarnation"`
 	CheckMode            bool                `json:"check_mode"`
 	Replace              bool                `json:"replace"`
+	// OnRetry, if set, is called with the error each time the join is retried.
+	OnRetry func(error) `json:"-"`
 }
 
 // MarshalJSON packs SystemJoinResp struct into a JSON message.
@@ -200,12 +202,21 @@ func SystemJoin(ctx context.Context, rpcClient UnaryInvoker, req *SystemJoinReq)
 	})
 	req.SetTimeout(SystemJoinTimeout)
 	req.retryTimeout = SystemJoinRetryTimeout
+	var lastErr error
 	req.retryTestFn = func(err error, _ uint) bool {
 		switch {
-		case IsRetryableConnErr(err), system.IsNotReady(err):
+		case IsRetryableConnErr(err), system.IsNotReady(err), err == errNoMsResponse:
+			lastErr = err
 			return true
 		}
-		return err == errNoMsResponse
+		return false
+	}
+	if req.OnRetry != nil {
+		// Called once per retried attempt, right after retryTestFn accepted lastErr.
+		req.retryFn = func(context.Context, uint) error {
+			req.OnRetry(lastErr)
+			return errNoRetryHandler
+		}
 	}
 	rpcClient.Debugf("DAOS system join request: %+v", pbReq)
 
