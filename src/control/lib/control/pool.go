@@ -1079,7 +1079,12 @@ func PoolExtend(ctx context.Context, rpcClient UnaryInvoker, req *PoolExtendReq)
 		return err
 	}
 
-	return errors.Wrap(ur.getMSError(), "pool extend failed")
+	err = ur.getMSError()
+	if errors.Cause(err) == daos.Exists {
+		err = errors.Wrap(err, "some ranks are already in the pool, specify only new ranks")
+	}
+
+	return errors.Wrap(err, "pool extend failed")
 }
 
 // Implements poolRankOpSig.
