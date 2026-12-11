@@ -475,6 +475,26 @@ func TestControl_StorageFormat(t *testing.T) {
 			},
 			expResponse: new(StorageFormatResp),
 		},
+		"ms connection failure wrapped by convertMSResponse is swallowed": {
+			// FaultConnectionNoRoute exercises the wrapped connection-failure path
+			// without triggering SystemQuery's automatic retry logic. When retryable
+			// fault is used the retry uses up the mock response and so the format
+			// caller doesn't swallow the wrapped fault.
+			mic: &MockInvokerConfig{
+				UnaryResponseSet: []*UnaryResponse{
+					MockMSResponse("", FaultConnectionNoRoute("host1"), nil),
+					{
+						Responses: []*HostResponse{
+							{
+								Addr:    "host1",
+								Message: &ctlpb.StorageFormatResp{},
+							},
+						},
+					},
+				},
+			},
+			expResponse: MockFormatResp(t, MockFormatConf{Hosts: 1}),
+		},
 		"nil message": {
 			mic: &MockInvokerConfig{
 				UnaryResponseSet: []*UnaryResponse{
