@@ -73,10 +73,11 @@ class FaultCatalog:
 
     # these faults have a very specific requirements which are not supported by this script
     UNSUPPORTED_FAULTS = [
-        "DLCK_MOCK_NOT_IN_DAOS_SERVER_GROUP",
+        "DLCK_FAULT_GETGRNAM",
         "DLCK_MOCK_NO_DAOS_SERVER_GROUP",
         "DLCK_FAULT_GETGROUPS",
-        "DLCK_FAULT_GETGRNAM"]
+        "DLCK_MOCK_NOT_IN_DAOS_SERVER_GROUP",
+    ]
 
     DISABLED_FAULTS = [
         # add here if necessary
