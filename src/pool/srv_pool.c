@@ -7801,7 +7801,7 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 	if (rc != 0) {
 		DL_ERROR(rc, DF_UUID": failed to remove undesired pool service replicas",
 			 DP_UUID(svc->ps_uuid));
-		goto out_map;
+		goto out_map_buf;
 	}
 
 	rc = rdb_tx_commit(&tx);
