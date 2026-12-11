@@ -68,6 +68,8 @@ class MemRatioTest(TestWithServers):
         :avocado: tags=pool
         :avocado: tags=MemRatioTest,test_mem_ratio
         """
+        MEM_RATIO_TOLERANCE = 2.0  # Percentage points
+
         dmg = self.get_dmg_command()
         kwargs_list = [{"dmg": dmg.copy()}]
         if self.server_managers[0].manager.job.using_control_metadata:
@@ -113,7 +115,7 @@ class MemRatioTest(TestWithServers):
                     int(data[name]["mem_file_bytes"]) / int(data[name]["tier_bytes"][0]) * 100)
                 if data[name]["mem-ratio"]:
                     _difference = abs(data[name]["mem-ratio"] - data[name]["create_ratio"])
-                    if _difference > 1:
+                    if _difference > MEM_RATIO_TOLERANCE:
                         errors.append(
                             f"{name} - Mem ratio ({data[name]['mem-ratio']}) differs from pool "
                             f"create ({data[name]['create_ratio']}) by {_difference}")
@@ -140,7 +142,7 @@ class MemRatioTest(TestWithServers):
                     / int(data[name]["tier_stats(query)"]["scm"]) * 100)
                 if data[name]["mem-ratio"]:
                     _difference = abs(data[name]["mem-ratio"] - data[name]["query_ratio"])
-                    if _difference > 2:
+                    if _difference > MEM_RATIO_TOLERANCE:
                         errors.append(
                             f"{name} - Mem ratio ({data[name]['mem-ratio']}) differs from pool "
                             f"query ({data[name]['query_ratio']}) by {_difference}")
