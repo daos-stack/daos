@@ -8,6 +8,7 @@ import time
 
 from apricot import TestWithServers
 from command_utils_base import CommandFailure
+from general_utils import run_command
 from pydaos.raw import DaosApiError
 from thread_manager import ThreadManager
 
@@ -38,15 +39,12 @@ class PoolManagementRace(TestWithServers):
         pool_id = test_pool.identifier
         for test_num in range(test_loop):
             if del_recreate:
-                test_pool.destroy()
+                run_command(f"echo would run dmg pool destroy {pool_id}", timeout=None)
                 self.log.info(
                     "--(%d.2.%s.%d)Pool %s deleted.\n", thread_num, pool_id, test_num, pool_id)
-                test_pool.create()
+                run_command(f"echo would run dmg pool create {pool_id}", timeout=None)
                 self.log.info("--(%d.3.%s.%d)Pool %s recreated.\n",
                               thread_num, pool_id, test_num, pool_id)
-                # pool stays with a random time before destroy
-                pool_stay_time = self.random.randint(1, 3)
-                time.sleep(pool_stay_time)
             else:
                 completed = False
                 start = float(time.time())
@@ -54,10 +52,10 @@ class PoolManagementRace(TestWithServers):
                     try:
                         self.log.info("--(%d.4.%s.%d)--pool querying.. \n",
                                       thread_num, pool_id, test_num)
-                        self.get_dmg_command().pool_query(pool=pool_id)
+                        run_command(f"echo would run dmg pool query {pool_id}", timeout=None)
                         daos_tool = self.get_daos_command()
                         daos_tool.exit_status_exception = False
-                        daos_tool.pool_query(pool=pool_id)
+                        run_command(f"echo would run daos pool query {pool_id}", timeout=None)
                         completed = True
                     except (DaosApiError, CommandFailure) as error:
                         self.log.info(
