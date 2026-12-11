@@ -7540,6 +7540,16 @@ pool_prop_recov_cont_check_and_update(struct rdb_tx *tx, struct pool_svc *svc, b
 	return rc;
 }
 
+/* Completion or revert of a rebuild, see pool_svc_update_map_internal(). */
+struct pool_rebuild_end {
+	/* term of the pool service leader which ran the rebuild */
+	uint64_t                    pre_term;
+	/* pool map version of the rebuild */
+	uint32_t                    pre_ver;
+	/* targets of the rebuild task, for the completion only */
+	struct pool_target_id_list *pre_tgts;
+};
+
 /*
  * Perform an update to the pool map of \a svc.
  *
@@ -7567,6 +7577,11 @@ pool_prop_recov_cont_check_and_update(struct rdb_tx *tx, struct pool_svc *svc, b
  *				initialized to empty and freed by the caller)
  * \param[in]	src		source of the map update
  * \param[in]	flags		flags, such as skip the RF check, or check cont recovery
+ * \param[in]	rbe		completion or revert of a rebuild (MAP_FINISH_REBUILD,
+ *				MAP_REVERT_REBUILD): the targets are selected from the
+ *				pool map of the transaction by the rebuild version, see
+ *				ds_pool_map_rebuild_end(), and \a tgts must be empty;
+ *				NULL otherwise
  */
 static int
 pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclude_rank,
@@ -7575,7 +7590,8 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 			     struct pool_target_addr_list *tgt_addrs, struct rsvc_hint *hint,
 			     bool *p_updated, uint32_t *map_version_p, uint32_t *tgt_map_ver,
 			     struct pool_target_addr_list *inval_tgt_addrs,
-			     enum map_update_source src, uint32_t flags)
+			     enum map_update_source src, uint32_t flags,
+			     struct pool_rebuild_end *rbe)
 {
 	struct rdb_tx		tx;
 	struct pool_map	       *map;
@@ -7629,7 +7645,11 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 	if (rc != 0)
 		goto out_lock;
 
-	if (opc == MAP_EXTEND) {
+	if (rbe != NULL) {
+		/* the targets are selected from the map of this transaction, below */
+		D_ASSERT(opc == MAP_FINISH_REBUILD || opc == MAP_REVERT_REBUILD);
+		D_ASSERT(tgts->pti_number == 0 && tgts->pti_ids == NULL);
+	} else if (opc == MAP_EXTEND) {
 		D_ASSERT(extend_rank_list != NULL);
 		map_version = pool_map_get_version(map) + 1;
 		rc          = gen_pool_buf(map, &map_buf, map_version, extend_domains_nr,
@@ -7687,8 +7707,12 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 	 * before and after. If the version hasn't changed, we are done.
 	 */
 	map_version_before = pool_map_get_version(map);
-	rc = ds_pool_map_tgts_update(svc->ps_uuid, map, tgts, opc, exclude_rank, tgt_map_ver,
-				     true /* print_changes */);
+	if (rbe != NULL)
+		rc = ds_pool_map_rebuild_end(svc->ps_uuid, map, opc, rbe->pre_ver, rbe->pre_tgts,
+					     tgt_map_ver, true /* print_changes */);
+	else
+		rc = ds_pool_map_tgts_update(svc->ps_uuid, map, tgts, opc, exclude_rank,
+					     tgt_map_ver, true /* print_changes */);
 	if (rc != 0)
 		D_GOTO(out_map, rc);
 	map_version = pool_map_get_version(map);
@@ -7919,9 +7943,9 @@ pool_update_map_internal(uuid_t pool_uuid, unsigned int opc, bool exclude_rank,
 	if (rc != 0)
 		return rc;
 
-	rc = pool_svc_update_map_internal(svc, opc, exclude_rank, NULL, 0, NULL, tgts, tgt_addrs,
-					  hint, p_updated, map_version_p, tgt_map_ver,
-					  inval_tgt_addrs, MUS_DMG, POOL_TGT_UPDATE_SKIP_RF_CHECK);
+	rc = pool_svc_update_map_internal(
+	    svc, opc, exclude_rank, NULL, 0, NULL, tgts, tgt_addrs, hint, p_updated, map_version_p,
+	    tgt_map_ver, inval_tgt_addrs, MUS_DMG, POOL_TGT_UPDATE_SKIP_RF_CHECK, NULL /* rbe */);
 
 	pool_svc_put_leader(svc);
 	return rc;
@@ -7941,19 +7965,73 @@ ds_pool_tgt_add_in(uuid_t pool_uuid, struct pool_target_id_list *list)
 					NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
-int
-ds_pool_tgt_finish_rebuild(uuid_t pool_uuid, struct pool_target_id_list *list,
-			   uint32_t *reclaim_ver)
+static int
+pool_rebuild_end(uuid_t pool_uuid, unsigned int opc, bool exclude_rank,
+		 struct pool_rebuild_end *rbe, uint32_t *tgt_map_ver)
 {
-	return pool_update_map_internal(pool_uuid, MAP_FINISH_REBUILD, true, list, NULL, NULL, NULL,
-					NULL, reclaim_ver, NULL);
+	struct pool_target_id_list tgts = {0};
+	struct pool_svc           *svc;
+	int                        rc;
+
+	rc = pool_svc_lookup_leader(pool_uuid, &svc, NULL /* hint */);
+	if (rc != 0)
+		return rc;
+
+	/*
+	 * The rebuild was run by the leader of rbe->pre_term. If this replica lost the
+	 * leadership and got it back since, the tasks are regenerated from the pool map,
+	 * and what is left of the older ones must not change the map any more.
+	 */
+	if (svc->ps_rsvc.s_term != rbe->pre_term) {
+		D_INFO(DF_UUID ": rebuild ver %u of term " DF_U64 ", term is " DF_U64 " now\n",
+		       DP_UUID(pool_uuid), rbe->pre_ver, rbe->pre_term, svc->ps_rsvc.s_term);
+		rc = -DER_NOTLEADER;
+	} else {
+		rc = pool_svc_update_map_internal(svc, opc, exclude_rank, NULL, 0, NULL, &tgts,
+						  NULL, NULL, NULL, NULL, tgt_map_ver, NULL,
+						  MUS_DMG, POOL_TGT_UPDATE_SKIP_RF_CHECK, rbe);
+	}
+
+	pool_svc_put_leader(svc);
+	pool_target_id_list_free(&tgts);
+	return rc;
 }
 
+/**
+ * Complete the rebuild of the pool map version \a rebuild_ver: the targets it migrated for
+ * leave their transitional state (DOWN and DRAIN to DOWNOUT, UP to UPIN), see
+ * ds_pool_map_rebuild_end() for which targets these are.
+ *
+ * \param[in]	pool_uuid	the pool
+ * \param[in]	term		term of the pool service leader which ran the rebuild
+ * \param[in]	rebuild_ver	pool map version of the rebuild
+ * \param[in]	tgts		targets of the rebuild task
+ * \param[out]	reclaim_ver	pool map version of this update, for the reclaim which
+ *				follows; 0 if no target was left to complete, in which case
+ *				the pool map is not changed
+ *
+ * \return	0, or a negative error. -DER_NOTLEADER, also if \a term is not the current one.
+ *		The update is idempotent.
+ */
 int
-ds_pool_tgt_revert_rebuild(uuid_t pool_uuid, struct pool_target_id_list *list)
+ds_pool_rebuild_finish(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
+		       struct pool_target_id_list *tgts, uint32_t *reclaim_ver)
 {
-	return pool_update_map_internal(pool_uuid, MAP_REVERT_REBUILD, false, list,
-					NULL, NULL, NULL, NULL, NULL, NULL);
+	struct pool_rebuild_end rbe = {.pre_term = term, .pre_ver = rebuild_ver, .pre_tgts = tgts};
+
+	return pool_rebuild_end(pool_uuid, MAP_FINISH_REBUILD, true, &rbe, reclaim_ver);
+}
+
+/**
+ * Revert the DRAIN and UP targets of the rebuild of the pool map version \a rebuild_ver, which
+ * failed, to what they were before. See ds_pool_rebuild_finish() for the parameters.
+ */
+int
+ds_pool_rebuild_revert(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver)
+{
+	struct pool_rebuild_end rbe = {.pre_term = term, .pre_ver = rebuild_ver};
+
+	return pool_rebuild_end(pool_uuid, MAP_REVERT_REBUILD, false, &rbe, NULL);
 }
 
 /*
@@ -8011,7 +8089,7 @@ pool_svc_update_map(struct pool_svc *svc, crt_opcode_t opc, bool exclude_rank,
 	rc = pool_svc_update_map_internal(svc, opc, exclude_rank, extend_rank_list,
 					  extend_domains_nr, extend_domains, &target_list, list,
 					  hint, &updated, map_version, &tgt_map_ver, inval_list_out,
-					  src, flags);
+					  src, flags, NULL /* rbe */);
 	if (rc)
 		D_GOTO(out, rc);
 
