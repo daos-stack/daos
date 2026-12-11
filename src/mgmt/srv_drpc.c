@@ -1037,6 +1037,230 @@ out:
 	mgmt__pool_reint_req__free_unpacked(req, &alloc.alloc);
 }
 
+void
+ds_mgmt_drpc_pool_discard(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
+{
+	struct drpc_alloc                   alloc       = PROTO_ALLOCATOR_INIT(alloc);
+	Mgmt__PoolDiscardReq               *req         = NULL;
+	Mgmt__PoolDiscardResp               resp        = MGMT__POOL_DISCARD_RESP__INIT;
+	Mgmt__PoolDiscardResp__RankResult **result_ptrs = NULL;
+	Mgmt__PoolDiscardResp__RankResult  *result_bufs = NULL;
+	struct pool_discard_rank_result    *results     = NULL;
+	d_rank_list_t                      *svc_ranks   = NULL;
+	d_rank_list_t                       ranks;
+	uuid_t                              uuid;
+	uint8_t                            *body;
+	uint32_t                            result_nr = 0;
+	uint32_t                            i;
+	size_t                              len;
+	int                                 rc;
+
+	req = mgmt__pool_discard_req__unpack(&alloc.alloc, drpc_req->body.len, drpc_req->body.data);
+	if (alloc.oom || req == NULL) {
+		drpc_resp->status = DRPC__STATUS__FAILED_UNMARSHAL_PAYLOAD;
+		D_ERROR("Failed to unpack req (pool discard)\n");
+		return;
+	}
+
+	D_INFO("Received request to discard DAOS pool %s, %zu ranks\n", req->id, req->n_ranks);
+
+	if (uuid_parse(req->id, uuid) != 0) {
+		rc = -DER_INVAL;
+		DL_ERROR(rc, "Pool UUID is invalid");
+		goto out;
+	}
+
+	if (req->n_ranks == 0 || req->n_ranks > UINT32_MAX || req->ranks == NULL ||
+	    req->quiesce_sec > DAOS_POOL_DISCARD_QUIESCE_MAX_SEC)
+		D_GOTO(out, rc = -DER_INVAL);
+
+	ranks.rl_nr    = req->n_ranks;
+	ranks.rl_ranks = req->ranks;
+
+	D_ALLOC_ARRAY(results, req->n_ranks);
+	if (results == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+	D_ALLOC_ARRAY(result_ptrs, req->n_ranks);
+	if (result_ptrs == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+	D_ALLOC_ARRAY(result_bufs, req->n_ranks);
+	if (result_bufs == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+
+	svc_ranks = uint32_array_to_rank_list(req->svc_ranks, req->n_svc_ranks);
+	if (svc_ranks == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+
+	rc = ds_mgmt_pool_discard(uuid, svc_ranks, &ranks, req->quiesce_sec, results, &result_nr);
+	DL_CDEBUG(rc == 0, DLOG_INFO, DLOG_ERR, rc,
+		  DF_UUID ": manual discard submission: nranks=%zu quiesce=%u", DP_UUID(uuid),
+		  req->n_ranks, req->quiesce_sec);
+	if (rc != 0)
+		goto out_ranks;
+
+	D_CASSERT((int)POOL_DISCARD_UNKNOWN ==
+		  (int)MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__UNKNOWN);
+	D_CASSERT((int)POOL_DISCARD_ACCEPTED ==
+		  (int)MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__ACCEPTED);
+	D_CASSERT((int)POOL_DISCARD_REUSED ==
+		  (int)MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__REUSED);
+	D_CASSERT((int)POOL_DISCARD_REJECTED ==
+		  (int)MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__REJECTED);
+	D_CASSERT((int)POOL_DISCARD_NOT_SENT ==
+		  (int)MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__NOT_SENT);
+
+	for (i = 0; i < result_nr; i++) {
+		mgmt__pool_discard_resp__rank_result__init(&result_bufs[i]);
+		result_bufs[i].rank   = results[i].pdrr_rank;
+		result_bufs[i].status = results[i].pdrr_status;
+		result_bufs[i].outcome =
+		    (Mgmt__PoolDiscardResp__RankResult__Outcome)results[i].pdrr_outcome;
+		result_ptrs[i] = &result_bufs[i];
+	}
+	resp.n_results = result_nr;
+	resp.results   = result_ptrs;
+
+out_ranks:
+	d_rank_list_free(svc_ranks);
+
+out:
+	resp.status = rc;
+	len         = mgmt__pool_discard_resp__get_packed_size(&resp);
+	D_ALLOC(body, len);
+	if (body == NULL) {
+		drpc_resp->status = DRPC__STATUS__FAILED_MARSHAL;
+	} else {
+		mgmt__pool_discard_resp__pack(&resp, body);
+		drpc_resp->body.len  = len;
+		drpc_resp->body.data = body;
+	}
+
+	/* May still be NULL on early-exit paths; D_FREE is a no-op for NULL. */
+	D_FREE(result_ptrs);
+	D_FREE(result_bufs);
+	D_FREE(results);
+	mgmt__pool_discard_req__free_unpacked(req, &alloc.alloc);
+}
+
+void
+ds_mgmt_drpc_pool_discard_query(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
+{
+	struct drpc_alloc                       alloc      = PROTO_ALLOCATOR_INIT(alloc);
+	Mgmt__PoolDiscardQueryReq              *req        = NULL;
+	Mgmt__PoolDiscardQueryResp              resp       = MGMT__POOL_DISCARD_QUERY_RESP__INIT;
+	Mgmt__PoolDiscardQueryResp__RankState **state_ptrs = NULL;
+	Mgmt__PoolDiscardQueryResp__RankState  *state_bufs = NULL;
+	struct pool_discard_rank_state         *states     = NULL;
+	d_rank_list_t                          *svc_ranks  = NULL;
+	d_rank_list_t                           ranks;
+	uuid_t                                  uuid;
+	uint8_t                                *body;
+	uint32_t                                states_nr = 0;
+	size_t                                  len;
+	size_t                                  i;
+	int                                     rc;
+
+	req = mgmt__pool_discard_query_req__unpack(&alloc.alloc, drpc_req->body.len,
+						   drpc_req->body.data);
+	if (alloc.oom || req == NULL) {
+		drpc_resp->status = DRPC__STATUS__FAILED_UNMARSHAL_PAYLOAD;
+		D_ERROR("Failed to unpack req (pool discard query)\n");
+		return;
+	}
+
+	D_INFO("Received request to query discard of DAOS pool %s, %zu ranks\n", req->id,
+	       req->n_ranks);
+
+	if (uuid_parse(req->id, uuid) != 0) {
+		rc = -DER_INVAL;
+		DL_ERROR(rc, "Pool UUID is invalid");
+		goto out;
+	}
+
+	if (req->n_ranks == 0 || req->n_ranks > UINT32_MAX || req->ranks == NULL)
+		D_GOTO(out, rc = -DER_INVAL);
+	ranks.rl_nr    = req->n_ranks;
+	ranks.rl_ranks = req->ranks;
+
+	D_ALLOC_ARRAY(states, req->n_ranks);
+	if (states == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+	D_ALLOC_ARRAY(state_ptrs, req->n_ranks);
+	if (state_ptrs == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+	D_ALLOC_ARRAY(state_bufs, req->n_ranks);
+	if (state_bufs == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+
+	svc_ranks = uint32_array_to_rank_list(req->svc_ranks, req->n_svc_ranks);
+	if (svc_ranks == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+
+	rc = ds_mgmt_pool_discard_query(uuid, svc_ranks, &ranks, states, &states_nr);
+	if (rc != 0) {
+		DL_ERROR(rc, DF_UUID ": failed to query pool discard", DP_UUID(uuid));
+		goto out_ranks;
+	}
+
+	/*
+	 * The engine-internal discard phase is carried verbatim as the wire
+	 * phase; keep the two enums aligned by construction.
+	 */
+	D_CASSERT((int)DS_POOL_DISCARD_NEVER ==
+		  (int)MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__PHASE__NEVER);
+	D_CASSERT((int)DS_POOL_DISCARD_DISCARDING ==
+		  (int)MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__PHASE__DISCARDING);
+	D_CASSERT((int)DS_POOL_DISCARD_QUIESCING ==
+		  (int)MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__PHASE__QUIESCING);
+	D_CASSERT((int)DS_POOL_DISCARD_DONE ==
+		  (int)MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__PHASE__DONE);
+	D_CASSERT((int)DS_POOL_DISCARD_FAILED ==
+		  (int)MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__PHASE__FAILED);
+	D_CASSERT((int)DS_POOL_DISCARD_SOURCE_UNKNOWN ==
+		  (int)MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__SOURCE__UNKNOWN);
+	D_CASSERT((int)DS_POOL_DISCARD_SOURCE_MANUAL ==
+		  (int)MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__SOURCE__MANUAL);
+	D_CASSERT((int)DS_POOL_DISCARD_SOURCE_AUTOMATIC ==
+		  (int)MGMT__POOL_DISCARD_QUERY_RESP__RANK_STATE__SOURCE__AUTOMATIC);
+
+	for (i = 0; i < states_nr; i++) {
+		mgmt__pool_discard_query_resp__rank_state__init(&state_bufs[i]);
+		state_bufs[i].rank         = states[i].pdrs_rank;
+		state_bufs[i].query_status = states[i].pdrs_query_status;
+		state_bufs[i].phase =
+		    (Mgmt__PoolDiscardQueryResp__RankState__Phase)states[i].pdrs_phase;
+		state_bufs[i].done_age_sec = states[i].pdrs_done_age_sec;
+		state_bufs[i].status       = states[i].pdrs_status;
+		state_bufs[i].map_version  = states[i].pdrs_map_version;
+		state_bufs[i].source =
+		    (Mgmt__PoolDiscardQueryResp__RankState__Source)states[i].pdrs_source;
+		state_ptrs[i] = &state_bufs[i];
+	}
+	resp.n_states = states_nr;
+	resp.states   = state_ptrs;
+
+out_ranks:
+	d_rank_list_free(svc_ranks);
+
+out:
+	resp.status = rc;
+	len         = mgmt__pool_discard_query_resp__get_packed_size(&resp);
+	D_ALLOC(body, len);
+	if (body == NULL) {
+		drpc_resp->status = DRPC__STATUS__FAILED_MARSHAL;
+	} else {
+		mgmt__pool_discard_query_resp__pack(&resp, body);
+		drpc_resp->body.len  = len;
+		drpc_resp->body.data = body;
+	}
+
+	/* May still be NULL on early-exit paths; D_FREE is a no-op for NULL. */
+	D_FREE(state_ptrs);
+	D_FREE(state_bufs);
+	D_FREE(states);
+	mgmt__pool_discard_query_req__free_unpacked(req, &alloc.alloc);
+}
+
 void ds_mgmt_drpc_pool_set_prop(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
 {
 	struct drpc_alloc	alloc = PROTO_ALLOCATOR_INIT(alloc);

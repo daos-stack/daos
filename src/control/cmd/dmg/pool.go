@@ -40,6 +40,8 @@ type PoolCmd struct {
 	Exclude      poolExcludeCmd      `command:"exclude" description:"Exclude targets from a set of ranks"`
 	Drain        poolDrainCmd        `command:"drain" description:"Drain targets from a set of ranks"`
 	Reintegrate  poolReintegrateCmd  `command:"reintegrate" alias:"reint" description:"Reintegrate targets for a set of rank"`
+	Discard      poolDiscardCmd      `command:"discard" description:"Discard data of DOWN/DOWNOUT ranks before their reintegration (async; see query-discard)"`
+	QueryDiscard poolQueryDiscardCmd `command:"query-discard" description:"Query the per-rank progress of a pool discard"`
 	Query        poolQueryCmd        `command:"query" description:"Query a DAOS pool"`
 	QueryTargets poolQueryTargetsCmd `command:"query-targets" description:"Query pool target info"`
 	GetACL       poolGetACLCmd       `command:"get-acl" description:"Get a DAOS pool's Access Control List"`
@@ -756,6 +758,130 @@ func (cmd *poolReintegrateCmd) Execute(args []string) error {
 	cmd.Info(out.String())
 
 	return resp.Errors()
+}
+
+// poolDiscardCmd discards the data of DOWN/DOWNOUT ranks, a preparation step
+// before their reintegration: the massive unmaps and the in-device NVMe
+// garbage collection they trigger are waited out (quiesce) before the ranks
+// are brought back, so that the reintegration itself stays I/O-smooth.
+// Early reintegration skips the remaining (quiesce) wait, not the cleanup.
+// The discard always covers all targets of each selected rank.
+type poolDiscardCmd struct {
+	poolRanksCmd
+	QuiesceSec uint32 `long:"quiesce-sec" default:"180" description:"Seconds each rank waits after its discard for NVMe garbage collection (0 disables, maximum 1800; early reintegration skips the remaining wait)"`
+}
+
+// Execute is run when poolDiscardCmd subcommand is activated
+func (cmd *poolDiscardCmd) Execute(args []string) error {
+	req := &control.PoolDiscardReq{
+		ID:         cmd.PoolID().String(),
+		Ranks:      cmd.RankList.Ranks(),
+		QuiesceSec: cmd.QuiesceSec,
+	}
+
+	resp, err := control.PoolDiscard(cmd.MustLogCtx(), cmd.ctlInvoker, req)
+	if cmd.JSONOutputEnabled() {
+		if err == nil {
+			err = resp.Errors()
+		}
+		return cmd.OutputJSON(resp, err)
+	}
+	if err != nil {
+		return err
+	}
+
+	err = resp.Errors()
+	for _, result := range resp.Results {
+		var outcome string
+		switch result.Outcome {
+		case control.PoolDiscardOutcomeAccepted:
+			outcome = "accepted"
+		case control.PoolDiscardOutcomeReused:
+			outcome = "reused active manual discard"
+		case control.PoolDiscardOutcomeRejected:
+			outcome = "rejected"
+		case control.PoolDiscardOutcomeNotSent:
+			outcome = "not sent"
+		case control.PoolDiscardOutcomeUnknown:
+			outcome = "acceptance unknown"
+		default:
+			outcome = fmt.Sprintf("unknown outcome %d", result.Outcome)
+		}
+		if result.Status != 0 {
+			cmd.Infof("rank %d: %s: %s", result.Rank, outcome, daos.Status(result.Status))
+		} else {
+			cmd.Infof("rank %d: %s", result.Rank, outcome)
+		}
+	}
+	cmd.Info("Submission results describe this attempt, not completion; " +
+		"use 'dmg pool query-discard' to inspect history and progress")
+	return err
+}
+
+// poolQueryDiscardCmd reports the per-rank progress of a pool discard.
+type poolQueryDiscardCmd struct {
+	poolRanksCmd
+}
+
+// Execute is run when poolQueryDiscardCmd subcommand is activated
+func (cmd *poolQueryDiscardCmd) Execute(args []string) error {
+	req := &control.PoolDiscardQueryReq{
+		ID:    cmd.PoolID().String(),
+		Ranks: cmd.RankList.Ranks(),
+	}
+
+	resp, err := control.PoolDiscardQuery(cmd.MustLogCtx(), cmd.ctlInvoker, req)
+	if cmd.JSONOutputEnabled() {
+		return cmd.OutputJSON(resp, err)
+	}
+	if err != nil {
+		return err
+	}
+
+	for _, s := range resp.States {
+		if s.QueryStatus != 0 {
+			cmd.Infof("rank %d: query failed: %s; discard state unknown", s.Rank,
+				daos.Status(s.QueryStatus))
+			continue
+		}
+
+		var status string
+
+		switch s.Phase {
+		case control.PoolDiscardNever:
+			status = "no discard since engine start"
+		case control.PoolDiscardDiscarding:
+			status = "discarding"
+		case control.PoolDiscardQuiescing:
+			status = "quiescing (waiting for NVMe GC)"
+		case control.PoolDiscardDone:
+			status = fmt.Sprintf("done (%d sec ago)", s.DoneAgeSec)
+		case control.PoolDiscardFailed:
+			status = fmt.Sprintf("discard failed: %s", daos.Status(s.Status))
+		default:
+			status = fmt.Sprintf("unknown phase %d", s.Phase)
+		}
+
+		source := "unknown"
+		versionLabel := "map version"
+		switch s.Source {
+		case control.PoolDiscardSourceManual:
+			source = "manual"
+			versionLabel = "leader map version"
+		case control.PoolDiscardSourceAutomatic:
+			source = "automatic"
+			versionLabel = "local map version"
+		case control.PoolDiscardSourceUnknown:
+		default:
+			source = fmt.Sprintf("unknown (%d)", s.Source)
+		}
+		version := "unknown"
+		if s.MapVersion != 0 {
+			version = fmt.Sprintf("%d", s.MapVersion)
+		}
+		cmd.Infof("rank %d: %s; source %s, %s %s", s.Rank, status, source, versionLabel, version)
+	}
+	return nil
 }
 
 // poolQueryCmd is the struct representing the command to query a DAOS pool.
