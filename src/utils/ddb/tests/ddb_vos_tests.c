@@ -2321,6 +2321,286 @@ check_csum_recx_tests(void **state)
 	assert_rc_equal(-DER_INVAL, rc);
 }
 
+/*
+ * Entry i of the recx list is the extent [idx, idx + nr) written at DVT_FAKE_MAJOR_EPOCH.
+ * TODO DAOS-20080: Also check the minor epoch of the entry once the callback receives it.
+ */
+static void
+assert_minor_recx(struct daos_recx_ep_list *recx_rel, unsigned int i, uint64_t idx, uint64_t nr)
+{
+	assert_int_equal(recx_rel->re_items[i].re_recx.rx_idx, idx);
+	assert_int_equal(recx_rel->re_items[i].re_recx.rx_nr, nr);
+	assert_int_equal(recx_rel->re_items[i].re_ep, DVT_FAKE_MAJOR_EPOCH);
+}
+
+/*
+ * g_oids[DVT_FAKE_MINOR_OID_HEAD]: A [0, S)@10.1, B [0, S/2)@10.2 with valid checksum infos.
+ * fetching at recx [0, 3C)@DAOS_EPOCH_MAX
+ * result: B [0, S/2), A [0, S) with checksum infos, all matching (got_csums[*] NULL).
+ */
+static int
+check_csum_recx_minor_cb_001(void *cb_args, struct daos_recx_ep_list *recx_rel,
+			     daos_epoch_t sv_epoch, struct dcs_ci_list *cil,
+			     struct dcs_csum_info **got_csums)
+{
+	struct dt_csum_ctx *csum_ctx = cb_args;
+
+	assert_non_null(csum_ctx);
+	assert_int_equal(sv_epoch, 0);
+	assert_csum_recx_consistent(recx_rel, cil);
+	assert_int_equal(recx_rel->re_nr, 2);
+	assert_non_null(got_csums);
+
+	assert_minor_recx(recx_rel, 0, 0, csum_ctx->dct_recx_size / 2);
+	assert_null(got_csums[0]);
+	assert_minor_recx(recx_rel, 1, 0, csum_ctx->dct_recx_size);
+	assert_null(got_csums[1]);
+
+	return 0;
+}
+
+/*
+ * g_oids[DVT_FAKE_MINOR_OID_MIDDLE]: A [0, 3C)@10.1, B [C, 2C)@10.2 with valid checksum infos.
+ * fetching at recx [0, 3C)@DAOS_EPOCH_MAX
+ * result: A [0, 3C), B [C, 2C), A [0, 3C) with checksum infos, all matching (got_csums[*] NULL).
+ */
+static int
+check_csum_recx_minor_cb_002(void *cb_args, struct daos_recx_ep_list *recx_rel,
+			     daos_epoch_t sv_epoch, struct dcs_ci_list *cil,
+			     struct dcs_csum_info **got_csums)
+{
+	struct dt_csum_ctx *csum_ctx = cb_args;
+	uint64_t            chunk;
+
+	assert_non_null(csum_ctx);
+	assert_int_equal(sv_epoch, 0);
+	assert_csum_recx_consistent(recx_rel, cil);
+	assert_int_equal(recx_rel->re_nr, 3);
+	assert_non_null(got_csums);
+
+	chunk = csum_ctx->dct_chunk_size;
+	assert_minor_recx(recx_rel, 0, 0, 3 * chunk);
+	assert_null(got_csums[0]);
+	assert_minor_recx(recx_rel, 1, chunk, chunk);
+	assert_null(got_csums[1]);
+	assert_minor_recx(recx_rel, 2, 0, 3 * chunk);
+	assert_null(got_csums[2]);
+
+	return 0;
+}
+
+/*
+ * g_oids[DVT_FAKE_MINOR_OID_CHUNK]: A [0, S)@10.1, B [C/4, C/2)@10.2 with valid checksum infos.
+ * fetching at recx [0, 3C)@DAOS_EPOCH_MAX
+ * result: A [0, S), B [C/4, C/2), A [0, S) with checksum infos, all matching (got_csums[*] NULL).
+ */
+static int
+check_csum_recx_minor_cb_003(void *cb_args, struct daos_recx_ep_list *recx_rel,
+			     daos_epoch_t sv_epoch, struct dcs_ci_list *cil,
+			     struct dcs_csum_info **got_csums)
+{
+	struct dt_csum_ctx *csum_ctx = cb_args;
+	uint64_t            size;
+	uint64_t            chunk;
+
+	assert_non_null(csum_ctx);
+	assert_int_equal(sv_epoch, 0);
+	assert_csum_recx_consistent(recx_rel, cil);
+	assert_int_equal(recx_rel->re_nr, 3);
+	assert_non_null(got_csums);
+
+	size  = csum_ctx->dct_recx_size;
+	chunk = csum_ctx->dct_chunk_size;
+	assert_minor_recx(recx_rel, 0, 0, size);
+	assert_null(got_csums[0]);
+	assert_minor_recx(recx_rel, 1, chunk / 4, chunk / 4);
+	assert_null(got_csums[1]);
+	assert_minor_recx(recx_rel, 2, 0, size);
+	assert_null(got_csums[2]);
+
+	return 0;
+}
+
+/*
+ * g_oids[DVT_FAKE_MINOR_OID_HEAD]: A [0, S)@10.1, B [0, S/2)@10.2 with valid checksum infos.
+ * fetching at recx [C, 2C)@DAOS_EPOCH_MAX (B is not in the range)
+ * result: A [0, S) with checksum info, verified with its whole extent (got_csums[0] NULL).
+ */
+static int
+check_csum_recx_minor_cb_004(void *cb_args, struct daos_recx_ep_list *recx_rel,
+			     daos_epoch_t sv_epoch, struct dcs_ci_list *cil,
+			     struct dcs_csum_info **got_csums)
+{
+	struct dt_csum_ctx *csum_ctx = cb_args;
+
+	assert_non_null(csum_ctx);
+	assert_int_equal(sv_epoch, 0);
+	assert_csum_recx_consistent(recx_rel, cil);
+	assert_int_equal(recx_rel->re_nr, 1);
+	assert_non_null(got_csums);
+
+	assert_minor_recx(recx_rel, 0, 0, csum_ctx->dct_recx_size);
+	assert_null(got_csums[0]);
+
+	return 0;
+}
+
+/*
+ * g_oids[DVT_FAKE_MINOR_OID_BAD], akey HEAD_A: A [0, S)@10.1, B [0, S/2)@10.2, A's chunk [0, S/2)
+ * corrupted, hidden by B.
+ * fetching at recx [0, 3C)@DAOS_EPOCH_MAX
+ * result: B [0, S/2), A [0, S) with checksum infos, A's mismatch reported in got_csums[1].
+ */
+static int
+check_csum_recx_minor_cb_005(void *cb_args, struct daos_recx_ep_list *recx_rel,
+			     daos_epoch_t sv_epoch, struct dcs_ci_list *cil,
+			     struct dcs_csum_info **got_csums)
+{
+	struct dt_csum_ctx *csum_ctx = cb_args;
+
+	assert_non_null(csum_ctx);
+	assert_int_equal(sv_epoch, 0);
+	assert_csum_recx_consistent(recx_rel, cil);
+	assert_int_equal(recx_rel->re_nr, 2);
+	assert_non_null(got_csums);
+
+	assert_minor_recx(recx_rel, 0, 0, csum_ctx->dct_recx_size / 2);
+	assert_null(got_csums[0]);
+	assert_minor_recx(recx_rel, 1, 0, csum_ctx->dct_recx_size);
+	assert_recx_csum_chunk_flipped(dcs_csum_info_get(cil, 1), got_csums[1], 0);
+
+	return 0;
+}
+
+/*
+ * g_oids[DVT_FAKE_MINOR_OID_BAD], akey HEAD_B: A [0, S)@10.1, B [0, S/2)@10.2, B's chunk [0, S/2)
+ * corrupted.
+ * fetching at recx [0, 3C)@DAOS_EPOCH_MAX
+ * result: B [0, S/2), A [0, S) with checksum infos, B's mismatch reported in got_csums[0].
+ */
+static int
+check_csum_recx_minor_cb_006(void *cb_args, struct daos_recx_ep_list *recx_rel,
+			     daos_epoch_t sv_epoch, struct dcs_ci_list *cil,
+			     struct dcs_csum_info **got_csums)
+{
+	struct dt_csum_ctx *csum_ctx = cb_args;
+
+	assert_non_null(csum_ctx);
+	assert_int_equal(sv_epoch, 0);
+	assert_csum_recx_consistent(recx_rel, cil);
+	assert_int_equal(recx_rel->re_nr, 2);
+	assert_non_null(got_csums);
+
+	assert_minor_recx(recx_rel, 0, 0, csum_ctx->dct_recx_size / 2);
+	assert_recx_csum_chunk_flipped(dcs_csum_info_get(cil, 0), got_csums[0], 0);
+	assert_minor_recx(recx_rel, 1, 0, csum_ctx->dct_recx_size);
+	assert_null(got_csums[1]);
+
+	return 0;
+}
+
+/*
+ * g_oids[DVT_FAKE_MINOR_OID_BAD], akey CHUNK_A: A [0, S)@10.1, B [C/4, C/2)@10.2, A's chunk
+ * [0, C) corrupted, partly hidden by B.
+ * fetching at recx [0, 3C)@DAOS_EPOCH_MAX
+ * result: A [0, S), B [C/4, C/2), A [0, S) with checksum infos, A's mismatch reported in
+ * got_csums[0] and got_csums[2].
+ */
+static int
+check_csum_recx_minor_cb_007(void *cb_args, struct daos_recx_ep_list *recx_rel,
+			     daos_epoch_t sv_epoch, struct dcs_ci_list *cil,
+			     struct dcs_csum_info **got_csums)
+{
+	struct dt_csum_ctx *csum_ctx = cb_args;
+	uint64_t            size;
+	uint64_t            chunk;
+
+	assert_non_null(csum_ctx);
+	assert_int_equal(sv_epoch, 0);
+	assert_csum_recx_consistent(recx_rel, cil);
+	assert_int_equal(recx_rel->re_nr, 3);
+	assert_non_null(got_csums);
+
+	size  = csum_ctx->dct_recx_size;
+	chunk = csum_ctx->dct_chunk_size;
+	assert_minor_recx(recx_rel, 0, 0, size);
+	assert_recx_csum_chunk_flipped(dcs_csum_info_get(cil, 0), got_csums[0], 0);
+	assert_minor_recx(recx_rel, 1, chunk / 4, chunk / 4);
+	assert_null(got_csums[1]);
+	assert_minor_recx(recx_rel, 2, 0, size);
+	assert_recx_csum_chunk_flipped(dcs_csum_info_get(cil, 2), got_csums[2], 0);
+
+	return 0;
+}
+
+/*
+ * Check csum verification of extents written at the same major epoch with distinct minor epochs:
+ * each one is verified with its own stored data, even where a later write hides part of it.
+ */
+static void
+check_csum_recx_minor_tests(void **state)
+{
+	struct dt_vos_pool_ctx *tctx     = *state;
+	struct dt_csum_ctx     *csum_ctx = tctx->dvt_extra;
+	const uint64_t          chunk    = csum_ctx->dct_chunk_size;
+	struct dv_tree_path     path     = {0};
+	int                     rc;
+
+	uuid_copy(path.vtp_cont, csum_ctx->dct_cont_uuid);
+	path.vtp_dkey        = g_dkeys[0];
+	path.vtp_akey        = g_akeys[DVT_FAKE_CSUM_AKEY_RECX]; /* array value type */
+	path.vtp_is_recx     = true;
+	path.vtp_recx.rx_idx = 0;
+	path.vtp_recx.rx_nr  = 3 * chunk;
+
+	/* HEAD: A=[0, S)@10.1, B=[0, S/2)@10.2 -> {B, A}, all healthy */
+	path.vtp_oid = g_oids[DVT_FAKE_MINOR_OID_HEAD];
+	rc = dv_check_csum(tctx->dvt_poh, &path, DAOS_EPOCH_MAX, check_csum_recx_minor_cb_001,
+			   csum_ctx);
+	assert_success(rc);
+
+	/* MIDDLE: A=[0, 3C)@10.1, B=[C, 2C)@10.2 -> {A, B, A}, all healthy */
+	path.vtp_oid = g_oids[DVT_FAKE_MINOR_OID_MIDDLE];
+	rc = dv_check_csum(tctx->dvt_poh, &path, DAOS_EPOCH_MAX, check_csum_recx_minor_cb_002,
+			   csum_ctx);
+	assert_success(rc);
+
+	/* CHUNK: A=[0, S)@10.1, B=[C/4, C/2)@10.2 -> {A, B, A}, all healthy */
+	path.vtp_oid = g_oids[DVT_FAKE_MINOR_OID_CHUNK];
+	rc = dv_check_csum(tctx->dvt_poh, &path, DAOS_EPOCH_MAX, check_csum_recx_minor_cb_003,
+			   csum_ctx);
+	assert_success(rc);
+
+	/* HEAD, range [C, 2C) without B -> {A}: A is verified with its whole extent */
+	path.vtp_oid         = g_oids[DVT_FAKE_MINOR_OID_HEAD];
+	path.vtp_recx.rx_idx = chunk;
+	path.vtp_recx.rx_nr  = chunk;
+	rc = dv_check_csum(tctx->dvt_poh, &path, DAOS_EPOCH_MAX, check_csum_recx_minor_cb_004,
+			   csum_ctx);
+	assert_success(rc);
+
+	/* BAD HEAD, A's hidden chunk corrupted -> {B, A}: A reported, -DER_CSUM */
+	path.vtp_oid         = g_oids[DVT_FAKE_MINOR_OID_BAD];
+	path.vtp_akey        = g_akeys[DVT_FAKE_MINOR_AKEY_HEAD_A];
+	path.vtp_recx.rx_idx = 0;
+	path.vtp_recx.rx_nr  = 3 * chunk;
+	rc = dv_check_csum(tctx->dvt_poh, &path, DAOS_EPOCH_MAX, check_csum_recx_minor_cb_005,
+			   csum_ctx);
+	assert_rc_equal(-DER_CSUM, rc);
+
+	/* BAD HEAD, B corrupted -> {B, A}: B reported, -DER_CSUM */
+	path.vtp_akey = g_akeys[DVT_FAKE_MINOR_AKEY_HEAD_B];
+	rc = dv_check_csum(tctx->dvt_poh, &path, DAOS_EPOCH_MAX, check_csum_recx_minor_cb_006,
+			   csum_ctx);
+	assert_rc_equal(-DER_CSUM, rc);
+
+	/* BAD CHUNK, A's partly hidden chunk corrupted -> {A, B, A}: A reported twice, -DER_CSUM */
+	path.vtp_akey = g_akeys[DVT_FAKE_MINOR_AKEY_CHUNK_A];
+	rc = dv_check_csum(tctx->dvt_poh, &path, DAOS_EPOCH_MAX, check_csum_recx_minor_cb_007,
+			   csum_ctx);
+	assert_rc_equal(-DER_CSUM, rc);
+}
+
 static void
 mock_csum_path_base(struct dv_tree_path *path, struct dt_csum_ctx *csum_ctx)
 {
@@ -2721,6 +3001,7 @@ const struct CMUnitTest dv_test_cases[] = {
     TEST_CSUM(check_csum_error_tests),
     TEST_CSUM(check_csum_sv_tests),
     TEST_CSUM(check_csum_recx_tests),
+    TEST_CSUM(check_csum_recx_minor_tests),
     TEST_CSUM_FI(dump_csum_sv_inconsistent_tests),
     TEST_CSUM_FI(dump_csum_recx_inconsistent_tests),
     TEST_CSUM_FI(check_csum_sv_inconsistent_tests),

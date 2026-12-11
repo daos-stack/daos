@@ -58,7 +58,7 @@ char *g_akeys_str[] = {
 
 char *g_invalid_key_str = "invalid key";
 
-daos_unit_oid_t g_oids[10];
+daos_unit_oid_t g_oids[DVT_OID_COUNT];
 uuid_t          g_uuids[10];
 daos_key_t      g_dkeys[10];
 daos_key_t      g_akeys[10];
@@ -374,7 +374,7 @@ dvt_insert_data(daos_handle_t poh, uint32_t conts, uint32_t objs, uint32_t dkeys
 {
 	daos_handle_t		coh;
 	uint32_t		cont_to_create = ARRAY_SIZE(g_uuids);
-	uint32_t		obj_to_create = ARRAY_SIZE(g_oids);
+	uint32_t                obj_to_create   = DVT_TREE_OBJ_COUNT;
 	uint32_t		dkeys_to_create = ARRAY_SIZE(g_dkeys);
 	uint32_t		akeys_to_create = ARRAY_SIZE(g_akeys);
 	uint32_t		recx_to_create = ARRAY_SIZE(g_recxs);
@@ -955,11 +955,12 @@ csum_test_partial_recx_setup(struct dt_vos_pool_ctx *tctx, daos_handle_t coh, d_
 
 /*
  * Write buf filled with filler at the shared major epoch DVT_FAKE_MAJOR_EPOCH.  VOS_OF_REBUILD in
- * flags makes it the later write (greater minor epoch).
+ * flags makes it the later write (greater minor epoch).  The stored checksum of chunk
+ * \a corrupt_chunk_idx is flipped when it is not negative.
  */
 static void
 write_minor(struct dt_csum_ctx *csum_ctx, daos_handle_t coh, daos_unit_oid_t oid, uint64_t flags,
-	    daos_iod_t *iod, d_sg_list_t *sgl, char *buf, char filler,
+	    daos_iod_t *iod, d_sg_list_t *sgl, char *buf, char filler, int corrupt_chunk_idx,
 	    struct dcs_iod_csums **ic_out)
 {
 	int rc;
@@ -970,6 +971,12 @@ write_minor(struct dt_csum_ctx *csum_ctx, daos_handle_t coh, daos_unit_oid_t oid
 	rc = daos_csummer_calc_iods(csum_ctx->dct_csummer, sgl, iod, NULL, 1, false, NULL, 0,
 				    ic_out);
 	assert_success(rc);
+
+	if (corrupt_chunk_idx >= 0) {
+		D_ASSERT(corrupt_chunk_idx < (*ic_out)->ic_data->cs_nr);
+		ci_idx2csum((*ic_out)->ic_data, corrupt_chunk_idx)[0] ^= 0xff;
+	}
+
 	rc = vos_obj_update(coh, oid, DVT_FAKE_MAJOR_EPOCH, 0, flags, &g_dkeys[0], 1, iod, *ic_out,
 			    sgl);
 	assert_success(rc);
@@ -986,6 +993,7 @@ csum_test_minor_recx_setup(struct dt_vos_pool_ctx *tctx, daos_handle_t coh, d_sg
 	const uint64_t         size     = csum_ctx->dct_recx_size;
 	const uint64_t         chunk    = csum_ctx->dct_chunk_size;
 	struct dcs_iod_csums **minor_ics;
+	struct dcs_iod_csums  *ic = NULL;
 	daos_unit_oid_t        uoid;
 	daos_iod_t             iod    = {0};
 	char                   filler = DVT_FAKE_MINOR_OID_FILLER;
@@ -1007,33 +1015,65 @@ csum_test_minor_recx_setup(struct dt_vos_pool_ctx *tctx, daos_handle_t coh, d_sg
 	uoid      = g_oids[DVT_FAKE_MINOR_OID_HEAD];
 	minor_ics = csum_ctx->dct_minor_ics[DVT_FAKE_MINOR_ICS_IDX(DVT_FAKE_MINOR_OID_HEAD)];
 	recx      = (daos_recx_t){.rx_idx = 0, .rx_nr = size};
-	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, &minor_ics[0]);
+	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, -1, &minor_ics[0]);
 	recx = (daos_recx_t){.rx_idx = 0, .rx_nr = size / 2};
-	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, &minor_ics[1]);
+	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, -1,
+		    &minor_ics[1]);
 
 	/* MIDDLE: A=[0, 3C)@10.1, B=[C, 2C)@10.2 -> {A, B, A}: A once per visible piece */
 	uoid      = g_oids[DVT_FAKE_MINOR_OID_MIDDLE];
 	minor_ics = csum_ctx->dct_minor_ics[DVT_FAKE_MINOR_ICS_IDX(DVT_FAKE_MINOR_OID_MIDDLE)];
 	recx      = (daos_recx_t){.rx_idx = 0, .rx_nr = 3 * chunk};
-	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, &minor_ics[0]);
+	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, -1, &minor_ics[0]);
 	recx = (daos_recx_t){.rx_idx = chunk, .rx_nr = chunk};
-	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, &minor_ics[1]);
+	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, -1,
+		    &minor_ics[1]);
 
 	/* CHUNK: A=[0, S)@10.1, B=[C/4, C/2)@10.2 -> {A, B, A} */
 	uoid      = g_oids[DVT_FAKE_MINOR_OID_CHUNK];
 	minor_ics = csum_ctx->dct_minor_ics[DVT_FAKE_MINOR_ICS_IDX(DVT_FAKE_MINOR_OID_CHUNK)];
 	recx      = (daos_recx_t){.rx_idx = 0, .rx_nr = size};
-	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, &minor_ics[0]);
+	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, -1, &minor_ics[0]);
 	recx = (daos_recx_t){.rx_idx = chunk / 4, .rx_nr = chunk / 4};
-	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, &minor_ics[1]);
+	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, -1,
+		    &minor_ics[1]);
 
 	/* HIDDEN: B=[0, S/2)@10.1, A=[0, S)@10.2 -> {A}: B is entirely hidden by A */
 	uoid      = g_oids[DVT_FAKE_MINOR_OID_HIDDEN];
 	minor_ics = csum_ctx->dct_minor_ics[DVT_FAKE_MINOR_ICS_IDX(DVT_FAKE_MINOR_OID_HIDDEN)];
 	recx      = (daos_recx_t){.rx_idx = 0, .rx_nr = size / 2};
-	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, &minor_ics[0]);
+	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, -1, &minor_ics[0]);
 	recx = (daos_recx_t){.rx_idx = 0, .rx_nr = size};
-	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, &minor_ics[1]);
+	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, -1,
+		    &minor_ics[1]);
+
+	/* BAD, HEAD with A's first chunk corrupted: checksum infos not kept */
+	uoid         = g_oids[DVT_FAKE_MINOR_OID_BAD];
+	iod.iod_name = g_akeys[DVT_FAKE_MINOR_AKEY_HEAD_A];
+	recx         = (daos_recx_t){.rx_idx = 0, .rx_nr = size};
+	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, 0, &ic);
+	daos_csummer_free_ic(csum_ctx->dct_csummer, &ic);
+	recx = (daos_recx_t){.rx_idx = 0, .rx_nr = size / 2};
+	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, -1, &ic);
+	daos_csummer_free_ic(csum_ctx->dct_csummer, &ic);
+
+	/* BAD, HEAD with B corrupted */
+	iod.iod_name = g_akeys[DVT_FAKE_MINOR_AKEY_HEAD_B];
+	recx         = (daos_recx_t){.rx_idx = 0, .rx_nr = size};
+	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, -1, &ic);
+	daos_csummer_free_ic(csum_ctx->dct_csummer, &ic);
+	recx = (daos_recx_t){.rx_idx = 0, .rx_nr = size / 2};
+	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, 0, &ic);
+	daos_csummer_free_ic(csum_ctx->dct_csummer, &ic);
+
+	/* BAD, CHUNK with A's first chunk corrupted */
+	iod.iod_name = g_akeys[DVT_FAKE_MINOR_AKEY_CHUNK_A];
+	recx         = (daos_recx_t){.rx_idx = 0, .rx_nr = size};
+	write_minor(csum_ctx, coh, uoid, 0, &iod, sgl, buf, filler++, 0, &ic);
+	daos_csummer_free_ic(csum_ctx->dct_csummer, &ic);
+	recx = (daos_recx_t){.rx_idx = chunk / 4, .rx_nr = chunk / 4};
+	write_minor(csum_ctx, coh, uoid, VOS_OF_REBUILD, &iod, sgl, buf, filler++, -1, &ic);
+	daos_csummer_free_ic(csum_ctx->dct_csummer, &ic);
 
 	D_FREE(buf);
 }

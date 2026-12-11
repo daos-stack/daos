@@ -237,6 +237,9 @@ typedef int (*dv_check_csum_cb)(void *cb_arg, struct daos_recx_ep_list *recx_rel
  * Fetch the checksum information for the akey identified by \a path, recompute the checksum(s)
  * from the currently stored data, and compare them against what is stored on disk.
  *
+ * Every extent of an array value that is listed for the range is verified in full, with the data
+ * stored for that extent itself, even where a newer extent hides a part of it.
+ *
  * @param poh       Open pool handle.
  * @param path      VOS tree path identifying the container, object, dkey, and akey.
  *                  For array akeys, path->vtp_recx selects the extent to inspect.
