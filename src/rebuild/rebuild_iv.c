@@ -148,7 +148,15 @@ rebuild_iv_ent_update(struct ds_iv_entry *entry, struct ds_iv_key *key,
 		}
 
 		rebuild_global_status_update(rgt, src_iv);
-		if (rgt->rgt_status.rs_errno == 0) {
+		if (rgt->rgt_migrated) {
+			/* The leader has not sent the final notification yet, so a target can
+			 * still report, an error of the query itself included. The migration
+			 * succeeded, that does not change any more.
+			 */
+			if (src_iv->riv_status != 0)
+				D_INFO(DF_RB ": ignore status %d of rank %u, migration is done\n",
+				       DP_RB_RGT(rgt), src_iv->riv_status, src_iv->riv_rank);
+		} else if (rgt->rgt_status.rs_errno == 0) {
 			rgt->rgt_status.rs_errno = src_iv->riv_status;
 			if (src_iv->riv_status != 0) {
 				rgt->rgt_status.rs_fail_rank = src_iv->riv_rank;

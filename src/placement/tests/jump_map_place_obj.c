@@ -4096,6 +4096,684 @@ basic_down2up_test(void **state)
 	}
 }
 
+/*
+ * Rebuild task scope baselines.
+ *
+ * The tests below record what the placement and the pool map do today in the cases the rebuild
+ * task design (finish/revert by rebuild version, and the order of the cleanup tasks) relies on.
+ * They build no rebuild task: they only ask the same read only questions the rebuild cleanup
+ * (obj_reclaim()) and the rebuild completion (MAP_FINISH_REBUILD) ask.
+ */
+#define JTC_SCOPE_OBJ_NR 200
+
+static void
+jtc_pl_refresh(struct jm_test_ctx *ctx)
+{
+	struct pl_map_init_attr attr = {
+	    .ia_type            = PL_TYPE_JUMP_MAP,
+	    .ia_jump_map.domain = PO_COMP_TP_RANK,
+	};
+
+	pl_map_decref(ctx->pl_map);
+	assert_success(pl_map_create(ctx->po_map, &attr, &ctx->pl_map));
+}
+
+/* The layout obj_reclaim() checks a local shard against: read only, at the cleanup version. */
+static void
+jtc_place_reclaim(struct jm_test_ctx *ctx, uint32_t ver, struct pl_obj_layout **layout)
+{
+	struct daos_obj_md md = {0};
+
+	md.omd_id  = ctx->oid;
+	md.omd_ver = ver;
+	*layout    = NULL;
+	assert_success(
+	    pl_obj_place(ctx->pl_map, PLT_LAYOUT_VERSION, &md, DAOS_OO_RO, NULL, layout));
+}
+
+/* obj_reclaim() keeps the local copy of @shard on @tgt_id only if this is true (RB_OP_RECLAIM). */
+static bool
+jtc_reclaim_keeps(struct jm_test_ctx *ctx, struct pl_obj_layout *layout, uint32_t tgt_id,
+		  uint32_t shard)
+{
+	struct pool_target *tgt;
+
+	assert_int_equal(1, pool_map_find_target(ctx->po_map, tgt_id, &tgt));
+
+	return pl_obj_layout_contains(ctx->po_map, layout, tgt->ta_comp.co_rank,
+				      tgt->ta_comp.co_index, shard, false);
+}
+
+static void
+jtc_scope_init(struct jm_test_ctx *ctx, uint32_t o)
+{
+	uint64_t lo = 0x9e3779b97f4a7c15ULL * (o + 1);
+
+	jtc_init(ctx, 8, 1, 2, OC_RP_2G1, g_verbose);
+	jtc_set_object_meta(ctx, OC_RP_2G1, lo, lo >> 32);
+}
+
+/*
+ * Shard 0 sits on A. A fails and is rebuilt onto B (A is DOWNOUT), the cleanup of that rebuild
+ * gets the pool map version R. Then B fails and is rebuilt onto C (B is DOWNOUT, fseq > R).
+ *
+ * The cleanup of the first rebuild must not be run after the second rebuild completed: the
+ * spare B is skipped by its fseq, which is beyond R, see determine_valid_spares(), and C, which
+ * holds the data now, is not found.
+ */
+static void
+reclaim_old_version_after_newer_rebuild(void **state)
+{
+	uint32_t o;
+	uint32_t usable = 0;
+	uint32_t lost   = 0;
+
+	for (o = 0; o < JTC_SCOPE_OBJ_NR; o++) {
+		struct jm_test_ctx    ctx;
+		struct pl_obj_layout *layout;
+		uint32_t              reclaim_ver;
+		int                   tgt_a, tgt_b, tgt_c;
+
+		jtc_scope_init(&ctx, o);
+		jtc_place_reclaim(&ctx, pool_map_get_version(ctx.po_map), &layout);
+		tgt_a = layout->ol_shards[0].po_target;
+		pl_obj_layout_free(layout);
+		assert_true(tgt_a >= 0);
+
+		jtc_set_status_on_target(&ctx, DOWN, tgt_a);
+		jtc_set_status_on_target(&ctx, DOWNOUT, tgt_a);
+		jtc_pl_refresh(&ctx);
+		reclaim_ver = pool_map_get_version(ctx.po_map);
+		jtc_place_reclaim(&ctx, reclaim_ver, &layout);
+		tgt_b = layout->ol_shards[0].po_target;
+		assert_true(tgt_b >= 0 && tgt_b != tgt_a);
+		assert_true(jtc_reclaim_keeps(&ctx, layout, tgt_b, 0));
+		pl_obj_layout_free(layout);
+
+		jtc_set_status_on_target(&ctx, DOWN, tgt_b);
+		jtc_set_status_on_target(&ctx, DOWNOUT, tgt_b);
+		jtc_pl_refresh(&ctx);
+		jtc_place_reclaim(&ctx, pool_map_get_version(ctx.po_map), &layout);
+		tgt_c = layout->ol_shards[0].po_target;
+		if (tgt_c < 0) {
+			pl_obj_layout_free(layout);
+			jtc_fini(&ctx);
+			continue;
+		}
+		usable++;
+		assert_true(tgt_c != tgt_a && tgt_c != tgt_b);
+		/* the cleanup of the second rebuild keeps C */
+		assert_true(jtc_reclaim_keeps(&ctx, layout, tgt_c, 0));
+		pl_obj_layout_free(layout);
+
+		/* the cleanup of the first rebuild, run late */
+		jtc_place_reclaim(&ctx, reclaim_ver, &layout);
+		if (!jtc_reclaim_keeps(&ctx, layout, tgt_c, 0)) {
+			lost++;
+			if (lost == 1)
+				print_message("oid %u: A %d B %d C %d, layout@%u shard 0 on %d\n",
+					      o, tgt_a, tgt_b, tgt_c, reclaim_ver,
+					      (int)layout->ol_shards[0].po_target);
+		}
+		pl_obj_layout_free(layout);
+		jtc_fini(&ctx);
+	}
+
+	print_message("late cleanup of the older rebuild drops the data holder: %u of %u\n", lost,
+		      usable);
+	assert_true(usable > 0);
+	assert_int_equal(lost, usable);
+}
+
+/*
+ * Shard 0 sits on A. A fails and is rebuilt onto C (A is DOWNOUT). A is reintegrated (UP), and
+ * is excluded again (DOWN) before the reintegration moved the shard back: the data is on C.
+ *
+ * A cleanup run at this point does not keep the copy on C.
+ */
+static void
+reclaim_after_interrupted_reint(void **state)
+{
+	uint32_t o;
+	uint32_t hidden_up      = 0;
+	uint32_t hidden_down    = 0;
+	uint32_t hidden_downout = 0;
+
+	for (o = 0; o < JTC_SCOPE_OBJ_NR; o++) {
+		struct jm_test_ctx    ctx;
+		struct pl_obj_layout *layout;
+		int                   tgt_a, tgt_c;
+
+		jtc_scope_init(&ctx, o);
+		jtc_place_reclaim(&ctx, pool_map_get_version(ctx.po_map), &layout);
+		tgt_a = layout->ol_shards[0].po_target;
+		pl_obj_layout_free(layout);
+		assert_true(tgt_a >= 0);
+
+		jtc_set_status_on_target(&ctx, DOWN, tgt_a);
+		jtc_set_status_on_target(&ctx, DOWNOUT, tgt_a);
+		jtc_pl_refresh(&ctx);
+		jtc_place_reclaim(&ctx, pool_map_get_version(ctx.po_map), &layout);
+		tgt_c = layout->ol_shards[0].po_target;
+		assert_true(tgt_c >= 0 && tgt_c != tgt_a);
+		pl_obj_layout_free(layout);
+
+		/* reintegration of A started, nothing moved yet */
+		jtc_set_status_on_target(&ctx, UP, tgt_a);
+		jtc_pl_refresh(&ctx);
+		jtc_place_reclaim(&ctx, pool_map_get_version(ctx.po_map), &layout);
+		if (!jtc_reclaim_keeps(&ctx, layout, tgt_c, 0))
+			hidden_up++;
+		pl_obj_layout_free(layout);
+
+		/* A is excluded again */
+		jtc_set_status_on_target(&ctx, DOWN, tgt_a);
+		jtc_pl_refresh(&ctx);
+		jtc_place_reclaim(&ctx, pool_map_get_version(ctx.po_map), &layout);
+		if (!jtc_reclaim_keeps(&ctx, layout, tgt_c, 0)) {
+			hidden_down++;
+			if (hidden_down == 1)
+				print_message("oid %u: A %d C %d, layout shard 0 on %d rb %d\n", o,
+					      tgt_a, tgt_c, (int)layout->ol_shards[0].po_target,
+					      layout->ol_shards[0].po_rebuilding);
+		}
+		pl_obj_layout_free(layout);
+
+		/*
+		 * A is DOWNOUT again, which is what the completion of the interrupted
+		 * reintegration by its target list makes of it today.
+		 */
+		jtc_set_status_on_target(&ctx, DOWNOUT, tgt_a);
+		jtc_pl_refresh(&ctx);
+		jtc_place_reclaim(&ctx, pool_map_get_version(ctx.po_map), &layout);
+		if (!jtc_reclaim_keeps(&ctx, layout, tgt_c, 0))
+			hidden_downout++;
+		pl_obj_layout_free(layout);
+		jtc_fini(&ctx);
+	}
+
+	print_message("cleanup does not keep the data holder: reint started %u, excluded again %u,"
+		      " DOWNOUT again %u of %u\n",
+		      hidden_up, hidden_down, hidden_downout, JTC_SCOPE_OBJ_NR);
+	/* while A is UP the layout still goes to C */
+	assert_int_equal(hidden_up, 0);
+	/*
+	 * Baseline, not a requirement: a DOWN target is taken as coming from UPIN and stays in
+	 * the read only layout, so C is not kept. A cleanup must not run in this state.
+	 */
+	assert_int_equal(hidden_down, JTC_SCOPE_OBJ_NR);
+	/* once A is DOWNOUT the layout goes to C again */
+	assert_int_equal(hidden_downout, 0);
+}
+
+static void
+jtc_scope_update(struct pool_map *po_map, uint32_t *ids, int nr, int opc, bool exclude_rank)
+{
+	struct pool_target_id      tgt_ids[4];
+	struct pool_target_id_list tgts;
+	uint32_t                   map_ver;
+	int                        i;
+
+	assert_true(nr <= ARRAY_SIZE(tgt_ids));
+	for (i = 0; i < nr; i++)
+		tgt_ids[i].pti_id = ids[i];
+	tgts.pti_ids    = tgt_ids;
+	tgts.pti_number = nr;
+	assert_success(ds_pool_map_tgts_update(NULL /* pool_uuid */, po_map, &tgts, opc,
+					       exclude_rank, &map_ver, false /* print */));
+}
+
+static bool
+jtc_scope_has(struct pool_target_id_list *ids, uint32_t id)
+{
+	int i;
+
+	for (i = 0; i < ids->pti_number; i++)
+		if (ids->pti_ids[i].pti_id == id)
+			return true;
+
+	return false;
+}
+
+/* pool_map_find_rebuild_done_tgts(): the targets a rebuild of a given version may complete */
+static void
+rebuild_done_tgts_by_version(void **state)
+{
+	const uint32_t             all = PO_COMP_ST_DOWN | PO_COMP_ST_DRAIN | PO_COMP_ST_UP;
+	struct pool_map           *po_map;
+	struct pl_map             *pl_map;
+	struct pool_target        *tgt;
+	struct pool_target_id_list ids;
+	uint32_t                   id;
+	uint32_t                   nr;
+	uint32_t                   ver_down;
+	uint32_t                   ver_drain;
+	uint32_t                   ver_up;
+
+	/* 4 ranks, 2 targets each */
+	gen_maps(1, 4, 1, 2, &po_map, &pl_map);
+
+	/* target 0 is DOWN */
+	id = 0;
+	jtc_scope_update(po_map, &id, 1, MAP_EXCLUDE, false);
+	assert_int_equal(pool_map_find_target(po_map, 0, &tgt), 1);
+	ver_down = tgt->ta_comp.co_fseq;
+	assert_int_equal(pool_target_event_ver(tgt), ver_down);
+
+	/* target 1 is DOWNOUT, target 7 stays UPIN: not in transition */
+	id = 1;
+	jtc_scope_update(po_map, &id, 1, MAP_EXCLUDE, false);
+	jtc_scope_update(po_map, &id, 1, MAP_FINISH_REBUILD, false);
+	assert_int_equal(pool_map_find_target(po_map, 1, &tgt), 1);
+	assert_int_equal(tgt->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(pool_target_event_ver(tgt), 0);
+	assert_int_equal(pool_map_find_target(po_map, 7, &tgt), 1);
+	assert_int_equal(pool_target_event_ver(tgt), 0);
+
+	/* target 2 is DRAIN */
+	id = 2;
+	jtc_scope_update(po_map, &id, 1, MAP_DRAIN, false);
+	assert_int_equal(pool_map_find_target(po_map, 2, &tgt), 1);
+	assert_int_equal(tgt->ta_comp.co_status, PO_COMP_ST_DRAIN);
+	ver_drain = tgt->ta_comp.co_fseq;
+	assert_true(ver_drain > ver_down);
+
+	/* target 3 is UP */
+	id = 3;
+	jtc_scope_update(po_map, &id, 1, MAP_EXCLUDE, false);
+	jtc_scope_update(po_map, &id, 1, MAP_FINISH_REBUILD, false);
+	jtc_scope_update(po_map, &id, 1, MAP_REINT, false);
+	assert_int_equal(pool_map_find_target(po_map, 3, &tgt), 1);
+	assert_int_equal(tgt->ta_comp.co_status, PO_COMP_ST_UP);
+	ver_up = tgt->ta_comp.co_in_ver;
+	assert_true(ver_up > ver_drain);
+	assert_int_equal(pool_target_event_ver(tgt), ver_up);
+
+	/* before the first event: nothing, and an empty list */
+	nr = 99;
+	assert_success(pool_map_find_rebuild_done_tgts(po_map, ver_down - 1, all, &nr, &ids));
+	assert_int_equal(nr, 0);
+	assert_int_equal(ids.pti_number, 0);
+	assert_null(ids.pti_ids);
+
+	/* an event of the rebuild version itself is covered, a newer one is not */
+	assert_success(pool_map_find_rebuild_done_tgts(po_map, ver_down, all, &nr, &ids));
+	assert_int_equal(nr, 1);
+	assert_int_equal(ids.pti_number, 1);
+	assert_true(jtc_scope_has(&ids, 0));
+	pool_target_id_list_free(&ids);
+
+	assert_success(pool_map_find_rebuild_done_tgts(po_map, ver_up - 1, all, &nr, &ids));
+	assert_int_equal(nr, 2);
+	assert_true(jtc_scope_has(&ids, 0));
+	assert_true(jtc_scope_has(&ids, 2));
+	assert_false(jtc_scope_has(&ids, 3));
+	pool_target_id_list_free(&ids);
+
+	assert_success(pool_map_find_rebuild_done_tgts(po_map, ver_up, all, &nr, &ids));
+	assert_int_equal(nr, 3);
+	assert_true(jtc_scope_has(&ids, 3));
+	/* neither the DOWNOUT nor the UPIN targets, at any version */
+	assert_false(jtc_scope_has(&ids, 1));
+	assert_false(jtc_scope_has(&ids, 7));
+	pool_target_id_list_free(&ids);
+
+	assert_success(pool_map_find_rebuild_done_tgts(po_map, UINT32_MAX, all, &nr, NULL));
+	assert_int_equal(nr, 3);
+
+	/* by state: what a revert looks for */
+	assert_success(pool_map_find_rebuild_done_tgts(
+	    po_map, ver_up, PO_COMP_ST_DRAIN | PO_COMP_ST_UP, &nr, &ids));
+	assert_int_equal(nr, 2);
+	assert_false(jtc_scope_has(&ids, 0));
+	assert_true(jtc_scope_has(&ids, 2));
+	assert_true(jtc_scope_has(&ids, 3));
+	pool_target_id_list_free(&ids);
+
+	/* the count alone, and the list alone */
+	assert_success(pool_map_find_rebuild_done_tgts(po_map, ver_drain, all, &nr, NULL));
+	assert_int_equal(nr, 2);
+	assert_success(pool_map_find_rebuild_done_tgts(po_map, ver_drain, all, NULL, &ids));
+	assert_int_equal(ids.pti_number, 2);
+	pool_target_id_list_free(&ids);
+
+	free_pool_and_placement_map(po_map, pl_map);
+}
+
+/* complete or revert the rebuild of @ver, whose task has the targets @ids */
+static uint32_t
+jtc_scope_end(struct pool_map *po_map, int opc, uint32_t ver, uint32_t *ids, int nr)
+{
+	struct pool_target_id      tgt_ids[8];
+	struct pool_target_id_list tgts;
+	uint32_t                   map_ver = 99;
+	int                        i;
+
+	assert_true(nr <= ARRAY_SIZE(tgt_ids));
+	for (i = 0; i < nr; i++)
+		tgt_ids[i].pti_id = ids[i];
+	tgts.pti_ids    = tgt_ids;
+	tgts.pti_number = nr;
+	assert_success(ds_pool_map_rebuild_end(NULL /* pool_uuid */, po_map, opc, ver,
+					       nr > 0 ? &tgts : NULL, &map_ver, false));
+	return map_ver;
+}
+
+static struct pool_target *
+jtc_scope_tgt(struct pool_map *po_map, uint32_t id)
+{
+	struct pool_target *tgt;
+
+	assert_int_equal(pool_map_find_target(po_map, id, &tgt), 1);
+	return tgt;
+}
+
+/* the domain right above @dom */
+static struct pool_domain *
+jtc_scope_parent(struct pool_domain *from, struct pool_domain *dom)
+{
+	int i;
+
+	for (i = 0; from->do_children != NULL && i < from->do_child_nr; i++) {
+		struct pool_domain *found;
+
+		if (&from->do_children[i] == dom)
+			return from;
+		found = jtc_scope_parent(&from->do_children[i], dom);
+		if (found != NULL)
+			return found;
+	}
+
+	return NULL;
+}
+
+/*
+ * The completion of a rebuild when a target of its task, or the rank of one, got a newer event
+ * meanwhile.
+ */
+static void
+finish_rebuild_by_version(void **state)
+{
+	struct pool_map    *po_map;
+	struct pl_map      *pl_map;
+	struct pool_target *tgt[2];
+	struct pool_domain *dom;
+	uint32_t            ids[2];
+	uint32_t            ver;
+	uint32_t            in_ver;
+	uint32_t            dom_in_ver;
+	uint32_t            map_ver;
+
+	/* 4 ranks, 2 targets each */
+	gen_maps(1, 4, 1, 2, &po_map, &pl_map);
+
+	/*
+	 * (a) target 0 is excluded, its rank stays UPIN. The target is reintegrated while the
+	 * rebuild of the exclusion runs, then that rebuild completes: the reintegration is not
+	 * its business.
+	 */
+	ids[0] = 0;
+	tgt[0] = jtc_scope_tgt(po_map, 0);
+	jtc_scope_update(po_map, ids, 1, MAP_EXCLUDE, false);
+	ver = tgt[0]->ta_comp.co_fseq;
+	jtc_scope_update(po_map, ids, 1, MAP_REINT, false);
+	assert_int_equal(tgt[0]->ta_comp.co_status, PO_COMP_ST_UP);
+	in_ver = tgt[0]->ta_comp.co_in_ver;
+	assert_true(in_ver > ver);
+	map_ver = pool_map_get_version(po_map);
+	assert_int_equal(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver, ids, 1), 0);
+	assert_int_equal(tgt[0]->ta_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(tgt[0]->ta_comp.co_in_ver, in_ver);
+	assert_int_equal(pool_map_get_version(po_map), map_ver);
+	/* the rebuild of the reintegration does */
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, in_ver, ids, 1) > map_ver);
+	assert_int_equal(tgt[0]->ta_comp.co_status, PO_COMP_ST_UPIN);
+
+	/*
+	 * (b) the rank of targets 2 and 3 is excluded. Target 3 is reintegrated before the
+	 * rebuild of the exclusion completes for target 2: the rank stays UP with it.
+	 */
+	ids[0] = 2;
+	ids[1] = 3;
+	tgt[0] = jtc_scope_tgt(po_map, 2);
+	tgt[1] = jtc_scope_tgt(po_map, 3);
+	dom    = pool_map_find_dom_by_rank(po_map, tgt[0]->ta_comp.co_rank);
+	assert_non_null(dom);
+	assert_int_equal(tgt[1]->ta_comp.co_rank, tgt[0]->ta_comp.co_rank);
+	jtc_scope_update(po_map, ids, 2, MAP_EXCLUDE, true);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_DOWN);
+	ver = pool_map_get_version(po_map);
+	jtc_scope_update(po_map, &ids[1], 1, MAP_REINT, false);
+	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UP);
+	in_ver     = tgt[1]->ta_comp.co_in_ver;
+	dom_in_ver = dom->do_comp.co_in_ver;
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver, ids, 2) > 0);
+	assert_int_equal(tgt[0]->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(tgt[1]->ta_comp.co_in_ver, in_ver);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(dom->do_comp.co_in_ver, dom_in_ver);
+	/* the rebuild of the reintegration makes the target, and the rank with it, UPIN */
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, in_ver, &ids[1], 1) > 0);
+	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_UPIN);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UPIN);
+
+	/*
+	 * (c) the rank of targets 4 and 5 is DOWNOUT. Target 5 is reintegrated, and is excluded
+	 * again before that completes. It is the only target of the task of the reintegration,
+	 * and no target at all is left of the rebuild version, but the completion still makes
+	 * it DOWNOUT, as it always did: its shards are on the spares of the first rebuild, and
+	 * the reclaim which follows only keeps them once the target is DOWNOUT, see
+	 * reclaim_after_interrupted_reint().
+	 */
+	ids[0] = 4;
+	ids[1] = 5;
+	tgt[0] = jtc_scope_tgt(po_map, 4);
+	tgt[1] = jtc_scope_tgt(po_map, 5);
+	dom    = pool_map_find_dom_by_rank(po_map, tgt[0]->ta_comp.co_rank);
+	assert_non_null(dom);
+	jtc_scope_update(po_map, ids, 2, MAP_EXCLUDE, true);
+	assert_true(
+	    jtc_scope_end(po_map, MAP_FINISH_REBUILD, pool_map_get_version(po_map), ids, 2) > 0);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+	jtc_scope_update(po_map, &ids[1], 1, MAP_REINT, false);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UP);
+	ver = pool_map_get_version(po_map);
+	jtc_scope_update(po_map, &ids[1], 1, MAP_EXCLUDE, false);
+	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_DOWN);
+	assert_true(tgt[1]->ta_comp.co_fseq > ver);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UP);
+	map_ver = pool_map_get_version(po_map);
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver, &ids[1], 1) > map_ver);
+	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	/* No child of the rank is UP any more, it does not stay UP; and none is in the pool, it
+	 * is not UPIN: DOWNOUT, as before the reintegration.
+	 */
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+	/* once more: nothing left, the map does not change */
+	map_ver = pool_map_get_version(po_map);
+	assert_int_equal(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver, &ids[1], 1), 0);
+	assert_int_equal(pool_map_get_version(po_map), map_ver);
+	/* and can be reintegrated like any DOWNOUT rank */
+	jtc_scope_update(po_map, &ids[1], 1, MAP_REINT, false);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UP);
+	in_ver = pool_map_get_version(po_map);
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, in_ver, &ids[1], 1) > 0);
+	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_UPIN);
+	assert_int_equal(dom->do_comp.co_status, PO_COMP_ST_UPIN);
+
+	/*
+	 * (d) target 6 is excluded while rebuilds are disabled, so that it is in the list of
+	 * no task. The rebuild of a later event covers it by its version, and completes it;
+	 * target 7, which fails after that rebuild was queued, is not covered.
+	 */
+	ids[0] = 6;
+	ids[1] = 7;
+	tgt[0] = jtc_scope_tgt(po_map, 6);
+	tgt[1] = jtc_scope_tgt(po_map, 7);
+	jtc_scope_update(po_map, &ids[0], 1, MAP_EXCLUDE, false);
+	ver = pool_map_get_version(po_map);
+	jtc_scope_update(po_map, &ids[1], 1, MAP_EXCLUDE, false);
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver, NULL, 0) > 0);
+	assert_int_equal(tgt[0]->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(tgt[1]->ta_comp.co_status, PO_COMP_ST_DOWN);
+
+	free_pool_and_placement_map(po_map, pl_map);
+}
+
+/* reintegrate both ranks of the first fault domain, one after the other */
+static void
+jtc_scope_two_ranks(struct pool_map **po_map, struct pl_map **pl_map, struct pool_domain **rank,
+		    struct pool_domain **node, uint32_t *ver)
+{
+	struct pool_domain *root;
+	uint32_t            ids[4] = {0, 1, 2, 3};
+
+	/* 2 fault domains, 2 ranks each, 2 targets each */
+	gen_maps(1, 2, 2, 2, po_map, pl_map);
+	rank[0] = pool_map_find_dom_by_rank(*po_map, jtc_scope_tgt(*po_map, 0)->ta_comp.co_rank);
+	rank[1] = pool_map_find_dom_by_rank(*po_map, jtc_scope_tgt(*po_map, 2)->ta_comp.co_rank);
+	assert_non_null(rank[0]);
+	assert_non_null(rank[1]);
+	assert_ptr_not_equal(rank[0], rank[1]);
+	assert_int_equal(pool_map_find_domain(*po_map, PO_COMP_TP_ROOT, PO_COMP_ID_ALL, &root), 1);
+	*node = jtc_scope_parent(root, rank[0]);
+	assert_non_null(*node);
+	assert_ptr_not_equal(*node, root);
+	assert_ptr_equal(jtc_scope_parent(root, rank[1]), *node);
+
+	jtc_scope_update(*po_map, ids, 4, MAP_EXCLUDE, true);
+	assert_int_equal(rank[0]->do_comp.co_status, PO_COMP_ST_DOWN);
+	assert_int_equal(rank[1]->do_comp.co_status, PO_COMP_ST_DOWN);
+	assert_int_equal((*node)->do_comp.co_status, PO_COMP_ST_DOWN);
+	assert_true(
+	    jtc_scope_end(*po_map, MAP_FINISH_REBUILD, pool_map_get_version(*po_map), ids, 4) > 0);
+	assert_int_equal(rank[0]->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(rank[1]->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal((*node)->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+
+	jtc_scope_update(*po_map, &ids[0], 2, MAP_REINT, false);
+	ver[0] = pool_map_get_version(*po_map);
+	jtc_scope_update(*po_map, &ids[2], 2, MAP_REINT, false);
+	ver[1] = pool_map_get_version(*po_map);
+	assert_int_equal(rank[0]->do_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(rank[1]->do_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal((*node)->do_comp.co_status, PO_COMP_ST_UP);
+}
+
+/*
+ * The status of a rank, and of the domain above it, after the completion and the revert of a
+ * rebuild: a domain stays UP as long as a child of it is.
+ */
+static void
+rebuild_end_domains(void **state)
+{
+	struct pool_map    *po_map;
+	struct pl_map      *pl_map;
+	struct pool_domain *rank[2];
+	struct pool_domain *node;
+	uint32_t            ver[2];
+	uint32_t            in_ver;
+	uint32_t            ids[4];
+	int                 order;
+
+	/* the ranks complete one after the other */
+	jtc_scope_two_ranks(&po_map, &pl_map, rank, &node, ver);
+	in_ver = node->do_comp.co_in_ver;
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver[0], NULL, 0) > 0);
+	assert_int_equal(rank[0]->do_comp.co_status, PO_COMP_ST_UPIN);
+	assert_int_equal(rank[1]->do_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(jtc_scope_tgt(po_map, 2)->ta_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(node->do_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(node->do_comp.co_in_ver, in_ver);
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver[1], NULL, 0) > 0);
+	assert_int_equal(rank[1]->do_comp.co_status, PO_COMP_ST_UPIN);
+	assert_int_equal(node->do_comp.co_status, PO_COMP_ST_UPIN);
+	free_pool_and_placement_map(po_map, pl_map);
+
+	/* both ranks complete at once, whatever the order of the targets */
+	for (order = 0; order < 3; order++) {
+		const uint32_t orders[3][4] = {{0, 1, 2, 3}, {3, 2, 1, 0}, {2, 0, 3, 1}};
+
+		jtc_scope_two_ranks(&po_map, &pl_map, rank, &node, ver);
+		memcpy(ids, orders[order], sizeof(ids));
+		jtc_scope_update(po_map, ids, 4, MAP_FINISH_REBUILD, true);
+		assert_int_equal(rank[0]->do_comp.co_status, PO_COMP_ST_UPIN);
+		assert_int_equal(rank[1]->do_comp.co_status, PO_COMP_ST_UPIN);
+		assert_int_equal(node->do_comp.co_status, PO_COMP_ST_UPIN);
+		assert_int_equal(node->do_comp.co_in_ver, rank[0]->do_comp.co_in_ver);
+		assert_int_equal(node->do_comp.co_in_ver, rank[1]->do_comp.co_in_ver);
+		free_pool_and_placement_map(po_map, pl_map);
+	}
+
+	/* the revert of the first rank leaves the second one, and the domain above, UP */
+	jtc_scope_two_ranks(&po_map, &pl_map, rank, &node, ver);
+	in_ver = node->do_comp.co_in_ver;
+	assert_true(jtc_scope_end(po_map, MAP_REVERT_REBUILD, ver[0], NULL, 0) > 0);
+	assert_int_equal(jtc_scope_tgt(po_map, 0)->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(jtc_scope_tgt(po_map, 1)->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(rank[0]->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(jtc_scope_tgt(po_map, 2)->ta_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(rank[1]->do_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(node->do_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(node->do_comp.co_in_ver, in_ver);
+	/* and the revert of the second rank takes the domain back as well */
+	assert_true(jtc_scope_end(po_map, MAP_REVERT_REBUILD, ver[1], NULL, 0) > 0);
+	assert_int_equal(rank[1]->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(node->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+	/* once more: nothing to revert */
+	assert_int_equal(jtc_scope_end(po_map, MAP_REVERT_REBUILD, ver[1], NULL, 0), 0);
+	free_pool_and_placement_map(po_map, pl_map);
+
+	/* a revert does not take a newer reintegration of the same rank back */
+	jtc_scope_two_ranks(&po_map, &pl_map, rank, &node, ver);
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver[1], NULL, 0) > 0);
+	ids[0] = 0;
+	ids[1] = 1;
+	jtc_scope_update(po_map, ids, 2, MAP_EXCLUDE, false);
+	assert_true(
+	    jtc_scope_end(po_map, MAP_FINISH_REBUILD, pool_map_get_version(po_map), ids, 2) > 0);
+	jtc_scope_update(po_map, &ids[0], 1, MAP_REINT, false);
+	ver[0] = pool_map_get_version(po_map);
+	jtc_scope_update(po_map, &ids[1], 1, MAP_REINT, false);
+	in_ver = jtc_scope_tgt(po_map, 1)->ta_comp.co_in_ver;
+	assert_true(jtc_scope_end(po_map, MAP_REVERT_REBUILD, ver[0], NULL, 0) > 0);
+	assert_int_equal(jtc_scope_tgt(po_map, 0)->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(jtc_scope_tgt(po_map, 1)->ta_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(jtc_scope_tgt(po_map, 1)->ta_comp.co_in_ver, in_ver);
+	free_pool_and_placement_map(po_map, pl_map);
+
+	/*
+	 * A rank is DOWNOUT, its two targets are reintegrated one after the other. The first
+	 * one completes, the second one is reverted: the rank is in the pool with the first.
+	 */
+	jtc_scope_two_ranks(&po_map, &pl_map, rank, &node, ver);
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver[1], NULL, 0) > 0);
+	ids[0] = 0;
+	ids[1] = 1;
+	jtc_scope_update(po_map, ids, 2, MAP_EXCLUDE, true);
+	assert_true(
+	    jtc_scope_end(po_map, MAP_FINISH_REBUILD, pool_map_get_version(po_map), ids, 2) > 0);
+	assert_int_equal(rank[0]->do_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(node->do_comp.co_status, PO_COMP_ST_UPIN);
+	jtc_scope_update(po_map, &ids[0], 1, MAP_REINT, false);
+	ver[0] = pool_map_get_version(po_map);
+	jtc_scope_update(po_map, &ids[1], 1, MAP_REINT, false);
+	ver[1] = pool_map_get_version(po_map);
+	assert_int_equal(rank[0]->do_comp.co_status, PO_COMP_ST_UP);
+	assert_true(jtc_scope_end(po_map, MAP_FINISH_REBUILD, ver[0], NULL, 0) > 0);
+	assert_int_equal(jtc_scope_tgt(po_map, 0)->ta_comp.co_status, PO_COMP_ST_UPIN);
+	assert_int_equal(jtc_scope_tgt(po_map, 1)->ta_comp.co_status, PO_COMP_ST_UP);
+	assert_int_equal(rank[0]->do_comp.co_status, PO_COMP_ST_UP);
+	assert_true(jtc_scope_end(po_map, MAP_REVERT_REBUILD, ver[1], NULL, 0) > 0);
+	assert_int_equal(jtc_scope_tgt(po_map, 0)->ta_comp.co_status, PO_COMP_ST_UPIN);
+	assert_int_equal(jtc_scope_tgt(po_map, 1)->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(rank[0]->do_comp.co_status, PO_COMP_ST_UPIN);
+	assert_int_equal(node->do_comp.co_status, PO_COMP_ST_UPIN);
+	free_pool_and_placement_map(po_map, pl_map);
+}
+
 #define WIP(dsc, test) { "WIP PLACEMENT "STR(__COUNTER__)" ("#test"): " dsc, \
 			  test, placement_test_setup, placement_test_teardown }
 #define T(dsc, test) { "PLACEMENT "STR(__COUNTER__)" ("#test"): " dsc, test, \
@@ -4196,6 +4874,12 @@ static const struct CMUnitTest tests[] = {
     T("no hidden peer source", no_hidden_peer_source),
     T("relocation peer allocation failure", relocation_peer_alloc_failure),
     T("extend a rank into an existing node", extend_rank_into_existing_node),
+    T("late cleanup of an older rebuild after a newer one",
+      reclaim_old_version_after_newer_rebuild),
+    T("cleanup after an interrupted reintegration", reclaim_after_interrupted_reint),
+    T("rebuild completion by version", finish_rebuild_by_version),
+    T("domains after the completion and the revert of a rebuild", rebuild_end_domains),
+    T("targets a rebuild may complete by its version", rebuild_done_tgts_by_version),
 };
 
 int

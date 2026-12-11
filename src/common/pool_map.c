@@ -3237,6 +3237,79 @@ pool_map_find_upin_tgts(struct pool_map *map, struct pool_target **tgt_pp,
 					   tgt_pp, tgt_cnt);
 }
 
+/**
+ * The pool map version of the event a target in transition is going through: the
+ * failure sequence of a DOWN or DRAIN target, the version an UP target started its
+ * reintegration or extension at. Zero for a target which is not in transition.
+ */
+uint32_t
+pool_target_event_ver(struct pool_target *tgt)
+{
+	switch (tgt->ta_comp.co_status) {
+	case PO_COMP_ST_DOWN:
+	case PO_COMP_ST_DRAIN:
+		return tgt->ta_comp.co_fseq;
+	case PO_COMP_ST_UP:
+		return tgt->ta_comp.co_in_ver;
+	default:
+		return 0;
+	}
+}
+
+/**
+ * Find the targets a rebuild of the pool map version \a ver may complete: those in one of
+ * \a states, a subset of DOWN, DRAIN and UP, whose event is not newer than \a ver, see
+ * pool_target_event_ver().
+ *
+ * \param[in]	map	the pool map
+ * \param[in]	ver	the rebuild version
+ * \param[in]	states	the states to look for
+ * \param[out]	nr	number of targets found, optional
+ * \param[out]	ids	the targets found, optional. To be freed with
+ *			pool_target_id_list_free(); empty if nothing is found.
+ *
+ * \return		0 or a negative error, \a nr and \a ids are untouched on error.
+ */
+int
+pool_map_find_rebuild_done_tgts(struct pool_map *map, uint32_t ver, uint32_t states, uint32_t *nr,
+				struct pool_target_id_list *ids)
+{
+	struct pool_target        *tgts   = pool_map_targets(map);
+	unsigned int               tgt_nr = pool_map_target_nr(map);
+	struct pool_target_id_list found  = {0};
+	uint32_t                   cnt    = 0;
+	unsigned int               i;
+	int                        rc;
+
+	D_ASSERT((states & ~(PO_COMP_ST_DOWN | PO_COMP_ST_DRAIN | PO_COMP_ST_UP)) == 0);
+
+	for (i = 0; i < tgt_nr; i++)
+		if ((tgts[i].ta_comp.co_status & states) && pool_target_event_ver(&tgts[i]) <= ver)
+			cnt++;
+
+	if (ids != NULL && cnt > 0) {
+		uint32_t j = 0;
+
+		/* one allocation: pool_target_id_list_append() scans the list for each id */
+		rc = pool_target_id_list_alloc(cnt, &found);
+		if (rc != 0)
+			return rc;
+
+		for (i = 0; i < tgt_nr; i++)
+			if ((tgts[i].ta_comp.co_status & states) &&
+			    pool_target_event_ver(&tgts[i]) <= ver)
+				found.pti_ids[j++].pti_id = tgts[i].ta_comp.co_id;
+		D_ASSERT(j == cnt);
+	}
+
+	if (ids != NULL)
+		*ids = found;
+	if (nr != NULL)
+		*nr = cnt;
+
+	return 0;
+}
+
 static void
 pool_domain_print(struct pool_domain *domain, int dep)
 {

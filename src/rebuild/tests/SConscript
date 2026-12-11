@@ -1,0 +1,14 @@
+"""Build rebuild tests"""
+
+
+def scons():
+    """Execute build"""
+    Import('denv')
+
+    tenv = denv.Clone()
+    tenv.d_test_program('rebuild_queue_tests', 'rebuild_queue_tests.c',
+                        LIBS=['daos_common', 'gurt', 'cmocka', 'uuid'])
+
+
+if __name__ == "SCons.Script":
+    scons()
