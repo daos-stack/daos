@@ -334,7 +334,6 @@ dlck_exec_join(struct dlck_exec *de)
 		for (int i = 0; i < de->targets; ++i) {
 			if (ABT_thread_join(de->ults[i]) == ABT_SUCCESS) {
 				(void)ABT_thread_free(&de->ults[i]);
-				de->ults[i] = ABT_THREAD_NULL;
 			}
 		}
 		return daos_errno2der(daos_fail_value_get());

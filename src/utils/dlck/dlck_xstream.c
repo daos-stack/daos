@@ -93,7 +93,6 @@ dlck_xstream_create(struct dlck_xstream *xs)
 	rc = ABT_xstream_get_main_pools(xs->xstream, 1, &xs->pool);
 	if (rc != ABT_SUCCESS) {
 		(void)ABT_xstream_free(&xs->xstream);
-		D_ASSERT(xs->xstream == ABT_XSTREAM_NULL);
 		return dss_abterr2der(rc);
 	}
 
