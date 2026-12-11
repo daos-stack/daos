@@ -1519,7 +1519,7 @@ static d_hash_table_ops_t pool_hdl_hash_ops = {
 int
 ds_pool_hdl_hash_init(void)
 {
-	return d_hash_table_create(0 /* feats */, 4 /* bits */, NULL /* priv */,
+	return d_hash_table_create(0 /* feats */, 14 /* bits */, NULL /* priv */,
 				   &pool_hdl_hash_ops, &pool_hdl_hash);
 }
 

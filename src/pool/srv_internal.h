@@ -122,9 +122,17 @@ struct pool_iv_conns {
 	struct pool_iv_conn	pic_conns[0];
 };
 
+/*
+ * For IV_POOL_CONN updates, the value has all connections of the pool, without
+ * duplicates. Receivers replace their cached connections with the value instead
+ * of merging the value into them.
+ */
+#define POOL_IV_KEY_CONNS_ALL (1U << 0)
+
 struct pool_iv_key {
 	uuid_t		pik_uuid;
 	uint32_t	pik_entry_size; /* IV entry size */
+	uint32_t        pik_flags;      /* POOL_IV_KEY_* */
 	daos_epoch_t	pik_eph;
 	uint64_t	pik_term;
 };
