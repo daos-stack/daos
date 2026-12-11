@@ -74,7 +74,8 @@ struct_dtx_handle(void **state)
 	SET_BITFIELD_1(dummy, dth_local);
 	SET_BITFIELD_1(dummy, dth_epoch_owner);
 	SET_BITFIELD_1(dummy, dth_local_complete);
-	SET_BITFIELD(dummy, padding1, 13);
+	SET_BITFIELD_1(dummy, dth_delay_aborted);
+	SET_BITFIELD(dummy, padding1, 12);
 
 	SET_FIELD(dummy, dth_dti_cos_count);
 	SET_FIELD(dummy, dth_dti_cos);
