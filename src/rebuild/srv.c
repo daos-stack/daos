@@ -24,6 +24,7 @@
 #include <daos_mgmt.h>
 #include "rpc.h"
 #include "rebuild_internal.h"
+#include "rebuild_queue.h"
 
 #define RBLD_CHECK_INTV	 2000	/* milliseconds interval to check*/
 #define RBLD_LOG_INTV     300    /* seconds interval to print logs */
@@ -1714,14 +1715,13 @@ rebuild_try_merge_tgts(struct ds_pool *pool, uint32_t map_ver, daos_rebuild_opc_
 		       daos_epoch_t reclaim_eph, struct pool_target_id_list *tgts,
 		       uint64_t delay_sec)
 {
-	struct rebuild_task *task;
-	struct rebuild_task *merge_pre_task = NULL;
-	struct rebuild_task *merge_post_task = NULL;
-	struct rebuild_task *merge_task = NULL;
-	int rc;
+	struct rebuild_task *prev;
+	struct rebuild_task *next;
+	struct rebuild_task *merge_task;
+	int                  rc;
 
-	/* Loop over all queued tasks, and evaluate whether this task can safely
-	 * join to the queued task.
+	/* The request is merged into a neighbor of the position it would be queued at, if
+	 * that is a task of the same operation, see rebuild_queue_merge_target().
 	 *
 	 * Specifically, a task isn't safe to merge to if another operation of
 	 * a different type (with higher pool map version) has been scheduled
@@ -1730,49 +1730,9 @@ rebuild_try_merge_tgts(struct ds_pool *pool, uint32_t map_ver, daos_rebuild_opc_
 	 * rebuild version is set to the task map version after rebuild is
 	 * complete.
 	 */
-	d_list_for_each_entry(task, &rebuild_gst.rg_queue_list, dst_list) {
-		if (uuid_compare(task->dst_pool_uuid, pool->sp_uuid) != 0) {
-			if (merge_pre_task == NULL)
-				continue;
-			break;
-		}
-
-		if (merge_pre_task == NULL)
-			merge_pre_task = task;
-
-		if (task->dst_map_ver <= map_ver) {
-			if (merge_pre_task->dst_map_ver < task->dst_map_ver)
-				merge_pre_task = task;
-		} else {
-			merge_post_task = task;
-			break;
-		}
-	}
-
-	if (merge_pre_task != NULL && merge_pre_task->dst_rebuild_op == rebuild_op) {
-		if (merge_pre_task->dst_schedule_time == (uint64_t)(-1) ||
-		    delay_sec != (uint64_t)(-1)) {
-			merge_task = merge_pre_task;
-			/* So newer non-delay rebuild job arrive, mostly from other pool operation,
-			 * then merge the delay rebuild targets with the new job anyway, so those
-			 * delay rebuild targets will be rebuilt anyway.
-			 */
-			if (delay_sec != (uint64_t)(-1))
-				merge_task->dst_schedule_time = daos_gettime_coarse() + delay_sec;
-		}
-		/* For the case of new rebuild task in queue, and then rebuild stop's fail reclaim
-		 * complete and re-scheduled the original rebuild task with delay -1.
-		 */
-		if (merge_pre_task->dst_schedule_time != (uint64_t)(-1) &&
-		    delay_sec == (uint64_t)(-1))
-			merge_task = merge_pre_task;
-	} else if (merge_post_task != NULL && merge_post_task->dst_rebuild_op == rebuild_op) {
-		if ((merge_post_task->dst_schedule_time == (uint64_t)(-1) &&
-		     delay_sec == (uint64_t)(-1)) ||
-		    (merge_post_task->dst_schedule_time != (uint64_t)(-1) &&
-		     delay_sec != (uint64_t)(-1)))
-			merge_task = merge_post_task;
-	}
+	rebuild_queue_pos(&rebuild_gst.rg_queue_list, pool->sp_uuid, map_ver, rebuild_op, &prev,
+			  &next);
+	merge_task = rebuild_queue_merge_target(prev, next, rebuild_op, delay_sec);
 
 	/* Did not find a suitable target. The task will be added to the @rg_queue_list. */
 	if (merge_task == NULL)
@@ -1793,18 +1753,22 @@ rebuild_try_merge_tgts(struct ds_pool *pool, uint32_t map_ver, daos_rebuild_opc_
 		merge_task->dst_map_ver = map_ver;
 	}
 
-	merge_task->dst_schedule_time = max(merge_task->dst_schedule_time,
-					    daos_gettime_coarse() + delay_sec);
+	/* So newer non-delay rebuild job arrive, mostly from other pool operation,
+	 * then merge the delay rebuild targets with the new job anyway, so those
+	 * delay rebuild targets will be rebuilt anyway.
+	 */
+	merge_task->dst_schedule_time = rebuild_queue_merge_time(merge_task, merge_task == prev,
+								 daos_gettime_coarse(), delay_sec);
 	merge_task->dst_reclaim_eph   = max(merge_task->dst_reclaim_eph, reclaim_eph);
 	/* dst_reclaim_ver is the minimum version of all targets in the task (as set for a new task
 	 * in ds_rebuild_schedule()). Merging in targets with a higher version must not raise it.
 	 */
 	merge_task->dst_reclaim_ver =
 	    min(merge_task->dst_reclaim_ver, rebuild_task_get_min_version(pool->sp_map, tgts));
-	D_PRINT("%s [%s] ("DF_UUID" ver=%u/%u) id %u\n",
-		RB_OP_STR(rebuild_op), merge_task->dst_schedule_time == -1 ?
-		"queued/delayed" : "queued", DP_UUID(pool->sp_uuid), map_ver,
-		merge_task->dst_reclaim_ver, tgts->pti_ids[0].pti_id);
+	D_PRINT("%s [%s] (" DF_UUID " ver=%u/%u) id %u\n", RB_OP_STR(rebuild_op),
+		merge_task->dst_schedule_time == REBUILD_SCHED_PARKED ? "queued/delayed" : "queued",
+		DP_UUID(pool->sp_uuid), map_ver, merge_task->dst_reclaim_ver,
+		tgts->pti_ids[0].pti_id);
 
 	/* Print out the current queue to the debug log */
 	rebuild_debug_print_queue();
@@ -2719,8 +2683,7 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim
 		    uint32_t retry_map_ver, bool stop_admin, void *cur_taskp, uint64_t delay_sec)
 {
 	struct rebuild_task     *cur_task = cur_taskp;
-	struct rebuild_task	*new_task;
-	struct rebuild_task	*task;
+	struct rebuild_task     *new_task;
 	d_list_t		*inserted_pos;
 	int			rc = 0;
 	uint64_t		cur_ts = 0;
@@ -2841,28 +2804,14 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim
 						rebuild_task_get_min_version(pool->sp_map, tgts));
 	}
 	/* Insert the task into the queue by order to make sure the rebuild
-	 * task with smaller version are being executed first.
+	 * task with smaller version are being executed first. Reclaim task
+	 * should always be put to the first, i.e. executed before any other
+	 * tasks with same version. The tasks of a pool are kept together,
+	 * see rebuild_queue_pos().
 	 */
-	inserted_pos = &rebuild_gst.rg_queue_list;
-	d_list_for_each_entry(task, &rebuild_gst.rg_queue_list, dst_list) {
-		if (uuid_compare(task->dst_pool_uuid,
-				 new_task->dst_pool_uuid) != 0)
-			continue;
-
-		if (new_task->dst_map_ver > task->dst_map_ver)
-			continue;
-
-		/* Reclaim task should always be put to the first, i.e. executed
-		 * before any other tasks with same version.
-		 */
-		if (new_task->dst_rebuild_op != RB_OP_RECLAIM &&
-		    new_task->dst_rebuild_op != RB_OP_FAIL_RECLAIM &&
-		    new_task->dst_map_ver == task->dst_map_ver)
-			continue;
-
-		inserted_pos = &task->dst_list;
-		break;
-	}
+	inserted_pos =
+	    rebuild_queue_pos(&rebuild_gst.rg_queue_list, new_task->dst_pool_uuid,
+			      new_task->dst_map_ver, new_task->dst_rebuild_op, NULL, NULL);
 	d_list_add_tail(&new_task->dst_list, inserted_pos);
 
 	/* Print out the current queue to the debug log */
