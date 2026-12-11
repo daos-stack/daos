@@ -312,7 +312,7 @@ Pre-open it for the commands of a command file:
 .SS Notes
 .IP "*" 4
 The WAL commands require the system DB at \fIdb_path\fR to be configured in MD-on-SSD mode;
-otherwise \fBwal_open\fR fails with a "not supported" error.
+otherwise \fBwal_open\fR fails with a "not applicable" error.
 .IP "*" 4
 If the meta or WAL header of the target is invalid (bad magic, unsupported version or bad
 checksum), or valid but inconsistent (its content does not describe this target and pool),
