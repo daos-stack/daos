@@ -271,11 +271,11 @@ test_CK_PRINTF_ERR(void **state)
 {
 	struct checker *ck = *state;
 
-	EXPECT_CHECKER_VFPRINTF("%sworker %d: %s\n", "-> worker 42: failed\n");
+	EXPECT_CHECKER_VFPRINTF("%serror: worker %d: %s\n", "-> error: worker 42: failed\n");
 	CK_PRINTF_ERR(ck, "worker %d: %s\n", 42, "failed");
 	assert_int_equal(ck->ck_status.errors_num, INITIAL_ERRORS + 1);
 
-	EXPECT_CHECKER_VFPRINTF("%sworker %d: %s\n", "-> worker 43: corrupted\n");
+	EXPECT_CHECKER_VFPRINTF("%serror: worker %d: %s\n", "-> error: worker 43: corrupted\n");
 	CK_PRINTF_ERR(ck, "worker %d: %s\n", 43, "corrupted");
 	assert_int_equal(ck->ck_status.errors_num, INITIAL_ERRORS + 2);
 

@@ -115,9 +115,10 @@ cont_teardown(struct xstream_state *xst)
 }
 
 static void
-dtx_update(daos_handle_t coh, uuid_t dti_uuid, struct io *io, bool is_leader, bool commit,
+dtx_update(struct xstream_state *xst, uuid_t dti_uuid, struct io *io, bool is_leader, bool commit,
 	   bool keep_act)
 {
+	daos_handle_t             coh        = xst->coh;
 	struct dtx_id             dti        = {0};
 	struct dtx_epoch          epoch      = {0};
 	daos_unit_oid_t           leader_oid = {0};
@@ -130,7 +131,9 @@ dtx_update(daos_handle_t coh, uuid_t dti_uuid, struct io *io, bool is_leader, bo
 	uuid_copy(dti.dti_uuid, dti_uuid);
 	dti.dti_hlc = d_hlc_get();
 
-	epoch.oe_value = d_hlc_get();
+	/* 1,000,000 possible epochs, that is less than the hard limitation in VOS: DTX_ARRAY_LEN */
+	epoch.oe_value = DAOS_EPOCH_MAX - 1000 - rand_r(&xst->seed) % 1000000;
+	assert(epoch.oe_value > dti.dti_hlc);
 
 	if (is_leader) {
 		rc = dtx_leader_begin(coh, &dti, &epoch, 1, 0, &leader_oid, NULL, 0, NULL, 0, 0,
@@ -233,7 +236,7 @@ update_one(struct xstream_state *xst, daos_iod_type_t iod_type, bool is_leader, 
 	io_init_random(xst, value, iod_type, io);
 	printf("Update: " DF_OID "/%" PRIx64 "/%" PRIx64 "\n", DP_OID(io->oid.id_pub), io->dkey_buf,
 	       io->akey_buf);
-	dtx_update(xst->coh, dti_uuid, io, is_leader, commit, keep_act);
+	dtx_update(xst, dti_uuid, io, is_leader, commit, keep_act);
 	io_fini(io);
 }
 
@@ -316,7 +319,7 @@ exec_one(void *arg)
 }
 
 /**
- * Allocate and populate arguments for an execution stream.
+ * Allocate and populate arguments for an xstream.
  */
 static int
 arg_alloc(struct dlck_engine *engine, int idx, void *input_arg, void **output_arg)
@@ -343,7 +346,7 @@ arg_alloc(struct dlck_engine *engine, int idx, void *input_arg, void **output_ar
 }
 
 /**
- * Free an execution stream's arguments.
+ * Free an xstream's arguments.
  */
 static void
 arg_free(void *unused, void **arg)
@@ -371,9 +374,14 @@ setup(struct dlck_helper_args *args, struct bundle *bundle)
 	dss_register_key(dtx_module.sm_key);
 
 	/** start an engine */
-	rc = dlck_engine_start(&args->engine, &engine);
+	rc = dlck_engine_init(&args->engine, &engine);
 	if (rc != DER_SUCCESS) {
 		goto fail_unregister;
+	}
+
+	rc = dlck_engine_start(engine);
+	if (rc != DER_SUCCESS) {
+		goto fail_engine_fini;
 	}
 
 	if (d_list_empty(&args->files.list)) {
@@ -416,7 +424,12 @@ setup(struct dlck_helper_args *args, struct bundle *bundle)
 	return DER_SUCCESS;
 
 fail_engine_stop:
-	(void)dlck_engine_stop(engine);
+	if (dlck_engine_stop(engine) == DER_SUCCESS) {
+		(void)dlck_engine_fini(engine);
+	}
+	goto fail_unregister;
+fail_engine_fini:
+	(void)dlck_engine_fini(engine);
 fail_unregister:
 	dss_unregister_key(dtx_module.sm_key);
 	(void)ABT_finalize();
@@ -433,6 +446,11 @@ teardown(struct bundle *bundle)
 	D_FREE(bundle->paths.oids);
 
 	rc = dlck_engine_stop(bundle->engine);
+	if (rc != DER_SUCCESS) {
+		goto fail_unregister;
+	}
+
+	rc = dlck_engine_fini(bundle->engine);
 	if (rc != DER_SUCCESS) {
 		goto fail_unregister;
 	}
@@ -472,7 +490,7 @@ main(int argc, char **argv)
 	}
 
 	rc =
-	    dlck_engine_exec_all(bundle.engine, exec_one, arg_alloc, &bundle, arg_free, NULL, NULL);
+	    dlck_engine_exec_all(bundle.engine, arg_alloc, &bundle, arg_free, NULL, exec_one, NULL);
 	if (rc != DER_SUCCESS) {
 		goto fail_teardown;
 	}
