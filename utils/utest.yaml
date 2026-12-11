@@ -80,6 +80,10 @@
   gha: False
   tests:
     - cmd: ["src/rdb/raft_tests/raft_tests.py"]
+- name: rebuild
+  base: "BUILD_DIR"
+  tests:
+    - cmd: ["src/rebuild/tests/rebuild_queue_tests"]
 - name: rsvc
   base: "BUILD_DIR"
   tests:
