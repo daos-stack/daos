@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/jessevdk/go-flags"
 	"github.com/pkg/errors"
@@ -199,6 +198,7 @@ func (cmd *systemEraseCmd) Execute(_ []string) error {
 // systemStopCmd is the struct representing the command to shutdown DAOS system.
 type systemStopCmd struct {
 	liveRankListCmd
+	timeoutCmd
 	Force bool `long:"force" description:"Force stop DAOS system members"`
 	Full  bool `long:"full" hidden:"true" description:"Attempt a graceful shutdown of DAOS system. Experimental and not for use in production environments"`
 }
@@ -228,6 +228,7 @@ func (cmd *systemStopCmd) Execute(_ []string) (errOut error) {
 		Full:                cmd.Full,
 		IgnoreAdminExcluded: cmd.IgnoreAdminExcluded,
 	}
+	req.SetTimeout(cmd.Timeout)
 	req.Hosts.Replace(&cmd.Hosts.HostSet)
 	req.Ranks.Replace(&cmd.Ranks.RankSet)
 
@@ -255,6 +256,7 @@ func (cmd *systemStopCmd) Execute(_ []string) (errOut error) {
 // systemStartCmd is the struct representing the command to start system.
 type systemStartCmd struct {
 	liveRankListCmd
+	timeoutCmd
 }
 
 // Execute is run when systemStartCmd activates.
@@ -270,6 +272,7 @@ func (cmd *systemStartCmd) Execute(_ []string) (errOut error) {
 	req := &control.SystemStartReq{
 		IgnoreAdminExcluded: cmd.IgnoreAdminExcluded,
 	}
+	req.SetTimeout(cmd.Timeout)
 	req.Hosts.Replace(&cmd.Hosts.HostSet)
 	req.Ranks.Replace(&cmd.Ranks.RankSet)
 
@@ -298,7 +301,7 @@ func (cmd *systemStartCmd) Execute(_ []string) (errOut error) {
 type systemStartHostsCmd struct {
 	baseCtlCmd
 	hostListCmd
-	JoinTimeout time.Duration `long:"timeout" description:"Time to wait for engines to join (default: until interrupted)"`
+	timeoutCmd
 }
 
 // run starts the engines on the hostlist (-l, or the config's) and reports the result.
@@ -339,7 +342,8 @@ func (cmd *systemInitializeCmd) Execute(_ []string) (errOut error) {
 	}()
 
 	return cmd.run(func(hs *hostlist.HostSet) (*control.SystemStartHostsResp, error) {
-		req := &control.SystemInitializeReq{JoinTimeout: cmd.JoinTimeout}
+		req := &control.SystemInitializeReq{}
+		req.SetTimeout(cmd.Timeout)
 		req.Hosts.Replace(hs)
 		return control.SystemInitialize(cmd.MustLogCtx(), cmd.ctlInvoker, req)
 	})
@@ -357,7 +361,8 @@ func (cmd *systemExtendCmd) Execute(_ []string) (errOut error) {
 	}()
 
 	return cmd.run(func(hs *hostlist.HostSet) (*control.SystemStartHostsResp, error) {
-		req := &control.SystemExtendReq{JoinTimeout: cmd.JoinTimeout}
+		req := &control.SystemExtendReq{}
+		req.SetTimeout(cmd.Timeout)
 		req.Hosts.Replace(hs)
 		return control.SystemExtend(cmd.MustLogCtx(), cmd.ctlInvoker, req)
 	})

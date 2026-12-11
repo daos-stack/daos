@@ -8,12 +8,12 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/pkg/errors"
-	"golang.org/x/net/context"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -205,6 +205,48 @@ func unaryVersionInterceptor(log logging.Logger) grpc.UnaryServerInterceptor {
 
 		return handler(ctx, req)
 	}
+}
+
+// errRequestTimeout is the cause of a context ended by the timeout that the
+// caller set for the request.
+var errRequestTimeout = errors.New("request timeout")
+
+// withRequestTimeout ends the returned context when the timeout passes.
+func withRequestTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, timeout, errRequestTimeout)
+}
+
+// timedOut reports whether the timeout that the caller set for the request
+// has passed. The caller is then still waiting for an answer, which it is
+// not once it has gone away or its own deadline has passed.
+func timedOut(ctx context.Context) bool {
+	return context.Cause(ctx) == errRequestTimeout
+}
+
+// callerGone returns the error of a context that has ended without the
+// request having timed out.
+func callerGone(ctx context.Context) error {
+	if timedOut(ctx) {
+		return nil
+	}
+	return ctx.Err()
+}
+
+// unaryTimeoutInterceptor applies the timeout in the request headers, if
+// any, to the handler's context.
+func unaryTimeoutInterceptor(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
+	timeout, err := proto.RequestTimeoutFromContext(ctx)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if timeout == 0 {
+		return handler(ctx, req)
+	}
+
+	ctx, cancel := withRequestTimeout(ctx, timeout)
+	defer cancel()
+
+	return handler(ctx, req)
 }
 
 func unaryErrorInterceptor(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {

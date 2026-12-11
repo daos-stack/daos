@@ -754,17 +754,38 @@ func removeDuplicateResults(log logging.Logger, resp *fanoutResponse) {
 //
 // Pass true as last parameter to update member states on request failure.
 //
+// If the request times out, the response holds the results that arrived.
+//
 // Fan-out is invoked by control API *Ranks functions.
 func (svc *mgmtSvc) rpcFanout(ctx context.Context, req *fanoutRequest, resp *fanoutResponse, updateOnFail bool) (*fanoutResponse, *ranklist.RankSet, error) {
+	resp, err := svc.fanoutRanks(ctx, req, resp)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err = svc.membership.UpdateMemberStates(resp.Results, updateOnFail); err != nil {
+		return nil, nil, err
+	}
+	// The answers that did arrive are recorded even if nobody waits for them.
+	if err := callerGone(ctx); err != nil {
+		return nil, nil, err
+	}
+
+	return resp, req.Ranks, nil
+}
+
+// fanoutRanks sends the request to the hosts of its ranks and returns a
+// result for each rank, without updating member states.
+func (svc *mgmtSvc) fanoutRanks(ctx context.Context, req *fanoutRequest, resp *fanoutResponse) (*fanoutResponse, error) {
 	if req == nil || req.Method == nil {
-		return nil, nil, errors.New("nil fanout request or method")
+		return nil, errors.New("nil fanout request or method")
 	}
 	if resp == nil {
 		resp = new(fanoutResponse)
 	}
 
 	if req.Ranks.Count() == 0 {
-		return resp, req.Ranks, nil
+		return resp, nil
 	}
 
 	ranksReq := &control.RanksReq{
@@ -801,22 +822,19 @@ func (svc *mgmtSvc) rpcFanout(ctx context.Context, req *fanoutRequest, resp *fan
 		svc.log.Infof(msg)
 	})
 
-	// Not strictly necessary but helps with debugging.
-	dl, ok := ctx.Deadline()
-	if ok {
-		ranksReq.SetTimeout(time.Until(dl))
-	}
-
 	ranksReq.SetHostList(svc.membership.HostList(req.Ranks))
 	ranksResp, err := req.Method(ctx, svc.rpcClient, ranksReq)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	resp.Results = ranksResp.RankResults
 
-	hostRanks := svc.membership.HostRanks(req.Ranks)
-	addUnresponsiveResults(svc.log, hostRanks, ranksResp, resp)
+	// A host cut off by the caller or by the deadline has not failed.
+	if ctx.Err() == nil {
+		hostRanks := svc.membership.HostRanks(req.Ranks)
+		addUnresponsiveResults(svc.log, hostRanks, ranksResp, resp)
+	}
 
 	removeDuplicateResults(svc.log, resp)
 
@@ -825,11 +843,52 @@ func (svc *mgmtSvc) rpcFanout(ctx context.Context, req *fanoutRequest, resp *fan
 			req.Ranks.Count(), len(resp.Results))
 	}
 
-	if err = svc.membership.UpdateMemberStates(resp.Results, updateOnFail); err != nil {
-		return nil, nil, err
+	for _, res := range resp.Results {
+		if res.Addr != "" {
+			continue
+		}
+		member, err := svc.membership.Get(res.Rank)
+		if err != nil {
+			return nil, err
+		}
+		res.Addr = member.Addr.String()
 	}
 
-	return resp, req.Ranks, nil
+	return resp, nil
+}
+
+// failTimedOut gives a failed result to each rank the request's timeout
+// overtook: one still in a pending state, or one whose server had not
+// answered.
+func (svc *mgmtSvc) failTimedOut(ctx context.Context, req *fanoutRequest, resp *fanoutResponse, pending system.MemberState, pendingMsg string) error {
+	if !timedOut(ctx) {
+		return nil
+	}
+
+	answered := ranklist.NewRankSet()
+	for _, res := range resp.Results {
+		answered.Add(res.Rank)
+		if res.State&pending != 0 && !res.Errored {
+			res.Errored = true
+			res.Msg = pendingMsg
+		}
+	}
+
+	for _, rank := range req.Ranks.Ranks() {
+		if answered.Contains(rank) {
+			continue
+		}
+		member, err := svc.membership.Get(rank)
+		if err != nil {
+			return err
+		}
+		res := system.NewMemberResult(rank, errors.New("no answer from server"),
+			system.MemberStateUnresponsive)
+		res.Addr = member.Addr.String()
+		resp.Results = append(resp.Results, res)
+	}
+
+	return nil
 }
 
 func (svc *mgmtSvc) getSysSelfHeal() (string, error) {
@@ -1047,6 +1106,9 @@ func (svc *mgmtSvc) SystemStop(ctx context.Context, req *mgmtpb.SystemStopReq) (
 		if err != nil {
 			return nil, err
 		}
+		if err := svc.failTimedOut(ctx, fReq, fResp, system.MemberStateStopping, "still running"); err != nil {
+			return nil, err
+		}
 		if fResp.Results.Errors() != nil {
 			// return early if not forced and prep shutdown fails
 			return processStopResp("prep shutdown", fResp, svc.events)
@@ -1056,8 +1118,11 @@ func (svc *mgmtSvc) SystemStop(ctx context.Context, req *mgmtpb.SystemStopReq) (
 	// Second phase: Stop the ranks. If the request is forced, we will
 	// kill the ranks immediately without a graceful shutdown.
 	fReq.Method = control.StopRanks
-	fResp, _, err = svc.rpcFanout(ctx, fReq, fResp, true)
+	fResp, err = svc.stopRanks(ctx, fReq, fResp)
 	if err != nil {
+		return nil, err
+	}
+	if err := svc.failTimedOut(ctx, fReq, fResp, system.MemberStateStopping, "still running"); err != nil {
 		return nil, err
 	}
 
@@ -1067,6 +1132,88 @@ func (svc *mgmtSvc) SystemStop(ctx context.Context, req *mgmtpb.SystemStopReq) (
 	}
 
 	return resp, nil
+}
+
+// stopRanks stops the request's ranks, each server on its own, so that a
+// server that does not answer holds up only its own ranks.
+func (svc *mgmtSvc) stopRanks(ctx context.Context, req *fanoutRequest, resp *fanoutResponse) (*fanoutResponse, error) {
+	type hostAnswer struct {
+		results system.MemberResults
+		err     error
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	hostRanks := svc.membership.HostRanks(req.Ranks)
+	answers := make(chan hostAnswer, len(hostRanks))
+	for _, ranks := range hostRanks {
+		hostReq := *req
+		hostReq.Ranks = ranklist.RankSetFromRanks(ranks)
+		go func() {
+			results, err := svc.stopHostRanks(ctx, hostReq)
+			answers <- hostAnswer{results, err}
+		}()
+	}
+
+	var err error
+	resp.Results = nil
+	for range hostRanks {
+		answer := <-answers
+		if answer.err != nil && err == nil {
+			err = answer.err
+			cancel()
+		}
+		resp.Results = append(resp.Results, answer.results...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(resp.Results, func(i, j int) bool {
+		return resp.Results[i].Rank < resp.Results[j].Rank
+	})
+
+	return resp, nil
+}
+
+// stopHostRanks asks one server to stop the request's ranks, then asks it
+// again about those still running until none are or the request times out.
+// Each answer is recorded as it arrives, and each rank's result is the last
+// one its server gave.
+func (svc *mgmtSvc) stopHostRanks(ctx context.Context, req fanoutRequest) (system.MemberResults, error) {
+	last := make(map[ranklist.Rank]*system.MemberResult)
+	for !timedOut(ctx) {
+		resp, _, err := svc.rpcFanout(ctx, &req, nil, true)
+		if err != nil {
+			return nil, err
+		}
+
+		req.Ranks = ranklist.NewRankSet()
+		for _, res := range resp.Results {
+			last[res.Rank] = res
+			if res.State == system.MemberStateStopping {
+				req.Ranks.Add(res.Rank)
+			}
+		}
+		if req.Ranks.Count() == 0 {
+			break
+		}
+
+		select {
+		case <-ctx.Done():
+			if err := callerGone(ctx); err != nil {
+				return nil, err
+			}
+		case <-time.After(instanceUpdateDelay):
+		}
+	}
+
+	results := make(system.MemberResults, 0, len(last))
+	for _, res := range last {
+		results = append(results, res)
+	}
+
+	return results, nil
 }
 
 func newSystemStartFailedEvent(errs string) *events.RASEvent {
@@ -1152,8 +1299,18 @@ func (svc *mgmtSvc) SystemStart(ctx context.Context, req *mgmtpb.SystemStartReq)
 
 	fReq.CheckMode = req.CheckMode
 	fReq.Method = control.StartRanks
-	fResp, _, err = svc.rpcFanout(ctx, fReq, fResp, true)
+	// A start records nothing: each engine reports itself when it joins.
+	fResp, err = svc.fanoutRanks(ctx, fReq, fResp)
 	if err != nil {
+		return nil, err
+	}
+	if err := callerGone(ctx); err != nil {
+		return nil, err
+	}
+	if err := svc.awaitStarted(ctx, fReq, fResp.Results); err != nil {
+		return nil, err
+	}
+	if err := svc.failTimedOut(ctx, fReq, fResp, memberStatesStarted, "not joined"); err != nil {
 		return nil, err
 	}
 
@@ -1163,6 +1320,49 @@ func (svc *mgmtSvc) SystemStart(ctx context.Context, req *mgmtpb.SystemStartReq)
 	}
 
 	return resp, nil
+}
+
+// memberStatesStarted are the states a server reports for an engine that it
+// has started and that has yet to join.
+const memberStatesStarted = system.MemberStateStarting | system.MemberStateReady
+
+// awaitStarted waits for the ranks that servers have reported as started to
+// join, until the request times out, and gives each that has joined its
+// member state.
+func (svc *mgmtSvc) awaitStarted(ctx context.Context, req *fanoutRequest, results system.MemberResults) error {
+	joined := system.MemberStateJoined
+	if req.CheckMode {
+		joined = system.MemberStateCheckerStarted
+	}
+
+	for {
+		starting := 0
+		for _, res := range results {
+			if res.State&memberStatesStarted == 0 {
+				continue
+			}
+			m, err := svc.sysdb.FindMemberByRank(res.Rank)
+			if err != nil {
+				return err
+			}
+			if m.State != joined {
+				starting++
+				continue
+			}
+			res.State = joined
+		}
+		if starting == 0 || timedOut(ctx) {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			if err := callerGone(ctx); err != nil {
+				return err
+			}
+		case <-time.After(instanceUpdateDelay):
+		}
+	}
 }
 
 // SystemInitialize implements the method defined for the Management Service.
@@ -1183,7 +1383,7 @@ func (svc *mgmtSvc) SystemInitialize(ctx context.Context, req *mgmtpb.SystemInit
 		return nil, FaultSystemInitialized(len(pools))
 	}
 
-	results, err := svc.startEngines(ctx, req.Hosts, req.JoinTimeout)
+	results, err := svc.startEngines(ctx, req.Hosts)
 	if err != nil {
 		return nil, err
 	}
@@ -1209,7 +1409,7 @@ func (svc *mgmtSvc) SystemExtend(ctx context.Context, req *mgmtpb.SystemExtendRe
 		return nil, FaultSystemNotInitialized()
 	}
 
-	results, err := svc.startEngines(ctx, req.Hosts, req.JoinTimeout)
+	results, err := svc.startEngines(ctx, req.Hosts)
 	if err != nil {
 		return nil, err
 	}
@@ -1219,7 +1419,7 @@ func (svc *mgmtSvc) SystemExtend(ctx context.Context, req *mgmtpb.SystemExtendRe
 
 // startEngines starts the engines on the supplied hosts and reports each
 // joined rank and each host with start or join errors.
-func (svc *mgmtSvc) startEngines(ctx context.Context, hosts string, joinSecs uint32) ([]*sharedpb.RankResult, error) {
+func (svc *mgmtSvc) startEngines(ctx context.Context, hosts string) ([]*sharedpb.RankResult, error) {
 	if hosts == "" {
 		return nil, errors.New("no hosts specified")
 	}
@@ -1231,7 +1431,7 @@ func (svc *mgmtSvc) startEngines(ctx context.Context, hosts string, joinSecs uin
 	}
 
 	expected, results := startedEngines(resp)
-	joined, err := svc.awaitJoins(ctx, expected, joinSecs)
+	joined, err := svc.awaitJoins(ctx, expected)
 	if err != nil {
 		return nil, err
 	}
@@ -1318,22 +1518,15 @@ func (svc *mgmtSvc) joinedEngines(expected map[string][]uuid.UUID) (map[string][
 	return joined, count, nil
 }
 
-// awaitJoins waits for the expected engines to join, for at most joinSecs
-// if non-zero.
-func (svc *mgmtSvc) awaitJoins(ctx context.Context, expected map[string][]uuid.UUID, joinSecs uint32) (map[string][]*system.Member, error) {
+// awaitJoins waits for the expected engines to join, until the request
+// times out.
+func (svc *mgmtSvc) awaitJoins(ctx context.Context, expected map[string][]uuid.UUID) (map[string][]*system.Member, error) {
 	want := 0
 	for _, uuids := range expected {
 		want += len(uuids)
 	}
 	if want == 0 {
 		return nil, nil
-	}
-
-	var deadline <-chan time.Time
-	if joinSecs > 0 {
-		timer := time.NewTimer(time.Duration(joinSecs) * time.Second)
-		defer timer.Stop()
-		deadline = timer.C
 	}
 
 	logged := -1
@@ -1352,9 +1545,7 @@ func (svc *mgmtSvc) awaitJoins(ctx context.Context, expected map[string][]uuid.U
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-deadline:
-			return joined, nil
+			return joined, callerGone(ctx)
 		case <-time.After(instanceUpdateDelay):
 		}
 	}

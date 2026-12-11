@@ -1428,7 +1428,7 @@ class DmgCommand(DmgCommandBase):
         """
         return self._get_result(("system", "extend"), host_list=hosts, timeout=timeout)
 
-    def system_start(self, ranks=None, ignore_admin_excluded=False):
+    def system_start(self, ranks=None, ignore_admin_excluded=False, timeout=None):
         """Start the system.
 
         Args:
@@ -1436,6 +1436,8 @@ class DmgCommand(DmgCommandBase):
                 "0,2-5". Defaults to None.
             ignore_admin_excluded (bool, optional): Ignore admin-excluded ranks
                 in list of ranks specified
+            timeout (str, optional): time to wait for the engines to join, e.g. "2m".
+                Defaults to None, which waits until the engines join.
 
         Raises:
             CommandFailure: if the dmg system start command fails.
@@ -1445,7 +1447,7 @@ class DmgCommand(DmgCommandBase):
 
         """
         self._get_result(("system", "start"), ranks=ranks,
-                         ignore_admin_excluded=ignore_admin_excluded)
+                         ignore_admin_excluded=ignore_admin_excluded, timeout=timeout)
 
         # Populate a dictionary with host set keys for each unique state
         data = {}
@@ -1457,7 +1459,7 @@ class DmgCommand(DmgCommandBase):
                 data[rank] = info[1].strip()
         return data
 
-    def system_stop(self, force=False, ranks=None):
+    def system_stop(self, force=False, ranks=None, timeout=None):
         """Stop the system.
 
         Args:
@@ -1465,6 +1467,8 @@ class DmgCommand(DmgCommandBase):
                 False.
             ranks (str, optional): Comma separated rank-ranges to stop e.g.
                 "0,2-5". Defaults to None.
+            timeout (str, optional): time to wait for the engines to stop, e.g. "2m".
+                Defaults to None, which waits until the engines stop.
 
         Raises:
             CommandFailure: if the dmg system stop command fails.
@@ -1473,7 +1477,7 @@ class DmgCommand(DmgCommandBase):
             dict: a dictionary of host ranks and their unique states.
 
         """
-        self._get_result(("system", "stop"), force=force, ranks=ranks)
+        self._get_result(("system", "stop"), force=force, ranks=ranks, timeout=timeout)
 
         # Populate a dictionary with host set keys for each unique state, ex:
         #   Rank Operation Result

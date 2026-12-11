@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2019-2024 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -130,6 +132,37 @@ func TestRunnerContextExit(t *testing.T) {
 	if errors.Cause(ei.Error) == common.NormalExit {
 		t.Fatal("expected process to not exit normally")
 	}
+}
+
+func TestRunnerStaleSignal(t *testing.T) {
+	createFakeBinary(t)
+
+	// set this to control the behavior in TestMain()
+	os.Setenv(testModeVar, "RunnerContextExit")
+
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+
+	cfg := MockConfig().
+		WithEnvPassThrough(testModeVar)
+
+	runner := NewRunner(log, cfg)
+	// a signal sent as the previous process exited
+	runner.sigCh <- syscall.SIGKILL
+
+	ctx, cancel := context.WithCancel(test.Context(t))
+	eiChan, err := runner.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case ei := <-eiChan:
+		t.Fatalf("process signalled: %s", ei.Error)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	<-eiChan
 }
 
 func TestRunnerNormalExit(t *testing.T) {

@@ -1006,6 +1006,25 @@ class DaosServerManager(SubprocessManager):
 
         return result
 
+    def signal_servers(self, hosts, signal):
+        """Send a signal to the daos_server process on each host.
+
+        The system is not told: its other servers see one that died (KILL) or stopped answering
+        (STOP). The engines of the host are not signalled.
+
+        Args:
+            hosts (NodeSet): hosts on which to signal daos_server
+            signal (str): signal name, e.g. STOP, CONT or KILL
+
+        Raises:
+            ServerFailed: if the signal was not sent to a server
+
+        """
+        self.log.info("Sending SIG%s to daos_server on %s", signal, hosts)
+        command = command_as_user(f"/usr/bin/pkill --signal {signal} -x daos_server", "root")
+        if not run_remote(self.log, hosts, command).passed:
+            raise ServerFailed(f"Failed to send SIG{signal} to daos_server on {hosts}")
+
     def kill(self):
         """Forcibly terminate any server process running on hosts."""
         regex = self.manager.job.command_regex

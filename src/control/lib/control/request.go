@@ -59,10 +59,9 @@ type (
 	// completion.
 	deadliner interface {
 		SetTimeout(time.Duration)
-		SetNoDeadline()
 		getDeadline() time.Time
 		getTimeout() time.Duration
-		noDeadline() bool
+		timeoutOnServer() bool
 	}
 
 	hostResponseReporter interface {
@@ -86,11 +85,10 @@ var (
 // request is an embeddable struct to provide basic functionality
 // common to all request types.
 type request struct {
-	timeout   time.Duration
-	deadline  time.Time
-	unbounded bool
-	Sys       string // DAOS system name
-	HostList  []string
+	timeout  time.Duration
+	deadline time.Time
+	Sys      string // DAOS system name
+	HostList []string
 }
 
 // SetSystem sets the request's system name.
@@ -140,20 +138,19 @@ func (r *request) AddHost(hostAddr string) {
 
 // SetTimeout sets a deadline by which the request must have
 // completed. It is calculated from the supplied time.Duration.
+// A zero timeout clears it.
 func (r *request) SetTimeout(timeout time.Duration) {
 	r.timeout = timeout
-	r.deadline = time.Now().Add(timeout)
+	r.deadline = time.Time{}
+	if timeout != 0 {
+		r.deadline = time.Now().Add(timeout)
+	}
 }
 
-// SetNoDeadline lets the request run until the caller's context is done
-// instead of inheriting the default timeout.
-func (r *request) SetNoDeadline() {
-	r.unbounded = true
-}
-
-// noDeadline returns true if the request has opted out of a deadline.
-func (r *request) noDeadline() bool {
-	return r.unbounded
+// timeoutOnServer implements part of the deadliner interface,
+// and will always return false for a basic request.
+func (r *request) timeoutOnServer() bool {
+	return false
 }
 
 // getDeadline retrieves the deadline set for the request, if any.
@@ -211,6 +208,19 @@ type msRequest struct{}
 // isMSRequest implements part of the targetChooser interface,
 // and will always return true for a msRequest.
 func (r *msRequest) isMSRequest() bool {
+	return true
+}
+
+// serverTimeoutRequest is an embeddable struct for requests whose timeout,
+// if any, is sent to the server to enforce, so that the server can answer
+// with what did not finish in time instead of the caller giving up and
+// learning nothing. Such a request has no default timeout. A timeout should
+// only be set where the handler answers when it passes.
+type serverTimeoutRequest struct{}
+
+// timeoutOnServer implements part of the deadliner interface,
+// and will always return true for a serverTimeoutRequest.
+func (r *serverTimeoutRequest) timeoutOnServer() bool {
 	return true
 }
 

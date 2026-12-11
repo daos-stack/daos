@@ -34,13 +34,13 @@ var defaultMessage = &MockMessage{}
 
 type testRequest struct {
 	retryableRequest
-	rpcFn      unaryRPC
-	toMS       bool
-	HostList   []string
-	Deadline   time.Time
-	Timeout    time.Duration
-	NoDeadline bool
-	Sys        string
+	rpcFn       unaryRPC
+	toMS        bool
+	HostList    []string
+	Deadline    time.Time
+	Timeout     time.Duration
+	ServerTimed bool
+	Sys         string
 }
 
 func (tr *testRequest) isMSRequest() bool {
@@ -68,12 +68,8 @@ func (tr *testRequest) getTimeout() time.Duration {
 	return tr.Timeout
 }
 
-func (tr *testRequest) SetNoDeadline() {
-	tr.NoDeadline = true
-}
-
-func (tr *testRequest) noDeadline() bool {
-	return tr.NoDeadline
+func (tr *testRequest) timeoutOnServer() bool {
+	return tr.ServerTimed
 }
 
 func (tr *testRequest) SetSystem(sys string) {
@@ -95,6 +91,36 @@ type ctxCancel struct {
 	cancel context.CancelFunc
 }
 
+func TestControl_request_SetTimeout(t *testing.T) {
+	for name, tc := range map[string]struct {
+		timeouts    []time.Duration
+		expTimeout  time.Duration
+		expDeadline bool
+	}{
+		"timeout": {
+			timeouts:    []time.Duration{time.Minute},
+			expTimeout:  time.Minute,
+			expDeadline: true,
+		},
+		"zero": {
+			timeouts: []time.Duration{0},
+		},
+		"zero after a timeout": {
+			timeouts: []time.Duration{time.Minute, 0},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := new(request)
+			for _, timeout := range tc.timeouts {
+				req.SetTimeout(timeout)
+			}
+
+			test.AssertEqual(t, tc.expTimeout, req.getTimeout(), "timeout")
+			test.AssertEqual(t, tc.expDeadline, !req.getDeadline().IsZero(), "deadline")
+		})
+	}
+}
+
 func TestControl_setDeadlineIfUnset(t *testing.T) {
 	for name, tc := range map[string]struct {
 		req         *testRequest
@@ -108,8 +134,15 @@ func TestControl_setDeadlineIfUnset(t *testing.T) {
 			req:         &testRequest{Deadline: time.Now().Add(time.Hour)},
 			expDeadline: true,
 		},
-		"no deadline": {
-			req: &testRequest{NoDeadline: true},
+		"server timeout": {
+			req: &testRequest{
+				ServerTimed: true,
+				Timeout:     time.Hour,
+				Deadline:    time.Now().Add(time.Hour),
+			},
+		},
+		"no server timeout": {
+			req: &testRequest{ServerTimed: true},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -332,6 +365,11 @@ func TestControl_InvokeUnaryRPC(t *testing.T) {
 		expErr     error
 		expResp    *UnaryResponse
 	}{
+		"negative timeout": {
+			timeout: -time.Second,
+			req:     &testRequest{},
+			expErr:  errors.New("timeout must not be negative"),
+		},
 		"request timeout": {
 			timeout: 1 * time.Nanosecond,
 			req: &testRequest{

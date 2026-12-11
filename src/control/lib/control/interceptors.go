@@ -12,6 +12,7 @@ import (
 	"net"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/pkg/errors"
 	"google.golang.org/grpc"
@@ -103,5 +104,13 @@ func unaryVersionedComponentInterceptor(comp build.Component) grpc.UnaryClientIn
 			ctx = parent
 		}
 		return invoker(ctx, method, req, reply, cc, opts...)
+	}
+}
+
+// unaryServerTimeoutInterceptor appends the timeout that the server is to
+// enforce to the outgoing request headers.
+func unaryServerTimeoutInterceptor(timeout time.Duration) grpc.UnaryClientInterceptor {
+	return func(ctx context.Context, method string, req, reply interface{}, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		return invoker(proto.RequestTimeoutToContext(ctx, timeout), method, req, reply, cc, opts...)
 	}
 }

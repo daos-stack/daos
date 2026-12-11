@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2020-2023 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -12,6 +13,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/pkg/errors"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/daos-stack/daos/src/control/build"
 	"github.com/daos-stack/daos/src/control/common"
+	"github.com/daos-stack/daos/src/control/common/proto"
 	"github.com/daos-stack/daos/src/control/common/test"
 	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/logging"
@@ -70,6 +73,60 @@ func TestServer_unaryStatusInterceptor(t *testing.T) {
 			if diff := cmp.Diff(tc.handlerResp, gotResp); diff != "" {
 				t.Fatalf("unexpected response (-want, +got):\n%s\n", diff)
 			}
+		})
+	}
+}
+
+func TestServer_unaryTimeoutInterceptor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		header      string
+		ctxTimeout  time.Duration
+		expErr      error
+		expDeadline bool
+		expTimedOut bool
+		expGone     error
+	}{
+		"no timeout": {},
+		"invalid timeout": {
+			header: "soon",
+			expErr: errors.New("invalid x-daos-timeout header"),
+		},
+		"request times out": {
+			header:      "10ms",
+			expDeadline: true,
+			expTimedOut: true,
+		},
+		"caller gives up first": {
+			header:      "1h",
+			ctxTimeout:  10 * time.Millisecond,
+			expDeadline: true,
+			expGone:     context.DeadlineExceeded,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := test.Context(t)
+			if tc.header != "" {
+				ctx = metadata.NewIncomingContext(ctx,
+					metadata.Pairs(proto.RequestTimeoutHeader, tc.header))
+			}
+			if tc.ctxTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.ctxTimeout)
+				defer cancel()
+			}
+
+			handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+				_, hasDeadline := ctx.Deadline()
+				test.AssertEqual(t, tc.expDeadline, hasDeadline, "deadline")
+				if hasDeadline {
+					<-ctx.Done()
+				}
+				test.AssertEqual(t, tc.expTimedOut, timedOut(ctx), "timed out")
+				test.CmpErr(t, tc.expGone, callerGone(ctx))
+				return nil, nil
+			}
+			_, gotErr := unaryTimeoutInterceptor(ctx, nil, nil, handler)
+			test.CmpErr(t, tc.expErr, gotErr)
 		})
 	}
 }

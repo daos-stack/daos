@@ -48,6 +48,7 @@ func TestIOEngineInstance_exit(t *testing.T) {
 		cleanExit        bool
 		stopRequested    bool
 		expNoEvent       bool
+		expLastErr       error
 		expShouldForward bool
 		expEvtMsg        string
 		expExPid         int
@@ -59,6 +60,11 @@ func TestIOEngineInstance_exit(t *testing.T) {
 			cleanExit:     true,
 			stopRequested: true,
 			expNoEvent:    true,
+		},
+		"killed after a stop request": {
+			stopRequested: true,
+			expNoEvent:    true,
+			expLastErr:    exitErr,
 		},
 		"clean exit without a stop request": {
 			cleanExit: true,
@@ -100,7 +106,7 @@ func TestIOEngineInstance_exit(t *testing.T) {
 			}
 
 			hn, _ := os.Hostname()
-			engine.OnInstanceExit(createPublishInstanceExitFunc(fakePublish, hn))
+			engine.OnInstanceExit(createPublishInstanceExitFunc(engine, fakePublish, hn))
 			engine.stopRequested.Store(tc.stopRequested)
 
 			err := exitErr
@@ -111,7 +117,7 @@ func TestIOEngineInstance_exit(t *testing.T) {
 
 			if tc.expNoEvent {
 				test.AssertEqual(t, 0, len(rxEvts), "unexpected event published")
-				test.AssertEqual(t, nil, engine.lastErr(), "last error")
+				test.CmpErr(t, tc.expLastErr, engine.lastErr())
 				return
 			}
 			test.AssertEqual(t, 1, len(rxEvts),
