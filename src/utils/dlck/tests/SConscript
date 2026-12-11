@@ -24,8 +24,10 @@ def build_dlck_test_helper(henv):
         '../dlck_args_files.c',
         '../dlck_args_parse.c',
         '../dlck_engine.c',
+        '../dlck_engine_exec_all.c',
         '../dlck_pool.c',
         '../dlck_tls.c',
+        '../dlck_xstream.c',
         '../../../dtx/tests/srv_mock.c',
         '../../../dtx/tests/ult_mock.c',
         '../../../dtx/tests/pl_map_mock.c',
@@ -116,7 +118,7 @@ def build_dlck_checker_worker_ut(henv):
         'ut_dlck_checker_mock.c',
         'ut_mem_mock.c',
         'ut_stdio_mock.c',
-        '../dlck_checker.c'
+        '../dlck_checker.c',
     ]
     henv.d_test_program('dlck_checker_worker_ut', srcs, LIBS=libs)
 
