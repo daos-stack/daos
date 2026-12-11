@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2020-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -34,6 +34,7 @@ func getTestNotifyReadyReq(t *testing.T, sockPath string, idx uint32) *srvpb.Not
 	return &srvpb.NotifyReadyReq{
 		DrpcListenerSock: sockPath,
 		InstanceIdx:      idx,
+		MemPageSize:      16 << 20,
 	}
 }
 
@@ -51,12 +52,14 @@ func TestEngineInstance_NotifyDrpcReady(t *testing.T) {
 	defer test.ShowBufferOnFailure(t, buf)
 
 	instance := getTestEngineInstance(log)
+	test.AssertEqual(t, uint64(0), instance.GetMemPageSize(), "expected no page size before ready")
 
 	req := getTestNotifyReadyReq(t, "/tmp/instance_test.sock", 0)
 
 	instance.NotifyDrpcReady(req)
 
 	test.AssertEqual(t, req.DrpcListenerSock, instance.getDrpcSocket(), "expected socket value set")
+	test.AssertEqual(t, req.MemPageSize, instance.GetMemPageSize(), "expected page size set")
 
 	waitForEngineReady(t, instance)
 }

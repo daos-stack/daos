@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2019-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -270,6 +270,7 @@ type (
 		GetRankResp         ranklist.Rank
 		GetRankErr          error
 		TargetCount         int
+		MemPageSize         uint64
 		Index               uint32
 		Started             atm.Bool
 		Ready               atm.Bool
@@ -316,6 +317,10 @@ func (mi *MockInstance) GetRank() (ranklist.Rank, error) {
 
 func (mi *MockInstance) GetTargetCount() int {
 	return mi.cfg.TargetCount
+}
+
+func (mi *MockInstance) GetMemPageSize() uint64 {
+	return mi.cfg.MemPageSize
 }
 
 func (mi *MockInstance) Index() uint32 {
