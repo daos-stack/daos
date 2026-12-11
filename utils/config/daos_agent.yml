@@ -61,6 +61,12 @@
 
 ## Configuration for user credential management.
 #credential_config:
+#  # Directory holding per-pool node certificates, named
+#  # <pool_uuid>.crt and <pool_uuid>.key. When a pool's pair is
+#  # present, the agent presents it at pool connect. The directory
+#  # must not be writable by group or others.
+#  node_cert_dir: /etc/daos/certs/node_certs
+#
 #  # If the agent should be able to resolve unknown client uids and gids
 #  # (e.g. when running in a container) into ACL principal names, then a
 #  # client user map may be defined. The optional "default" uid is a special

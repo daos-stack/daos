@@ -968,6 +968,7 @@ out:
 	pool_connect_in_get_cred(arg->rpc, &credp);
 	pool_connect_in_get_data(arg->rpc, NULL /* flags */, NULL /* bits */, &bulk,
 				 NULL /* version */);
+	pool_connect_in_free_node_cert(arg->rpc);
 	crt_req_decref(arg->rpc);
 	map_bulk_destroy(bulk, map_buf);
 	/* Ensure credential memory is wiped clean */
@@ -1038,6 +1039,9 @@ dc_pool_connect_internal(tse_task_t *task, daos_pool_info_t *info, const char *l
 	struct pool_buf        *map_buf;
 	struct pool_connect_arg con_args;
 	d_iov_t                *credp;
+	d_iov_t                *node_cert;
+	d_iov_t                *pop_sig;
+	d_iov_t                *pop_payload;
 	crt_bulk_t              bulk;
 	int                     rc;
 
@@ -1068,7 +1072,9 @@ dc_pool_connect_internal(tse_task_t *task, daos_pool_info_t *info, const char *l
 
 	/** request credentials */
 	pool_connect_in_get_cred(rpc, &credp);
-	rc = dc_sec_request_creds(credp);
+	pool_connect_in_get_node_cert(rpc, &node_cert, &pop_sig, &pop_payload);
+	rc = dc_sec_request_pool_creds(credp, pool->dp_pool, pool->dp_pool_hdl, node_cert, pop_sig,
+				       pop_payload);
 	if (rc != 0) {
 		DL_ERROR(rc, "failed to obtain security credential");
 		D_GOTO(out_req, rc);
@@ -1098,6 +1104,7 @@ dc_pool_connect_internal(tse_task_t *task, daos_pool_info_t *info, const char *l
 out_bulk:
 	map_bulk_destroy(bulk, map_buf);
 out_cred:
+	pool_connect_in_free_node_cert(rpc);
 	/* Ensure credential memory is wiped clean */
 	explicit_bzero(credp->iov_buf, credp->iov_buf_len);
 	daos_iov_free(credp);

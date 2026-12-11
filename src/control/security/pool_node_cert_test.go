@@ -53,6 +53,15 @@ func TestSecurity_NodeCertLoader_Load(t *testing.T) {
 			},
 			expErr: ErrCertInvalid,
 		},
+		"dir writable by group": {
+			setup: func(t *testing.T, dir string) {
+				deployUsableNodeCert(t, dir, poolUUID)
+				if err := os.Chmod(dir, 0770); err != nil {
+					t.Fatal(err)
+				}
+			},
+			expErr: errors.New("insecure permissions"),
+		},
 		"usable": {
 			setup: func(t *testing.T, dir string) {
 				deployUsableNodeCert(t, dir, poolUUID)
@@ -218,6 +227,15 @@ func TestSecurity_InspectNodeCert(t *testing.T) {
 			},
 			expDirErr: syscall.ENOENT,
 			expErr:    syscall.ENOENT,
+		},
+		"dir writable by group": {
+			setup: func(t *testing.T, dir string) {
+				if err := os.Chmod(dir, 0770); err != nil {
+					t.Fatal(err)
+				}
+			},
+			expDirErr: errors.New("insecure permissions"),
+			expErr:    errors.New("insecure permissions"),
 		},
 		"not deployed": {
 			setup:      func(t *testing.T, dir string) {},
