@@ -43,6 +43,10 @@
     - cmd: ["src/common/tests/btree.sh", "dyn", "ukey"]
     - cmd: ["src/common/tests/btree.sh", "dyn"]
     - cmd: ["src/common/tests/btree.sh", "dyn", "emb"]
+- name: btree simple
+  base: "BUILD_DIR"
+  tests:
+    - cmd: ["src/common/tests/btree"]
 - name: drpc
   tsan: True
   base: "BUILD_DIR"
