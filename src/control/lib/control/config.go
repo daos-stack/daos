@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2020-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 // (C) Copyright 2025 Google LLC
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 
 	"gopkg.in/yaml.v2"
 
@@ -30,6 +31,7 @@ type Config struct {
 	ControlPort     int                       `yaml:"port"`
 	HostList        []string                  `yaml:"hostlist"`
 	TransportConfig *security.TransportConfig `yaml:"transport_config"`
+	CADir           string                    `yaml:"ca_dir,omitempty"`
 	Path            string                    `yaml:"-"`
 }
 
@@ -42,6 +44,7 @@ func DefaultConfig() *Config {
 		ControlPort:     build.DefaultControlPort,
 		HostList:        []string{localServer},
 		TransportConfig: security.DefaultClientTransportConfig(),
+		CADir:           security.DefaultCADir,
 	}
 }
 
@@ -93,6 +96,9 @@ func LoadConfig(cfgPath string) (*Config, error) {
 
 	if !daos.SystemNameIsValid(cfg.SystemName) {
 		return nil, fmt.Errorf("invalid system name: %q", cfg.SystemName)
+	}
+	if !filepath.IsAbs(cfg.CADir) {
+		return nil, fmt.Errorf("ca_dir must be an absolute path (got %q)", cfg.CADir)
 	}
 
 	return cfg, nil
