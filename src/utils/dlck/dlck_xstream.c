@@ -315,7 +315,7 @@ dlck_xstream_stop(struct dlck_xstream *xs)
 	int        rc_abt;
 
 	D_ASSERT(xs->initialized == true);
-	rc              = dlck_ult_create(xs->pool, dlck_xstream_fini_ult, xs, &fini_ult);
+	rc = dlck_ult_create(xs->pool, dlck_xstream_fini_ult, xs, &fini_ult);
 	if (rc != DER_SUCCESS) {
 		D_ERROR(ULT_FINI_FAIL_FMT, xs->tgt_id, DP_RC(rc));
 		return rc;
@@ -344,7 +344,7 @@ dlck_xstream_stop(struct dlck_xstream *xs)
 		return -DER_BUSY;
 	}
 	xs->initialized = false;
-	rc = dlck_xstream_free(xs);
+	rc              = dlck_xstream_free(xs);
 	if (rc != DER_SUCCESS) {
 		D_ERROR("[%d] XS free failed: " DF_RC "\n", xs->tgt_id, DP_RC(rc));
 	}
