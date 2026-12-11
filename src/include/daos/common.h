@@ -830,7 +830,12 @@ enum {
 #define DAOS_FAIL_PARITY_EPOCH_DIFF	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x29)
 #define DAOS_FAIL_SHARD_NONEXIST	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2a)
 #define DAOS_REBUILD_ADMIN_STOP_RECLAIM   (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2b)
+/** Fail to defer the checksum verification of a fetch reply (client side) */
+#define DAOS_CSUM_VERIFY_DEFER_FAIL       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2c)
+#define DAOS_REBUILD_EC_PAUSE_HANG        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2d)
 
+#define DAOS_DTX_DELAY_ABORT              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2e)
+#define DAOS_DTX_LEADER_SWITCH            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2f)
 #define DAOS_DTX_COMMIT_SYNC		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x30)
 #define DAOS_DTX_LEADER_ERROR		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x31)
 #define DAOS_DTX_NONLEADER_ERROR	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x32)
@@ -872,6 +877,8 @@ enum {
 #define DAOS_NVME_READ_ERR		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x52)
 #define DAOS_NVME_ALLOCBUF_ERR		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x53)	/* deprecated */
 #define DAOS_NVME_WAL_TX_LOST		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x54)
+/* bio_copy_prep() yields with both buffers held, fail value: for how long, in microseconds */
+#define DAOS_NVME_COPY_YIELD              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x55)
 
 #define DAOS_POOL_CREATE_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x60)
 #define DAOS_POOL_DESTROY_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x61)
@@ -897,11 +904,36 @@ enum {
 #define DAOS_POOL_UPGRADE_CONT_ABORT	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x73)
 #define DAOS_POOL_FAIL_MAP_REFRESH_SERIOUSLY \
 					(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x74)
+#define DAOS_CONT_DESTROY_FAIL_POST_NEWLDR (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x75)
 
 #define DAOS_SHARD_OBJ_RW_DROP_REPLY (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x80)
 #define DAOS_OBJ_FETCH_DATA_LOST	(DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x81)
 #define DAOS_OBJ_TRY_SPECIAL_SHARD	(DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x82)
 #define DAOS_OBJ_EC_AGG_LEADER_DIFF	(DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x83)
+/**
+ * This fault makes the shard fetch replies of an EC single value race: a shard
+ * holding a record of fail_value bytes delays its bulk transfer, and every
+ * shard delays its reply after the bulk transfer. A shard holding a stale cell
+ * of an overwritten record is then handled by the client after the data of the
+ * newer record landed in the shared fetch buffer, but before the reply that
+ * exposes the record size conflict.
+ */
+#define DAOS_OBJ_EC_SINGV_FETCH_RACE       (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x84)
+/**
+ * Same as DAOS_OBJ_EC_SINGV_FETCH_RACE, and the shard holding a record of
+ * fail_value bytes fails the fetch with -DER_TIMEDOUT after its bulk transfer:
+ * its data landed in the shared fetch buffer, but the client does not get the
+ * record size it holds.
+ */
+#define DAOS_OBJ_EC_SINGV_FETCH_RACE_FAIL  (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x85)
+/**
+ * Reverse of DAOS_OBJ_EC_SINGV_FETCH_RACE for the reply order: the shard holding
+ * a record of fail_value bytes transfers its data first and replies last, the
+ * other shards transfer later and reply earlier. The data of the other shards
+ * is then on top of that record in the shared fetch buffer, and their replies
+ * are handled before the reply that tells its size.
+ */
+#define DAOS_OBJ_EC_SINGV_FETCH_RACE_REPLY (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x86)
 
 #define DAOS_VOS_AGG_RANDOM_YIELD	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x90)
 #define DAOS_VOS_AGG_MW_THRESH		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x91)
@@ -926,7 +958,6 @@ enum {
 #define DAOS_POOL_RFCHECK_FAIL		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa1)
 #define DAOS_POOL_REINT_SLOW            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa2)
 #define DAOS_CONT_DESTROY_FAIL_POST        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa3)
-#define DAOS_CONT_DESTROY_AFTER_FORK       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa4)
 #define DAOS_POOL_TGT_UPDATE_SKIP_RF_CHECK (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa5)
 /** Delay a replicated service replica creation (RSVC_START handler) by the fail value in ms */
 #define DAOS_RSVC_CREATE_SLOW              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa6)
@@ -938,6 +969,8 @@ enum {
 #define DAOS_MEM_PMEM_FREE_POISON          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa9)
 /* cap the EC aggregation upper bound at the epoch given by fail_value */
 #define DAOS_CONT_EC_AGG_EPOCH_MAX         (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xaa)
+/* Convert update to internal TX, then restart the convert TX via stale pool map check */
+#define DAOS_FAIL_TX_CONVERT_RESTART       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xab)
 
 #define DAOS_CHK_CONT_ORPHAN		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xb0)
 #define DAOS_CHK_CONT_BAD_LABEL		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xb1)
@@ -952,6 +985,9 @@ enum {
 #define DAOS_CHK_VERIFY_CONT_SHARDS     (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xba)
 #define DAOS_CHK_ORPHAN_POOL_SHARD        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xbb)
 #define DAOS_CHK_REPORT_FAILURE            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xbc)
+
+/* vos_fetch_begin() sees a gang address on a listed array extent, as in a corrupted VOS */
+#define DAOS_VOS_GANG_RECX                 (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xc0)
 
 #define DAOS_MGMT_FAIL_CREATE_QUERY       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xe0)
 

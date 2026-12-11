@@ -23,6 +23,7 @@ FPP
 FS
 FileHandler
 GHA
+Gluesys
 Gopath
 github
 Haswell
@@ -112,6 +113,7 @@ bytearray
 cancelled
 cd
 centric
+cgo
 chdir
 checksum
 chgrp
@@ -119,6 +121,7 @@ chk
 chmod
 chown
 chowned
+classname
 clush
 cmd
 cmdline
@@ -164,6 +167,7 @@ deserializing
 dev
 dfs
 dfuse
+dicts
 dir
 dirname
 disambiguates
@@ -219,6 +223,7 @@ getent
 getfattr
 getxattr
 gid
+goroutine
 groupadd
 groupdel
 groupname
@@ -439,6 +444,7 @@ slurmctld
 spdk
 squeue
 src
+srcnode
 srun
 ssd
 ssds
@@ -448,6 +454,8 @@ statvfs
 stddev
 stderr
 stdin
+stdint
+stdlib
 stdout
 str
 stripesize

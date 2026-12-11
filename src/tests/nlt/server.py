@@ -195,8 +195,12 @@ class DaosServer():
             suppression_file = join('src', 'cart', 'utils', 'memcheck-cart.supp')
             if not os.path.exists(suppression_file):
                 suppression_file = join(self.conf['PREFIX'], 'etc', 'memcheck-cart.supp')
-
             valgrind_args.append(f'--suppressions={os.path.realpath(suppression_file)}')
+
+            go_suppression_file = join('src', 'cart', 'utils', 'memcheck-go.supp')
+            if not os.path.exists(go_suppression_file):
+                go_suppression_file = join(self.conf['PREFIX'], 'etc', 'memcheck-go.supp')
+            valgrind_args.append(f'--suppressions={os.path.realpath(go_suppression_file)}')
 
             self._io_server_dir = tempfile.TemporaryDirectory(prefix='dnt_io_')
 
@@ -336,6 +340,19 @@ class DaosServer():
         self._add_test_case('format', duration=duration)
         print(f'Format completion in {duration:.2f} seconds')
         self.running = True
+
+        # Reused storage already has members; their ranks are held as stopped.
+        rc = self.run_dmg(['system', 'query', '--json'])
+        data = json.loads(rc.stdout.decode('utf-8'))
+        if data['error'] is not None:
+            raise NLTestFail(data['error'])
+        cmd = ['system', 'start' if data['response']['members'] else 'initialize', '--json']
+        rc = self.run_dmg(cmd)
+        data = json.loads(rc.stdout.decode('utf-8'))
+        print(f'{cmd[1]} data: {data}')
+        if data['error'] is not None:
+            self._add_test_case(cmd[1], failure=data['error'])
+            raise NLTestFail(data['error'])
 
         # Now wait until the system is up, basically the format to happen.
         start_timeout = 0.5

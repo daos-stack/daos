@@ -200,9 +200,9 @@ pool_exclude(void **state)
 	}
 	rank = info.pi_nnodes - 1;
 	print_message("rank 0 excluding rank %u... ", rank);
-	/* TODO: remove the loop, call dmg_pool_exclude passing in the rank just calculated? */
+	/* TODO: remove the loop, call ctl_pool_exclude passing in the rank just calculated? */
 	for (idx = 0; idx < arg->pool.svc->rl_nr; idx++) {
-		rc = dmg_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group,
+		rc = ctl_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group,
 				      arg->pool.svc->rl_ranks[idx], tgt);
 		assert_success(rc);
 	}
@@ -417,6 +417,80 @@ init_fini_conn(void **state)
 
 	rc = daos_pool_disconnect(poh, NULL /* ev */);
 	assert_rc_equal(rc, 0);
+}
+
+static void
+reinit_daos(test_arg_t *arg)
+{
+	int rc;
+
+	rc = daos_eq_destroy(arg->eq, 0);
+	assert_rc_equal(rc, 0);
+	rc = daos_fini();
+	assert_rc_equal(rc, 0);
+	rc = daos_init();
+	assert_rc_equal(rc, 0);
+	rc = daos_eq_create(&arg->eq);
+	assert_rc_equal(rc, 0);
+}
+
+struct reinit_worker_arg {
+	test_arg_t       *arg;
+	pthread_barrier_t barrier;
+	int               rc[2];
+};
+
+static int
+connect_disconnect(test_arg_t *arg)
+{
+	daos_handle_t poh;
+	int           rc;
+
+	rc = daos_pool_connect(arg->pool.pool_str, arg->group, DAOS_PC_RW, &poh, NULL, NULL);
+	if (rc)
+		return rc;
+	return daos_pool_disconnect(poh, NULL);
+}
+
+static void *
+reinit_worker(void *data)
+{
+	struct reinit_worker_arg *wa = data;
+
+	wa->rc[0] = connect_disconnect(wa->arg);
+	/* let the main thread run daos_fini()/daos_init(), then use the library again */
+	pthread_barrier_wait(&wa->barrier);
+	pthread_barrier_wait(&wa->barrier);
+	wa->rc[1] = connect_disconnect(wa->arg);
+	return NULL;
+}
+
+/** sync ops from a thread that outlives a daos_fini()/daos_init() cycle (DAOS-19955) */
+static void
+reinit_live_thread(void **state)
+{
+	test_arg_t              *arg = *state;
+	struct reinit_worker_arg wa  = {.arg = arg};
+	pthread_t                thread;
+	int                      rc;
+
+	par_barrier(PAR_COMM_WORLD);
+
+	rc = pthread_barrier_init(&wa.barrier, NULL, 2);
+	assert_int_equal(rc, 0);
+	rc = pthread_create(&thread, NULL, reinit_worker, &wa);
+	assert_int_equal(rc, 0);
+
+	pthread_barrier_wait(&wa.barrier);
+	reinit_daos(arg);
+	pthread_barrier_wait(&wa.barrier);
+
+	rc = pthread_join(thread, NULL);
+	assert_int_equal(rc, 0);
+	pthread_barrier_destroy(&wa.barrier);
+
+	assert_rc_equal(wa.rc[0], 0);
+	assert_rc_equal(wa.rc[1], 0);
 }
 
 static bool
@@ -723,7 +797,7 @@ pool_op_retry(void **state)
 	/* pool update ACL entry success committed, "lost" reply - duplicate RPC retry */
 	test_set_engine_fail_loc(arg, leader_rank, DAOS_MD_OP_PASS_NOREPLY | DAOS_FAIL_ONCE);
 	print_message("update pool ACL with entry=%s (retry / dup rpc detection)... ", ace);
-	rc = dmg_pool_update_ace(arg->dmg_config, arg->pool.pool_uuid, arg->group, ace);
+	rc = ctl_pool_update_ace(arg->dmg_config, arg->pool.pool_uuid, arg->group, ace);
 	assert_rc_equal(rc, 0);
 	print_message("success\n");
 
@@ -731,7 +805,7 @@ pool_op_retry(void **state)
 	test_set_engine_fail_loc(arg, leader_rank, DAOS_MD_OP_PASS_NOREPLY | DAOS_FAIL_ONCE);
 	print_message("delete pool ACL with principal=%s (retry / dup rpc detection)... ",
 		      principal);
-	rc = dmg_pool_delete_ace(arg->dmg_config, arg->pool.pool_uuid, arg->group, principal);
+	rc = ctl_pool_delete_ace(arg->dmg_config, arg->pool.pool_uuid, arg->group, principal);
 	assert_rc_equal(rc, 0);
 	print_message("success\n");
 
@@ -744,9 +818,7 @@ pool_op_retry(void **state)
 		      orig_self_heal);
 	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", "none");
 	assert_rc_equal(rc, 0);
-	char *orig_self_heal_escaped = test_escape_self_heal(orig_self_heal);
-	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", orig_self_heal_escaped);
-	free(orig_self_heal_escaped);
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", orig_self_heal);
 	assert_rc_equal(rc, 0);
 	print_message("success (restored self_heal to %s)\n", orig_self_heal);
 	free(orig_self_heal);
@@ -754,7 +826,7 @@ pool_op_retry(void **state)
 	/* pool evict success committed, "lost" reply - duplicate RPC retry */
 	test_set_engine_fail_loc(arg, leader_rank, DAOS_MD_OP_PASS_NOREPLY | DAOS_FAIL_ONCE);
 	print_message("evicting pool handles (retry / dup rpc detection)... ");
-	rc = dmg_pool_evict(arg->dmg_config, arg->pool.pool_uuid, arg->group);
+	rc = ctl_pool_evict(arg->dmg_config, arg->pool.pool_uuid, arg->group);
 	assert_rc_equal(rc, 0);
 	print_message("success\n");
 
@@ -776,7 +848,7 @@ pool_op_retry(void **state)
 #if 0
 	test_set_engine_fail_loc(arg, leader_rank, DAOS_MD_OP_PASS_NOREPLY | DAOS_FAIL_ALWAYS);
 	print_message("draining rank %d target idx 0 ... ", info.pi_leader);
-	rc = dmg_pool_drain(arg->dmg_config, arg->pool.pool_uuid, arg->group, info.pi_leader, 0);
+	rc = ctl_pool_drain(arg->dmg_config, arg->pool.pool_uuid, arg->group, info.pi_leader, 0);
 	assert_rc_equal(rc, 0);
 	test_set_engine_fail_loc(arg, leader_rank, 0);
 	print_message("success\n");
@@ -818,7 +890,7 @@ pool_op_retry(void **state)
 	test_set_engine_fail_loc(arg, leader_rank, DAOS_MD_OP_FAIL_NOREPLY | DAOS_FAIL_ALWAYS);
 	print_message("test-fail update pool ACL with entry=%s (retry / dup rpc detection)... ",
 		      ace);
-	rc = dmg_pool_update_ace(arg->dmg_config, arg->pool.pool_uuid, arg->group, ace);
+	rc = ctl_pool_update_ace(arg->dmg_config, arg->pool.pool_uuid, arg->group, ace);
 	assert_rc_equal(rc, -DER_MISC);
 	test_set_engine_fail_loc(arg, leader_rank, 0);
 	print_message("success\n");
@@ -827,7 +899,7 @@ pool_op_retry(void **state)
 	test_set_engine_fail_loc(arg, leader_rank, DAOS_MD_OP_FAIL_NOREPLY | DAOS_FAIL_ALWAYS);
 	print_message("test-fail delete pool ACL with principal=%s (retry / dup rpc detection)... ",
 		      principal);
-	rc = dmg_pool_delete_ace(arg->dmg_config, arg->pool.pool_uuid, arg->group, principal);
+	rc = ctl_pool_delete_ace(arg->dmg_config, arg->pool.pool_uuid, arg->group, principal);
 	assert_rc_equal(rc, -DER_MISC);
 	test_set_engine_fail_loc(arg, leader_rank, 0);
 	print_message("success\n");
@@ -842,7 +914,7 @@ pool_op_retry(void **state)
 	/* pool evict failure committed, "lost" reply - duplicate RPC retry */
 	test_set_engine_fail_loc(arg, leader_rank, DAOS_MD_OP_FAIL_NOREPLY | DAOS_FAIL_ALWAYS);
 	print_message("test-fail to evict pool handles (retry / dup rpc detection)... ");
-	rc = dmg_pool_evict(arg->dmg_config, arg->pool.pool_uuid, arg->group);
+	rc = ctl_pool_evict(arg->dmg_config, arg->pool.pool_uuid, arg->group);
 	assert_rc_equal(rc, -DER_MISC);
 	test_set_engine_fail_loc(arg, leader_rank, 0);
 	print_message("success\n");
@@ -864,7 +936,7 @@ pool_op_retry(void **state)
 #if 0
 	test_set_engine_fail_loc(arg, info.pi_leader, DAOS_MD_OP_PASS_NOREPLY | DAOS_FAIL_ONCE);
 	print_message("draining rank %d target idx 0 ... ", info.pi_leader);
-	rc = dmg_pool_drain(arg->dmg_config, arg->pool.pool_uuid, arg->group, info.pi_leader, 0);
+	rc = ctl_pool_drain(arg->dmg_config, arg->pool.pool_uuid, arg->group, info.pi_leader, 0);
 	assert_rc_equal(rc, 0);
 	print_message("success\n");
 #endif
@@ -2243,8 +2315,7 @@ pool_map_refreshes_common(void **state, bool fall_back)
 		skip();
 	}
 
-	if (!test_runable(arg, 2))
-		skip();
+	test_runnable_or_skip(arg, 2);
 
 	rebuild_single_pool_target(arg, rank, tgt, false);
 
@@ -2370,7 +2441,7 @@ reconf_notleader_handling(void **state)
 	 * leader's local membership.
 	 */
 	print_message("extending pool to rank %u\n", extend_rank);
-	rc = dmg_pool_extend(arg->dmg_config, arg->pool.pool_uuid, arg->group, &extend_rank, 1);
+	rc = ctl_pool_extend(arg->dmg_config, arg->pool.pool_uuid, arg->group, &extend_rank, 1);
 	assert_rc_equal(rc, 0);
 	print_message("waiting for rebuild to complete\n");
 	test_rebuild_wait(&arg, 1);
@@ -2416,6 +2487,8 @@ static const struct CMUnitTest pool_tests[] = {
     {"POOL19: pool filter containers (many)", filter_containers_test, setup_manycontainers,
      teardown_containers},
     {"POOL20: reconf interrupted by -DER_NOTLEADER", reconf_notleader_handling, NULL,
+     test_case_teardown},
+    {"POOL21: sync ops from a thread that outlives daos re-init", reinit_live_thread, NULL,
      test_case_teardown},
 };
 

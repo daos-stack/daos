@@ -34,7 +34,7 @@ import sys
 import traceback
 from copy import deepcopy
 
-from SCons.Script import BUILD_TARGETS, Dir, Exit, GetOption, SetOption, WhereIs
+from SCons.Script import BUILD_TARGETS, Delete, Dir, Exit, GetOption, SetOption, WhereIs
 from SCons.Variables import BoolVariable, EnumVariable, ListVariable, PathVariable
 
 
@@ -647,6 +647,12 @@ class PreReqComponent():
         except Exception as old:
             raise BadScript("components", traceback.format_exc()) from old
 
+        if GetOption('clean'):
+            if GetOption('build_deps') != 'no':
+                self.__env.Execute(Delete(self.__build_dir))
+                self.__env.Execute(Delete(self.prereq_prefix))
+            return
+
         # Go ahead and prebuild some components
         for comp in reqs:
             if self.fetch_only:
@@ -733,7 +739,7 @@ class PreReqComponent():
                         ['$CVS', '--add', '!**/src/utils/crt_launch/'],
                         ['$CVS', '--add', '!**/src/utils/daos_autotest.c'],
                         ['$CVS', '--add', '!**/src/placement/ring_map.c'],
-                        ['$CVS', '--add', '!**/src/common/tests_dmg_helpers.c'],
+                        ['$CVS', '--add', '!**/src/common/tests_ctl_helpers.c'],
                         ['$CVS', '--add', '!**/src/common/tests_lib.c']]
             if not RUNNER.run_commands(commands):
                 raise BuildFailure("cov01")
@@ -862,6 +868,8 @@ class PreReqComponent():
                 raise MissingDefinition(comp)
             if comp in self.__errors:
                 raise self.__errors[comp]
+            if GetOption('clean'):
+                continue
             comp_def = self.__defined[comp]
             if headers_only:
                 needed_libs = None
@@ -872,8 +880,6 @@ class PreReqComponent():
                     continue
                 # checkout and build done previously
                 comp_def.set_environment(env, needed_libs)
-                if GetOption('clean'):
-                    continue
                 if self.__required[comp]:
                     changes = True
                 continue
@@ -1241,7 +1247,7 @@ class _Component():  # pylint: disable=too-many-instance-attributes
             if not path_found:
                 return
 
-        def merge_flags(config_env, output, unique):
+        def merge_flags(config_env, output, unique=True):
             flags = config_env.ParseFlags(output)
             flags.setdefault('RPATH_FULL', []).extend(flags.get('LIBPATH', []))
             return config_env.MergeFlags(flags, unique)

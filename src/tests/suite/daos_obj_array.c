@@ -1325,6 +1325,7 @@ cond_ops(void **state)
 	test_arg_t	*arg = *state;
 	daos_obj_id_t	oid;
 	daos_handle_t	oh;
+	daos_handle_t    th;
 	d_iov_t		dkey;
 	d_sg_list_t	sgl[2];
 	d_iov_t		sg_iov[2];
@@ -1385,6 +1386,16 @@ cond_ops(void **state)
 	rc = daos_obj_update(oh, DAOS_TX_NONE, flags, &dkey, 2, iod, sgl, NULL);
 	assert_rc_equal(rc, 0);
 
+	/** Conditional dkey insert of an existing dkey in transaction should fail */
+	rc = daos_tx_open(arg->coh, &th, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_update(oh, th, DAOS_COND_DKEY_INSERT, &dkey, 1, iod, sgl, NULL);
+	assert_rc_equal(rc, -DER_EXIST);
+	rc = daos_tx_abort(th, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_close(th, NULL);
+	assert_rc_equal(rc, 0);
+
 	/** both exist now, insert should fail */
 	flags = DAOS_COND_DKEY_UPDATE | DAOS_COND_PER_AKEY;
 	iod[0].iod_flags = DAOS_COND_AKEY_INSERT;
@@ -1415,6 +1426,116 @@ cond_ops(void **state)
 	print_message("all good\n");
 }
 
+static void
+cond_dkey_flat_array(void **state)
+{
+	test_arg_t   *arg = *state;
+	daos_obj_id_t oid;
+	daos_handle_t oh;
+	daos_handle_t th;
+	d_iov_t       dkey;
+	d_iov_t       sg_iov;
+	uint64_t      dkey_val = 1;
+	d_sg_list_t   sgl;
+	daos_iod_t    iod;
+	daos_recx_t   recx;
+	char          buf[STACK_BUF_LEN];
+	char          buf_out[STACK_BUF_LEN];
+	int           rc;
+
+	oid = daos_test_oid_gen(arg->coh, OC_SX, DAOS_OT_ARRAY, 0, arg->myrank);
+	rc  = daos_obj_open(arg->coh, oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+
+	d_iov_set(&dkey, &dkey_val, sizeof(dkey_val));
+	dts_buf_render(buf, sizeof(buf));
+	d_iov_set(&sg_iov, buf, sizeof(buf));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &sg_iov;
+
+	d_iov_set(&iod.iod_name, "akey", strlen("akey"));
+	iod.iod_nr    = 1;
+	iod.iod_size  = 1;
+	iod.iod_flags = 0;
+	recx.rx_idx   = 0;
+	recx.rx_nr    = sizeof(buf);
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+
+	rc = daos_obj_update(oh, DAOS_TX_NONE, 0, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+
+	print_message("Conditional dkey insert on existing flat-array dkey\n");
+	rc = daos_tx_open(arg->coh, &th, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_update(oh, th, DAOS_COND_DKEY_INSERT, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, -DER_EXIST);
+	rc = daos_tx_abort(th, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_close(th, NULL);
+	assert_rc_equal(rc, 0);
+
+	print_message("Conditional dkey update on existing flat-array dkey\n");
+	rc = daos_tx_open(arg->coh, &th, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_update(oh, th, DAOS_COND_DKEY_UPDATE, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_commit(th, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_close(th, NULL);
+	assert_rc_equal(rc, 0);
+
+	print_message("Conditional per-akey update on existing flat-array dkey\n");
+	iod.iod_flags = DAOS_COND_AKEY_UPDATE;
+	rc            = daos_tx_open(arg->coh, &th, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_update(oh, th, DAOS_COND_DKEY_UPDATE | DAOS_COND_PER_AKEY, &dkey, 1, &iod,
+			     &sgl, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_commit(th, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_close(th, NULL);
+	assert_rc_equal(rc, 0);
+
+	print_message("Fetch and conditionally update single-value dkey on flat array object\n");
+	dkey_val      = 2;
+	iod.iod_flags = 0;
+	iod.iod_type  = DAOS_IOD_SINGLE;
+	iod.iod_size  = sizeof(buf);
+	iod.iod_recxs = NULL;
+	d_iov_set(&sg_iov, buf, sizeof(buf));
+	rc = daos_obj_update(oh, DAOS_TX_NONE, 0, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+
+	memset(buf_out, 0, sizeof(buf_out));
+	d_iov_set(&sg_iov, buf_out, sizeof(buf_out));
+	rc = daos_obj_fetch(oh, DAOS_TX_NONE, 0, &dkey, 1, &iod, &sgl, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	assert_memory_equal(buf, buf_out, sizeof(buf));
+
+	d_iov_set(&sg_iov, buf, sizeof(buf));
+	rc = daos_tx_open(arg->coh, &th, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_update(oh, th, DAOS_COND_DKEY_INSERT, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, -DER_EXIST);
+	rc = daos_tx_abort(th, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_close(th, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = daos_tx_open(arg->coh, &th, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_update(oh, th, DAOS_COND_DKEY_UPDATE, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_commit(th, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_close(th, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+}
 
 #define NUM_IOS 256
 #define IO_SIZE 24
@@ -1854,6 +1975,8 @@ static const struct CMUnitTest array_tests[] = {
     {"ARRAY21: recx write mixed iov", array_recx_write_mixed_iov_read_single, NULL,
      test_case_teardown},
     {"ARRAY22: recx short read", test_sgl_merge_short_read, NULL, test_case_teardown},
+    {"ARRAY23: Conditional dkey operations on flat array", cond_dkey_flat_array, NULL,
+     test_case_teardown},
 };
 
 static int

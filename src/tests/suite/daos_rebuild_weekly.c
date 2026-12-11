@@ -136,8 +136,7 @@ rebuild_ec_agg_on_excluded_tgt(void **state)
 	int           s, c, rc, bad = 0;
 
 	print_message("BEGIN %s\n", __FUNCTION__);
-	if (!test_runable(arg, 8))
-		return;
+	test_runnable_or_skip(arg, 8);
 
 	oid = daos_test_oid_gen(arg->coh, OC_EC_2P2G1, 0, 0, arg->myrank);
 	/* data cell @c of the stripe is EC shard (grp_start + c) % grp_size */
@@ -307,8 +306,8 @@ run_daos_rebuild_weekly_test(int rank, int size, int *sub_tests, int sub_tests_s
 		sub_tests      = NULL;
 	}
 
-	run_daos_sub_tests_only("DAOS_Rebuild_Weekly", rebuild_weekly_tests,
-				ARRAY_SIZE(rebuild_weekly_tests), sub_tests, sub_tests_size);
+	rc = run_daos_sub_tests_only("DAOS_Rebuild_Weekly", rebuild_weekly_tests,
+				     ARRAY_SIZE(rebuild_weekly_tests), sub_tests, sub_tests_size);
 
 	par_barrier(PAR_COMM_WORLD);
 
