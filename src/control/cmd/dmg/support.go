@@ -49,9 +49,10 @@ func (cmd *collectLogCmd) archLogsOnServer() error {
 		AdminNode:    hostName,
 		LogFunction:  support.ArchiveLogsEnum,
 	}
+	req.SetHostList(cmd.hostlist)
 	cmd.Debugf("Archiving the Log Folder %s", cmd.TargetFolder)
 	resp, err := control.CollectLog(cmd.MustLogCtx(), cmd.ctlInvoker, req)
-	if err != nil && cmd.StopOnError {
+	if err != nil {
 		return err
 	}
 	if len(resp.GetHostErrors()) > 0 {
@@ -145,7 +146,7 @@ func (cmd *collectLogCmd) Execute(_ []string) error {
 	// Copy log/config file to TargetFolder on all servers
 	for logFunc, logCmdSet := range LogCollection {
 		for _, logCmd := range logCmdSet {
-			cmd.Debugf("Log Function %d -- Log Collect Cmd %s ", logFunc, logCmd)
+			cmd.Debugf("%s", support.DescribeLogCollection(logFunc, logCmd))
 			ctx := cmd.MustLogCtx()
 			req := &control.CollectLogReq{
 				TargetFolder:         cmd.TargetFolder,
@@ -206,15 +207,36 @@ func (cmd *collectLogCmd) Execute(_ []string) error {
 	if cmd.Archive {
 		// Archive the logs on Admin Node
 		cmd.Debugf("Archiving the Log Folder on Admin Node%s", cmd.TargetFolder)
-		err := support.ArchiveLogs(cmd.Logger, params)
-		if err != nil && cmd.StopOnError {
-			return err
+		archiveErr := support.ArchiveLogs(cmd.Logger, params)
+		if archiveErr != nil {
+			if cmd.StopOnError {
+				return archiveErr
+			}
+			fmt.Fprintf(&cmd.bld, "Failed to archive logs on admin node: %s\n", archiveErr)
 		}
 
 		// Archive the logs on Server Node
 		err = cmd.archLogsOnServer()
-		if err != nil && cmd.StopOnError {
-			return err
+		if err != nil {
+			if cmd.StopOnError {
+				return err
+			}
+			cmd.Errorf("Failed to archive logs on servers: %s", err)
+			fmt.Fprintf(&cmd.bld, "Failed to archive logs on servers: %s\n", err)
+		}
+
+		if archiveErr == nil {
+			if removeErr := os.RemoveAll(cmd.TargetFolder); removeErr != nil {
+				if cmd.StopOnError {
+					return removeErr
+				}
+				fmt.Fprintf(&cmd.bld, "Failed to remove archived log folder %s: %s\n", cmd.TargetFolder, removeErr)
+				if err == nil {
+					err = removeErr
+				}
+			}
+		} else if err == nil {
+			err = archiveErr
 		}
 
 		fmt.Print(progress.Display())

@@ -46,6 +46,49 @@ const (
 	ArchiveLogsEnum
 )
 
+// LogFunctionName identifies the collection function associated with an enum value.
+func LogFunctionName(logFunction int32) string {
+	switch logFunction {
+	case CopyServerConfigEnum:
+		return "copyServerConfig"
+	case CollectSystemCmdEnum:
+		return "collectCmdOutput (system)"
+	case CollectServerLogEnum:
+		return "collectServerLog"
+	case CollectExtraLogsDirEnum:
+		return "collectExtraLogsDir"
+	case CollectDaosServerCmdEnum:
+		return "collectDaosServerCmd"
+	case CollectDmgCmdEnum:
+		return "collectDmgCmd"
+	case CollectDmgDiskInfoEnum:
+		return "collectDmgDiskInfo"
+	case CollectAgentCmdEnum:
+		return "collectCmdOutput (agent)"
+	case CollectClientLogEnum:
+		return "collectClientLog"
+	case CollectAgentLogEnum:
+		return "collectAgentLog"
+	case CopyAgentConfigEnum:
+		return "copyAgentConfig"
+	case RsyncLogEnum:
+		return "rsyncLog"
+	case ArchiveLogsEnum:
+		return "ArchiveLogs"
+	default:
+		return fmt.Sprintf("unknown (%d)", logFunction)
+	}
+}
+
+// DescribeLogCollection formats a collection operation for logging.
+func DescribeLogCollection(logFunction int32, logCmd string) string {
+	description := "Support collection: " + LogFunctionName(logFunction)
+	if logCmd != "" {
+		description += ", command/log: " + logCmd
+	}
+	return description
+}
+
 type CollectLogSubCmd struct {
 	StopOnError          bool   `short:"s" long:"stop-on-error" description:"Stop the collect-log command on very first error"`
 	TargetFolder         string `short:"t" long:"target-folder" description:"Target Folder location where log will be copied"`
@@ -335,17 +378,34 @@ func ArchiveLogs(log logging.Logger, opts ...CollectLogsParams) error {
 	// write to the the .tar.gz
 	tarFileName := fmt.Sprintf("%s.tar.gz", opts[0].TargetFolder)
 	log.Debugf("Archiving the log folder %s", tarFileName)
-	fileToWrite, err := os.OpenFile(tarFileName, os.O_CREATE|os.O_RDWR, os.FileMode(0600))
+	fileToWrite, err := os.OpenFile(tarFileName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(0600))
 	if err != nil {
 		return err
 	}
-	defer fileToWrite.Close()
 
 	_, err = io.Copy(fileToWrite, &buf)
 	if err != nil {
+		fileToWrite.Close()
 		return err
 	}
 
+	return fileToWrite.Close()
+}
+
+func archiveServerLogs(log logging.Logger, opts CollectLogsParams) error {
+	hostName, err := GetHostName()
+	if err != nil {
+		return err
+	}
+	if hostName == opts.AdminNode {
+		return nil
+	}
+	if err := ArchiveLogs(log, opts); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(opts.TargetFolder); err != nil {
+		return errors.Wrapf(err, "failed to remove archived log folder %s", opts.TargetFolder)
+	}
 	return nil
 }
 
@@ -995,6 +1055,9 @@ func CollectSupportLog(log logging.Logger, opts ...CollectLogsParams) error {
 	case RsyncLogEnum:
 		return rsyncLog(log, opts...)
 	case ArchiveLogsEnum:
+		if opts[0].AdminNode != "" {
+			return archiveServerLogs(log, opts[0])
+		}
 		return ArchiveLogs(log, opts...)
 	}
 
