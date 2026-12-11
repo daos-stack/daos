@@ -83,9 +83,9 @@ EOF
 chmod +x "${tmp}/post_install_daos"
 EXTRA_OPTS+=("--after-install" "${tmp}/post_install_daos")
 
-DEPENDS=( "mercury = ${mercury_full}" )
-DEPENDS+=( "mercury-libfabric = ${mercury_full}" )
-DEPENDS+=( "mercury-ucx = ${mercury_full}" )
+DEPENDS=( "mercury = 2.4.1-6${distro_name}" )
+DEPENDS+=( "mercury-libfabric = 2.4.1-6${distro_name}" )
+DEPENDS+=( "mercury-ucx = 2.4.1-6${distro_name}" )
 DEPENDS+=( "${isal_lib} >= ${isal_version}" )
 DEPENDS+=( "${isal_crypto_lib} >= ${isal_crypto_version}" )
 build_package "daos"

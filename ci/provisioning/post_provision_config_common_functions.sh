@@ -489,10 +489,10 @@ post_provision_config_nodes() {
         # use eval here, rather than say, read -ra to take advantage of bash globbing
         eval "inst_rpms=($INST_RPMS)"
         time dnf -y erase "${inst_rpms[@]}" libfabric
-        # DAOS-19971 experiment: pin mercury to the build version (2.4.1-5)
+        # DAOS-19971 experiment: pin mercury runtime to 2.4.1-6
         for i in "${!inst_rpms[@]}"; do
             case "${inst_rpms[$i]}" in
-                mercury-libfabric|mercury-ucx) inst_rpms[i]="${inst_rpms[$i]}-2.4.1-5.el9" ;;
+                mercury-libfabric|mercury-ucx) inst_rpms[i]="${inst_rpms[$i]}-2.4.1-6.el9" ;;
             esac
         done
     fi
