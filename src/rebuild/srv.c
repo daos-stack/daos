@@ -1948,8 +1948,11 @@ retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
 			rc = -DER_NOTLEADER;
 			break;
 		}
-		rc = ds_pool_rebuild_revert(task->dst_pool_uuid, rgt->rgt_leader_term,
-					    task->dst_map_ver);
+		if (DAOS_FAIL_CHECK(DAOS_REBUILD_REVERT_FAIL))
+			rc = -DER_NOMEM;
+		else
+			rc = ds_pool_rebuild_revert(task->dst_pool_uuid, rgt->rgt_leader_term,
+						    task->dst_map_ver);
 		if (rc == 0 || rebuild_err_handover(rc) || i >= REBUILD_PREPARE_RETRY_MAX)
 			break;
 		DL_ERROR(rc, DF_UUID " revert pool map, retry %d", DP_UUID(task->dst_pool_uuid), i);
@@ -2006,8 +2009,12 @@ rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
 			break;
 		}
 
-		rc = ds_pool_rebuild_finish(pool->sp_uuid, rgt->rgt_leader_term, task->dst_map_ver,
-					    &task->dst_tgts, reclaim_ver);
+		if (DAOS_FAIL_CHECK(DAOS_REBUILD_FINISH_FAIL))
+			rc = -DER_NOMEM;
+		else
+			rc =
+			    ds_pool_rebuild_finish(pool->sp_uuid, rgt->rgt_leader_term,
+						   task->dst_map_ver, &task->dst_tgts, reclaim_ver);
 		if (rc == 0 || rebuild_err_handover(rc))
 			break;
 
