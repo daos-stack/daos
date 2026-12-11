@@ -12,6 +12,7 @@
 
 #include "crt_internal.h"
 
+#include <ctype.h>
 #include <sys/epoll.h>
 
 static inline int
@@ -627,25 +628,28 @@ static int
 crt_get_opx_info_string(char *provider, char *domain, char *ip,
 			char **string, int start_port, int ctx_idx)
 {
-	int	rc = 0;
-	int	hfi = -1;
-	int	delimiter;
-	char	*hfi_str = NULL;
-	char	domain_name[10];
+	int           rc = 0;
+	int           hfi;
+	char         *end;
+	unsigned long val;
 
-	/* Current support for the following domains: ib<hfi> or opx<hfi> */
-	if (strncmp(domain, "ib", 2) == 0)
-		delimiter = 1;
-	else if (strncmp(domain, "opx", 3) == 0)
-		delimiter = 2;
-	else {
-		D_ERROR("Invalid OPX domain name.\n");
+	/*
+	 * The only supported domain form is hfi1_<hfi>, the libfabric device name of the
+	 * card (e.g. hfi1_0), which is what the DAOS control plane derives for an OPX
+	 * fabric interface.
+	 */
+	if (strncmp(domain, "hfi1_", 5) != 0 || !isdigit((unsigned char)domain[5])) {
+		D_ERROR("Invalid OPX domain name '%s', expected hfi1_<hfi>.\n", domain);
 		D_GOTO(out, rc = -DER_INVAL);
 	}
 
-	strncpy(domain_name, domain, sizeof(domain_name) - 1);
-	strtok_r(domain_name, &domain[delimiter], &hfi_str);
-	hfi = (unsigned int)strtoul(hfi_str, NULL, 10);
+	errno = 0;
+	val   = strtoul(domain + 5, &end, 10);
+	if (errno != 0 || *end != '\0' || val > INT_MAX) {
+		D_ERROR("Invalid OPX domain name '%s', expected hfi1_<hfi>.\n", domain);
+		D_GOTO(out, rc = -DER_INVAL);
+	}
+	hfi = (int)val;
 
 	if (ip == NULL)
 		D_ASPRINTF(*string, "%s://%s:%d:%d",
@@ -2305,8 +2309,8 @@ char *
 crt_rpc_priv_get_origin_addr(struct crt_rpc_priv *rpc_priv)
 {
 	const struct hg_info *hg_info;
-	char                  addr[48];
-	hg_size_t             addr_size = 48;
+	char                  addr[CRT_ADDR_STR_MAX_LEN];
+	hg_size_t             addr_size = CRT_ADDR_STR_MAX_LEN;
 	int                   rc;
 
 	if (rpc_priv->crp_orig_uri != NULL)
