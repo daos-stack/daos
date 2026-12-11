@@ -444,6 +444,36 @@ func TestSecurity_TransportConfig_Validate(t *testing.T) {
 	}
 }
 
+func TestSecurity_TransportConfig_PrivateKeyOwner(t *testing.T) {
+	dir, cleanup := test.CreateTestDir(t)
+	defer cleanup()
+
+	keyPath := filepath.Join(dir, "test.key")
+	if err := os.WriteFile(keyPath, nil, 0400); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.key")
+
+	for name, tc := range map[string]struct {
+		path   string
+		expErr error
+	}{
+		"missing": {path: missing, expErr: FaultMissingCertFile(missing)},
+		"present": {path: keyPath},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &TransportConfig{CertificateConfig: CertificateConfig{PrivateKeyPath: tc.path}}
+
+			owner, err := cfg.PrivateKeyOwner()
+			test.CmpErr(t, tc.expErr, err)
+			if tc.expErr != nil {
+				return
+			}
+			test.AssertEqual(t, uint32(os.Getuid()), owner, "owner")
+		})
+	}
+}
+
 func TestSecurity_DefaultTransportConfigs(t *testing.T) {
 	for name, tc := range map[string]struct {
 		genTransportConfig func() *TransportConfig

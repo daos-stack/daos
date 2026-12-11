@@ -184,8 +184,21 @@ func ParsePoolCACert(certPEM []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
+const poolCACommonNamePrefix = "DAOS Pool CA "
+
 func poolCACommonName(poolUUID uuid.UUID) string {
-	return "DAOS Pool CA " + poolUUID.String()
+	return poolCACommonNamePrefix + poolUUID.String()
+}
+
+// NodeCertPoolUUID returns the pool a client certificate was issued for, which its issuer names.
+func NodeCertPoolUUID(cert *x509.Certificate) (uuid.UUID, error) {
+	name, ok := strings.CutPrefix(cert.Issuer.CommonName, poolCACommonNamePrefix)
+	if ok {
+		if poolUUID, err := uuid.Parse(name); err == nil {
+			return poolUUID, nil
+		}
+	}
+	return uuid.Nil, errors.Errorf("issuer %q is not a pool CA", cert.Issuer.CommonName)
 }
 
 // CheckPoolCAIdentity rejects a CA whose CN names a different pool.

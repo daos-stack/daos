@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2018-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 // (C) Copyright 2025 Google LLC
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -24,6 +24,7 @@ import (
 	"github.com/daos-stack/daos/src/control/lib/control"
 	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/logging"
+	"github.com/daos-stack/daos/src/control/security"
 )
 
 type cliOptions struct {
@@ -39,6 +40,7 @@ type cliOptions struct {
 	Version       versionCmd              `command:"version" description:"Print daos_agent version"`
 	ServerVersion serverVersionCmd        `command:"server-version" description:"Print daos_server version"`
 	DumpInfo      dumpAttachInfoCmd       `command:"dump-attachinfo" description:"Dump system attachinfo"`
+	NodeCert      nodeCertCmd             `command:"node-cert" description:"Manage per-pool node certificates on this node"`
 	DumpTopo      cmdutil.DumpTopologyCmd `command:"dump-topology" description:"Dump system topology"`
 	NetScan       netScanCmd              `command:"net-scan" description:"Perform local network fabric scan"`
 	Support       supportCmd              `command:"support" description:"Perform debug tasks to help support team"`
@@ -248,10 +250,6 @@ func processConfig(log logging.Logger, cmd flags.Commander, opts *cliOptions, cf
 		cfg.LogLevel = common.ControlLogLevelTrace
 	}
 
-	if err := configureLogging(log, cmd, cfg, opts); err != nil {
-		return nil, err
-	}
-
 	if opts.RuntimeDir != "" {
 		log.Debugf("Overriding socket path from config file with %s", opts.RuntimeDir)
 		cfg.RuntimeDir = opts.RuntimeDir
@@ -260,6 +258,22 @@ func processConfig(log logging.Logger, cmd flags.Commander, opts *cliOptions, cf
 	if opts.Insecure {
 		log.Debugf("Overriding AllowInsecure from config file with %t", opts.Insecure)
 		cfg.TransportConfig.AllowInsecure = true
+	}
+
+	if auCmd, ok := cmd.(agentUserCmd); ok {
+		id := agentIdentity{
+			euid:     os.Geteuid(),
+			agentUID: agentUID,
+			keyOwner: (*security.TransportConfig).PrivateKeyOwner,
+			become:   becomeUser,
+		}
+		if err := runAsAgentUser(log, cfg, id, auCmd); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := configureLogging(log, cmd, cfg, opts); err != nil {
+		return nil, err
 	}
 
 	if err := cfg.TransportConfig.PreLoadCertData(); err != nil {

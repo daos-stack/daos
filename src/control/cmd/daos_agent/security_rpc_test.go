@@ -241,7 +241,8 @@ func TestAgentSecurityModule_RequestCreds_BadBody(t *testing.T) {
 	}
 }
 
-func deployNodeCert(t *testing.T, dir string, poolUUID uuid.UUID, cn string, notBefore, notAfter time.Time) {
+// deployNodeCert writes a node cert for the pool to dir, with the transport certs of the DAOS CA it chains to.
+func deployNodeCert(t *testing.T, dir string, poolUUID uuid.UUID, cn string, notBefore, notAfter time.Time) (transport *security.TransportConfig, poolCAPEM []byte) {
 	t.Helper()
 
 	rootPEM, rootKey := sectest.NewCA(t, "Test DAOS CA", nil, nil)
@@ -252,6 +253,11 @@ func deployNodeCert(t *testing.T, dir string, poolUUID uuid.UUID, cn string, not
 	leafPEM, leafKeyPEM := sectest.NewLeaf(t, cn, poolCA.Cert, poolCA.Key, notBefore, notAfter)
 	certPath, keyPath := security.NodeCertPaths(dir, poolUUID)
 	sectest.WriteCertFiles(t, certPath, keyPath, leafPEM, leafKeyPEM)
+
+	transport = security.DefaultAgentTransportConfig()
+	transport.CARootPath, transport.CertificatePath, transport.PrivateKeyPath =
+		sectest.WriteTransportCerts(t, dir, rootPEM, rootKey)
+	return transport, poolCA.CertPEM
 }
 
 func TestAgentSecurityModule_RequestCreds_PoolCert(t *testing.T) {
