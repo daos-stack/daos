@@ -55,12 +55,9 @@ func exitWithError(err error) {
 	os.Exit(1)
 }
 
-// lifecycleCommands lists the pool-lifecycle commands (as opposed to
-// pool-content commands like ls/rm) -- see ddbLongDescription for the full
-// explanation of how --vos_path/--db_path apply to each category. Used to
-// skip auto-open in run() and to reject top-level flags for a bare command
-// in parseOpts() (see vosPathTopLevelLifecycleErr).
-var lifecycleCommands = []string{
+// poolLifecycleCommands lists the pool-lifecycle commands (as opposed to pool-content commands
+// like ls/rm, which act on the pool pre-opened by run() and need no list).
+var poolLifecycleCommands = []string{
 	"feature",
 	"open",
 	"close",
@@ -71,11 +68,35 @@ var lifecycleCommands = []string{
 	"dev_replace",
 }
 
+// walLifecycleCommands lists the WAL-lifecycle commands (as opposed to the WAL-content commands
+// of walContentCommands): they manage a WAL session, not a pool.
+var walLifecycleCommands = []string{
+	"wal_open",
+	"wal_close",
+}
+
+// walContentCommands lists the WAL-content commands: they act on an open WAL session, opened by
+// wal_open or pre-opened by --wal with --vos_path/--db_path.
+var walContentCommands = []string{}
+
+func isWalContentCommand(cmd string) bool {
+	return slices.Contains(walContentCommands, cmd)
+}
+
+func isPoolLifecycleCommand(cmd string) bool {
+	return slices.Contains(poolLifecycleCommands, cmd)
+}
+
+func isWalLifecycleCommand(cmd string) bool {
+	return slices.Contains(walLifecycleCommands, cmd)
+}
+
 type cliOptions struct {
-	WriteMode bool   `long:"write_mode" short:"w" description:"Open the VOS file in write mode."`
+	WriteMode bool   `long:"write_mode" short:"w" description:"Open the VOS file, or the WAL with --wal, in write mode."`
 	CmdFile   string `long:"cmd_file" short:"f" description:"Path to a file containing a sequence of ddb commands to execute."`
 	SysdbPath string `long:"db_path" short:"p" description:"Path to the sys db."`
-	VosPath   string `long:"vos_path" short:"s" description:"Path to the VOS file to open."`
+	VosPath   string `long:"vos_path" short:"s" description:"Path to the VOS file to open, or with --wal to the VOS target whose WAL to open."`
+	Wal       bool   `long:"wal" description:"Open the WAL of the MD-on-SSD VOS target at --vos_path, without replaying it, instead of the VOS file."`
 	Version   bool   `short:"v" long:"version" description:"Show version"`
 	Debug     string `long:"debug" description:"Logging log level (default to ERROR).  More details can be found in the ddb man page."`
 	LogDir    string `long:"log_dir" description:"Directory to write log files to. If not provided, logs will only be written to the console."`
@@ -118,18 +139,28 @@ on NVMe devices, which requires additional preliminary steps before using ddb. S
 MODE section of the manpage for details.
 
 ddb can only initialize SPDK once per process for pools backed by an NVMe device. If a
-pool-lifecycle command (open, rm_pool, feature, dev_list, dev_replace, prov_mem, smd_sync) needs
-to access another NVMe-backed pool after SPDK has already been initialized once in this process,
-ddb reports an error instead of a crash; restart ddb and run that operation as a separate
-invocation. See the SPDK RE-INITIALIZATION section of the manpage for details.
+pool-lifecycle command (open, rm_pool, feature, dev_list, dev_replace, prov_mem, smd_sync) or
+wal_open needs to access another NVMe-backed pool after SPDK has already been initialized once
+in this process, ddb reports an error instead of a crash; restart ddb and run that operation as a
+separate invocation. See the SPDK RE-INITIALIZATION section of the manpage for details.
+
+In MD-on-SSD mode, the Write-Ahead Log (WAL) of a VOS target can be inspected without replaying
+it with the WAL-lifecycle commands (wal_open, wal_close). With --wal, --vos_path/--db_path
+pre-open a WAL session instead of a pool. See the WAL INSPECTION section of the manpage for
+details.
 `
 
 const grumbleUnknownCmdErr = "unknown command, try 'help'"
 const runCmdArgsErr = "Cannot use both command file and a command string"
 const vosPathTopLevelLifecycleErr = "%q manages its own pool lifecycle and does not accept --vos_path/--db_path as a single bare command; provide its path directly to %q (see 'ddb %s --help'), or use --vos_path/--db_path only in interactive or -f command-file mode to pre-open a pool"
+const vosPathTopLevelWalLifecycleErr = "%q manages its own WAL session (not a pool) and does not accept --vos_path/--db_path as a single bare command; provide its arguments directly to %q (see 'ddb %s --help')"
+const walVosPathMissErr = "Cannot use --wal without a VOS path"
+const walTopLevelCmdErr = "%q is not a WAL-content command: --wal pre-opens a WAL session and, as a single bare command, only a WAL-content command can use it (see the WAL INSPECTION section of the manpage)"
+const walContentCmdErr = "%q acts on an open WAL session: as a single bare command it needs --wal --vos_path <path> [--db_path <path>], which pre-open the WAL of the target without replaying it"
 const loggerInitErr = "Logging facilities cannot be initialized"
 const ctxInitErr = "DDB Context cannot be initialized"
 const vosPathOpenErr = "Error opening VOS path '%s'"
+const walPathOpenErr = "Error opening the WAL of VOS path '%s'"
 
 func runFileCmds(app *grumble.App, log logging.Logger, fileName string) error {
 	file, err := os.Open(fileName)
@@ -306,6 +337,17 @@ func closePoolIfOpen(ctx *DdbContext, log *logging.LeveledLogger) {
 	}
 }
 
+func closeWalIfOpen(ctx *DdbContext, log *logging.LeveledLogger) {
+	if !ctx.WalIsOpen() {
+		return
+	}
+
+	log.Info("Closing WAL session...\n")
+	if err := ctx.WalClose(); err != nil {
+		log.Errorf("Error closing WAL session: %s\n", err)
+	}
+}
+
 func parseOpts(args []string, ctx *DdbContext) (cliOptions, *flags.Parser, error) {
 	var opts cliOptions
 	parser := flags.NewParser(&opts, flags.HelpFlag|flags.IgnoreUnknown|flags.PassAfterNonOption)
@@ -330,9 +372,31 @@ func parseOpts(args []string, ctx *DdbContext) (cliOptions, *flags.Parser, error
 		return opts, nil, errors.New(vosPathMissErr)
 	}
 
-	// Reject --vos_path/--db_path for a bare pool-lifecycle command (see lifecycleCommands).
-	if opts.Args.RunCmd != "" && slices.Contains(lifecycleCommands, opts.Args.RunCmd) && opts.VosPath != "" {
-		return opts, nil, errors.Errorf(vosPathTopLevelLifecycleErr, opts.Args.RunCmd, opts.Args.RunCmd, opts.Args.RunCmd)
+	if opts.Wal && opts.VosPath == "" {
+		return opts, nil, errors.New(walVosPathMissErr)
+	}
+
+	// A single bare command must match what --vos_path/--db_path pre-open: a WAL session with
+	// --wal, a pool otherwise (see walContentCommands).
+	if cmd := opts.Args.RunCmd; cmd != "" {
+		if opts.Wal && !isWalContentCommand(cmd) {
+			return opts, nil, errors.Errorf(walTopLevelCmdErr, cmd)
+		}
+		if !opts.Wal && isWalContentCommand(cmd) {
+			return opts, nil, errors.Errorf(walContentCmdErr, cmd)
+		}
+	}
+
+	// Reject --vos_path/--db_path for a bare lifecycle command (see poolLifecycleCommands and
+	// walLifecycleCommands).
+	if opts.VosPath != "" {
+		cmd := opts.Args.RunCmd
+		switch {
+		case isPoolLifecycleCommand(cmd):
+			return opts, nil, errors.Errorf(vosPathTopLevelLifecycleErr, cmd, cmd, cmd)
+		case isWalLifecycleCommand(cmd):
+			return opts, nil, errors.Errorf(vosPathTopLevelWalLifecycleErr, cmd, cmd, cmd)
+		}
 	}
 
 	return opts, parser, nil
@@ -345,15 +409,25 @@ func run(ctx *DdbContext, log *logging.LeveledLogger, opts cliOptions, parser *f
 	}
 	defer cleanup()
 	app := createGrumbleApp(ctx)
+	// A pool or a WAL session only lives within one ddb process: close what is still
+	// open before the ddb context is finalized, whatever opened it (--vos_path, open,
+	// wal_open) and whatever the mode (single command, -f file, interactive).
+	defer closePoolIfOpen(ctx, log)
+	defer closeWalIfOpen(ctx, log)
 
-	// !slices.Contains(...) is always true today (parseOpts rejects this
-	// combo for a bare command); kept as a safe fallback if that ever changes.
-	if opts.VosPath != "" && !slices.Contains(lifecycleCommands, opts.Args.RunCmd) {
+	// --vos_path/--db_path pre-open a WAL session with --wal, a pool otherwise: parseOpts
+	// already rejected a bare command that does not match, and made sure that --vos_path
+	// is set with --wal.
+	if opts.Wal {
+		log.Debugf("Open the WAL of path: %s\n", opts.VosPath)
+		if err := ctx.WalOpen(opts.VosPath, opts.SysdbPath, opts.WriteMode); err != nil {
+			return errors.Wrapf(err, walPathOpenErr, opts.VosPath)
+		}
+	} else if opts.VosPath != "" {
 		log.Debugf("Connect to path: %s\n", opts.VosPath)
 		if err := ctx.Open(string(opts.VosPath), string(opts.SysdbPath), opts.WriteMode); err != nil {
 			return errors.Wrapf(err, vosPathOpenErr, opts.VosPath)
 		}
-		defer closePoolIfOpen(ctx, log)
 	}
 
 	if opts.Args.RunCmd != "" || opts.CmdFile != "" {
@@ -374,10 +448,7 @@ func run(ctx *DdbContext, log *logging.LeveledLogger, opts cliOptions, parser *f
 	log.Infof("ddb version %s", build.DaosVersion)
 	// app.Run() uses the os.Args so need to clear them before running
 	os.Args = []string{}
-	result := app.Run()
-	// make sure pool is closed
-	closePoolIfOpen(ctx, log)
-	return result
+	return app.Run()
 }
 
 // runDdb contains the core ddb execution logic. It is separate from main() so

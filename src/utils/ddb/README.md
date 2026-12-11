@@ -51,15 +51,16 @@ implementation, making the VOS interaction a bit nicer for ddb.
 
 Unlike daos_engine, which initializes SPDK only once during the lifetime of the
 process, ddb allows the user to run multiple pool-lifecycle commands (`open`,
-`rm_pool`, `feature`, `dev_list`, `dev_replace`, `prov_mem`, `smd_sync`) in the
-same interactive session or by providing a sequence of commands via `-f`, each
-potentially triggering its own `vos_self_init()` and SPDK initialization. SPDK
-does not support being re-initialized within the same process: its re-init path
-only rescans the PCI bus and never rebuilds the DPDK memory/address-translation
-tables torn down by the previous `vos_self_fini()`. This is unsafe for any pool
-backed by an NVMe device (i.e. whose `db_path` has a `daos_nvme.conf`), with or
-without VMD. `smd_sync` is always treated as NVMe-backed, since its SPDK config
-comes from a separate `nvme_conf` argument rather than `db_path`.
+`rm_pool`, `feature`, `dev_list`, `dev_replace`, `prov_mem`, `smd_sync`) or
+`wal_open` in the same interactive session or by providing a sequence of
+commands via `-f`, each potentially triggering its own `vos_self_init()` and
+SPDK initialization. SPDK does not support being re-initialized within the same
+process: its re-init path only rescans the PCI bus and never rebuilds the DPDK
+memory/address-translation tables torn down by the previous `vos_self_fini()`.
+This is unsafe for any pool backed by an NVMe device (i.e. whose `db_path` has a
+`daos_nvme.conf`), with or without VMD. `smd_sync` is always treated as
+NVMe-backed, since its SPDK config comes from a separate `nvme_conf` argument
+rather than `db_path`.
 
 `src/utils/ddb/ddb_spdk_reinit_wa.c` enforces a "single SPDK/VOS init per
 process for NVMe-backed pools" rule to turn that unsafe sequence into a clean,
@@ -169,6 +170,10 @@ vos
   value_load               Load a value to a vos path.
   vea_dump                 Dump information from the vea about free regions
   vea_update               Alter the VEA tree to mark a region as free.
+
+wal
+  wal_close  Close the currently opened WAL session
+  wal_open   Open the WAL of the MD-on-SSD VOS target at <path> without replaying it
 ```
 
 ### Pool-content commands vs. pool-lifecycle commands
@@ -198,7 +203,11 @@ ddb rm_pool --db_path /path/to/sys/db /path/to/vos-0
 In interactive mode or when running a `-f` command file, `--vos_path`/`--db_path` are accepted: they
 only ever drive the one-time initial auto-open, and it is up to the user to close the pre-opened
 pool (or target a different one) before running a pool-lifecycle command from within that session or
-file that requires it to be closed.
+file that requires it to be closed. A pool still open when ddb exits is closed automatically.
+
+The WAL commands (`wal_open`, `wal_close`) do not belong to either category: they manage a WAL
+session, not a pool. With the top-level `--wal` option, `--vos_path`/`--db_path` pre-open such a
+WAL session instead of a pool (see [WAL inspection commands](#wal-inspection-commands)).
 
 ## `prov_mem` command
 
@@ -248,3 +257,131 @@ ddb prov_mem --db_path /path/to/sys/db -s 16 /mnt/tmpfs
 - `db_path` used to be a positional argument (`ddb prov_mem <db_path> <tmpfs_mount>`); it is now
   a `-p`/`--db_path` flag, consistent with the other pool-lifecycle commands (`open`, `feature`,
   `rm_pool`, `dev_list`, `dev_replace`, `smd_sync`).
+
+## WAL inspection commands
+
+In MD-on-SSD mode, every VOS target (`vos-N` file or the `rdb-pool` of a pool) is backed by a
+meta blob and a Write-Ahead Log (WAL) blob on the NVMe devices. When a pool is opened, VOS replays
+the WAL transactions committed since the last checkpoint onto the meta blob before the pool can
+be used. The WAL commands let a user look at the WAL **as it is on the device**, without
+triggering this replay:
+
+```
+wal_open   Open the WAL of the MD-on-SSD VOS target at <path> without replaying it
+wal_close  Close the currently opened WAL session
+```
+
+A WAL session is started either by `wal_open` or, before the first command runs, by ddb itself
+with the top-level `--wal` option (see
+[Pre-opening a WAL session with `--wal`](#pre-opening-a-wal-session-with---wal)).
+
+### WAL-lifecycle commands
+
+`wal_open` and `wal_close` are the **WAL-lifecycle commands**: they manage a WAL session, not a
+pool. As for the pool-lifecycle commands, when one of them is given as a single bare command
+directly on the command line, `--vos_path`/`--db_path` are **not accepted**: ddb returns an error
+and the arguments must be provided directly to the command instead (see its own `--help`). For
+example:
+
+```bash
+# Rejected: wal_open manages its own WAL session and does not accept the top-level flags
+# as a bare command.
+ddb --db_path /path/to/sys/db --vos_path /path/to/vos-0 wal_open
+
+# Works: provide wal_open's own db_path flag and path argument directly.
+ddb wal_open --db_path /path/to/sys/db /path/to/vos-0
+```
+
+### Pre-opening a WAL session with `--wal`
+
+In interactive mode and when running a `-f` command file, the top-level `--vos_path`/`--db_path`
+pre-open a pool or a WAL session before the first command runs, depending on `--wal`:
+
+- Without `--wal`: a **pool**, as `open` does. The WAL commands cannot then be used: `wal_open` is
+  refused while a pool is open. Closing the pool first (with `close`) does not help if it is
+  NVMe-backed: SPDK can be initialized only once per ddb process and opening the pool has already
+  initialized it, so `wal_open` is still refused (see
+  [SPDK re-initialization](#spdk-re-initialization)).
+- With `--wal`, which requires `--vos_path`: a **WAL session**, exactly as `wal_open` does. The
+  commands that follow then find the session open: `wal_open` is not needed (and refused),
+  `wal_close` ends it, and the pool-content commands cannot be used, as no pool is open.
+
+So, to inspect a WAL, either run `wal_open` in a ddb process started without
+`--vos_path`/`--db_path`, or pre-open the session with `--wal`, but do not combine them. What is
+still open when ddb exits is closed automatically.
+
+```bash
+# Pre-open the WAL session of a target for an interactive session
+ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0
+
+# Pre-open it for the commands of a command file
+ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0 -f /path/to/cmd_file
+```
+
+The **WAL-content commands** are the commands acting on an open WAL session (none is available
+yet). When `--wal` is given with a single bare command, this command must be a WAL-content command:
+any other command is rejected before anything is opened. Conversely, a WAL-content command given as
+a single bare command is rejected without `--wal`.
+
+### `wal_open` command
+
+```
+Usage:
+  wal_open [flags] path
+
+Args:
+  path  string    Path to the VOS target whose WAL to open.
+
+Flags:
+  -p, --db_path    string    Path to the sys db to open.
+  -h, --help                 display help
+  -w, --write_mode           Open the WAL in write mode.
+```
+
+`wal_open` initializes the standalone VOS/BIO environment (like `open` does) and opens only the
+meta and WAL blobs of the target through the BIO layer: the VOS pool itself is never opened. The
+path has the same format as for `open` (`[/db_path/]<pool-uuid>/(vos-N|rdb-pool)`); the VOS file
+itself does not need to exist on the tmpfs, so `prov_mem` is not required beforehand. The
+`-w`/`--write_mode` flag is reserved for the WAL modifying commands.
+
+### `wal_close` command
+
+```
+Usage:
+  wal_close [flags]
+```
+
+Ends the WAL session started with `wal_open` or pre-opened with the top-level `--wal`. A WAL session
+that is still open when ddb exits is closed automatically.
+
+### Examples
+
+```bash
+# Open and close a WAL session in a single ddb invocation
+cat > /tmp/wal.ddb <<EOC
+wal_open -p /mnt/daos/daos_sys /mnt/daos/3550f5df-e6b1-4415-947e-82e15cf769af/vos-0
+wal_close
+EOC
+ddb -f /tmp/wal.ddb
+
+# The RDB of a pool also has a WAL
+ddb wal_open -p /mnt/daos/daos_sys /mnt/daos/3550f5df-e6b1-4415-947e-82e15cf769af/rdb-pool
+```
+
+### Notes
+
+- A WAL session is exclusive with an opened pool: `open` is rejected while a WAL session is open
+  and `wal_open` is rejected while a pool is open. `wal_close` (or `close`) must be run first.
+- Only one WAL session can be open at a time; `wal_close` without a session is an error.
+- Like the pool-lifecycle commands, `wal_open` is subject to the SPDK re-initialization
+  limitation described above: a second `wal_open` in the same ddb process is refused once the
+  SPDK/VOS environment has been torn down by `wal_close` (or by `close`, `rm_pool`, ...).
+- `wal_open` fails with `DER_NOTAPPLICABLE` on a PMEM target (no WAL), and with `DER_NONEXIST`
+  when the sys db at `db_path` has no meta/WAL blob for the target.
+- `wal_open` validates the meta and WAL headers (magic, version, checksum and content) and fails
+  with `DER_UNINIT`, `DER_DF_INCOMPT` or `DER_CSUM` when they are invalid, and with `DER_DF_INVAL`
+  when they are valid but inconsistent; such a header will be repairable with the
+  `wal_repair_hdr` command (not available yet).
+- `wal_open` never writes to the target: the headers are verified read-only before the WAL
+  session is opened, and a version 1 header is refused with `DER_DF_INCOMPT` instead of being
+  upgraded to version 2.

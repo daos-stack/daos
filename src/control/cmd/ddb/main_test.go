@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,6 +45,11 @@ func TestDdb_parseOpts(t *testing.T) {
 				"Available Commands:\n",
 			},
 			expErr: errHelpRequested,
+		},
+		"General help message lists the wal option": {
+			args:      []string{"--help"},
+			expStdout: []string{"      --wal "},
+			expErr:    errHelpRequested,
 		},
 		"Unknown commands with help": {
 			// With PassAfterNonOption, --help that appears after the subcommand name is no longer
@@ -96,6 +102,9 @@ func TestDdb_parseOpts(t *testing.T) {
 				if opts.VosPath != "" {
 					return fmt.Errorf("expected VosPath to be empty")
 				}
+				if opts.Wal {
+					return fmt.Errorf("expected Wal to be false")
+				}
 				if opts.Args.RunCmd != "ls" {
 					return fmt.Errorf("expected RunCmd to be 'ls', got %q", opts.Args.RunCmd)
 				}
@@ -131,6 +140,56 @@ func TestDdb_parseOpts(t *testing.T) {
 		"Long vos path miss error": {
 			args:   []string{"--db_path=/foo"},
 			expErr: ddbTestErr(vosPathMissErr),
+		},
+		"Wal option without vos path": {
+			args:   []string{"--wal"},
+			expErr: ddbTestErr(walVosPathMissErr),
+		},
+		"Wal option with db path but without vos path": {
+			// The check of the sys db path comes first.
+			args:   []string{"--wal", "--db_path=/bar"},
+			expErr: ddbTestErr(vosPathMissErr),
+		},
+		"Wal option with vos path and db path": {
+			args: []string{"--wal", "-s", "/foo/vos-0", "-p", "/bar"},
+			checkFunc: func(opts *cliOptions) error {
+				if !opts.Wal {
+					return fmt.Errorf("expected Wal to be true")
+				}
+				if opts.VosPath != "/foo/vos-0" {
+					return fmt.Errorf("expected VosPath to be '/foo/vos-0', got %q", opts.VosPath)
+				}
+				if opts.SysdbPath != "/bar" {
+					return fmt.Errorf("expected SysdbPath to be '/bar', got %q", opts.SysdbPath)
+				}
+				return nil
+			},
+		},
+		"Wal option with vos path and command file": {
+			args: []string{"--wal", "--vos_path=/foo/vos-0", "--cmd_file=/foo/bar.cmd"},
+			checkFunc: func(opts *cliOptions) error {
+				if !opts.Wal {
+					return fmt.Errorf("expected Wal to be true")
+				}
+				if opts.CmdFile != "/foo/bar.cmd" {
+					return fmt.Errorf("expected CmdFile to be '/foo/bar.cmd', got %q", opts.CmdFile)
+				}
+				return nil
+			},
+		},
+		// PassAfterNonOption: --wal that appears AFTER the subcommand name is not the
+		// top-level option. It lands in RunCmdArgs and the pool is pre-opened as usual.
+		"Wal option after subcommand not consumed globally": {
+			args: []string{"-s", "/foo/vos-0", "ls", "--wal"},
+			checkFunc: func(opts *cliOptions) error {
+				if opts.Wal {
+					return fmt.Errorf("Wal should be false (PassAfterNonOption)")
+				}
+				if len(opts.Args.RunCmdArgs) != 1 || opts.Args.RunCmdArgs[0] != "--wal" {
+					return fmt.Errorf("expected RunCmdArgs [--wal], got %v", opts.Args.RunCmdArgs)
+				}
+				return nil
+			},
 		},
 		"Long debug option": {
 			args: []string{"--debug=DEBUG", "ls"},
@@ -313,6 +372,25 @@ func openFnFailing(_ string, _ string, _ bool) error {
 	return fmt.Errorf("simulated open failure")
 }
 
+// failOnPoolOpen installs a ddb_run_open_Fn stub that fails the test: with --wal, the top-level
+// --vos_path/--db_path must never open a pool.
+func failOnPoolOpen(t *testing.T) {
+	ddb_run_open_Fn = func(path, _ string, _ bool) error {
+		t.Errorf("unexpected open of the pool %q", path)
+		return nil
+	}
+}
+
+// failOnAnyOpen also installs a ddb_run_wal_open_Fn stub that fails the test: used to verify
+// that a rejected command line opens neither a pool nor a WAL session.
+func failOnAnyOpen(t *testing.T) {
+	failOnPoolOpen(t)
+	ddb_run_wal_open_Fn = func(path, _ string, _ bool) error {
+		t.Errorf("unexpected open of the WAL of %q", path)
+		return nil
+	}
+}
+
 // TestRun covers the non-interactive command-line execution paths of runDdb().
 // Interactive mode is intentionally not tested: it delegates entirely to
 // grumble's app.Run(), which requires a real terminal and is hard to automate.
@@ -394,6 +472,44 @@ func TestDdb_runDdb(t *testing.T) {
 		"Reject top-level flags for dev_replace (pool-lifecycle command)": {
 			args:   []string{"-s", "/foo/vos-0", "dev_replace", "-p", "/db", "old-uuid", "new-uuid"},
 			expErr: ddbTestErr(`"dev_replace" manages its own pool lifecycle`),
+		},
+		"Reject top-level flags for wal_open (WAL-lifecycle command)": {
+			args:   []string{"-s", "/foo/vos-0", "wal_open", "-p", "/db", "/foo/vos-0"},
+			expErr: ddbTestErr(`"wal_open" manages its own WAL session`),
+		},
+		"Reject top-level flags for wal_close (WAL-lifecycle command)": {
+			args:   []string{"-s", "/foo/vos-0", "wal_close"},
+			expErr: ddbTestErr(`"wal_close" manages its own WAL session`),
+		},
+		"Reject --wal without vos path": {
+			args:   []string{"--wal"},
+			setup:  failOnAnyOpen,
+			expErr: ddbTestErr(walVosPathMissErr),
+		},
+		"Reject --wal for ls (pool-content command)": {
+			args:   []string{"--wal", "-s", "/foo/vos-0", "ls"},
+			setup:  failOnAnyOpen,
+			expErr: ddbTestErr(`"ls" is not a WAL-content command`),
+		},
+		"Reject --wal for open (pool-lifecycle command)": {
+			args:   []string{"--wal", "-s", "/foo/vos-0", "open", "/foo/vos-0"},
+			setup:  failOnAnyOpen,
+			expErr: ddbTestErr(`"open" is not a WAL-content command`),
+		},
+		"Reject --wal for wal_open (WAL-lifecycle command)": {
+			args:   []string{"--wal", "-s", "/foo/vos-0", "wal_open", "-p", "/db", "/foo/vos-0"},
+			setup:  failOnAnyOpen,
+			expErr: ddbTestErr(`"wal_open" is not a WAL-content command`),
+		},
+		"Reject --wal for wal_close (WAL-lifecycle command)": {
+			args:   []string{"--wal", "-s", "/foo/vos-0", "wal_close"},
+			setup:  failOnAnyOpen,
+			expErr: ddbTestErr(`"wal_close" is not a WAL-content command`),
+		},
+		"Reject --wal for an unknown command": {
+			args:   []string{"--wal", "-s", "/foo/vos-0", "foo"},
+			setup:  failOnAnyOpen,
+			expErr: ddbTestErr(`"foo" is not a WAL-content command`),
 		},
 		"Init failure": {
 			args:   []string{"ls"},
@@ -484,6 +600,63 @@ func TestDdb_runDdbCommandFile(t *testing.T) {
 					test.AssertTrue(t, openCalled, "open was not called")
 					test.AssertTrue(t, closeCalled, "close was not called")
 				})
+			},
+		},
+		"WAL session pre-opened with wal, short vos path and db path": {
+			flags:   []string{"--wal", "-s", "/foo/vos-0", "-p", "/bar"},
+			cmdLine: "wal_close",
+			setup: func(t *testing.T) {
+				var openCalled, closeCalled bool
+				failOnPoolOpen(t)
+				ddb_run_wal_open_Fn = openFnChecking(t, "/foo/vos-0", "/bar", &openCalled)
+				ddb_run_wal_close_Fn = closeFnChecking(&closeCalled)
+				t.Cleanup(func() {
+					test.AssertTrue(t, openCalled, "wal_open was not called")
+					test.AssertTrue(t, closeCalled, "wal_close was not called")
+				})
+			},
+		},
+		"WAL session pre-opened with wal, long vos path and db path": {
+			flags:   []string{"--wal", "--vos_path=/foo/vos-0", "--db_path=/bar"},
+			cmdLine: "# no command",
+			setup: func(t *testing.T) {
+				var called bool
+				failOnPoolOpen(t)
+				ddb_run_wal_open_Fn = openFnChecking(t, "/foo/vos-0", "/bar", &called)
+				t.Cleanup(func() { test.AssertTrue(t, called, "wal_open was not called") })
+			},
+		},
+		"WAL session pre-opened with wal in read-only mode": {
+			flags:   []string{"--wal", "-s", "/foo/vos-0"},
+			cmdLine: "# no command",
+			setup: func(t *testing.T) {
+				var called bool
+				failOnPoolOpen(t)
+				ddb_run_wal_open_Fn = openFnCheckingWriteMode(t, false, &called)
+				t.Cleanup(func() { test.AssertTrue(t, called, "wal_open was not called") })
+			},
+		},
+		"WAL session pre-opened with wal in write mode": {
+			flags:   []string{"-w", "--wal", "-s", "/foo/vos-0"},
+			cmdLine: "# no command",
+			setup: func(t *testing.T) {
+				var called bool
+				failOnPoolOpen(t)
+				ddb_run_wal_open_Fn = openFnCheckingWriteMode(t, true, &called)
+				t.Cleanup(func() { test.AssertTrue(t, called, "wal_open was not called") })
+			},
+		},
+		"WAL session pre-open failure": {
+			flags:   []string{"--wal", "-s", "/foo/vos-0"},
+			cmdLine: "wal_close",
+			expErr:  ddbTestErr("Error opening the WAL of VOS path '/foo/vos-0'"),
+			setup: func(t *testing.T) {
+				failOnPoolOpen(t)
+				ddb_run_wal_open_Fn = openFnFailing
+				ddb_run_wal_close_Fn = func() error {
+					t.Error("unexpected run of a command after a failed pre-open")
+					return nil
+				}
 			},
 		},
 	} {
@@ -672,6 +845,7 @@ func TestDdb_closePoolIfOpen(t *testing.T) {
 	})
 
 	t.Run("pool open, close returns error", func(t *testing.T) {
+		log, buf := logging.NewTestCommandLineLogger()
 		ctx := newTestContext(t)
 		ddb_pool_is_open_RC = true
 		ddb_run_close_Fn = func() error {
@@ -679,5 +853,226 @@ func TestDdb_closePoolIfOpen(t *testing.T) {
 		}
 		// Should not panic; the error is only logged.
 		closePoolIfOpen(ctx, log)
+		test.AssertStringContains(t, buf.String(), "ERROR: Error closing pool: DER_UNKNOWN")
+	})
+}
+
+// TestDdb_closeWalIfOpen verifies that closeWalIfOpen only calls WalClose when a
+// WAL session is actually open, and that it tolerates a WalClose error (log only, no panic).
+func TestDdb_closeWalIfOpen(t *testing.T) {
+	log := logging.NewCommandLineLogger()
+
+	t.Run("WAL not open, wal_close not called", func(t *testing.T) {
+		ctx := newTestContext(t)
+		ddb_wal_is_open_RC = false
+		ddb_run_wal_close_Fn = func() error {
+			t.Fatal("WalClose should not be called when no WAL session is open")
+			return nil
+		}
+		closeWalIfOpen(ctx, log)
+	})
+
+	t.Run("WAL open, wal_close called", func(t *testing.T) {
+		ctx := newTestContext(t)
+		ddb_wal_is_open_RC = true
+		closeCalled := false
+		ddb_run_wal_close_Fn = func() error {
+			closeCalled = true
+			return nil
+		}
+		closeWalIfOpen(ctx, log)
+		test.AssertTrue(t, closeCalled, "expected WalClose to have been called when a WAL session is open")
+	})
+
+	t.Run("WAL open, wal_close returns error", func(t *testing.T) {
+		log, buf := logging.NewTestCommandLineLogger()
+		ctx := newTestContext(t)
+		ddb_wal_is_open_RC = true
+		ddb_run_wal_close_Fn = func() error {
+			return fmt.Errorf("wal_close failed")
+		}
+		// Should not panic; the error is only logged.
+		closeWalIfOpen(ctx, log)
+		test.AssertStringContains(t, buf.String(), "ERROR: Error closing WAL session: DER_UNKNOWN")
+	})
+}
+
+// TestDdb_lifecycleCommandLists guards the explicit command lists: they must only name
+// registered commands, be disjoint, and classify every command of the "wal" help group as
+// either a WAL-lifecycle or a WAL-content command, so that a WAL command added later cannot be
+// left unclassified by accident.
+func TestDdb_lifecycleCommandLists(t *testing.T) {
+	groups := make(map[string]string)
+	for _, cmd := range createGrumbleApp(nil).Commands().All() {
+		groups[cmd.Name] = cmd.HelpGroup
+	}
+
+	for _, cmd := range poolLifecycleCommands {
+		_, registered := groups[cmd]
+		test.AssertTrue(t, registered, fmt.Sprintf("pool-lifecycle command %q is not registered", cmd))
+		test.AssertFalse(t, slices.Contains(walLifecycleCommands, cmd),
+			fmt.Sprintf("%q is both a pool-lifecycle and a WAL-lifecycle command", cmd))
+		test.AssertFalse(t, slices.Contains(walContentCommands, cmd),
+			fmt.Sprintf("%q is both a pool-lifecycle and a WAL-content command", cmd))
+	}
+	for _, cmd := range walLifecycleCommands {
+		test.AssertEqual(t, "wal", groups[cmd], fmt.Sprintf("help group of WAL-lifecycle command %q", cmd))
+		test.AssertFalse(t, slices.Contains(walContentCommands, cmd),
+			fmt.Sprintf("%q is both a WAL-lifecycle and a WAL-content command", cmd))
+	}
+	for _, cmd := range walContentCommands {
+		test.AssertEqual(t, "wal", groups[cmd], fmt.Sprintf("help group of WAL-content command %q", cmd))
+	}
+	for cmd, group := range groups {
+		if group == "wal" {
+			test.AssertTrue(t,
+				slices.Contains(walLifecycleCommands, cmd) || slices.Contains(walContentCommands, cmd),
+				fmt.Sprintf("WAL command %q is neither in walLifecycleCommands nor in "+
+					"walContentCommands: add it to the list of its category", cmd))
+		}
+	}
+}
+
+// TestDdb_walLifecycleErr verifies that rejecting the top-level flags for a bare WAL-lifecycle
+// command does not advise to pre-open a pool: an opened pool makes wal_open fail.
+func TestDdb_walLifecycleErr(t *testing.T) {
+	for _, cmd := range walLifecycleCommands {
+		_, _, err := parseOpts([]string{"-s", "/foo/vos-0", cmd}, newTestContext(t))
+		test.AssertTrue(t, err != nil, fmt.Sprintf("expected %q to be rejected", cmd))
+		test.AssertFalse(t, strings.Contains(err.Error(), "pre-open"),
+			fmt.Sprintf("unexpected pool pre-open advice for %q: %s", cmd, err))
+	}
+}
+
+// TestDdb_runClosesAtExit verifies that run() closes a pool or a WAL session still open once the
+// commands are done, whatever opened it and whatever the mode, and that it does not close twice
+// what a command already closed.
+func TestDdb_runClosesAtExit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args          []string
+		cmdFile       string // content of a command file, run with the top-level flags of args
+		expPoolCloses int
+		expWalCloses  int
+	}{
+		"Pool opened by a bare open": {
+			args:          []string{"open", "/foo/vos-0"},
+			expPoolCloses: 1,
+		},
+		"Pool opened by open in a command file": {
+			cmdFile:       "open /foo/vos-0\nls\n",
+			expPoolCloses: 1,
+		},
+		"Pool opened by vos_path": {
+			args:          []string{"-s", "/foo/vos-0", "ls"},
+			expPoolCloses: 1,
+		},
+		"Pool closed by close in a command file": {
+			cmdFile:       "open /foo/vos-0\nclose\n",
+			expPoolCloses: 1,
+		},
+		"WAL session opened by a bare wal_open": {
+			args:         []string{"wal_open", "/foo/vos-0"},
+			expWalCloses: 1,
+		},
+		"WAL session opened by wal_open in a command file": {
+			cmdFile:      "wal_open /foo/vos-0\n",
+			expWalCloses: 1,
+		},
+		"WAL session closed by wal_close in a command file": {
+			cmdFile:      "wal_open /foo/vos-0\nwal_close\n",
+			expWalCloses: 1,
+		},
+		"WAL session pre-opened by wal for a command file": {
+			args:         []string{"--wal", "-s", "/foo/vos-0"},
+			cmdFile:      "# no command\n",
+			expWalCloses: 1,
+		},
+		"WAL session pre-opened by wal and closed by wal_close in a command file": {
+			args:         []string{"--wal", "-s", "/foo/vos-0"},
+			cmdFile:      "wal_close\n",
+			expWalCloses: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := newTestContext(t)
+			var poolCloses, walCloses int
+			ddb_run_open_Fn = func(_, _ string, _ bool) error {
+				ddb_pool_is_open_RC = true
+				return nil
+			}
+			ddb_run_close_Fn = func() error {
+				poolCloses++
+				ddb_pool_is_open_RC = false
+				return nil
+			}
+			ddb_run_wal_open_Fn = func(_, _ string, _ bool) error {
+				ddb_wal_is_open_RC = true
+				return nil
+			}
+			ddb_run_wal_close_Fn = func() error {
+				walCloses++
+				ddb_wal_is_open_RC = false
+				return nil
+			}
+
+			args := tc.args
+			if tc.cmdFile != "" {
+				cmdFile := filepath.Join(t.TempDir(), "cmds.txt")
+				if err := os.WriteFile(cmdFile, []byte(tc.cmdFile), 0644); err != nil {
+					t.Fatalf("failed to write command file: %v", err)
+				}
+				args = append(slices.Clone(tc.args), "--cmd_file="+cmdFile)
+			}
+			_, err := captureStdout(func() error {
+				return runDdb(ctx, args)
+			})
+			test.CmpErr(t, nil, err)
+			test.AssertEqual(t, tc.expPoolCloses, poolCloses, "pool closes")
+			test.AssertEqual(t, tc.expWalCloses, walCloses, "WAL session closes")
+		})
+	}
+}
+
+// TestDdb_walContentCommand verifies how a WAL-content command given as a single bare command
+// is handled: it requires --wal, which pre-opens the WAL session it acts on and never a pool.
+// No WAL-content command exists yet, so the "version" command stands in for one: parseOpts()
+// and run() only look at the name of the command.
+func TestDdb_walContentCommand(t *testing.T) {
+	saved := walContentCommands
+	walContentCommands = []string{"version"}
+	t.Cleanup(func() { walContentCommands = saved })
+
+	for name, args := range map[string][]string{
+		"bare":                      {"version"},
+		"with vos path and db path": {"-s", "/foo/vos-0", "-p", "/bar", "version"},
+	} {
+		t.Run("Rejected without --wal, "+name, func(t *testing.T) {
+			ctx := newTestContext(t)
+			failOnAnyOpen(t)
+
+			_, err := captureStdout(func() error {
+				return runDdb(ctx, args)
+			})
+			test.CmpErr(t, ddbTestErr(`"version" acts on an open WAL session: as a single bare `+
+				`command it needs --wal --vos_path`), err)
+		})
+	}
+
+	t.Run("Run on the WAL session pre-opened by --wal", func(t *testing.T) {
+		ctx := newTestContext(t)
+		var opened, ran bool
+		failOnPoolOpen(t)
+		ddb_run_wal_open_Fn = openFnCheckingWriteMode(t, false, &opened)
+		ddb_run_version_Fn = func() error {
+			ran = true
+			return nil
+		}
+
+		_, err := captureStdout(func() error {
+			return runDdb(ctx, []string{"--wal", "-s", "/foo/vos-0", "version"})
+		})
+		test.CmpErr(t, nil, err)
+		test.AssertTrue(t, opened, "wal_open was not called")
+		test.AssertTrue(t, ran, "the command was not run")
 	})
 }

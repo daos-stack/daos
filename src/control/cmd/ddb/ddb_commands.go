@@ -30,17 +30,26 @@ func onlyOne(bools ...bool) bool {
 	return count == 1
 }
 
-// lifecycleCmdHelpNote is appended to pool-lifecycle commands' LongHelp;
-// see lifecycleCommands in main.go for the full explanation. This text is
+// poolLifecycleCmdHelpNote is appended to pool-lifecycle commands' LongHelp;
+// see poolLifecycleCommands in main.go for the full explanation. This text is
 // embedded verbatim into the groff man page (see fprintManPage), so no
 // line may start with a quote character: groff treats a leading "'" as a
 // control character and silently drops the rest of that line.
-const lifecycleCmdHelpNote = `
+const poolLifecycleCmdHelpNote = `
 
 This command manages its own pool lifecycle: it does not accept the
 top-level --vos_path/--db_path when given as a single bare command
 (see 'ddb --help' or the POOL-CONTENT VS. POOL-LIFECYCLE COMMANDS
 section of the man page for details).`
+
+// walLifecycleCmdHelpNote is the WAL counterpart of poolLifecycleCmdHelpNote,
+// appended to WAL-lifecycle commands' LongHelp (see walLifecycleCommands in
+// main.go). The same groff constraint applies.
+const walLifecycleCmdHelpNote = `
+
+This command manages a WAL session, not a pool: it does not accept the
+top-level --vos_path/--db_path when given as a single bare command (see the
+WAL INSPECTION section of the man page or 'ddb --help' for details).`
 
 func addAppCommands(app *grumble.App, ctx *DdbContext) {
 	// Command: ls
@@ -69,7 +78,7 @@ func addAppCommands(app *grumble.App, ctx *DdbContext) {
 		Help:    "Opens the VOS file at <path>",
 		LongHelp: `Opens the VOS file at <path>. The '-w' option allows for modifying the VOS file
 with the rm, load, commit_ilog, etc commands. The path <path> should be an absolute path to the
-pool shard. Part of the path is used to determine what the pool uuid is.` + lifecycleCmdHelpNote,
+pool shard. Part of the path is used to determine what the pool uuid is.` + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.Bool("w", "write_mode", false, "Open the VOS file in write mode.")
@@ -100,7 +109,7 @@ pool shard. Part of the path is used to determine what the pool uuid is.` + life
 		Name:      "close",
 		Aliases:   nil,
 		Help:      "Close the currently opened VOS file",
-		LongHelp:  "Close the currently opened VOS file." + lifecycleCmdHelpNote,
+		LongHelp:  "Close the currently opened VOS file." + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Run: func(c *grumble.Context) error {
 			return ctx.Close()
@@ -258,7 +267,7 @@ the path must include the extent, otherwise, it must not.`,
 	app.AddCommand(&grumble.Command{
 		Name:      "smd_sync",
 		Help:      "Restore the SMD file with backup from blob",
-		LongHelp:  "Restore the SMD file with backup from blob." + lifecycleCmdHelpNote,
+		LongHelp:  "Restore the SMD file with backup from blob." + poolLifecycleCmdHelpNote,
 		HelpGroup: "smd",
 		Flags: func(f *grumble.Flags) {
 			f.String("p", "db_path", "", "Path to the sys db. (default /mnt/daos)")
@@ -337,7 +346,7 @@ the path must include the extent, otherwise, it must not.`,
 		Aliases: nil,
 		Help:    "Manage VOS pool features",
 		LongHelp: `Manage VOS pool features. Exactly one of --enable, --disable, or --show must be provided.
-If --db_path is provided, a VOS file path must also be given as a positional argument.` + lifecycleCmdHelpNote,
+If --db_path is provided, a VOS file path must also be given as a positional argument.` + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.String("e", "enable", "", "Enable VOS pool features")
@@ -369,7 +378,7 @@ If --db_path is provided, a VOS file path must also be given as a positional arg
 		Name:      "rm_pool",
 		Aliases:   nil,
 		Help:      "Remove a VOS pool file.",
-		LongHelp:  "Remove a VOS pool file." + lifecycleCmdHelpNote,
+		LongHelp:  "Remove a VOS pool file." + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.String("p", "db_path", "", "Path to the sys db")
@@ -402,7 +411,7 @@ If --db_path is provided, a VOS file path must also be given as a positional arg
 	app.AddCommand(&grumble.Command{
 		Name:      "dev_list",
 		Help:      "List all devices",
-		LongHelp:  "List all devices." + lifecycleCmdHelpNote,
+		LongHelp:  "List all devices." + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.String("p", "db_path", "", "Path to the sys db.")
@@ -416,7 +425,7 @@ If --db_path is provided, a VOS file path must also be given as a positional arg
 	app.AddCommand(&grumble.Command{
 		Name:      "dev_replace",
 		Help:      "Replace an old device with a new unused device",
-		LongHelp:  "Replace an old device with a new unused device." + lifecycleCmdHelpNote,
+		LongHelp:  "Replace an old device with a new unused device." + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.String("p", "db_path", "", "Path to the sys db.")
@@ -452,7 +461,7 @@ If --db_path is provided, a VOS file path must also be given as a positional arg
 	app.AddCommand(&grumble.Command{
 		Name:      "prov_mem",
 		Help:      "Prepare the memory environment for md-on-ssd mode",
-		LongHelp:  "Prepare the memory environment for md-on-ssd mode." + lifecycleCmdHelpNote,
+		LongHelp:  "Prepare the memory environment for md-on-ssd mode." + poolLifecycleCmdHelpNote,
 		HelpGroup: "vos",
 		Flags: func(f *grumble.Flags) {
 			f.String("p", "db_path", "", "Path to the sys db.")
@@ -516,6 +525,45 @@ select`,
 		},
 		Run: func(c *grumble.Context) error {
 			return ctx.CsumDump(c.Args.String("path"), c.Args.String("dst"), c.Flags.Uint64("epoch"))
+		},
+		Completer: nil,
+	})
+	// Command: wal_open
+	app.AddCommand(&grumble.Command{
+		Name:    "wal_open",
+		Aliases: nil,
+		Help:    "Open the WAL of the MD-on-SSD VOS target at <path> without replaying it",
+		LongHelp: `Open the WAL of the MD-on-SSD VOS target at <path> without replaying it. Only the
+meta and WAL blobs of the target are opened through the BIO layer: the VOS pool itself is not
+opened, so the WAL content is left untouched and can be inspected as it is on the device. The
+path <path> has the same format as for 'open' ([/db_path/]<pool-uuid>/(vos-N|rdb-pool)); the
+VOS file itself does not need to exist. A WAL session is exclusive with an opened pool: 'open'
+and 'wal_open' cannot be used at the same time, so 'wal_open' is refused when the top-level
+--vos_path/--db_path have pre-opened a pool or, with --wal, the WAL session itself. The '-w'
+option allows the WAL modifying commands.` + walLifecycleCmdHelpNote,
+		HelpGroup: "wal",
+		Flags: func(f *grumble.Flags) {
+			f.Bool("w", "write_mode", false, "Open the WAL in write mode.")
+			f.String("p", "db_path", "", "Path to the sys db to open.")
+		},
+		Args: func(a *grumble.Args) {
+			a.String("path", "Path to the VOS target whose WAL to open.")
+		},
+		Run: func(c *grumble.Context) error {
+			return ctx.WalOpen(c.Args.String("path"), c.Flags.String("db_path"), c.Flags.Bool("write_mode"))
+		},
+		Completer: openCompleter,
+	})
+	// Command: wal_close
+	app.AddCommand(&grumble.Command{
+		Name:    "wal_close",
+		Aliases: nil,
+		Help:    "Close the currently opened WAL session",
+		LongHelp: "Close the WAL session opened with 'wal_open' or pre-opened with the " +
+			"top-level --wal." + walLifecycleCmdHelpNote,
+		HelpGroup: "wal",
+		Run: func(c *grumble.Context) error {
+			return ctx.WalClose()
 		},
 		Completer: nil,
 	})

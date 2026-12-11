@@ -55,7 +55,7 @@ dw_open(const char *path, const char *db_path, struct ddb_ctx *ctx, struct bio_m
 
 	if (!bio_nvme_configured(SMD_DEV_TYPE_META)) {
 		D_ERROR("DB path '%s' is not configured in MD-on-SSD mode\n", vf->vf_db_path);
-		D_GOTO(out_fini, rc = -DER_NOTSUPPORTED);
+		D_GOTO(out_fini, rc = -DER_NOTAPPLICABLE);
 	}
 
 	if (strncmp(vf->vf_vos_file_name, "rdb", 3) == 0)
@@ -91,7 +91,7 @@ dw_open(const char *path, const char *db_path, struct ddb_ctx *ctx, struct bio_m
 		D_ERROR("No meta context for pool " DF_UUID " target %u: DB path '%s' is not "
 			"configured in MD-on-SSD mode\n",
 			DP_UUID(vf->vf_pool_uuid), vf->vf_target_idx, vf->vf_db_path);
-		D_GOTO(out_fini, rc = -DER_NOTSUPPORTED);
+		D_GOTO(out_fini, rc = -DER_NOTAPPLICABLE);
 	}
 
 	*mc = bio_mc;

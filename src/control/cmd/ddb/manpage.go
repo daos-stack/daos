@@ -123,7 +123,12 @@ directly to the command instead (see its own \fI--help\fR).
 In interactive mode or when running a \fI-f\fR command file, \fI--vos_path\fR/\fI--db_path\fR are
 accepted: they only ever drive the one-time initial auto-open, and it is up to the user to close the
 pre-opened pool (or target a different one) before running a pool-lifecycle command from within that
-session or file that requires it to be closed.
+session or file that requires it to be closed. A pool still open when ddb exits is closed
+automatically.
+.PP
+The WAL commands (\fBwal_open\fR, \fBwal_close\fR) do not belong to either category: they manage a
+WAL session, not a pool. With the top-level \fI--wal\fR option, \fI--vos_path\fR/\fI--db_path\fR
+pre-open such a WAL session instead of a pool (see the WAL INSPECTION section).
 .SS Examples
 Rejected: \fBrm_pool\fR manages its own pool lifecycle and does not accept the top-level flags
 as a bare command.
@@ -204,7 +209,7 @@ This command requires the system to be configured for MD-on-SSD mode.`
 const manSpdkReinitSection = `.SH SPDK RE-INITIALIZATION
 .SS Overview
 Unlike \fBdaos_engine\fR, which initializes SPDK only once during the lifetime of the process,
-ddb allows several pool-lifecycle commands to run within the same interactive
+ddb allows several pool-lifecycle commands (and \fBwal_open\fR) to run within the same interactive
 session or by providing a sequence of commands via \fI-f\fR, each potentially
 performing its own SPDK/VOS initialization. SPDK does not support being
 re-initialized within the same process: this is unsafe for any pool
@@ -214,9 +219,10 @@ config comes from a separate \fInvme_conf\fR argument rather than \fIdb_path\fR.
 .PP
 To avoid crashing, ddb allows only one such initialization per process: once an NVMe-backed pool
 has been used by one of \fBopen\fR, \fBrm_pool\fR, \fBfeature\fR, \fBdev_list\fR,
-\fBdev_replace\fR, \fBprov_mem\fR, or \fBsmd_sync\fR, any later attempt by one of these commands
-to initialize SPDK again for another NVMe-backed pool is refused with an error. Pools with no
-\fBdaos_nvme.conf\fR (pure PMEM) never touch SPDK and are unaffected by this limitation.
+\fBdev_replace\fR, \fBprov_mem\fR, \fBsmd_sync\fR, or \fBwal_open\fR, any later attempt by one of
+these commands to initialize SPDK again for another NVMe-backed pool is refused with an error.
+Pools with no \fBdaos_nvme.conf\fR (pure PMEM) never touch SPDK and are unaffected by this
+limitation.
 .SS Notes
 .IP "*" 4
 If you hit this error, restart the ddb process and run the remaining operation as a separate
@@ -224,6 +230,97 @@ invocation.
 .IP "*" 4
 This limitation does not apply across separate ddb process invocations, only within the same
 one.`
+
+const manWalSection = `.SH WAL INSPECTION
+.SS Overview
+In MD-on-SSD mode, every VOS target persists its metadata updates in a Write-Ahead Log (WAL)
+stored on an NVMe device. When a pool is opened (by \fBdaos_engine\fR or by ddb's \fBopen\fR
+command), the committed WAL transactions are replayed onto the metadata blob and the WAL content
+is then discarded. The WAL commands give access to the WAL \fBwithout replaying it\fR: they open
+only the meta and WAL blobs of a target through the BIO layer, never the VOS pool itself, so the
+WAL can be examined as it is on the device.
+.PP
+\fBwal_open\fR starts a WAL session for the target designated by its VOS path
+([/db_path/]<pool-uuid>/(vos-N|rdb-pool)); the VOS file does not need to exist on a tmpfs
+mount and \fBprov_mem\fR is not required. The pool and target are resolved through the system
+DB at \fIdb_path\fR, exactly as for \fBopen\fR. \fBwal_close\fR ends the session. ddb can also open
+the session itself, before the first command runs, with the top-level \fI--wal\fR option (see
+Pre-opening a WAL session below).
+.PP
+A WAL session and an opened pool are mutually exclusive: \fBopen\fR fails while a WAL session is
+open and \fBwal_open\fR fails while a pool is open. Only one WAL session can exist at a time.
+Opening a WAL session, like opening an NVMe-backed pool, uses the one SPDK initialization a ddb
+process is allowed (see the SPDK RE-INITIALIZATION section): once either has been closed, no
+further WAL session and no further NVMe-backed pool can be opened in the same ddb process.
+.SS WAL-lifecycle commands
+\fBwal_open\fR and \fBwal_close\fR are the \fBWAL-lifecycle commands\fR: they manage a WAL
+session, not a pool. As for the pool-lifecycle commands, when one of them is given as a single bare
+command directly on the command line, \fI--vos_path\fR/\fI--db_path\fR are \fBnot accepted\fR: ddb
+returns an error and the arguments must be provided directly to the command instead (see its own
+\fI--help\fR).
+.sp
+Rejected: \fBwal_open\fR manages its own WAL session and does not accept the top-level flags as a
+bare command.
+.sp
+.EX
+    ddb --db_path /path/to/sys/db --vos_path /path/to/vos-0 wal_open
+.EE
+.sp
+Works: provide \fBwal_open\fR's own db_path flag and path argument directly.
+.sp
+.EX
+    ddb wal_open --db_path /path/to/sys/db /path/to/vos-0
+.EE
+.sp
+.SS Pre-opening a WAL session
+In interactive mode and when running a \fI-f\fR command file, the top-level
+\fI--vos_path\fR/\fI--db_path\fR pre-open a pool or a WAL session before the first command runs,
+depending on \fI--wal\fR:
+.IP "*" 4
+Without \fI--wal\fR: a \fBpool\fR, as \fBopen\fR does. The WAL commands cannot then be used:
+\fBwal_open\fR is refused while a pool is open. Closing the pool first (with \fBclose\fR) does not
+help if it is NVMe-backed: SPDK can be initialized only once per ddb process and opening the pool
+has already initialized it, so \fBwal_open\fR is still refused (see the SPDK RE-INITIALIZATION
+section).
+.IP "*" 4
+With \fI--wal\fR, which requires \fI--vos_path\fR: a \fBWAL session\fR, exactly as \fBwal_open\fR
+does. The commands that follow then find the session open: \fBwal_open\fR is not needed (and
+refused), \fBwal_close\fR ends it, and the pool-content commands cannot be used, as no pool is
+open.
+.PP
+So, to inspect a WAL, either run \fBwal_open\fR in a ddb process started without
+\fI--vos_path\fR/\fI--db_path\fR, or pre-open the session with \fI--wal\fR, but do not combine
+them. What is still open when ddb exits is closed automatically.
+.PP
+The \fBWAL-content commands\fR are the commands acting on an open WAL session (none is available
+yet). When \fI--wal\fR is given with a single bare command, this command must be a WAL-content
+command: any other command is rejected before anything is opened. Conversely, a WAL-content
+command given as a single bare command is rejected without \fI--wal\fR.
+.sp
+Pre-open the WAL session of a target for an interactive session:
+.sp
+.EX
+    ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0
+.EE
+.sp
+Pre-open it for the commands of a command file:
+.sp
+.EX
+    ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0 -f /path/to/cmd_file
+.EE
+.sp
+.SS Notes
+.IP "*" 4
+The WAL commands require the system DB at \fIdb_path\fR to be configured in MD-on-SSD mode;
+otherwise \fBwal_open\fR fails with a "not applicable" error.
+.IP "*" 4
+If the meta or WAL header of the target is invalid (bad magic, unsupported version or bad
+checksum), or valid but inconsistent (its content does not describe this target and pool),
+\fBwal_open\fR fails and reports which kind of check failed.
+.IP "*" 4
+\fBwal_open\fR never writes to the target: the headers are verified read-only before the WAL
+session is opened, and a header in an older on-disk format (version 1) is refused as an
+unsupported version instead of being upgraded.`
 
 func fprintManPage(dest io.Writer, app *grumble.App, parser *flags.Parser) {
 	fmt.Fprintln(dest, manMacroSection)
@@ -257,6 +354,8 @@ func fprintManPage(dest io.Writer, app *grumble.App, parser *flags.Parser) {
 	fmt.Fprintln(dest, manMdOnSsdSection)
 
 	fmt.Fprintln(dest, manSpdkReinitSection)
+
+	fmt.Fprintln(dest, manWalSection)
 
 	fmt.Fprint(dest, manLoggingSection)
 }
