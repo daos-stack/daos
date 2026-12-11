@@ -114,7 +114,9 @@ def reset_server_storage(logger, test):
             logger, hosts, get_nvme_diagnostics_command('before cleanup reset'), verbose=False,
             timeout=600)
         logger.info("Resetting server storage on %s after running '%s'", hosts, test)
-        result = run_remote(logger, hosts, f"bash -c '{'\n'.join(commands)}'", timeout=600)
+        command_text = '\n'.join(commands)
+        result = run_remote(
+            logger, hosts, f"bash -c '{command_text}'", timeout=600)
         if not result.passed or FORCE_NVME_FAILURE:
             logger.debug("NVMe diagnostics collected before the failed storage reset:")
             before.log_output(logger)
