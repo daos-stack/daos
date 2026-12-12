@@ -1401,6 +1401,24 @@ The pool target reintegrate command accepts 3 parameters:
   comma-separated ranges e.g. "1" or "1-9,10,12-19".
 * The target indices of the targets to be reintegrated from each specified engine rank (optional).
 
+When multiple engine ranks are given, they are reintegrated as a whole: all the selected targets of
+all the ranks are sent to the pool service in a single request and are changed in the same pool map
+update. Either the reintegration of all the ranks starts, or, if any of the ranks cannot be
+reintegrated, the command fails and none of the ranks is reintegrated.
+Engine ranks that were excluded together should be reintegrated together with one command.
+
+A failure is reported for every rank of the command. If the request was rejected because of
+specific ranks, for example a rank that is not part of the pool or that failed to prepare for the
+reintegration, the error names them and states that no rank was reintegrated; fix the problem and
+run the command again. For any other error, for example one raised when starting the rebuild after
+the pool map was updated, check the state of the ranks with `dmg pool query` before retrying.
+
+!!! note
+    If the `dmg` version is newer than the DAOS servers and the servers do not support
+    reintegrating multiple ranks in a single request, `dmg` prints a notice (and sets
+    `per_rank_fallback` in the JSON output) and reintegrates the ranks one at a time instead.
+    The ranks are then not reintegrated as a whole: some may fail while others succeed.
+
 When rebuild is triggered it will list the operations and their related engines/targets
 by their engine rank and target index.
 

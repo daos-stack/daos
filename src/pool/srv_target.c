@@ -1945,6 +1945,36 @@ ds_pool_tgt_disconnect_aggregator(crt_rpc_t *source, crt_rpc_t *result,
 	return 0;
 }
 
+/*
+ * A target that fails to prepare for joining the pool must fail the whole request, otherwise the
+ * PS would change it to UP together with the others. Keep the first error.
+ */
+int
+ds_pool_recov_cont_aggregator(crt_rpc_t *source, crt_rpc_t *result, void *priv)
+{
+	struct pool_recov_cont_out *out_source = crt_reply_get(source);
+	struct pool_recov_cont_out *out_result = crt_reply_get(result);
+
+	if (out_source->prco_ret != 0 && out_result->prco_ret == 0)
+		out_result->prco_ret = out_source->prco_ret;
+	return 0;
+}
+
+int
+ds_pool_tgt_discard_aggregator(crt_rpc_t *source, crt_rpc_t *result, void *priv)
+{
+	struct pool_tgt_discard_out *out_source = crt_reply_get(source);
+	struct pool_tgt_discard_out *out_result = crt_reply_get(result);
+
+	/*
+	 * Any error, including -DER_BUSY, means that the discard was not started for this
+	 * request on some target; the result must not depend on the order of the replies.
+	 */
+	if (out_source->ptdo_rc != 0 && out_result->ptdo_rc == 0)
+		out_result->ptdo_rc = out_source->ptdo_rc;
+	return 0;
+}
+
 static int
 update_pool_group(struct ds_pool *pool, struct pool_map *map)
 {
@@ -2870,8 +2900,9 @@ ds_pool_tgt_discard_handler(crt_rpc_t *rpc)
 	arg->epoch = DAOS_EPOCH_MAX;
 	rc = ds_pool_lookup(arg->pool_uuid, &pool);
 	if (rc) {
-		D_INFO(DF_UUID" can not be found: %d\n", DP_UUID(arg->pool_uuid), rc);
-		D_GOTO(out, rc = 0);
+		/* Nothing is discarded here, the PS must not take this target as prepared. */
+		DL_ERROR(rc, DF_UUID ": pool can not be found", DP_UUID(arg->pool_uuid));
+		D_GOTO(out, rc);
 	}
 
 	if (ds_pool_is_rebuilding(pool)) {
@@ -2922,8 +2953,8 @@ out_put:
 	ds_pool_put(pool);
 out:
 	out->ptdo_rc = rc;
-	D_DEBUG(DB_MD, DF_UUID": replying rpc "DF_RC"\n", DP_UUID(in->ptdi_uuid),
-		DP_RC(rc));
+	DL_CDEBUG(rc != 0, DLOG_ERR, DB_MD, rc, DF_UUID ": rank %u replying discard rpc",
+		  DP_UUID(in->ptdi_uuid), dss_self_rank());
 	crt_reply_send(rpc);
 	if (arg != NULL)
 		tgt_discard_arg_free(arg);
@@ -3147,6 +3178,9 @@ ds_pool_recov_cont_handler(crt_rpc_t *rpc)
 	if (DAOS_FAIL_CHECK(DAOS_POOL_REINT_SLOW))
 		dss_sleep(6000);
 
+	if (DAOS_FAIL_CHECK(DAOS_POOL_RECOV_CONT_FAIL))
+		D_GOTO(out, rc = -DER_IO);
+
 	rc = ds_pool_lookup(prci->prci_uuid, &pool);
 	if (rc != 0)
 		goto out;
@@ -3188,8 +3222,8 @@ lock:
 
 out:
 	DL_CDEBUG(rc != 0, DLOG_ERR, DB_REBUILD, rc,
-		  "Recovered ( " DF_U64 ") containers for the pool " DF_UUID, prci->prci_cont_nr,
-		  DP_UUID(prci->prci_uuid));
+		  "rank %u recovered ( " DF_U64 ") containers for the pool " DF_UUID,
+		  dss_self_rank(), prci->prci_cont_nr, DP_UUID(prci->prci_uuid));
 
 	prco->prco_ret = rc;
 	crt_reply_send(rpc);

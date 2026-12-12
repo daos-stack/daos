@@ -51,6 +51,8 @@ service MgmtSvc {
 	rpc PoolExtend(PoolExtendReq) returns (PoolExtendResp) {}
 	// Reintegrate a pool target.
 	rpc PoolReintegrate(PoolReintReq) returns (PoolReintResp) {}
+	// Reintegrate all the ranks of the request in one pool map update.
+	rpc PoolReintegrateRanks(PoolReintReq) returns (PoolReintResp) {}
 	// PoolQuery queries a DAOS pool.
 	rpc PoolQuery(PoolQueryReq) returns (PoolQueryResp) {}
 	// PoolQueryTarget queries a DAOS storage target.

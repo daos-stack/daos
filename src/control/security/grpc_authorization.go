@@ -78,6 +78,7 @@ var methodAuthorizations = map[string][]Component{
 	"/mgmt.MgmtSvc/PoolExclude":              {ComponentAdmin},
 	"/mgmt.MgmtSvc/PoolDrain":                {ComponentAdmin, ComponentServer},
 	"/mgmt.MgmtSvc/PoolReintegrate":          {ComponentAdmin, ComponentServer},
+	"/mgmt.MgmtSvc/PoolReintegrateRanks":     {ComponentAdmin, ComponentServer},
 	"/mgmt.MgmtSvc/PoolEvict":                {ComponentAdmin, ComponentAgent},
 	"/mgmt.MgmtSvc/PoolExtend":               {ComponentAdmin},
 	"/mgmt.MgmtSvc/PoolUpgrade":              {ComponentAdmin},

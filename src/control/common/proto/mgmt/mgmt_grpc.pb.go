@@ -39,6 +39,7 @@ const (
 	MgmtSvc_PoolDrain_FullMethodName                = "/mgmt.MgmtSvc/PoolDrain"
 	MgmtSvc_PoolExtend_FullMethodName               = "/mgmt.MgmtSvc/PoolExtend"
 	MgmtSvc_PoolReintegrate_FullMethodName          = "/mgmt.MgmtSvc/PoolReintegrate"
+	MgmtSvc_PoolReintegrateRanks_FullMethodName     = "/mgmt.MgmtSvc/PoolReintegrateRanks"
 	MgmtSvc_PoolQuery_FullMethodName                = "/mgmt.MgmtSvc/PoolQuery"
 	MgmtSvc_PoolQueryTarget_FullMethodName          = "/mgmt.MgmtSvc/PoolQueryTarget"
 	MgmtSvc_PoolSetProp_FullMethodName              = "/mgmt.MgmtSvc/PoolSetProp"
@@ -126,6 +127,8 @@ type MgmtSvcClient interface {
 	PoolExtend(ctx context.Context, in *PoolExtendReq, opts ...grpc.CallOption) (*PoolExtendResp, error)
 	// Reintegrate a pool target.
 	PoolReintegrate(ctx context.Context, in *PoolReintReq, opts ...grpc.CallOption) (*PoolReintResp, error)
+	// Reintegrate all the ranks of the request in one pool map update.
+	PoolReintegrateRanks(ctx context.Context, in *PoolReintReq, opts ...grpc.CallOption) (*PoolReintResp, error)
 	// PoolQuery queries a DAOS pool.
 	PoolQuery(ctx context.Context, in *PoolQueryReq, opts ...grpc.CallOption) (*PoolQueryResp, error)
 	// PoolQueryTarget queries a DAOS storage target.
@@ -342,6 +345,16 @@ func (c *mgmtSvcClient) PoolReintegrate(ctx context.Context, in *PoolReintReq, o
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PoolReintResp)
 	err := c.cc.Invoke(ctx, MgmtSvc_PoolReintegrate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *mgmtSvcClient) PoolReintegrateRanks(ctx context.Context, in *PoolReintReq, opts ...grpc.CallOption) (*PoolReintResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PoolReintResp)
+	err := c.cc.Invoke(ctx, MgmtSvc_PoolReintegrateRanks_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -892,6 +905,8 @@ type MgmtSvcServer interface {
 	PoolExtend(context.Context, *PoolExtendReq) (*PoolExtendResp, error)
 	// Reintegrate a pool target.
 	PoolReintegrate(context.Context, *PoolReintReq) (*PoolReintResp, error)
+	// Reintegrate all the ranks of the request in one pool map update.
+	PoolReintegrateRanks(context.Context, *PoolReintReq) (*PoolReintResp, error)
 	// PoolQuery queries a DAOS pool.
 	PoolQuery(context.Context, *PoolQueryReq) (*PoolQueryResp, error)
 	// PoolQueryTarget queries a DAOS storage target.
@@ -1036,6 +1051,9 @@ func (UnimplementedMgmtSvcServer) PoolExtend(context.Context, *PoolExtendReq) (*
 }
 func (UnimplementedMgmtSvcServer) PoolReintegrate(context.Context, *PoolReintReq) (*PoolReintResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method PoolReintegrate not implemented")
+}
+func (UnimplementedMgmtSvcServer) PoolReintegrateRanks(context.Context, *PoolReintReq) (*PoolReintResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method PoolReintegrateRanks not implemented")
 }
 func (UnimplementedMgmtSvcServer) PoolQuery(context.Context, *PoolQueryReq) (*PoolQueryResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method PoolQuery not implemented")
@@ -1405,6 +1423,24 @@ func _MgmtSvc_PoolReintegrate_Handler(srv interface{}, ctx context.Context, dec 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(MgmtSvcServer).PoolReintegrate(ctx, req.(*PoolReintReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MgmtSvc_PoolReintegrateRanks_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PoolReintReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MgmtSvcServer).PoolReintegrateRanks(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MgmtSvc_PoolReintegrateRanks_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MgmtSvcServer).PoolReintegrateRanks(ctx, req.(*PoolReintReq))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2377,6 +2413,10 @@ var MgmtSvc_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "PoolReintegrate",
 			Handler:    _MgmtSvc_PoolReintegrate_Handler,
+		},
+		{
+			MethodName: "PoolReintegrateRanks",
+			Handler:    _MgmtSvc_PoolReintegrateRanks_Handler,
 		},
 		{
 			MethodName: "PoolQuery",

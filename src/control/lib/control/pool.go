@@ -23,6 +23,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	pbUtil "github.com/daos-stack/daos/src/control/common/proto"
@@ -892,6 +894,10 @@ type PoolRankResult struct {
 type PoolRanksResp struct {
 	ID      string            `json:"id"`
 	Results []*PoolRankResult `json:"results"`
+	// PerRankFallback is set if a multi-rank reintegration had to be issued as one request
+	// per rank because the server does not support reintegrating them in a single request.
+	// The ranks were then not reintegrated as a whole.
+	PerRankFallback bool `json:"per_rank_fallback,omitempty"`
 }
 
 // Errors returns either a generic failure based on the requested rankset failure or a rank-specific
@@ -935,23 +941,32 @@ func (resp *PoolRanksResp) HasSuccess() bool {
 	return false
 }
 
+// Validate the request and set its timeout.
+func checkPoolRanksReq(req *PoolRanksReq) error {
+	if req == nil {
+		return errors.Errorf("nil %T", req)
+	}
+	if req.ID == "" {
+		return errors.New("empty pool id")
+	}
+	if len(req.Ranks) == 0 {
+		return errors.New("no ranks in request")
+	}
+
+	// Set timeout to 5 minutes per rank to allow sufficient time for operation
+	req.SetTimeout(time.Duration(len(req.Ranks)) * DefaultPoolTimeout)
+
+	return nil
+}
+
 type poolRankOpSig func(context.Context, UnaryInvoker, *PoolRanksReq, ranklist.Rank) (*PoolRankResult, error)
 
 // Iterate through multiple ranks in PoolRanksReq and call supplied poolRankOp to generate and
 // return a result.
 func getPoolRanksResp(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq, poolRankOp poolRankOpSig) (*PoolRanksResp, error) {
-	if req == nil {
-		return nil, errors.Errorf("nil %T", req)
+	if err := checkPoolRanksReq(req); err != nil {
+		return nil, err
 	}
-	if req.ID == "" {
-		return nil, errors.New("empty pool id")
-	}
-	if len(req.Ranks) == 0 {
-		return nil, errors.New("no ranks in request")
-	}
-
-	// Set timeout to 5 minutes per rank to allow sufficient time for operation
-	req.SetTimeout(time.Duration(len(req.Ranks)) * DefaultPoolTimeout)
 
 	results := []*PoolRankResult{}
 	for _, rank := range req.Ranks {
@@ -1110,10 +1125,104 @@ func poolReintegrateRank(ctx context.Context, rpcClient UnaryInvoker, req *PoolR
 	return getPoolRankResult(resp.Status, rank), nil
 }
 
+// poolReintegrateRanks issues a single request to reintegrate all the ranks in the request, which
+// the pool service then processes in one pool map update: either all the ranks are reintegrated
+// or none is, unless an error is raised after the pool map update. The requested target indexes, if
+// any, apply to each of the ranks. The returned error is only set if the server doesn't support
+// the request.
+func poolReintegrateRanks(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq) (*PoolRanksResp, error) {
+	pbReq := &mgmtpb.PoolReintReq{
+		Sys: req.getSystem(rpcClient),
+		Id:  req.ID,
+	}
+	for _, rank := range req.Ranks {
+		pbReq.RankTargets = append(pbReq.RankTargets, &mgmtpb.PoolRankTargets{
+			Rank:      rank.Uint32(),
+			TargetIdx: req.TargetIdx,
+		})
+	}
+
+	req.setRPC(func(ctx context.Context, conn *grpc.ClientConn) (proto.Message, error) {
+		return mgmtpb.NewMgmtSvcClient(conn).PoolReintegrateRanks(ctx, pbReq)
+	})
+
+	rpcClient.Debugf("Reintegrate DAOS pool-ranks targets request: %s\n", pbUtil.Debug(pbReq))
+	pbResp := new(mgmtpb.PoolReintResp)
+	ur, err := rpcClient.InvokeUnaryRPC(ctx, req)
+	if err == nil {
+		err = convertMSResponse(ur, pbResp)
+	}
+	if err != nil && status.Code(errors.Cause(err)) == codes.Unimplemented {
+		return nil, err
+	}
+
+	if err == nil {
+		rpcClient.Debugf("Reintegrate DAOS pool-ranks targets response: %+v\n", pbResp)
+		if daos.Status(pbResp.Status) != daos.Success {
+			err = daos.Status(pbResp.Status)
+		}
+	}
+
+	var msg string
+	if err != nil {
+		rpcClient.Debugf("pool %s ranks %v failed: %s", req.ID, req.Ranks, err.Error())
+		// The request is handled as a whole, so the failure is reported for every rank.
+		// Whether the ranks were changed cannot be told from the error in general (an
+		// error may be raised after the pool map update); only the server knows, and
+		// says so in its error when it rejected the request before any change.
+		msg = err.Error()
+	}
+
+	resp := &PoolRanksResp{ID: req.ID}
+	for _, rank := range req.Ranks {
+		resp.Results = append(resp.Results, &PoolRankResult{
+			Rank:    rank,
+			Errored: msg != "",
+			Msg:     msg,
+		})
+	}
+
+	return resp, nil
+}
+
 // PoolReintegrate will set pool targets on specified ranks back to up state which should
 // automatically start the reintegration process. Returns pool-ranks response and error.
+//
+// Multiple ranks are reintegrated as a whole with a single request. If the server is too old to
+// support that, one request per rank is issued instead and PerRankFallback is set in the response.
 func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq) (*PoolRanksResp, error) {
-	return getPoolRanksResp(ctx, rpcClient, req, poolReintegrateRank)
+	if err := checkPoolRanksReq(req); err != nil {
+		return nil, err
+	}
+	// The engine takes this index as all the targets of a rank, which is requested with an
+	// empty index list. Reject it here, as a server without that check may be contacted.
+	for _, idx := range req.TargetIdx {
+		if idx == math.MaxUint32 {
+			return nil, errors.Errorf("invalid target index %d", idx)
+		}
+	}
+
+	fallback := false
+	if len(req.Ranks) > 1 {
+		resp, err := poolReintegrateRanks(ctx, rpcClient, req)
+		if err == nil {
+			return resp, nil
+		}
+		if status.Code(errors.Cause(err)) != codes.Unimplemented {
+			return nil, err
+		}
+		rpcClient.Debugf("pool %s: multi-rank reintegrate unsupported by server, "+
+			"reintegrating ranks %v one at a time", req.ID, req.Ranks)
+		fallback = true
+	}
+
+	resp, err := getPoolRanksResp(ctx, rpcClient, req, poolReintegrateRank)
+	if err != nil {
+		return nil, err
+	}
+	resp.PerRankFallback = fallback
+
+	return resp, nil
 }
 
 // ListPoolsReq contains the inputs for the list pools command.

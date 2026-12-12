@@ -8098,10 +8098,13 @@ out:
  *
  * \a valid_list is allocated by this function and must be freed by the caller with
  * pool_target_addr_list_free(), regardless of the return value.
+ *
+ * If \a inval_list_out is not NULL, the address that fails the whole request is appended to it.
  */
 static int
 pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *list, bool reint,
-			 struct pool_target_addr_list *valid_list)
+			 struct pool_target_addr_list *valid_list,
+			 struct pool_target_addr_list *inval_list_out)
 {
 	struct pool_map *map;
 	uint32_t         wanted_status, disallow_status;
@@ -8131,6 +8134,8 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 					 DF_UUID ": %s rank %u target %u: not in pool map %u: %d",
 					 DP_UUID(svc->ps_pool->sp_uuid), op_str, addr->pta_rank,
 					 addr->pta_target, pool_map_get_version(map), tgt_nr);
+				if (inval_list_out != NULL)
+					pool_target_addr_list_append(inval_list_out, addr);
 				goto out;
 			}
 
@@ -8153,6 +8158,8 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 					 DP_UUID(svc->ps_pool->sp_uuid), op_str, addr->pta_rank,
 					 tgts[j].ta_comp.co_id, tgts[j].ta_comp.co_status,
 					 pool_map_get_version(map));
+				if (inval_list_out != NULL)
+					pool_target_addr_list_append(inval_list_out, addr);
 				goto out;
 			}
 
@@ -8178,17 +8185,265 @@ out:
 	return rc;
 }
 
+/* Number of ranks a reintegration prepares at the same time, see pool_join_send_per_rank(). */
+#define POOL_JOIN_RANK_BATCH 32
+
+struct pool_join_rank_req {
+	crt_rpc_t   *pjr_rpc;
+	ABT_eventual pjr_eventual;
+	d_rank_t     pjr_rank;
+	bool         pjr_sent;
+};
+
+static void
+pool_join_rank_req_cb(const struct crt_cb_info *cb_info)
+{
+	ABT_eventual *eventual = cb_info->cci_arg;
+
+	ABT_eventual_set(*eventual, (void *)&cb_info->cci_rc, sizeof(cb_info->cci_rc));
+}
+
+/*
+ * Keep in \a rc the error to return for the whole request: an error that is not retryable
+ * rather than a retryable one, so that it does not depend on the order of the ranks whether
+ * the caller retries the request.
+ */
+static void
+pool_join_merge_rc(int *rc, int rc1)
+{
+	if (rc1 == 0)
+		return;
+	if (*rc == 0 || (daos_rpc_retryable_rc(*rc) && !daos_rpc_retryable_rc(rc1)))
+		*rc = rc1;
+}
+
+static int
+pool_target_addr_cmp(const void *a, const void *b)
+{
+	const struct pool_target_addr *addr_a = a;
+	const struct pool_target_addr *addr_b = b;
+
+	if (addr_a->pta_rank != addr_b->pta_rank)
+		return addr_a->pta_rank < addr_b->pta_rank ? -1 : 1;
+	if (addr_a->pta_target != addr_b->pta_target)
+		return addr_a->pta_target < addr_b->pta_target ? -1 : 1;
+	return 0;
+}
+
+/*
+ * Send the preparation request \a opc (\a base_opc is POOL_RECOV_CONT or POOL_TGT_DISCARD) to
+ * each rank of \a list on its own, with only its addresses, rather than to all the ranks at
+ * once, so that the ranks which fail it are known without changing the reply format. Up to
+ * POOL_JOIN_RANK_BATCH ranks are prepared at the same time, and every rank is asked, even after
+ * a failure.
+ *
+ * Only a rank that replies with an error is added to \a failed_ranks, which must have room for
+ * all the ranks of \a list; the error returned is then one of those replies. If the reply of a
+ * rank cannot be obtained, the rank is not reported, the failure may be local, and that error is
+ * only returned if no rank is reported. A local error to create or send a request stops the
+ * requests.
+ */
+static int
+pool_join_send_per_rank(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
+			crt_opcode_t base_opc, struct pool_target_addr_list *list, crt_bulk_t bulk,
+			uint64_t cont_nr, d_rank_list_t *failed_ranks)
+{
+	struct pool_join_rank_req *reqs;
+	struct pool_target_addr   *addrs;
+	int                        tgt_rc   = 0; /* returned by a rank */
+	int                        req_rc   = 0; /* no reply from a rank */
+	int                        local_rc = 0;
+	int                        next     = 0; /* in addrs, the first address not sent yet */
+	int                        n;
+	int                        i;
+
+	/* Group the addresses by rank once; a request refers to the slice of its rank. */
+	D_ALLOC_ARRAY(addrs, list->pta_number);
+	if (addrs == NULL)
+		return -DER_NOMEM;
+	memcpy(addrs, list->pta_addrs, sizeof(*addrs) * list->pta_number);
+	qsort(addrs, list->pta_number, sizeof(*addrs), pool_target_addr_cmp);
+
+	D_ALLOC_ARRAY(reqs, POOL_JOIN_RANK_BATCH);
+	if (reqs == NULL) {
+		D_FREE(addrs);
+		return -DER_NOMEM;
+	}
+
+	while (next < list->pta_number && local_rc == 0) {
+		for (n = 0; n < POOL_JOIN_RANK_BATCH; n++)
+			reqs[n].pjr_eventual = ABT_EVENTUAL_NULL;
+
+		for (n = 0; n < POOL_JOIN_RANK_BATCH && next < list->pta_number; n++) {
+			struct pool_join_rank_req *req  = &reqs[n];
+			d_rank_t                   rank = addrs[next].pta_rank;
+			d_rank_list_t              one  = {.rl_ranks = &rank, .rl_nr = 1};
+			int                        nr   = 1;
+
+			while (next + nr < list->pta_number && addrs[next + nr].pta_rank == rank)
+				nr++;
+
+			req->pjr_rpc  = NULL;
+			req->pjr_sent = false;
+			req->pjr_rank = rank;
+
+			local_rc =
+			    crt_corpc_req_create(ctx, NULL, &one, opc, bulk /* co_bulk_hdl */, NULL,
+						 CRT_RPC_FLAG_FILTER_INVERT,
+						 crt_tree_topo(CRT_TREE_KNOMIAL, 4), &req->pjr_rpc);
+			if (local_rc != 0) {
+				n++;
+				break;
+			}
+
+			if (base_opc == POOL_RECOV_CONT) {
+				struct pool_recov_cont_in *in = crt_req_get(req->pjr_rpc);
+
+				in->prci_cont_nr         = cont_nr;
+				in->prci_addrs.ca_count  = nr;
+				in->prci_addrs.ca_arrays = &addrs[next];
+				uuid_copy(in->prci_uuid, svc->ps_uuid);
+				in->prci_flags = 0;
+			} else {
+				struct pool_tgt_discard_in *in = crt_req_get(req->pjr_rpc);
+
+				D_ASSERT(base_opc == POOL_TGT_DISCARD);
+				in->ptdi_addrs.ca_count  = nr;
+				in->ptdi_addrs.ca_arrays = &addrs[next];
+				uuid_copy(in->ptdi_uuid, svc->ps_uuid);
+			}
+			next += nr;
+
+			if (ABT_eventual_create(sizeof(int), &req->pjr_eventual) != ABT_SUCCESS) {
+				local_rc = -DER_NOMEM;
+				n++;
+				break;
+			}
+
+			/* As dss_rpc_send() does, keep a reference to read the reply. */
+			crt_req_addref(req->pjr_rpc);
+			local_rc =
+			    crt_req_send(req->pjr_rpc, pool_join_rank_req_cb, &req->pjr_eventual);
+			if (local_rc != 0) {
+				n++;
+				break;
+			}
+			req->pjr_sent = true;
+		}
+
+		for (i = 0; i < n; i++) {
+			struct pool_join_rank_req *req = &reqs[i];
+			int                       *status;
+			int                        rc1;
+
+			if (req->pjr_sent) {
+				if (ABT_eventual_wait(req->pjr_eventual, (void **)&status) !=
+				    ABT_SUCCESS)
+					rc1 = -DER_MISC;
+				else
+					rc1 = *status;
+				if (rc1 != 0) {
+					/* No reply from the rank: it may not even be asked. */
+					DL_ERROR(rc1, DF_UUID ": no reply from rank %u, opc %#x",
+						 DP_UUID(svc->ps_uuid), req->pjr_rank, base_opc);
+					pool_join_merge_rc(&req_rc, rc1);
+				} else {
+					if (base_opc == POOL_RECOV_CONT) {
+						struct pool_recov_cont_out *out;
+
+						out = crt_reply_get(req->pjr_rpc);
+						rc1 = out->prco_ret;
+					} else {
+						struct pool_tgt_discard_out *out;
+
+						out = crt_reply_get(req->pjr_rpc);
+						rc1 = out->ptdo_rc;
+					}
+					if (rc1 != 0) {
+						DL_ERROR(rc1, DF_UUID ": rank %u failed opc %#x",
+							 DP_UUID(svc->ps_uuid), req->pjr_rank,
+							 base_opc);
+						failed_ranks->rl_ranks[failed_ranks->rl_nr++] =
+						    req->pjr_rank;
+						pool_join_merge_rc(&tgt_rc, rc1);
+					}
+				}
+			}
+
+			if (req->pjr_eventual != ABT_EVENTUAL_NULL)
+				ABT_eventual_free(&req->pjr_eventual);
+			if (req->pjr_rpc != NULL)
+				crt_req_decref(req->pjr_rpc);
+		}
+	}
+
+	D_FREE(reqs);
+	D_FREE(addrs);
+
+	if (local_rc != 0)
+		DL_ERROR(local_rc, DF_UUID ": failed to send opc %#x", DP_UUID(svc->ps_uuid),
+			 base_opc);
+
+	/* When ranks are reported, the error is one of theirs. */
+	if (tgt_rc != 0)
+		return tgt_rc;
+	if (req_rc != 0)
+		return req_rc;
+	return local_rc;
+}
+
+/* Send POOL_TGT_DISCARD to \a ranks, and return the error of the send or of the targets. */
+static int
+pool_discard_send(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc, d_rank_list_t *ranks,
+		  struct pool_target_addr_list *list)
+{
+	struct pool_tgt_discard_in  *ptdi_in;
+	struct pool_tgt_discard_out *ptdi_out;
+	crt_rpc_t                   *rpc;
+	int                          rc;
+
+	rc = crt_corpc_req_create(ctx, NULL, ranks, opc, NULL, NULL, CRT_RPC_FLAG_FILTER_INVERT,
+				  crt_tree_topo(CRT_TREE_KNOMIAL, 32), &rpc);
+	if (rc)
+		return rc;
+
+	ptdi_in                       = crt_req_get(rpc);
+	ptdi_in->ptdi_addrs.ca_arrays = list->pta_addrs;
+	ptdi_in->ptdi_addrs.ca_count  = list->pta_number;
+	uuid_copy(ptdi_in->ptdi_uuid, svc->ps_pool->sp_uuid);
+	rc = dss_rpc_send(rpc);
+	/* A send error is not reported by ptdo_rc, which only aggregates the targets' errors. */
+	if (rc != 0) {
+		DL_ERROR(rc, DF_UUID ": dss_rpc_send POOL_TGT_DISCARD",
+			 DP_UUID(svc->ps_pool->sp_uuid));
+		D_GOTO(decref, rc);
+	}
+
+	ptdi_out = crt_reply_get(rpc);
+	D_ASSERT(ptdi_out != NULL);
+	rc = ptdi_out->ptdo_rc;
+	if (rc != 0)
+		DL_ERROR(rc, DF_UUID ": pool discard failed", DP_UUID(svc->ps_pool->sp_uuid));
+
+decref:
+	crt_req_decref(rpc);
+	return rc;
+}
+
+/*
+ * Start the discard on the targets of \a list.
+ *
+ * If \a failed_ranks is not NULL, the ranks which fail the request are added to it, see
+ * pool_join_send_per_rank().
+ */
 static int
 pool_discard(crt_context_t ctx, struct pool_svc *svc, struct pool_target_addr_list *list,
-	     bool reint)
+	     bool reint, d_rank_list_t *failed_ranks)
 {
-	struct pool_tgt_discard_in	*ptdi_in;
-	struct pool_tgt_discard_out	*ptdi_out;
-	crt_rpc_t			*rpc;
-	d_rank_list_t                   *rank_list = NULL;
-	crt_opcode_t                     opc       = POOL_TGT_DISCARD;
-	int				i;
-	int				rc;
+	d_rank_list_t *rank_list = NULL;
+	crt_opcode_t   opc       = POOL_TGT_DISCARD;
+	int            i;
+	int            rc;
 
 	D_ASSERTF(list->pta_number > 0, DF_UUID ": discard %d target\n",
 		  DP_UUID(svc->ps_pool->sp_uuid), list->pta_number);
@@ -8200,6 +8455,11 @@ pool_discard(crt_context_t ctx, struct pool_svc *svc, struct pool_target_addr_li
 	if (reint)
 		D_ASSERTF(svc->ps_pool->sp_incr_reint == 0,
 			  "incremental reint should not get here\n");
+
+	/* The list of ranks is only needed to send one request to all of them. */
+	if (failed_ranks != NULL)
+		return pool_join_send_per_rank(ctx, svc, opc, POOL_TGT_DISCARD, list, CRT_BULK_NULL,
+					       0, failed_ranks);
 
 	rank_list = d_rank_list_alloc(list->pta_number);
 	if (rank_list == NULL)
@@ -8216,33 +8476,7 @@ pool_discard(crt_context_t ctx, struct pool_svc *svc, struct pool_target_addr_li
 			list->pta_addrs[i].pta_rank);
 	}
 
-	rc = crt_corpc_req_create(ctx, NULL, rank_list, opc, NULL,
-				  NULL, CRT_RPC_FLAG_FILTER_INVERT,
-				  crt_tree_topo(CRT_TREE_KNOMIAL, 32), &rpc);
-	if (rc)
-		D_GOTO(out, rc);
-
-	ptdi_in = crt_req_get(rpc);
-	ptdi_in->ptdi_addrs.ca_arrays = list->pta_addrs;
-	ptdi_in->ptdi_addrs.ca_count  = list->pta_number;
-	uuid_copy(ptdi_in->ptdi_uuid, svc->ps_pool->sp_uuid);
-	rc = dss_rpc_send(rpc);
-	/* No corpc aggregation callback is registered, so ptdo_rc cannot report a send error. */
-	if (rc != 0) {
-		DL_ERROR(rc, DF_UUID ": dss_rpc_send POOL_TGT_DISCARD",
-			 DP_UUID(svc->ps_pool->sp_uuid));
-		D_GOTO(decref, rc);
-	}
-
-	ptdi_out = crt_reply_get(rpc);
-	D_ASSERT(ptdi_out != NULL);
-	rc = ptdi_out->ptdo_rc;
-	if (rc != 0)
-		D_ERROR(DF_UUID": pool discard failed: rc: %d\n",
-			DP_UUID(svc->ps_pool->sp_uuid), rc);
-
-decref:
-	crt_req_decref(rpc);
+	rc = pool_discard_send(ctx, svc, opc, rank_list, list);
 
 out:
 	if (rank_list)
@@ -8251,28 +8485,52 @@ out:
 }
 
 static int
-pool_recov_cont(crt_context_t ctx, struct pool_svc *svc, struct pool_target_addr_list *list);
+pool_recov_cont(crt_context_t ctx, struct pool_svc *svc, struct pool_target_addr_list *list,
+		d_rank_list_t *failed_ranks);
+
+/* Report the addresses of \a list on \a ranks as those the request is rejected for. */
+static void
+pool_join_report_ranks(struct pool_target_addr_list *list, d_rank_list_t *ranks,
+		       struct pool_target_addr_list *inval_list_out)
+{
+	int i;
+
+	if (inval_list_out == NULL || ranks == NULL)
+		return;
+
+	for (i = 0; i < list->pta_number; i++) {
+		if (daos_rank_in_rank_list(ranks, list->pta_addrs[i].pta_rank))
+			pool_target_addr_list_append(inval_list_out, &list->pta_addrs[i]);
+	}
+}
 
 /*
  * Prepare targets to for reintegration or extension. Return
  *   - 0 if successful,
  *   - 1 if no target needs to join, or
  *   - a negative error code.
+ *
+ * If successful and \a prep_list_out is not NULL, it returns the targets that have been prepared,
+ * which is what the caller shall change to UP: a target of \a list that did not need to join when
+ * it was checked here has not been prepared, even if its state changes afterwards. The caller must
+ * free it with pool_target_addr_list_free().
  */
 static int
 pool_join_pre(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
-	      struct pool_target_addr_list *list)
+	      struct pool_target_addr_list *list, struct pool_target_addr_list *prep_list_out,
+	      struct pool_target_addr_list *inval_list_out)
 {
-	struct pool_target_addr_list valid_list = {0};
+	struct pool_target_addr_list valid_list   = {0};
+	d_rank_list_t               *failed_ranks = NULL;
 	bool                         reint;
 	int                          rc;
 
 	D_ASSERT(opc == POOL_REINT || opc == POOL_EXTEND);
 	reint = (opc == POOL_REINT);
 
-	rc = pool_discard_filter_tgts(svc, list, reint, &valid_list);
+	rc = pool_discard_filter_tgts(svc, list, reint, &valid_list, inval_list_out);
 	if (rc != 0)
-		goto out;
+		goto out_valid_list;
 
 	if (valid_list.pta_number == 0) {
 		D_INFO(DF_UUID ": no valid target to join\n", DP_UUID(svc->ps_uuid));
@@ -8280,22 +8538,43 @@ pool_join_pre(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
 		goto out_valid_list;
 	}
 
-	rc = pool_recov_cont(ctx, svc, &valid_list);
+	/*
+	 * A reintegration reports the ranks that cannot be prepared: they are asked one by one,
+	 * which tells them apart without changing the format of the collective replies.
+	 */
+	if (reint && inval_list_out != NULL) {
+		failed_ranks = d_rank_list_alloc(valid_list.pta_number);
+		if (failed_ranks == NULL)
+			D_GOTO(out_valid_list, rc = -DER_NOMEM);
+		failed_ranks->rl_nr = 0;
+	}
+
+	rc = pool_recov_cont(ctx, svc, &valid_list, failed_ranks);
 	if (rc != 0) {
 		DL_CDEBUG(rc == -DER_NOTLEADER, DLOG_INFO, DLOG_ERR, rc,
 			  DF_UUID ": recover containers", DP_UUID(svc->ps_uuid));
+		pool_join_report_ranks(&valid_list, failed_ranks, inval_list_out);
 		goto out_valid_list;
 	}
 
 	if (!reint || svc->ps_pool->sp_reint_mode == DAOS_REINT_MODE_DATA_SYNC) {
-		rc = pool_discard(ctx, svc, &valid_list, reint);
-		if (rc != 0)
+		rc = pool_discard(ctx, svc, &valid_list, reint, failed_ranks);
+		if (rc != 0) {
 			DL_ERROR(rc, DF_UUID ": pool_discard failed", DP_UUID(svc->ps_uuid));
+			pool_join_report_ranks(&valid_list, failed_ranks, inval_list_out);
+			goto out_valid_list;
+		}
+	}
+
+	if (prep_list_out != NULL) {
+		*prep_list_out = valid_list;
+		d_rank_list_free(failed_ranks);
+		return 0;
 	}
 
 out_valid_list:
+	d_rank_list_free(failed_ranks);
 	pool_target_addr_list_free(&valid_list);
-out:
 	return rc;
 }
 
@@ -8333,7 +8612,7 @@ ds_pool_extend_handler(crt_rpc_t *rpc)
 	if (rc != 0)
 		goto out;
 
-	rc = pool_join_pre(rpc->cr_ctx, svc, opc_get(rpc->cr_opc), &tgt_addr_list);
+	rc = pool_join_pre(rpc->cr_ctx, svc, opc_get(rpc->cr_opc), &tgt_addr_list, NULL, NULL);
 	if (rc != 0) {
 		if (rc == 1) /* already joined */
 			rc = 0;
@@ -8356,12 +8635,50 @@ out:
 	crt_reply_send(rpc);
 }
 
+/* Send POOL_RECOV_CONT to \a ranks, and return the error of the send or of the targets. */
 static int
-pool_recov_cont(crt_context_t ctx, struct pool_svc *svc, struct pool_target_addr_list *list)
+pool_recov_cont_send(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
+		     d_rank_list_t *ranks, crt_bulk_t bulk, uint64_t cont_nr,
+		     struct pool_target_addr_list *list)
 {
 	struct pool_recov_cont_in  *prci;
 	struct pool_recov_cont_out *prco;
-	crt_rpc_t                  *rpc   = NULL;
+	crt_rpc_t                  *rpc;
+	int                         rc;
+
+	rc = crt_corpc_req_create(ctx, NULL, ranks, opc, bulk /* co_bulk_hdl */, NULL,
+				  CRT_RPC_FLAG_FILTER_INVERT, crt_tree_topo(CRT_TREE_KNOMIAL, 4),
+				  &rpc);
+	if (rc != 0)
+		return rc;
+
+	prci                       = crt_req_get(rpc);
+	prci->prci_cont_nr         = cont_nr;
+	prci->prci_addrs.ca_count  = list->pta_number;
+	prci->prci_addrs.ca_arrays = list->pta_addrs;
+	uuid_copy(prci->prci_uuid, svc->ps_uuid);
+	prci->prci_flags = 0;
+
+	rc = dss_rpc_send(rpc);
+	if (rc == 0) {
+		prco = crt_reply_get(rpc);
+		rc   = prco->prco_ret;
+	}
+
+	crt_req_decref(rpc);
+	return rc;
+}
+
+/*
+ * Recover the containers on the targets of \a list.
+ *
+ * If \a failed_ranks is not NULL, the ranks which fail the request are added to it, see
+ * pool_join_send_per_rank().
+ */
+static int
+pool_recov_cont(crt_context_t ctx, struct pool_svc *svc, struct pool_target_addr_list *list,
+		d_rank_list_t *failed_ranks)
+{
 	struct daos_pool_cont_info *dpci  = NULL;
 	d_rank_list_t              *ranks = NULL;
 	crt_bulk_t                  bulk  = CRT_BULK_NULL;
@@ -8380,18 +8697,21 @@ pool_recov_cont(crt_context_t ctx, struct pool_svc *svc, struct pool_target_addr
 	if (rc != 0)
 		goto out;
 
-	ranks = d_rank_list_alloc(list->pta_number);
-	if (ranks == NULL)
-		D_GOTO(out, rc = -DER_NOMEM);
+	/* The list of ranks is only needed to send one request to all of them. */
+	if (failed_ranks == NULL) {
+		ranks = d_rank_list_alloc(list->pta_number);
+		if (ranks == NULL)
+			D_GOTO(out, rc = -DER_NOMEM);
 
-	ranks->rl_nr = 0;
+		ranks->rl_nr = 0;
 
-	/* Remove duplicated ranks from list, see reintegrate target case. */
-	for (i = 0; i < list->pta_number; i++) {
-		if (!daos_rank_in_rank_list(ranks, list->pta_addrs[i].pta_rank)) {
-			ranks->rl_ranks[ranks->rl_nr++] = list->pta_addrs[i].pta_rank;
-			D_DEBUG(DB_MD, DF_UUID " recover cont on rank %u\n", DP_UUID(svc->ps_uuid),
-				list->pta_addrs[i].pta_rank);
+		/* Remove duplicated ranks from list, see reintegrate target case. */
+		for (i = 0; i < list->pta_number; i++) {
+			if (!daos_rank_in_rank_list(ranks, list->pta_addrs[i].pta_rank)) {
+				ranks->rl_ranks[ranks->rl_nr++] = list->pta_addrs[i].pta_rank;
+				D_DEBUG(DB_MD, DF_UUID " recover cont on rank %u\n",
+					DP_UUID(svc->ps_uuid), list->pta_addrs[i].pta_rank);
+			}
 		}
 	}
 
@@ -8426,30 +8746,13 @@ pool_recov_cont(crt_context_t ctx, struct pool_svc *svc, struct pool_target_addr
 			goto out;
 	}
 
-	rc = crt_corpc_req_create(ctx, NULL, ranks, opc, bulk /* co_bulk_hdl */, NULL,
-				  CRT_RPC_FLAG_FILTER_INVERT, crt_tree_topo(CRT_TREE_KNOMIAL, 4),
-				  &rpc);
-	if (rc != 0)
-		D_GOTO(out, rc);
-
-	prci                       = crt_req_get(rpc);
-	prci->prci_cont_nr         = cont_nr;
-	prci->prci_addrs.ca_count  = list->pta_number;
-	prci->prci_addrs.ca_arrays = list->pta_addrs;
-	uuid_copy(prci->prci_uuid, svc->ps_uuid);
-	prci->prci_flags = 0;
-
-	rc = dss_rpc_send(rpc);
-	if (rc != 0)
-		goto out;
-
-	prco = crt_reply_get(rpc);
-	rc   = prco->prco_ret;
+	if (failed_ranks == NULL)
+		rc = pool_recov_cont_send(ctx, svc, opc, ranks, bulk, cont_nr, list);
+	else
+		rc = pool_join_send_per_rank(ctx, svc, opc, POOL_RECOV_CONT, list, bulk, cont_nr,
+					     failed_ranks);
 
 out:
-	if (rpc != NULL)
-		crt_req_decref(rpc);
-
 	if (bulk != CRT_BULK_NULL)
 		crt_bulk_free(bulk);
 
@@ -8469,6 +8772,8 @@ pool_update_handler(crt_rpc_t *rpc, int handler_version)
 	struct pool_tgt_update_out     *out = crt_reply_get(rpc);
 	struct pool_svc		       *svc;
 	struct pool_target_addr_list	list = { 0 };
+	struct pool_target_addr_list    prep_list      = {0};
+	struct pool_target_addr_list   *update_list    = &list;
 	struct pool_target_addr_list	inval_list_out = { 0 };
 	int				rc;
 	uint32_t                        flags;
@@ -8487,32 +8792,35 @@ pool_update_handler(crt_rpc_t *rpc, int handler_version)
 		goto out;
 
 	if (opc_get(rpc->cr_opc) == POOL_REINT) {
-		rc = pool_join_pre(rpc->cr_ctx, svc, opc_get(rpc->cr_opc), &list);
+		rc = pool_join_pre(rpc->cr_ctx, svc, opc_get(rpc->cr_opc), &list, &prep_list,
+				   &inval_list_out);
 		if (rc != 0) {
 			if (rc == 1) /* already joined */
 				rc = 0;
 			goto out_svc;
 		}
 		flags |= POOL_RESET_RECOV_CONT;
+		/* Only change to UP the targets that have been prepared. */
+		update_list = &prep_list;
 	}
 
 	rc = pool_svc_update_map(svc, pool_opc_2map_opc(opc_get(rpc->cr_opc)),
-				 false /* exclude_rank */, NULL, NULL, 0, &list, &inval_list_out,
-				 &out->pto_op.po_map_version, &out->pto_op.po_hint, MUS_DMG, flags);
-	if (rc != 0)
-		goto out_svc;
-
-	out->pto_addr_list.ca_arrays = inval_list_out.pta_addrs;
-	out->pto_addr_list.ca_count = inval_list_out.pta_number;
+				 false /* exclude_rank */, NULL, NULL, 0, update_list,
+				 &inval_list_out, &out->pto_op.po_map_version, &out->pto_op.po_hint,
+				 MUS_DMG, flags);
 
 out_svc:
 	pool_svc_put_leader(svc);
 out:
+	/* Also upon a failure, to tell which addresses the whole request is rejected for. */
+	out->pto_addr_list.ca_arrays = inval_list_out.pta_addrs;
+	out->pto_addr_list.ca_count  = inval_list_out.pta_number;
 	out->pto_op.po_rc = rc;
 	D_DEBUG(DB_MD, DF_UUID ": replying rpc: %p " DF_RC "\n", DP_UUID(in->pti_op.pi_uuid), rpc,
 		DP_RC(rc));
 	crt_reply_send(rpc);
 	pool_target_addr_list_free(&inval_list_out);
+	pool_target_addr_list_free(&prep_list);
 }
 
 void

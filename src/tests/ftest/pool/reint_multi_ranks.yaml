@@ -1,0 +1,24 @@
+hosts:
+  # The faults are armed from the local host; the pool service leader plus 2 other ranks are
+  # needed.
+  test_servers: 4
+timeout: 600
+server_config:
+  name: daos_server
+  engines_per_host: 1
+  engines:
+    0:
+      targets: 4
+      nr_xs_helpers: 0
+      env_vars:
+        - DD_MASK=mgmt,md
+      storage:
+        0:
+          class: ram
+          scm_mount: /mnt/daos
+          scm_size: 6
+  system_ram_reserved: 1
+pool:
+  size: 4GB
+  # A single service replica, so that the ranks to reintegrate do not host one.
+  svcn: 1

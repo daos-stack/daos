@@ -169,6 +169,7 @@ const (
 	ServerTransparentHugepageEnabled
 	ServerSystemInitialized
 	ServerSystemNotInitialized
+	ServerPoolReintRanksRejected
 )
 
 // server config fault codes

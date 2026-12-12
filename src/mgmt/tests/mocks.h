@@ -1,6 +1,6 @@
 /*
  * (C) Copyright 2019-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -131,6 +131,11 @@ void mock_ds_mgmt_pool_query_targets_teardown(void);
  */
 extern int		ds_mgmt_target_update_return;
 extern uuid_t		ds_mgmt_target_update_uuid;
+#define MOCK_TGT_UPDATE_MAX_ADDRS 8
+extern int                               ds_mgmt_target_update_calls;
+extern int                               ds_mgmt_target_update_n_addrs;
+extern struct pool_target_addr           ds_mgmt_target_update_addrs[MOCK_TGT_UPDATE_MAX_ADDRS];
+extern struct pool_target_addr_list     *ds_mgmt_target_update_inval_addrs;
 void mock_ds_mgmt_tgt_update_setup(void);
 
 /*

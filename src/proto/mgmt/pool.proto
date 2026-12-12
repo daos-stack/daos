@@ -131,20 +131,30 @@ message PoolExtendResp {
 	repeated uint64 tier_bytes = 2; // storage tiers allocated to pool
 }
 
-// PoolReintReq supplies pool identifier, rank, and target_idxs.
+// PoolRankTargets identifies targets of one rank.
+message PoolRankTargets
+{
+	uint32          rank       = 1; // engine rank
+	repeated uint32 target_idx = 2; // target indexes on the rank, all targets if empty
+}
+
+// PoolReintReq supplies pool identifier, rank(s), and target_idxs.
 message PoolReintReq {
 	string sys = 1; // DAOS system identifier
 	string id = 2; // uuid or label of pool to add target up to
-	uint32 rank = 3; // target to move to the up state
-	repeated uint32 target_idx = 4; // target ranks
+	uint32          rank = 3; // rank to move to the up state, ignored if rank_targets is set
+	repeated uint32 target_idx = 4; // target indexes on rank, ignored if rank_targets is set
 	repeated uint32 svc_ranks = 5; // List of pool service ranks
 	repeated uint64 tier_bytes = 6; // Size in bytes of storage tiers
 	float           mem_ratio  = 7; // Fraction of meta-blob-sz to use as mem-file-sz
+	// Targets to move to the up state in a single pool map update: all of them or none.
+	repeated PoolRankTargets rank_targets = 8;
 }
 
 // PoolReintResp returns resultant state of reintegrate operation.
 message PoolReintResp {
 	int32 status = 1; // DAOS error code
+	repeated uint32 failed_ranks = 2; // ranks that caused the failure, if known
 }
 
 // ListPoolsReq represents a request to list pools on a given DAOS system.

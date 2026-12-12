@@ -778,7 +778,8 @@ pool_change_target_state(char *id, d_rank_list_t *svc_ranks, size_t n_target_idx
 	}
 
 	rc = ds_mgmt_pool_target_update_state(uuid, svc_ranks, &target_addr_list, state, scm_size,
-					      nvme_size, meta_size, skip_rf_check);
+					      nvme_size, meta_size, skip_rf_check,
+					      NULL /* inval_addrs */);
 	if (rc != 0) {
 		D_ERROR("Failed to set pool target up "DF_UUID": "DF_RC"\n",
 			DP_UUID(uuid), DP_RC(rc));
@@ -972,6 +973,70 @@ out:
 	mgmt__pool_extend_req__free_unpacked(req, &alloc.alloc);
 }
 
+/*
+ * Convert the targets of a reintegrate request into one address list, so that all of them are
+ * handled by a single PS request. A request without rank_targets carries a single rank in the
+ * rank and target_idx fields.
+ */
+static int
+pool_reint_req_addrs(Mgmt__PoolReintReq *req, struct pool_target_addr_list *list)
+{
+	Mgmt__PoolRankTargets   single    = MGMT__POOL_RANK_TARGETS__INIT;
+	Mgmt__PoolRankTargets  *singlep   = &single;
+	Mgmt__PoolRankTargets **rts       = req->rank_targets;
+	size_t                  n_rts     = req->n_rank_targets;
+	int                     num_addrs = 0;
+	int                     i, j, k;
+	int                     rc;
+
+	if (n_rts == 0) {
+		single.rank         = req->rank;
+		single.n_target_idx = req->n_target_idx;
+		single.target_idx   = req->target_idx;
+		rts                 = &singlep;
+		n_rts               = 1;
+	}
+
+	for (i = 0; i < n_rts; i++) {
+		for (j = 0; j < i; j++) {
+			if (rts[j]->rank == rts[i]->rank) {
+				D_ERROR("%s: rank %u specified more than once\n", req->id,
+					rts[i]->rank);
+				return -DER_INVAL;
+			}
+		}
+		/* Only an empty index list selects all the targets of a rank. */
+		for (j = 0; j < rts[i]->n_target_idx; j++) {
+			if (rts[i]->target_idx[j] == (uint32_t)-1) {
+				D_ERROR("%s: rank %u: invalid target index %u\n", req->id,
+					rts[i]->rank, rts[i]->target_idx[j]);
+				return -DER_INVAL;
+			}
+		}
+		num_addrs += (rts[i]->n_target_idx > 0) ? rts[i]->n_target_idx : 1;
+	}
+
+	rc = pool_target_addr_list_alloc(num_addrs, list);
+	if (rc != 0)
+		return rc;
+
+	for (i = 0, k = 0; i < n_rts; i++) {
+		if (rts[i]->n_target_idx == 0) {
+			list->pta_addrs[k].pta_rank   = rts[i]->rank;
+			list->pta_addrs[k].pta_target = -1;
+			k++;
+			continue;
+		}
+		for (j = 0; j < rts[i]->n_target_idx; j++, k++) {
+			list->pta_addrs[k].pta_rank   = rts[i]->rank;
+			list->pta_addrs[k].pta_target = rts[i]->target_idx[j];
+		}
+	}
+	D_ASSERT(k == num_addrs);
+
+	return 0;
+}
+
 void
 ds_mgmt_drpc_pool_reintegrate(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
 {
@@ -979,10 +1044,15 @@ ds_mgmt_drpc_pool_reintegrate(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
 	Mgmt__PoolReintReq              *req   = NULL;
 	Mgmt__PoolReintResp              resp;
 	d_rank_list_t			*svc_ranks = NULL;
+	struct pool_target_addr_list     addrs        = {0};
+	struct pool_target_addr_list     inval_addrs  = {0};
+	uint32_t                        *failed_ranks = NULL;
+	uuid_t                           uuid;
 	uint8_t				*body;
 	size_t				len;
 	uint64_t			scm_bytes;
 	uint64_t			nvme_bytes = 0;
+	int                              i, j;
 	int				rc;
 
 	mgmt__pool_reint_resp__init(&resp);
@@ -1008,21 +1078,50 @@ ds_mgmt_drpc_pool_reintegrate(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
 	if (req->n_tier_bytes > DAOS_MEDIA_NVME)
 		nvme_bytes = req->tier_bytes[DAOS_MEDIA_NVME];
 
+	if (uuid_parse(req->id, uuid) != 0) {
+		rc = -DER_INVAL;
+		DL_ERROR(rc, "Pool UUID is invalid");
+		D_GOTO(out, rc);
+	}
+
+	rc = pool_reint_req_addrs(req, &addrs);
+	if (rc != 0)
+		D_GOTO(out, rc);
+
 	svc_ranks = uint32_array_to_rank_list(req->svc_ranks, req->n_svc_ranks);
 	if (svc_ranks == NULL)
 		D_GOTO(out, rc = -DER_NOMEM);
 
-	rc = pool_change_target_state(req->id, svc_ranks, req->n_target_idx, req->target_idx,
-				      req->rank, PO_COMP_ST_UP, scm_bytes, nvme_bytes,
-				      req->tier_bytes[DAOS_MEDIA_SCM] /* meta_size */, false);
+	rc = ds_mgmt_pool_target_update_state(uuid, svc_ranks, &addrs, PO_COMP_ST_UP, scm_bytes,
+					      nvme_bytes,
+					      req->tier_bytes[DAOS_MEDIA_SCM] /* meta_size */,
+					      false /* skip_rf_check */, &inval_addrs);
 
 	DL_CDEBUG(rc == 0, DLOG_INFO, DLOG_ERR, rc,
-		  DF_UUID ": reintegrate: rank=%u n_target_idx=%zu target_idx[0]=%u", req->id,
-		  req->rank, req->n_target_idx, req->n_target_idx > 0 ? req->target_idx[0] : -1);
+		  DF_UUID ": reintegrate: n_addrs=%d addrs[0]=%u/%d n_inval_addrs=%d",
+		  DP_UUID(uuid), addrs.pta_number, addrs.pta_addrs[0].pta_rank,
+		  (int)addrs.pta_addrs[0].pta_target, inval_addrs.pta_number);
 
 	d_rank_list_free(svc_ranks);
 
+	/* Report the ranks that failed the request, none of which targets got reintegrated. */
+	if (rc != 0 && inval_addrs.pta_number > 0) {
+		D_ALLOC_ARRAY(failed_ranks, inval_addrs.pta_number);
+		for (i = 0; failed_ranks != NULL && i < inval_addrs.pta_number; i++) {
+			for (j = 0; j < resp.n_failed_ranks; j++) {
+				if (failed_ranks[j] == inval_addrs.pta_addrs[i].pta_rank)
+					break;
+			}
+			if (j == resp.n_failed_ranks)
+				failed_ranks[resp.n_failed_ranks++] =
+				    inval_addrs.pta_addrs[i].pta_rank;
+		}
+		resp.failed_ranks = failed_ranks;
+	}
+
 out:
+	pool_target_addr_list_free(&addrs);
+	pool_target_addr_list_free(&inval_addrs);
 	resp.status = rc;
 	len         = mgmt__pool_reint_resp__get_packed_size(&resp);
 	D_ALLOC(body, len);
@@ -1034,6 +1133,7 @@ out:
 		drpc_resp->body.data = body;
 	}
 
+	D_FREE(failed_ranks);
 	mgmt__pool_reint_req__free_unpacked(req, &alloc.alloc);
 }
 

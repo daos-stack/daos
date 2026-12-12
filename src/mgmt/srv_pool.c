@@ -195,7 +195,7 @@ ds_mgmt_tgt_pool_create_ranks(uuid_t pool_uuid, d_rank_list_t *rank_list, size_t
 	tc_out = crt_reply_get(tc_req);
 	rc = tc_out->tc_rc;
 	if (rc != 0) {
-		D_ERROR(DF_UUID": failed to create targets: rc="DF_RC"\n",
+		D_ERROR(DF_UUID ": failed to create targets: rc=" DF_RC "\n",
 			DP_UUID(tc_in->tc_pool_uuid), DP_RC(rc));
 		D_GOTO(decref, rc);
 	}
@@ -208,6 +208,179 @@ decref:
 		D_FREE(tc_out->tc_ranks.ca_arrays);
 	crt_req_decref(tc_req);
 	return rc;
+}
+
+/* Report the addresses of \a target_addrs on \a rank as those the request is rejected for. */
+static void
+reint_report_rank(struct pool_target_addr_list *target_addrs, d_rank_t rank,
+		  struct pool_target_addr_list *inval_addrs)
+{
+	int i;
+
+	if (inval_addrs == NULL)
+		return;
+
+	for (i = 0; i < target_addrs->pta_number; i++) {
+		if (target_addrs->pta_addrs[i].pta_rank == rank)
+			pool_target_addr_list_append(inval_addrs, &target_addrs->pta_addrs[i]);
+	}
+}
+
+/* Number of ranks a reintegration creates the pool on at the same time. */
+#define REINT_CREATE_RANK_BATCH 32
+
+struct reint_create_req {
+	crt_rpc_t   *rcr_rpc;
+	ABT_eventual rcr_eventual;
+	d_rank_t     rcr_rank;
+	bool         rcr_sent;
+};
+
+static void
+reint_create_req_cb(const struct crt_cb_info *cb_info)
+{
+	ABT_eventual *eventual = cb_info->cci_arg;
+
+	ABT_eventual_set(*eventual, (void *)&cb_info->cci_rc, sizeof(cb_info->cci_rc));
+}
+
+/* Keep in \a rc an error that is not retryable rather than a retryable one. */
+static void
+reint_merge_rc(int *rc, int rc1)
+{
+	if (rc1 == 0)
+		return;
+	if (*rc == 0 || (daos_rpc_retryable_rc(*rc) && !daos_rpc_retryable_rc(rc1)))
+		*rc = rc1;
+}
+
+/*
+ * Create and start the pool on the ranks to reintegrate. Unlike ds_mgmt_tgt_pool_create_ranks(),
+ * the request is sent to each rank on its own, up to REINT_CREATE_RANK_BATCH at the same time,
+ * so that the ranks which fail it are known from their own replies: they are reported in
+ * \a inval_addrs, and the error returned is then one of theirs. If the reply of a rank cannot be
+ * obtained, the error is returned without reporting the rank, the failure may be local.
+ */
+static int
+reint_tgt_pool_create_ranks(uuid_t pool_uuid, d_rank_list_t *ranks, size_t scm_size,
+			    size_t nvme_size, size_t meta_size,
+			    struct pool_target_addr_list *target_addrs,
+			    struct pool_target_addr_list *inval_addrs)
+{
+	struct reint_create_req *reqs;
+	crt_opcode_t             opc;
+	uint8_t                  mgmt_ver;
+	int                      tgt_rc   = 0; /* returned by a rank */
+	int                      req_rc   = 0; /* no reply from a rank */
+	int                      local_rc = 0;
+	int                      next     = 0;
+	int                      n;
+	int                      i;
+	int                      rc;
+
+	rc = ds_mgmt_rpc_protocol(&mgmt_ver);
+	if (rc)
+		return rc;
+	opc = DAOS_RPC_OPCODE(MGMT_TGT_CREATE, DAOS_MGMT_MODULE, mgmt_ver);
+
+	D_ALLOC_ARRAY(reqs, REINT_CREATE_RANK_BATCH);
+	if (reqs == NULL)
+		return -DER_NOMEM;
+
+	while (next < ranks->rl_nr && local_rc == 0) {
+		for (n = 0; n < REINT_CREATE_RANK_BATCH; n++)
+			reqs[n].rcr_eventual = ABT_EVENTUAL_NULL;
+
+		for (n = 0; n < REINT_CREATE_RANK_BATCH && next < ranks->rl_nr; n++, next++) {
+			struct reint_create_req   *req = &reqs[n];
+			struct mgmt_tgt_create_in *tc_in;
+			d_rank_list_t one = {.rl_ranks = &ranks->rl_ranks[next], .rl_nr = 1};
+
+			req->rcr_rpc  = NULL;
+			req->rcr_sent = false;
+			req->rcr_rank = ranks->rl_ranks[next];
+
+			local_rc = crt_corpc_req_create(
+			    dss_get_module_info()->dmi_ctx, NULL, &one, opc, NULL, NULL,
+			    CRT_RPC_FLAG_FILTER_INVERT | CRT_RPC_FLAG_CO_FAILOUT,
+			    crt_tree_topo(CRT_TREE_KNOMIAL, 4), &req->rcr_rpc);
+			if (local_rc != 0) {
+				n++;
+				break;
+			}
+
+			crt_req_set_timeout(req->rcr_rpc,
+					    pool_create_rpc_timeout(req->rcr_rpc, scm_size));
+			tc_in = crt_req_get(req->rcr_rpc);
+			uuid_copy(tc_in->tc_pool_uuid, pool_uuid);
+			tc_in->tc_scm_size  = scm_size;
+			tc_in->tc_nvme_size = nvme_size;
+			tc_in->tc_meta_size = meta_size;
+
+			if (ABT_eventual_create(sizeof(int), &req->rcr_eventual) != ABT_SUCCESS) {
+				local_rc = -DER_NOMEM;
+				n++;
+				break;
+			}
+
+			/* As dss_rpc_send() does, keep a reference to read the reply. */
+			crt_req_addref(req->rcr_rpc);
+			local_rc =
+			    crt_req_send(req->rcr_rpc, reint_create_req_cb, &req->rcr_eventual);
+			if (local_rc != 0) {
+				n++;
+				break;
+			}
+			req->rcr_sent = true;
+		}
+
+		for (i = 0; i < n; i++) {
+			struct reint_create_req *req = &reqs[i];
+			int                     *status;
+			int                      rc1;
+
+			if (req->rcr_sent) {
+				if (ABT_eventual_wait(req->rcr_eventual, (void **)&status) !=
+				    ABT_SUCCESS)
+					rc1 = -DER_MISC;
+				else
+					rc1 = *status;
+				if (rc1 != 0) {
+					DL_ERROR(rc1, DF_UUID ": no MGMT_TGT_CREATE reply, rank %u",
+						 DP_UUID(pool_uuid), req->rcr_rank);
+					reint_merge_rc(&req_rc, rc1);
+				} else {
+					struct mgmt_tgt_create_out *tc_out;
+
+					tc_out = crt_reply_get(req->rcr_rpc);
+					rc1    = tc_out->tc_rc;
+					D_FREE(tc_out->tc_ranks.ca_arrays);
+					if (rc1 != 0) {
+						DL_ERROR(rc1,
+							 DF_UUID ": failed to create pool, rank %u",
+							 DP_UUID(pool_uuid), req->rcr_rank);
+						reint_report_rank(target_addrs, req->rcr_rank,
+								  inval_addrs);
+						reint_merge_rc(&tgt_rc, rc1);
+					}
+				}
+			}
+
+			if (req->rcr_eventual != ABT_EVENTUAL_NULL)
+				ABT_eventual_free(&req->rcr_eventual);
+			if (req->rcr_rpc != NULL)
+				crt_req_decref(req->rcr_rpc);
+		}
+	}
+
+	D_FREE(reqs);
+
+	/* When ranks are reported, the error is one of theirs. */
+	if (tgt_rc != 0)
+		return tgt_rc;
+	if (req_rc != 0)
+		return req_rc;
+	return local_rc;
 }
 
 static int
@@ -444,29 +617,44 @@ out:
 	return rc;
 }
 
+/**
+ * Change the state of \a target_addrs, which may span multiple ranks, with a single PS request.
+ *
+ * \param[out]	inval_addrs	optional; addresses the PS rejected the request for (see
+ *				dsc_pool_svc_update_target_state())
+ */
 int
 ds_mgmt_pool_target_update_state(uuid_t pool_uuid, d_rank_list_t *svc_ranks,
 				 struct pool_target_addr_list *target_addrs,
 				 pool_comp_state_t state, size_t scm_size, size_t nvme_size,
-				 size_t meta_size, bool skip_rf_check)
+				 size_t meta_size, bool skip_rf_check,
+				 struct pool_target_addr_list *inval_addrs)
 {
 	int rc;
 
 	if (state == PO_COMP_ST_UP) {
 		/* When doing reintegration, need to make sure the pool is created and started on
-		 * the target rank
+		 * all the target ranks. This is done before calling the PS, so that if it fails
+		 * on any rank, none of the targets is reintegrated.
 		 */
+		d_rank_list_t *reint_ranks;
+		int            i;
 
-		d_rank_list_t reint_ranks;
+		reint_ranks = d_rank_list_alloc(target_addrs->pta_number);
+		if (reint_ranks == NULL)
+			return -DER_NOMEM;
 
-		/* Just one list element - so reference it directly, rather than allocating an
-		 * actual list array and populating it
-		 */
-		reint_ranks.rl_nr = 1;
-		reint_ranks.rl_ranks = &target_addrs->pta_addrs[0].pta_rank;
+		reint_ranks->rl_nr = 0;
+		for (i = 0; i < target_addrs->pta_number; i++) {
+			d_rank_t rank = target_addrs->pta_addrs[i].pta_rank;
 
-		rc = ds_mgmt_tgt_pool_create_ranks(pool_uuid, &reint_ranks, scm_size, nvme_size,
-						   meta_size);
+			if (!d_rank_in_rank_list(reint_ranks, rank))
+				reint_ranks->rl_ranks[reint_ranks->rl_nr++] = rank;
+		}
+
+		rc = reint_tgt_pool_create_ranks(pool_uuid, reint_ranks, scm_size, nvme_size,
+						 meta_size, target_addrs, inval_addrs);
+		d_rank_list_free(reint_ranks);
 		if (rc != 0) {
 			D_ERROR("creating pool on ranks " DF_UUID " failed: rc " DF_RC "\n",
 				DP_UUID(pool_uuid), DP_RC(rc));
@@ -475,7 +663,7 @@ ds_mgmt_pool_target_update_state(uuid_t pool_uuid, d_rank_list_t *svc_ranks,
 	}
 
 	rc = dsc_pool_svc_update_target_state(pool_uuid, svc_ranks, mgmt_ps_call_deadline(),
-					      target_addrs, state, skip_rf_check);
+					      target_addrs, state, skip_rf_check, inval_addrs);
 
 	return rc;
 }
