@@ -1150,7 +1150,7 @@ func (svc *mgmtSvc) SystemStart(ctx context.Context, req *mgmtpb.SystemStartReq)
 		return nil, err
 	}
 
-	fReq.CheckMode = req.CheckMode
+	fReq.CheckMode = svc.checkerIsEnabled()
 	fReq.Method = control.StartRanks
 	fResp, _, err = svc.rpcFanout(ctx, fReq, fResp, true)
 	if err != nil {

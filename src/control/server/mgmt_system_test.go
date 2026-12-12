@@ -1544,6 +1544,7 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		req            *mgmtpb.SystemStartReq
+		checkerEnabled bool
 		members        system.Members
 		mResps         []*control.HostResponse
 		expMembers     system.Members
@@ -1791,12 +1792,36 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 			},
 			expAPIErr: errors.New("all requested ranks are administratively excluded"),
 		},
+		"checker enabled": {
+			req:            &mgmtpb.SystemStartReq{},
+			checkerEnabled: true,
+			members: system.Members{
+				mockMember(t, 0, 1, "stopped"),
+				mockMember(t, 1, 1, "stopped"),
+			},
+			mResps: []*control.HostResponse{
+				hr(1, mockRankSuccess("start", 0), mockRankSuccess("start", 1)),
+			},
+			expResults: []*sharedpb.RankResult{
+				mockRankSuccess("start", 0, 1),
+				mockRankSuccess("start", 1, 1),
+			},
+			expMembers: system.Members{
+				mockMember(t, 0, 1, "ready"),
+				mockMember(t, 1, 1, "ready"),
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			log, buf := logging.NewTestLogger(t.Name())
 			defer test.ShowBufferOnFailure(t, buf)
 
 			svc := mgmtSystemTestSetup(t, log, tc.members, tc.mResps)
+			if tc.checkerEnabled {
+				if err := svc.enableChecker(); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.expFanoutRanks == nil {
 				tc.expFanoutRanks = getMemberRanks(tc.members)
 			}
@@ -1829,6 +1854,7 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 			test.AssertEqual(t, len(mockInvoker.SentReqs), 1, "fanoutRequests sent")
 			ranksReqSent := mockInvoker.SentReqs[0].(*control.RanksReq)
 			test.AssertEqual(t, tc.expFanoutRanks.String(), ranksReqSent.Ranks, "")
+			test.AssertEqual(t, tc.checkerEnabled, ranksReqSent.CheckMode, "check mode")
 
 			<-ctx.Done()
 
