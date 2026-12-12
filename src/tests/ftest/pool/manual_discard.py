@@ -14,14 +14,14 @@ from run_utils import run_local
 DAOS_FAIL_ALWAYS = 0x4000000
 DAOS_REBUILD_DISABLE = (1 << 16) | 0x11
 
-# PoolDiscardQueryResp.RankState.Phase in src/proto/mgmt/pool.proto
-NEVER = 0
-DISCARDING = 1
-QUIESCING = 2
-DONE = 3
+# Phase names in dmg pool query-discard JSON output.
+NEVER = "never"
+DISCARDING = "discarding"
+QUIESCING = "quiescing"
+DONE = "done"
 
-# PoolDiscardQueryResp.RankState.Source in src/proto/mgmt/pool.proto
-MANUAL_SOURCE = 1
+# Source name in dmg pool query-discard JSON output.
+MANUAL_SOURCE = "manual"
 
 
 class PoolManualDiscard(TestWithServers):
@@ -66,6 +66,7 @@ class PoolManualDiscard(TestWithServers):
             self.assertEqual(len(states), 1, f"Unexpected discard response: {states}")
             state = states[0]
             self.assertEqual(state["rank"], rank, f"Unexpected discard rank: {states}")
+            self.assertEqual(state["query_status"], 0, f"Discard query failed: {states}")
             self.assertEqual(state["status"], 0, f"Discard failed: {states}")
             self.assertIn(state["phase"], (DISCARDING, QUIESCING, DONE),
                           f"Unexpected discard phase: {states}")
