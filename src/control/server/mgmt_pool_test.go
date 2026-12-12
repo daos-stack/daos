@@ -1664,6 +1664,7 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 		drpcResp    *mgmtpb.PoolReintResp
 		expDrpcReq  *mgmtpb.PoolReintReq
 		expErr      error
+		expNoDrpc   bool
 	}{
 		"nil request": {
 			nilReq: true,
@@ -1704,6 +1705,14 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 				mockMember(t, 3, 1, "joined"),
 			},
 			expErr: errors.New("ranks with invalid state: 1"),
+		},
+		"rank targets rejected": {
+			reqIn: &mgmtpb.PoolReintReq{
+				Id:          mockUUID,
+				RankTargets: []*mgmtpb.PoolRankTargets{{Rank: 2}, {Rank: 3}},
+			},
+			expErr:    errors.New("rank_targets is only supported by PoolReintegrateRanks"),
+			expNoDrpc: true,
 		},
 		"successfully reintegrated": {
 			drpcResp: &mgmtpb.PoolReintResp{},
@@ -1762,6 +1771,9 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 
 			gotResp, gotErr := tc.ms.PoolReintegrate(test.Context(t), tc.reqIn)
 			test.CmpErr(t, tc.expErr, gotErr)
+			if tc.expNoDrpc {
+				test.AssertEqual(t, 0, len(mdc.calls.get()), "unexpected dRPC call")
+			}
 			if tc.expErr != nil {
 				return
 			}
@@ -1778,6 +1790,109 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.expDrpcReq, lastReq, test.DefaultCmpOpts()...); diff != "" {
 				t.Fatalf("unexpected final dRPC request (-want, +got):\n%s\n", diff)
+			}
+		})
+	}
+}
+
+func TestServer_MgmtSvc_PoolReintegrateRanks(t *testing.T) {
+	log, buf := logging.NewTestLogger(t.Name())
+
+	rankTargets := []*mgmtpb.PoolRankTargets{
+		{Rank: 2},
+		{Rank: 1, TargetIdx: []uint32{0, 4}},
+	}
+
+	for name, tc := range map[string]struct {
+		members    system.Members
+		reqIn      *mgmtpb.PoolReintReq
+		drpcResp   *mgmtpb.PoolReintResp
+		expDrpcReq *mgmtpb.PoolReintReq
+		expErr     error
+	}{
+		"no rank targets; rank field not used": {
+			reqIn:  &mgmtpb.PoolReintReq{Id: mockUUID, Rank: 1},
+			expErr: errors.New("no ranks in request"),
+		},
+		"duplicate rank": {
+			reqIn: &mgmtpb.PoolReintReq{
+				Id:          mockUUID,
+				RankTargets: []*mgmtpb.PoolRankTargets{{Rank: 2}, {Rank: 2}},
+			},
+			expErr: errors.New("rank 2 specified more than once"),
+		},
+		"one invalid rank fails the request": {
+			reqIn: &mgmtpb.PoolReintReq{
+				Id:          mockUUID,
+				RankTargets: []*mgmtpb.PoolRankTargets{{Rank: 2}, {Rank: 7}},
+			},
+			expErr: FaultPoolInvalidRanks([]ranklist.Rank{7}),
+		},
+		"all ranks forwarded in one dRPC": {
+			drpcResp: &mgmtpb.PoolReintResp{},
+			expDrpcReq: &mgmtpb.PoolReintReq{
+				Sys:         build.DefaultSystemName,
+				SvcRanks:    mockSvcRanks,
+				Id:          mockUUID,
+				RankTargets: rankTargets,
+				TierBytes:   mockTierBytes,
+				MemRatio:    mockMemRatio,
+			},
+		},
+		"failed ranks reported in error": {
+			drpcResp: &mgmtpb.PoolReintResp{
+				Status:      int32(daos.Busy),
+				FailedRanks: []uint32{1},
+			},
+			expErr: FaultPoolReintRanksRejected(daos.Busy, []ranklist.Rank{1}),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			buf.Reset()
+			defer test.ShowBufferOnFailure(t, buf)
+
+			if tc.reqIn == nil {
+				tc.reqIn = &mgmtpb.PoolReintReq{
+					Id:          mockUUID,
+					RankTargets: rankTargets,
+				}
+			}
+			tc.reqIn.Sys = build.DefaultSystemName
+			if tc.members == nil {
+				tc.members = system.Members{
+					mockMember(t, 1, 2, "joined"),
+					mockMember(t, 2, 2, "joined"),
+					mockMember(t, 3, 1, "joined"),
+				}
+			}
+			ms := mgmtSystemTestSetup(t, log, tc.members, nil)
+			addTestPoolService(t, ms.sysdb, mockPoolService)
+
+			mdc := getMockDrpcClient(tc.drpcResp, nil)
+			setupSvcDrpcClient(ms, 0, mdc)
+
+			gotResp, gotErr := ms.PoolReintegrateRanks(test.Context(t), tc.reqIn)
+			test.CmpErr(t, tc.expErr, gotErr)
+			if tc.expErr != nil {
+				expCalls := 0
+				if tc.drpcResp != nil {
+					expCalls = 1
+				}
+				test.AssertEqual(t, expCalls, len(mdc.calls.get()), "unexpected dRPC calls")
+				return
+			}
+
+			if diff := cmp.Diff(tc.drpcResp, gotResp, test.DefaultCmpOpts()...); diff != "" {
+				t.Fatalf("unexpected response (-want, +got)\n%s\n", diff)
+			}
+
+			test.AssertEqual(t, 1, len(mdc.calls.get()), "unexpected number of dRPC calls")
+			lastReq := new(mgmtpb.PoolReintReq)
+			if err := proto.Unmarshal(getLastMockCall(mdc).Body, lastReq); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.expDrpcReq, lastReq, test.DefaultCmpOpts()...); diff != "" {
+				t.Fatalf("unexpected dRPC request (-want, +got):\n%s\n", diff)
 			}
 		})
 	}

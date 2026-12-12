@@ -2278,6 +2278,161 @@ test_drpc_reint_bad_uuid(void **state)
 	D_FREE(resp.body.data);
 }
 
+static void
+test_drpc_reint_single_rank(void **state)
+{
+	Drpc__Call         call         = DRPC__CALL__INIT;
+	Drpc__Response     resp         = DRPC__RESPONSE__INIT;
+	Mgmt__PoolReintReq req          = MGMT__POOL_REINT_REQ__INIT;
+	uint64_t           tier_bytes[] = {1000000000};
+	int                i;
+
+	/* A request without rank_targets, as sent for a single rank. */
+	req.id           = TEST_UUID;
+	req.rank         = 2;
+	req.n_target_idx = 3;
+	req.target_idx   = TEST_IDXS;
+	req.n_tier_bytes = ARRAY_SIZE(tier_bytes);
+	req.tier_bytes   = tier_bytes;
+	pack_pool_reint_req(&call, &req);
+
+	ds_mgmt_drpc_pool_reintegrate(&call, &resp);
+
+	expect_drpc_reint_resp_with_error(&resp, 0);
+	assert_int_equal(ds_mgmt_target_update_calls, 1);
+	assert_int_equal(ds_mgmt_target_update_n_addrs, 3);
+	for (i = 0; i < 3; i++) {
+		assert_int_equal(ds_mgmt_target_update_addrs[i].pta_rank, 2);
+		assert_int_equal(ds_mgmt_target_update_addrs[i].pta_target, TEST_IDXS[i]);
+	}
+
+	D_FREE(call.body.data);
+	D_FREE(resp.body.data);
+}
+
+static void
+test_drpc_reint_reserved_target_idx(void **state)
+{
+	Drpc__Call         call         = DRPC__CALL__INIT;
+	Drpc__Response     resp         = DRPC__RESPONSE__INIT;
+	Mgmt__PoolReintReq req          = MGMT__POOL_REINT_REQ__INIT;
+	uint64_t           tier_bytes[] = {1000000000};
+	uint32_t           idxs[]       = {1, (uint32_t)-1};
+
+	/* An explicit index must not be taken as "all the targets of the rank". */
+	req.id           = TEST_UUID;
+	req.rank         = 2;
+	req.n_target_idx = ARRAY_SIZE(idxs);
+	req.target_idx   = idxs;
+	req.n_tier_bytes = ARRAY_SIZE(tier_bytes);
+	req.tier_bytes   = tier_bytes;
+	pack_pool_reint_req(&call, &req);
+
+	ds_mgmt_drpc_pool_reintegrate(&call, &resp);
+
+	expect_drpc_reint_resp_with_error(&resp, -DER_INVAL);
+	assert_int_equal(ds_mgmt_target_update_calls, 0);
+
+	D_FREE(call.body.data);
+	D_FREE(resp.body.data);
+}
+
+static void
+setup_reint_multi_rank_drpc_call(Drpc__Call *call, uint32_t rank_a, uint32_t rank_b)
+{
+	Mgmt__PoolReintReq     req          = MGMT__POOL_REINT_REQ__INIT;
+	Mgmt__PoolRankTargets  rt_a         = MGMT__POOL_RANK_TARGETS__INIT;
+	Mgmt__PoolRankTargets  rt_b         = MGMT__POOL_RANK_TARGETS__INIT;
+	Mgmt__PoolRankTargets *rts[]        = {&rt_a, &rt_b};
+	uint32_t               idxs_b[]     = {0, 4};
+	uint64_t               tier_bytes[] = {1000000000};
+
+	/* All the targets of rank_a, and two targets of rank_b. */
+	rt_a.rank         = rank_a;
+	rt_b.rank         = rank_b;
+	rt_b.n_target_idx = ARRAY_SIZE(idxs_b);
+	rt_b.target_idx   = idxs_b;
+
+	req.id             = TEST_UUID;
+	req.rank           = 7; /* must be ignored */
+	req.n_rank_targets = ARRAY_SIZE(rts);
+	req.rank_targets   = rts;
+	req.n_tier_bytes   = ARRAY_SIZE(tier_bytes);
+	req.tier_bytes     = tier_bytes;
+	pack_pool_reint_req(call, &req);
+}
+
+static void
+test_drpc_reint_multi_ranks(void **state)
+{
+	Drpc__Call     call = DRPC__CALL__INIT;
+	Drpc__Response resp = DRPC__RESPONSE__INIT;
+
+	setup_reint_multi_rank_drpc_call(&call, 1, 2);
+
+	ds_mgmt_drpc_pool_reintegrate(&call, &resp);
+
+	/* All the ranks must reach the PS in a single request. */
+	expect_drpc_reint_resp_with_error(&resp, 0);
+	assert_int_equal(ds_mgmt_target_update_calls, 1);
+	assert_int_equal(ds_mgmt_target_update_n_addrs, 3);
+	assert_int_equal(ds_mgmt_target_update_addrs[0].pta_rank, 1);
+	assert_int_equal(ds_mgmt_target_update_addrs[0].pta_target, (uint32_t)-1);
+	assert_int_equal(ds_mgmt_target_update_addrs[1].pta_rank, 2);
+	assert_int_equal(ds_mgmt_target_update_addrs[1].pta_target, 0);
+	assert_int_equal(ds_mgmt_target_update_addrs[2].pta_rank, 2);
+	assert_int_equal(ds_mgmt_target_update_addrs[2].pta_target, 4);
+
+	D_FREE(call.body.data);
+	D_FREE(resp.body.data);
+}
+
+static void
+test_drpc_reint_multi_ranks_dup_rank(void **state)
+{
+	Drpc__Call     call = DRPC__CALL__INIT;
+	Drpc__Response resp = DRPC__RESPONSE__INIT;
+
+	setup_reint_multi_rank_drpc_call(&call, 2, 2);
+
+	ds_mgmt_drpc_pool_reintegrate(&call, &resp);
+
+	expect_drpc_reint_resp_with_error(&resp, -DER_INVAL);
+	assert_int_equal(ds_mgmt_target_update_calls, 0);
+
+	D_FREE(call.body.data);
+	D_FREE(resp.body.data);
+}
+
+static void
+test_drpc_reint_multi_ranks_failed_ranks(void **state)
+{
+	Drpc__Call                   call = DRPC__CALL__INIT;
+	Drpc__Response               resp = DRPC__RESPONSE__INIT;
+	Mgmt__PoolReintResp         *pc_resp;
+	struct pool_target_addr      inval[]    = {{.pta_rank = 2, .pta_target = 0},
+						   {.pta_rank = 2, .pta_target = 4}};
+	struct pool_target_addr_list inval_list = {.pta_number = ARRAY_SIZE(inval),
+						   .pta_addrs  = inval};
+
+	setup_reint_multi_rank_drpc_call(&call, 1, 2);
+	ds_mgmt_target_update_return      = -DER_BUSY;
+	ds_mgmt_target_update_inval_addrs = &inval_list;
+
+	ds_mgmt_drpc_pool_reintegrate(&call, &resp);
+
+	assert_int_equal(resp.status, DRPC__STATUS__SUCCESS);
+	pc_resp = mgmt__pool_reint_resp__unpack(NULL, resp.body.len, resp.body.data);
+	assert_non_null(pc_resp);
+	assert_int_equal(pc_resp->status, -DER_BUSY);
+	assert_int_equal(pc_resp->n_failed_ranks, 1);
+	assert_int_equal(pc_resp->failed_ranks[0], 2);
+	mgmt__pool_reint_resp__free_unpacked(pc_resp, NULL);
+
+	D_FREE(call.body.data);
+	D_FREE(resp.body.data);
+}
+
 /*
  * Pool discard test setup
  */
@@ -3998,7 +4153,7 @@ test_drpc_check_act_success(void **state)
 #define POOL_EXTEND_TEST(x)	cmocka_unit_test_setup(x, \
 						drpc_pool_extend_setup)
 
-#define REINT_TEST(x)           cmocka_unit_test(x)
+#define REINT_TEST(x)              cmocka_unit_test_setup(x, drpc_exclude_setup)
 
 #define POOL_DISCARD_TEST(x)       cmocka_unit_test_setup(x, drpc_pool_discard_setup)
 
@@ -4090,6 +4245,11 @@ main(void)
 	    POOL_EXTEND_TEST(test_drpc_extend_mgmt_svc_fails),
 	    POOL_EXTEND_TEST(test_drpc_extend_success),
 	    REINT_TEST(test_drpc_reint_bad_uuid),
+	    REINT_TEST(test_drpc_reint_single_rank),
+	    REINT_TEST(test_drpc_reint_reserved_target_idx),
+	    REINT_TEST(test_drpc_reint_multi_ranks),
+	    REINT_TEST(test_drpc_reint_multi_ranks_dup_rank),
+	    REINT_TEST(test_drpc_reint_multi_ranks_failed_ranks),
 	    POOL_DISCARD_TEST(test_drpc_pool_discard_bad_uuid),
 	    POOL_DISCARD_TEST(test_drpc_pool_discard_no_ranks),
 	    POOL_DISCARD_TEST(test_drpc_pool_discard_excessive_quiesce),

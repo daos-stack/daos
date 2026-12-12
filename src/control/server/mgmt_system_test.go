@@ -3024,7 +3024,7 @@ func TestServer_MgmtSvc_SystemDrain(t *testing.T) {
 				},
 			},
 			expDrpcCount:   2,
-			expCtlApiCount: 3,
+			expCtlApiCount: 2, // One per pool; ranks of a pool are reintegrated together
 		},
 		"drain ranks on multiple pools; errored control api call": {
 			req: &mgmtpb.SystemDrainReq{Ranks: "0,1"},
@@ -3129,7 +3129,7 @@ func TestServer_MgmtSvc_SystemDrain(t *testing.T) {
 				},
 			},
 			expDrpcCount:   2,
-			expCtlApiCount: 3, // One per pool-rank
+			expCtlApiCount: 2, // One per pool; ranks of a pool are reintegrated together
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -547,6 +547,51 @@ void   mgmt__pool_extend_resp__free_unpacked
   assert(message->base.descriptor == &mgmt__pool_extend_resp__descriptor);
   protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
 }
+void   mgmt__pool_rank_targets__init
+                     (Mgmt__PoolRankTargets         *message)
+{
+  static const Mgmt__PoolRankTargets init_value = MGMT__POOL_RANK_TARGETS__INIT;
+  *message = init_value;
+}
+size_t mgmt__pool_rank_targets__get_packed_size
+                     (const Mgmt__PoolRankTargets *message)
+{
+  assert(message->base.descriptor == &mgmt__pool_rank_targets__descriptor);
+  return protobuf_c_message_get_packed_size ((const ProtobufCMessage*)(message));
+}
+size_t mgmt__pool_rank_targets__pack
+                     (const Mgmt__PoolRankTargets *message,
+                      uint8_t       *out)
+{
+  assert(message->base.descriptor == &mgmt__pool_rank_targets__descriptor);
+  return protobuf_c_message_pack ((const ProtobufCMessage*)message, out);
+}
+size_t mgmt__pool_rank_targets__pack_to_buffer
+                     (const Mgmt__PoolRankTargets *message,
+                      ProtobufCBuffer *buffer)
+{
+  assert(message->base.descriptor == &mgmt__pool_rank_targets__descriptor);
+  return protobuf_c_message_pack_to_buffer ((const ProtobufCMessage*)message, buffer);
+}
+Mgmt__PoolRankTargets *
+       mgmt__pool_rank_targets__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data)
+{
+  return (Mgmt__PoolRankTargets *)
+     protobuf_c_message_unpack (&mgmt__pool_rank_targets__descriptor,
+                                allocator, len, data);
+}
+void   mgmt__pool_rank_targets__free_unpacked
+                     (Mgmt__PoolRankTargets *message,
+                      ProtobufCAllocator *allocator)
+{
+  if(!message)
+    return;
+  assert(message->base.descriptor == &mgmt__pool_rank_targets__descriptor);
+  protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
+}
 void   mgmt__pool_reint_req__init
                      (Mgmt__PoolReintReq         *message)
 {
@@ -3303,7 +3348,58 @@ const ProtobufCMessageDescriptor mgmt__pool_extend_resp__descriptor =
   (ProtobufCMessageInit) mgmt__pool_extend_resp__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor mgmt__pool_reint_req__field_descriptors[7] =
+static const ProtobufCFieldDescriptor mgmt__pool_rank_targets__field_descriptors[2] =
+{
+  {
+    "rank",
+    1,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(Mgmt__PoolRankTargets, rank),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "target_idx",
+    2,
+    PROTOBUF_C_LABEL_REPEATED,
+    PROTOBUF_C_TYPE_UINT32,
+    offsetof(Mgmt__PoolRankTargets, n_target_idx),
+    offsetof(Mgmt__PoolRankTargets, target_idx),
+    NULL,
+    NULL,
+    0 | PROTOBUF_C_FIELD_FLAG_PACKED,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+};
+static const unsigned mgmt__pool_rank_targets__field_indices_by_name[] = {
+  0,   /* field[0] = rank */
+  1,   /* field[1] = target_idx */
+};
+static const ProtobufCIntRange mgmt__pool_rank_targets__number_ranges[1 + 1] =
+{
+  { 1, 0 },
+  { 0, 2 }
+};
+const ProtobufCMessageDescriptor mgmt__pool_rank_targets__descriptor =
+{
+  PROTOBUF_C__MESSAGE_DESCRIPTOR_MAGIC,
+  "mgmt.PoolRankTargets",
+  "PoolRankTargets",
+  "Mgmt__PoolRankTargets",
+  "mgmt",
+  sizeof(Mgmt__PoolRankTargets),
+  2,
+  mgmt__pool_rank_targets__field_descriptors,
+  mgmt__pool_rank_targets__field_indices_by_name,
+  1,  mgmt__pool_rank_targets__number_ranges,
+  (ProtobufCMessageInit) mgmt__pool_rank_targets__init,
+  NULL,NULL,NULL    /* reserved[123] */
+};
+static const ProtobufCFieldDescriptor mgmt__pool_reint_req__field_descriptors[8] =
 {
   {
     "sys",
@@ -3389,11 +3485,24 @@ static const ProtobufCFieldDescriptor mgmt__pool_reint_req__field_descriptors[7]
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "rank_targets",
+    8,
+    PROTOBUF_C_LABEL_REPEATED,
+    PROTOBUF_C_TYPE_MESSAGE,
+    offsetof(Mgmt__PoolReintReq, n_rank_targets),
+    offsetof(Mgmt__PoolReintReq, rank_targets),
+    &mgmt__pool_rank_targets__descriptor,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned mgmt__pool_reint_req__field_indices_by_name[] = {
   1,   /* field[1] = id */
   6,   /* field[6] = mem_ratio */
   2,   /* field[2] = rank */
+  7,   /* field[7] = rank_targets */
   4,   /* field[4] = svc_ranks */
   0,   /* field[0] = sys */
   3,   /* field[3] = target_idx */
@@ -3402,7 +3511,7 @@ static const unsigned mgmt__pool_reint_req__field_indices_by_name[] = {
 static const ProtobufCIntRange mgmt__pool_reint_req__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 7 }
+  { 0, 8 }
 };
 const ProtobufCMessageDescriptor mgmt__pool_reint_req__descriptor =
 {
@@ -3412,14 +3521,14 @@ const ProtobufCMessageDescriptor mgmt__pool_reint_req__descriptor =
   "Mgmt__PoolReintReq",
   "mgmt",
   sizeof(Mgmt__PoolReintReq),
-  7,
+  8,
   mgmt__pool_reint_req__field_descriptors,
   mgmt__pool_reint_req__field_indices_by_name,
   1,  mgmt__pool_reint_req__number_ranges,
   (ProtobufCMessageInit) mgmt__pool_reint_req__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor mgmt__pool_reint_resp__field_descriptors[1] =
+static const ProtobufCFieldDescriptor mgmt__pool_reint_resp__field_descriptors[2] =
 {
   {
     "status",
@@ -3433,14 +3542,27 @@ static const ProtobufCFieldDescriptor mgmt__pool_reint_resp__field_descriptors[1
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "failed_ranks",
+    2,
+    PROTOBUF_C_LABEL_REPEATED,
+    PROTOBUF_C_TYPE_UINT32,
+    offsetof(Mgmt__PoolReintResp, n_failed_ranks),
+    offsetof(Mgmt__PoolReintResp, failed_ranks),
+    NULL,
+    NULL,
+    0 | PROTOBUF_C_FIELD_FLAG_PACKED,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned mgmt__pool_reint_resp__field_indices_by_name[] = {
+  1,   /* field[1] = failed_ranks */
   0,   /* field[0] = status */
 };
 static const ProtobufCIntRange mgmt__pool_reint_resp__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 1 }
+  { 0, 2 }
 };
 const ProtobufCMessageDescriptor mgmt__pool_reint_resp__descriptor =
 {
@@ -3450,7 +3572,7 @@ const ProtobufCMessageDescriptor mgmt__pool_reint_resp__descriptor =
   "Mgmt__PoolReintResp",
   "mgmt",
   sizeof(Mgmt__PoolReintResp),
-  1,
+  2,
   mgmt__pool_reint_resp__field_descriptors,
   mgmt__pool_reint_resp__field_indices_by_name,
   1,  mgmt__pool_reint_resp__number_ranges,

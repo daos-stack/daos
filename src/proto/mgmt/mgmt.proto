@@ -51,6 +51,8 @@ service MgmtSvc {
 	rpc PoolExtend(PoolExtendReq) returns (PoolExtendResp) {}
 	// Reintegrate a pool target.
 	rpc PoolReintegrate(PoolReintReq) returns (PoolReintResp) {}
+	// Reintegrate all the ranks of the request in one pool map update.
+	rpc PoolReintegrateRanks(PoolReintReq) returns (PoolReintResp) {}
 	// Discard DOWN/DOWNOUT ranks of a DAOS pool (preparation before reintegration)
 	rpc PoolDiscard(PoolDiscardReq) returns (PoolDiscardResp) {}
 	// Query the per-rank progress of a pool discard

@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,6 +22,8 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/daos-stack/daos/src/control/common/proto/convert"
 	mgmtpb "github.com/daos-stack/daos/src/control/common/proto/mgmt"
@@ -643,10 +646,12 @@ func TestControl_PoolDrain(t *testing.T) {
 
 func TestControl_PoolReintegrate(t *testing.T) {
 	for name, tc := range map[string]struct {
-		mic     *MockInvokerConfig
-		req     *PoolRanksReq
-		expErr  error
-		expResp *PoolRanksResp
+		mic            *MockInvokerConfig
+		req            *PoolRanksReq
+		expErr         error
+		expResp        *PoolRanksResp
+		expInvokeCount int
+		expLogMsg      string
 	}{
 		"local failure": {
 			req: &PoolRanksReq{
@@ -713,8 +718,6 @@ func TestControl_PoolReintegrate(t *testing.T) {
 				TargetIdx: []uint32{1, 2, 3},
 			},
 			mic: &MockInvokerConfig{
-				// PoolReintegrate server mgmtSvc gRPC handler to return success for
-				// each rank call.
 				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{}),
 			},
 			expResp: &PoolRanksResp{
@@ -723,16 +726,76 @@ func TestControl_PoolReintegrate(t *testing.T) {
 					{Rank: 1}, {Rank: 2}, {Rank: 3},
 				},
 			},
+			// All ranks, each with the target indexes, sent in one request.
+			expInvokeCount: 1,
+			expLogMsg:      "reintegrate rank/targets: 1/[1 2 3] 2/[1 2 3] 3/[1 2 3]",
 		},
-		"mixed results; all targets": {
+		"reserved target index; single rank": {
+			req: &PoolRanksReq{
+				ID:        test.MockUUID(),
+				Ranks:     []ranklist.Rank{2},
+				TargetIdx: []uint32{1, math.MaxUint32},
+			},
+			expErr: errors.New("invalid target index 4294967295"),
+		},
+		"reserved target index; multiple ranks": {
+			req: &PoolRanksReq{
+				ID:        test.MockUUID(),
+				Ranks:     []ranklist.Rank{1, 2},
+				TargetIdx: []uint32{math.MaxUint32},
+			},
+			expErr: errors.New("invalid target index 4294967295"),
+		},
+		"multiple ranks; failure applies to all ranks": {
+			req: &PoolRanksReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{1, 2, 3},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", daos.Busy, nil),
+			},
+			expResp: func() *PoolRanksResp {
+				msg := daos.Busy.Error()
+				return &PoolRanksResp{
+					ID: test.MockUUID(),
+					Results: []*PoolRankResult{
+						{Rank: 1, Errored: true, Msg: msg},
+						{Rank: 2, Errored: true, Msg: msg},
+						{Rank: 3, Errored: true, Msg: msg},
+					},
+				}
+			}(),
+			expInvokeCount: 1,
+			expLogMsg:      "reintegrate rank/targets: 1/[] 2/[] 3/[]",
+		},
+		"multiple ranks; remote failure applies to all ranks": {
+			req: &PoolRanksReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{1, 2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", errors.New("remote failed"), nil),
+			},
+			expResp: &PoolRanksResp{
+				ID: test.MockUUID(),
+				Results: []*PoolRankResult{
+					{Rank: 1, Errored: true, Msg: "remote failed"},
+					{Rank: 2, Errored: true, Msg: "remote failed"},
+				},
+			},
+			expInvokeCount: 1,
+		},
+		"multiple ranks unsupported by server; one request per rank": {
 			req: &PoolRanksReq{
 				ID:    test.MockUUID(),
 				Ranks: []ranklist.Rank{0, 1, 2, 3},
 			},
 			mic: &MockInvokerConfig{
-				// PoolReintegrate server mgmtSvc gRPC handler to return different resp
-				// for each rank call.
+				// Old server: no PoolReintegrateRanks handler, then PoolReintegrate
+				// handler returns different resp for each rank call.
 				UnaryResponseSet: []*UnaryResponse{
+					MockMSResponse("host1",
+						status.Error(codes.Unimplemented, "unknown method"), nil),
 					MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{}),
 					MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{
 						Status: int32(daos.MiscError),
@@ -759,7 +822,9 @@ func TestControl_PoolReintegrate(t *testing.T) {
 						Msg:     "DER_IO(-2001): I / O error",
 					},
 				},
+				PerRankFallback: true,
 			},
+			expInvokeCount: 5,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -777,12 +842,20 @@ func TestControl_PoolReintegrate(t *testing.T) {
 			resp, gotErr := PoolReintegrate(ctx, mi, tc.req)
 			test.CmpErr(t, tc.expErr, gotErr)
 			if tc.expErr != nil {
+				test.AssertEqual(t, 0, mi.GetInvokeCount(), "unexpected request")
 				return
 			}
 
 			cmpOpt := cmpopts.IgnoreUnexported(mgmtpb.PoolRanksResp{})
 			if diff := cmp.Diff(tc.expResp, resp, cmpOpt); diff != "" {
 				t.Fatalf("Unexpected response (-want, +got):\n%s\n", diff)
+			}
+			if tc.expInvokeCount != 0 {
+				test.AssertEqual(t, tc.expInvokeCount, mi.GetInvokeCount(),
+					"unexpected number of requests")
+			}
+			if !strings.Contains(buf.String(), tc.expLogMsg) {
+				t.Fatalf("expected log to contain %q", tc.expLogMsg)
 			}
 		})
 	}

@@ -737,6 +737,11 @@ func (cmd *poolReintegrateCmd) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
+	if resp.PerRankFallback {
+		cmd.Notice("Server does not support reintegrating multiple ranks in a single " +
+			"request; ranks were reintegrated one at a time, some may have failed " +
+			"while others succeeded")
+	}
 
 	if err := cmd.maybeWaitForRebuild(resp.HasSuccess()); err != nil {
 		if cmd.JSONOutputEnabled() {

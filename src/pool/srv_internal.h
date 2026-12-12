@@ -246,6 +246,10 @@ void
 ds_pool_tgt_query_handler(crt_rpc_t *rpc);
 int
      ds_pool_tgt_query_aggregator(crt_rpc_t *source, crt_rpc_t *result, void *priv);
+int
+ds_pool_recov_cont_aggregator(crt_rpc_t *source, crt_rpc_t *result, void *priv);
+int
+     ds_pool_tgt_discard_aggregator(crt_rpc_t *source, crt_rpc_t *result, void *priv);
 void ds_pool_replicas_update_handler(crt_rpc_t *rpc);
 int ds_pool_tgt_prop_update(struct ds_pool *pool, struct pool_iv_prop *iv_prop);
 int ds_pool_tgt_connect(struct ds_pool *pool, struct pool_iv_conn *pic);

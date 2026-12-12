@@ -976,6 +976,10 @@ enum {
 #define DAOS_CONT_EC_AGG_EPOCH_MAX         (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xaa)
 /* Convert update to internal TX, then restart the convert TX via stale pool map check */
 #define DAOS_FAIL_TX_CONVERT_RESTART       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xab)
+/* Fail the container recovery on a target to be reintegrated (POOL_RECOV_CONT handler) */
+#define DAOS_POOL_RECOV_CONT_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xac)
+/* Fail the pool target create on a rank (MGMT_TGT_CREATE handler) */
+#define DAOS_MGMT_TGT_CREATE_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xad)
 
 #define DAOS_CHK_CONT_ORPHAN		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xb0)
 #define DAOS_CHK_CONT_BAD_LABEL		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xb1)
