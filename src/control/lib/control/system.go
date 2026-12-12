@@ -439,13 +439,13 @@ type SystemInitializeReq struct {
 	unaryRequest
 	msRequest
 	retryableRequest
-	Hosts       hostlist.HostSet
-	JoinTimeout time.Duration // 0: wait until ctx is done
+	serverTimeoutRequest
+	Hosts hostlist.HostSet
 }
 
 // Validate checks the request parameters.
 func (req *SystemInitializeReq) Validate() error {
-	return validateStartHosts(&req.Hosts, req.JoinTimeout)
+	return validateStartHosts(&req.Hosts)
 }
 
 // SystemExtendReq contains the inputs for the system extend request.
@@ -453,21 +453,18 @@ type SystemExtendReq struct {
 	unaryRequest
 	msRequest
 	retryableRequest
-	Hosts       hostlist.HostSet
-	JoinTimeout time.Duration // 0: wait until ctx is done
+	serverTimeoutRequest
+	Hosts hostlist.HostSet
 }
 
 // Validate checks the request parameters.
 func (req *SystemExtendReq) Validate() error {
-	return validateStartHosts(&req.Hosts, req.JoinTimeout)
+	return validateStartHosts(&req.Hosts)
 }
 
-func validateStartHosts(hosts *hostlist.HostSet, joinTimeout time.Duration) error {
+func validateStartHosts(hosts *hostlist.HostSet) error {
 	if hosts.Count() == 0 {
 		return errors.New("no hosts specified")
-	}
-	if joinTimeout != 0 && joinTimeout < time.Second {
-		return errors.New("join timeout must be at least 1s")
 	}
 	return nil
 }
@@ -491,13 +488,7 @@ func retryUninitialized(err error, _ uint) bool {
 }
 
 // startHosts sends a request that starts engines and waits for them to join.
-func startHosts(ctx context.Context, rpcClient UnaryInvoker, req UnaryRequest, joinTimeout time.Duration, pbReq proto.Message) (*SystemStartHostsResp, error) {
-	if joinTimeout > 0 {
-		req.SetTimeout(joinTimeout + defaultRequestTimeout)
-	} else {
-		req.SetNoDeadline()
-	}
-
+func startHosts(ctx context.Context, rpcClient UnaryInvoker, req UnaryRequest, pbReq proto.Message) (*SystemStartHostsResp, error) {
 	rpcClient.Debugf("DAOS %T: %s", pbReq, pbUtil.Debug(pbReq))
 	ur, err := rpcClient.InvokeUnaryRPC(ctx, req)
 	if err != nil {
@@ -519,16 +510,15 @@ func SystemInitialize(ctx context.Context, rpcClient UnaryInvoker, req *SystemIn
 	}
 
 	pbReq := &mgmtpb.SystemInitializeReq{
-		Hosts:       req.Hosts.String(),
-		Sys:         req.getSystem(rpcClient),
-		JoinTimeout: uint32(req.JoinTimeout.Seconds()),
+		Hosts: req.Hosts.String(),
+		Sys:   req.getSystem(rpcClient),
 	}
 	req.setRPC(func(ctx context.Context, conn *grpc.ClientConn) (proto.Message, error) {
 		return mgmtpb.NewMgmtSvcClient(conn).SystemInitialize(ctx, pbReq)
 	})
 	req.retryTestFn = retryUninitialized
 
-	return startHosts(ctx, rpcClient, req, req.JoinTimeout, pbReq)
+	return startHosts(ctx, rpcClient, req, pbReq)
 }
 
 // SystemExtend starts the engines on the supplied hosts and waits for them to
@@ -542,16 +532,15 @@ func SystemExtend(ctx context.Context, rpcClient UnaryInvoker, req *SystemExtend
 	}
 
 	pbReq := &mgmtpb.SystemExtendReq{
-		Hosts:       req.Hosts.String(),
-		Sys:         req.getSystem(rpcClient),
-		JoinTimeout: uint32(req.JoinTimeout.Seconds()),
+		Hosts: req.Hosts.String(),
+		Sys:   req.getSystem(rpcClient),
 	}
 	req.setRPC(func(ctx context.Context, conn *grpc.ClientConn) (proto.Message, error) {
 		return mgmtpb.NewMgmtSvcClient(conn).SystemExtend(ctx, pbReq)
 	})
 	req.retryTestFn = retryUninitialized
 
-	return startHosts(ctx, rpcClient, req, req.JoinTimeout, pbReq)
+	return startHosts(ctx, rpcClient, req, pbReq)
 }
 
 // SystemStartReq contains the inputs for the system start request.
@@ -560,6 +549,7 @@ type SystemStartReq struct {
 	msRequest
 	sysRequest
 	retryableRequest
+	serverTimeoutRequest
 	IgnoreAdminExcluded bool // Ignore AdminExcluded ranks in the Ranks/Hosts lists
 }
 
@@ -634,6 +624,7 @@ type SystemStopReq struct {
 	unaryRequest
 	msRequest
 	sysRequest
+	serverTimeoutRequest
 	Force               bool
 	Full                bool
 	IgnoreAdminExcluded bool // Ignore any ranks in the rank/host list in the AdminExcluded state
@@ -1035,6 +1026,7 @@ func LeaderQuery(ctx context.Context, rpcClient UnaryInvoker, req *LeaderQueryRe
 // RanksReq contains the parameters for a system ranks request.
 type RanksReq struct {
 	unaryRequest
+	serverTimeoutRequest
 	respReportCb HostResponseReportFn
 	Ranks        string `json:"ranks"`
 	Force        bool   `json:"force"`
@@ -1091,22 +1083,16 @@ func invokeRPCFanout(ctx context.Context, rpcClient UnaryInvoker, req *RanksReq)
 		return nil, err
 	}
 
+	// Every host answers or fails by the time the context ends.
 	rr := new(RanksResp)
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case hr := <-resps:
-			if hr == nil {
-				return rr, nil
-			}
-
-			req.reportResponse(hr)
-			if err := rr.addHostResponse(hr); err != nil {
-				return nil, err
-			}
+	for hr := range resps {
+		req.reportResponse(hr)
+		if err := rr.addHostResponse(hr); err != nil {
+			return nil, err
 		}
 	}
+
+	return rr, nil
 }
 
 // PrepShutdownRanks concurrently performs prep shutdown ranks across all hosts
@@ -1176,6 +1162,7 @@ type (
 	// StartEnginesReq contains the parameters for a start engines request.
 	StartEnginesReq struct {
 		unaryRequest
+		serverTimeoutRequest
 	}
 
 	// EngineResult contains the result of a start request for one engine.

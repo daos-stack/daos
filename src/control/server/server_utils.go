@@ -653,7 +653,7 @@ func createPublishFormatRequiredFunc(publish func(*events.RASEvent), hostname st
 
 func registerEngineEventCallbacks(srv *server, engine *EngineInstance) {
 	// Register callback to publish engine process exit events.
-	engine.OnInstanceExit(createPublishInstanceExitFunc(srv.pubSub.Publish, srv.hostname))
+	engine.OnInstanceExit(createPublishInstanceExitFunc(engine, srv.pubSub.Publish, srv.hostname))
 
 	engine.OnInstanceExit(func(_ context.Context, _ uint32, _ ranklist.Rank, _ uint64, _ error, _ int) error {
 		storageCfg := engine.runner.GetConfig().Storage
@@ -930,6 +930,7 @@ func getGrpcOpts(log logging.Logger, cfgTransport *security.TransportConfig, ldr
 		unaryErrorInterceptor,
 		unaryStatusInterceptor,
 		unaryVersionInterceptor(log),
+		unaryTimeoutInterceptor,
 	}
 	streamInterceptors := []grpc.StreamServerInterceptor{
 		streamErrorInterceptor,

@@ -18,7 +18,6 @@ import (
 
 	"github.com/daos-stack/daos/src/control/common/proto/convert"
 	ctlpb "github.com/daos-stack/daos/src/control/common/proto/ctl"
-	"github.com/daos-stack/daos/src/control/events"
 	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/lib/ranklist"
 	"github.com/daos-stack/daos/src/control/server/engine"
@@ -130,9 +129,9 @@ func (svc *ControlService) PrepShutdownRanks(ctx context.Context, req *ctlpb.Ran
 	return resp, nil
 }
 
-// memberStateResults returns system member results reflecting whether the state
-// of the given member is equivalent to the supplied desired state value.
-func (svc *ControlService) memberStateResults(instances []Engine, tgtState system.MemberState, okMsg, failMsg string) (system.MemberResults, error) {
+// memberStateResults returns the system member result that resultFn gives
+// for each instance with a rank.
+func (svc *ControlService) memberStateResults(instances []Engine, resultFn func(Engine, ranklist.Rank) *system.MemberResult) system.MemberResults {
 	results := make(system.MemberResults, 0, len(instances))
 	for _, ei := range instances {
 		rank, err := ei.GetRank()
@@ -141,19 +140,10 @@ func (svc *ControlService) memberStateResults(instances []Engine, tgtState syste
 			continue
 		}
 
-		state := ei.LocalState()
-		if state != tgtState {
-			results = append(results, system.NewMemberResult(rank, errors.New(failMsg),
-				system.MemberStateErrored))
-			continue
-		}
-
-		res := system.NewMemberResult(rank, nil, state)
-		res.Msg = okMsg
-		results = append(results, res)
+		results = append(results, resultFn(ei, rank))
 	}
 
-	return results, nil
+	return results
 }
 
 // Clear restart history for manually stopped ranks on this server. This prevents rate-limiting
@@ -174,9 +164,8 @@ func clearRankRestartHistory(mgr *engineRestartManager, instances []Engine) {
 // StopRanks implements the method defined for the Management Service.
 //
 // Stop data-plane instance(s) managed by control-plane identified by unique
-// rank(s). After attempting to stop instances through harness (when either all
-// instances are stopped or timeout has occurred), populate response results
-// based on local instance state.
+// rank(s). The response does not wait for the instances to exit: one that is
+// still running is reported as stopping, and the caller asks again.
 func (svc *ControlService) StopRanks(ctx context.Context, req *ctlpb.RanksReq) (*ctlpb.RanksResp, error) {
 	if req == nil {
 		return nil, errors.New("nil request")
@@ -195,10 +184,6 @@ func (svc *ControlService) StopRanks(ctx context.Context, req *ctlpb.RanksReq) (
 		return nil, err
 	}
 
-	// don't publish rank down events whilst performing controlled shutdown
-	svc.events.DisableEventIDs(events.RASEngineDied)
-	defer svc.events.EnableEventIDs(events.RASEngineDied)
-
 	for _, ei := range instances {
 		if !ei.IsStarted() {
 			continue
@@ -208,17 +193,19 @@ func (svc *ControlService) StopRanks(ctx context.Context, req *ctlpb.RanksReq) (
 		}
 	}
 
-	// ignore poll results as we gather state immediately after
-	pollFn := func(e Engine) bool { return !e.IsStarted() }
-	if err := pollInstanceState(ctx, instances, pollFn); err != nil {
-		return nil, errors.Wrap(err, "waiting for engines to stop")
-	}
-
-	results, err := svc.memberStateResults(instances, system.MemberStateStopped, "system stop",
-		"system stop: rank failed to stop")
-	if err != nil {
-		return nil, err
-	}
+	results := svc.memberStateResults(instances, func(ei Engine, rank ranklist.Rank) *system.MemberResult {
+		if ei.IsStarted() {
+			return system.NewMemberResult(rank, nil, system.MemberStateStopping)
+		}
+		state := ei.LocalState()
+		if state != system.MemberStateStopped {
+			return system.NewMemberResult(rank, errors.New("system stop: rank failed to stop"),
+				system.MemberStateErrored)
+		}
+		res := system.NewMemberResult(rank, nil, state)
+		res.Msg = "system stop"
+		return res
+	})
 	resp := &ctlpb.RanksResp{}
 	if err := convert.Types(results, &resp.Results); err != nil {
 		return nil, err
@@ -304,9 +291,9 @@ func (svc *ControlService) ResetFormatRanks(ctx context.Context, req *ctlpb.Rank
 // StartRanks implements the method defined for the Management Service.
 //
 // Start data-plane instance(s) managed by control-plane identified by unique
-// rank(s). After attempting to start instances through harness (when either all
-// instances are in ready state or timeout has occurred), populate response results
-// based on local instance state.
+// rank(s). The response waits for each instance to be ready or to exit, and
+// is sent ahead of the caller's deadline, if any, with an instance that is
+// still starting reported as such.
 func (svc *ControlService) StartRanks(ctx context.Context, req *ctlpb.RanksReq) (*ctlpb.RanksResp, error) {
 	if req == nil {
 		return nil, errors.New("nil request")
@@ -324,19 +311,21 @@ func (svc *ControlService) StartRanks(ctx context.Context, req *ctlpb.RanksReq) 
 		startInstance(ctx, ei)
 	}
 
-	// ignore poll results as we gather state immediately after
-	pollFn := func(e Engine) bool { return e.IsReady() }
-	if err := pollInstanceState(ctx, instances, pollFn); err != nil {
-		return nil, errors.Wrap(err, "waiting for engines to be ready to receive drpcs")
-	}
-
-	// instances will update state to "Started" through join or
-	// bootstrap in membership, here just make sure instances are "Ready"
-	results, err := svc.memberStateResults(instances, system.MemberStateReady, "system start",
-		"system start: rank failed to start")
-	if err != nil {
+	if err := awaitStartOutcome(ctx, instances); err != nil {
 		return nil, err
 	}
+
+	results := svc.memberStateResults(instances, func(ei Engine, rank ranklist.Rank) *system.MemberResult {
+		state := ei.LocalState()
+		if state == system.MemberStateReady || state == system.MemberStateStarting {
+			return system.NewMemberResult(rank, nil, state)
+		}
+		err := ei.lastErr()
+		if err == nil {
+			err = errors.New("system start: rank failed to start")
+		}
+		return system.NewMemberResult(rank, err, system.MemberStateErrored)
+	})
 	resp := &ctlpb.RanksResp{}
 	if err := convert.Types(results, &resp.Results); err != nil {
 		return nil, err
@@ -347,6 +336,30 @@ func (svc *ControlService) StartRanks(ctx context.Context, req *ctlpb.RanksReq) 
 	clearRankRestartHistory(svc.restartMgr, instances)
 
 	return resp, nil
+}
+
+// serverAnswerGrace is how long before its caller's deadline a server stops
+// waiting on engines and answers, for the answer to arrive in time.
+const serverAnswerGrace = time.Second
+
+// awaitStartOutcome waits for each instance to be ready, to await format or
+// to have exited, as only this server sees an engine exit. The wait ends
+// ahead of the caller's deadline, if any, without an error.
+func awaitStartOutcome(ctx context.Context, instances []Engine) error {
+	waitCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithDeadline(ctx, deadline.Add(-serverAnswerGrace))
+		defer cancel()
+	}
+
+	err := pollInstanceState(waitCtx, instances, func(e Engine) bool {
+		return e.IsReady() || e.isAwaitingFormat() || e.lastErr() != nil
+	})
+	if err != nil && ctx.Err() != nil {
+		return errors.Wrap(err, "waiting for engines to start")
+	}
+	return nil
 }
 
 // startInstance releases an instance held at the launch gate, or requests
@@ -364,7 +377,9 @@ func startInstance(ctx context.Context, ei Engine) {
 // StartEngines implements the method defined for the Management Service.
 //
 // Start every data-plane instance on this host, releasing any that are held
-// awaiting start. An instance awaiting format, or one that exits, is reported as such.
+// awaiting start, and wait for each to be ready, answering ahead of the
+// caller's deadline, if any. An instance awaiting format, or one that exits,
+// is reported as such.
 func (svc *ControlService) StartEngines(ctx context.Context, req *ctlpb.StartEnginesReq) (*ctlpb.StartEnginesResp, error) {
 	if req == nil {
 		return nil, errors.New("nil request")
@@ -375,11 +390,8 @@ func (svc *ControlService) StartEngines(ctx context.Context, req *ctlpb.StartEng
 		startInstance(ctx, ei)
 	}
 
-	pollFn := func(e Engine) bool {
-		return e.IsStarted() || e.isAwaitingFormat() || e.lastErr() != nil
-	}
-	if err := pollInstanceState(ctx, instances, pollFn); err != nil {
-		return nil, errors.Wrap(err, "waiting for engines to start")
+	if err := awaitStartOutcome(ctx, instances); err != nil {
+		return nil, err
 	}
 
 	resp := &ctlpb.StartEnginesResp{}

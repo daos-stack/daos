@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1219,17 +1220,8 @@ func TestServer_MgmtSvc_rpcFanout(t *testing.T) {
 			}
 
 			cmpOpts := []cmp.Option{
-				cmp.Comparer(func(a, b fmt.Stringer) bool {
-					switch {
-					case common.InterfaceIsNil(a) && common.InterfaceIsNil(b):
-						return true
-					case a != nil && common.InterfaceIsNil(b):
-						return a.String() == ""
-					case common.InterfaceIsNil(a) && b != nil:
-						return b.String() == ""
-					default:
-						return a.String() == b.String()
-					}
+				cmp.Comparer(func(a, b *ranklist.RankSet) bool {
+					return a.String() == b.String()
 				}),
 				cmp.Comparer(func(a, b systemRanksFunc) bool {
 					return fmt.Sprintf("%p", a) == fmt.Sprintf("%p", b)
@@ -1521,6 +1513,12 @@ func TestServer_MgmtSvc_SystemQuery(t *testing.T) {
 	}
 }
 
+func mockStartingRank(r uint32, n ...int32) *sharedpb.RankResult {
+	rr := mockRankSuccess("start", r, n...)
+	rr.State = stateString(system.MemberStateStarting)
+	return rr
+}
+
 func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 	hr := func(a int32, rrs ...*sharedpb.RankResult) *control.HostResponse {
 		return &control.HostResponse{
@@ -1545,7 +1543,10 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 	for name, tc := range map[string]struct {
 		req            *mgmtpb.SystemStartReq
 		members        system.Members
+		joinLater      system.Members
 		mResps         []*control.HostResponse
+		timeout        time.Duration
+		ctxTimeout     time.Duration
 		expMembers     system.Members
 		expResults     []*sharedpb.RankResult
 		expAbsentRanks string
@@ -1573,20 +1574,25 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 				mockMember(t, 3, 2, "stopped"),
 			},
 			mResps: []*control.HostResponse{
-				hr(1, mockRankFail("start", 0), mockRankSuccess("start", 1)),
-				hr(2, mockRankSuccess("start", 2), mockRankSuccess("start", 3)),
+				hr(1, mockRankFail("start", 0), mockStartingRank(1)),
+				hr(2, mockStartingRank(2), mockRankSuccess("start", 3)),
+			},
+			joinLater: system.Members{
+				mockMember(t, 1, 1, "joined"),
+				mockMember(t, 2, 2, "joined"),
+				mockMember(t, 3, 2, "joined"),
 			},
 			expResults: []*sharedpb.RankResult{
 				mockRankFail("start", 0, 1),
-				mockRankSuccess("start", 1, 1),
-				mockRankSuccess("start", 2, 2),
-				mockRankSuccess("start", 3, 2),
+				mockJoinedRank(1, 1),
+				mockJoinedRank(2, 2),
+				mockJoinedRank(3, 2),
 			},
 			expMembers: system.Members{
-				mockMember(t, 0, 1, "errored").WithInfo("start failed"),
-				mockMember(t, 1, 1, "ready"),
-				mockMember(t, 2, 2, "ready"),
-				mockMember(t, 3, 2, "ready"),
+				mockMember(t, 0, 1, "stopped"),
+				mockMember(t, 1, 1, "joined"),
+				mockMember(t, 2, 2, "joined"),
+				mockMember(t, 3, 2, "joined"),
 			},
 			expDispatched: expEventsStartFail("failed rank 0"),
 		},
@@ -1603,13 +1609,7 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 			},
 			expResults: []*sharedpb.RankResult{
 				mockRankFail("start", 0, 1),
-				mockRankSuccess("start", 1, 1),
-			},
-			expMembers: system.Members{
-				mockMember(t, 0, 1, "errored").WithInfo("start failed"),
-				mockMember(t, 1, 1, "joined"),
-				mockMember(t, 2, 2, "stopped"),
-				mockMember(t, 3, 2, "stopped"),
+				mockJoinedRank(1, 1),
 			},
 			expFanoutRanks: ranklist.MustCreateRankSet("0-1"),
 			expAbsentRanks: "4-9",
@@ -1621,20 +1621,14 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 				mockMember(t, 0, 1, "stopped"),
 				mockMember(t, 1, 1, "joined"),
 				mockMember(t, 2, 2, "stopped"),
-				mockMember(t, 3, 2, "stopped"),
+				mockMember(t, 3, 2, "joined"),
 			},
 			mResps: []*control.HostResponse{
 				hr(2, mockRankFail("start", 2), mockRankSuccess("start", 3)),
 			},
 			expResults: []*sharedpb.RankResult{
 				mockRankFail("start", 2, 2),
-				mockRankSuccess("start", 3, 2),
-			},
-			expMembers: system.Members{
-				mockMember(t, 0, 1, "stopped"),
-				mockMember(t, 1, 1, "joined"),
-				mockMember(t, 2, 2, "errored").WithInfo("start failed"),
-				mockMember(t, 3, 2, "ready"),
+				mockJoinedRank(3, 2),
 			},
 			expFanoutRanks: ranklist.MustCreateRankSet("2-3"),
 			expAbsentHosts: "10.0.0.[3-5]",
@@ -1650,43 +1644,137 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 			},
 			mResps: []*control.HostResponse{
 				hr(1, mockRankSuccess("start", 0), mockRankSuccess("start", 1)),
-				hr(2, mockRankSuccess("start", 2), mockRankSuccess("start", 3)),
+				hr(2, mockStartingRank(2), mockRankSuccess("start", 3)),
+			},
+			joinLater: system.Members{
+				mockMember(t, 2, 2, "joined"),
 			},
 			expResults: []*sharedpb.RankResult{
-				mockRankSuccess("start", 0, 1),
-				mockRankSuccess("start", 1, 1),
-				mockRankSuccess("start", 2, 2),
-				mockRankSuccess("start", 3, 2),
+				mockJoinedRank(0, 1),
+				mockJoinedRank(1, 1),
+				mockJoinedRank(2, 2),
+				mockJoinedRank(3, 2),
 			},
 			expMembers: system.Members{
 				mockMember(t, 0, 1, "joined"),
 				mockMember(t, 1, 1, "joined"),
-				mockMember(t, 2, 2, "ready"),
+				mockMember(t, 2, 2, "joined"),
 				mockMember(t, 3, 2, "joined"),
+			},
+		},
+		"unreachable host": {
+			req: &mgmtpb.SystemStartReq{},
+			members: system.Members{
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "joined"),
+				mockMember(t, 2, 2, "joined"),
+				mockMember(t, 3, 2, "stopped"),
+			},
+			mResps: []*control.HostResponse{
+				hr(1, mockRankSuccess("start", 0), mockRankSuccess("start", 1)),
+				{Addr: test.MockHostAddr(2).String(), Error: errors.New("connection refused")},
+			},
+			expResults: []*sharedpb.RankResult{
+				mockJoinedRank(0, 1),
+				mockJoinedRank(1, 1),
+				{
+					Rank: 2, Action: "start", Errored: true, Msg: "connection refused",
+					State: stateString(system.MemberStateUnresponsive),
+					Addr:  test.MockHostAddr(2).String(),
+				},
+				{
+					Rank: 3, Action: "start", Errored: true, Msg: "connection refused",
+					State: stateString(system.MemberStateUnresponsive),
+					Addr:  test.MockHostAddr(2).String(),
+				},
+			},
+			expDispatched: expEventsStartFail("failed ranks 2-3"),
+		},
+		"rank not joined in time": {
+			req:     &mgmtpb.SystemStartReq{},
+			timeout: time.Second,
+			members: system.Members{
+				mockMember(t, 0, 1, "stopped"),
+				mockMember(t, 1, 1, "stopped"),
+				mockMember(t, 2, 2, "stopped"),
+			},
+			mResps: []*control.HostResponse{
+				hr(1, mockStartingRank(0), mockStartingRank(1)),
+				hr(2, mockRankSuccess("start", 2)),
+			},
+			joinLater: system.Members{
+				mockMember(t, 0, 1, "joined"),
+			},
+			expResults: []*sharedpb.RankResult{
+				mockJoinedRank(0, 1),
+				{
+					Rank: 1, Action: "start", Errored: true, Msg: "not joined",
+					State: stateString(system.MemberStateStarting),
+					Addr:  test.MockHostAddr(1).String(),
+				},
+				{
+					Rank: 2, Action: "start", Errored: true, Msg: "not joined",
+					State: stateString(system.MemberStateReady),
+					Addr:  test.MockHostAddr(2).String(),
+				},
+			},
+			expMembers: system.Members{
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "stopped"),
+				mockMember(t, 2, 2, "stopped"),
+			},
+			expDispatched: expEventsStartFail("failed ranks 1-2"),
+		},
+		"caller gives up": {
+			req: &mgmtpb.SystemStartReq{},
+			members: system.Members{
+				mockMember(t, 0, 1, "stopped"),
+				mockMember(t, 1, 1, "stopped"),
+			},
+			mResps: []*control.HostResponse{
+				hr(1, mockStartingRank(0), mockStartingRank(1)),
+			},
+			ctxTimeout: 2 * instanceUpdateDelay,
+			expAPIErr:  context.DeadlineExceeded,
+		},
+		"check mode": {
+			req: &mgmtpb.SystemStartReq{CheckMode: true},
+			members: system.Members{
+				mockMember(t, 0, 1, "stopped"),
+			},
+			mResps: []*control.HostResponse{
+				hr(1, mockStartingRank(0)),
+			},
+			joinLater: system.Members{
+				mockMember(t, 0, 1, "checkerstarted"),
+			},
+			expResults: []*sharedpb.RankResult{
+				{
+					Rank: 0, Action: "start",
+					State: stateString(system.MemberStateCheckerStarted),
+					Addr:  test.MockHostAddr(1).String(),
+				},
+			},
+			expMembers: system.Members{
+				mockMember(t, 0, 1, "checkerstarted"),
 			},
 		},
 		"ignore admin-excluded ranks": {
 			req: &mgmtpb.SystemStartReq{},
 			members: system.Members{
-				mockMember(t, 0, 1, "stopped"),
-				mockMember(t, 1, 1, "stopped"),
+				mockMember(t, 0, 1, "joined"),
+				mockMember(t, 1, 1, "joined"),
 				mockMember(t, 2, 2, "adminexcluded"),
-				mockMember(t, 3, 2, "stopped"),
+				mockMember(t, 3, 2, "joined"),
 			},
 			mResps: []*control.HostResponse{
 				hr(1, mockRankSuccess("start", 0), mockRankSuccess("start", 1)),
 				hr(2, mockRankSuccess("start", 3)),
 			},
 			expResults: []*sharedpb.RankResult{
-				mockRankSuccess("start", 0, 1),
-				mockRankSuccess("start", 1, 1),
-				mockRankSuccess("start", 3, 2),
-			},
-			expMembers: system.Members{
-				mockMember(t, 0, 1, "ready"),
-				mockMember(t, 1, 1, "ready"),
-				mockMember(t, 2, 2, "adminexcluded"),
-				mockMember(t, 3, 2, "ready"),
+				mockJoinedRank(0, 1),
+				mockJoinedRank(1, 1),
+				mockJoinedRank(3, 2),
 			},
 			expFanoutRanks: ranklist.MustCreateRankSet("0-1,3"),
 		},
@@ -1721,23 +1809,17 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 			},
 			members: system.Members{
 				mockMember(t, 0, 1, "stopped"),
-				mockMember(t, 1, 1, "stopped"),
+				mockMember(t, 1, 1, "joined"),
 				mockMember(t, 2, 2, "adminexcluded"),
-				mockMember(t, 3, 2, "stopped"),
+				mockMember(t, 3, 2, "joined"),
 			},
 			mResps: []*control.HostResponse{
 				hr(1, mockRankSuccess("start", 1)),
 				hr(2, mockRankSuccess("start", 3)),
 			},
 			expResults: []*sharedpb.RankResult{
-				mockRankSuccess("start", 1, 1),
-				mockRankSuccess("start", 3, 2),
-			},
-			expMembers: system.Members{
-				mockMember(t, 0, 1, "stopped"),
-				mockMember(t, 1, 1, "ready"),
-				mockMember(t, 2, 2, "adminexcluded"),
-				mockMember(t, 3, 2, "ready"),
+				mockJoinedRank(1, 1),
+				mockJoinedRank(3, 2),
 			},
 			expFanoutRanks: ranklist.MustCreateRankSet("1,3"),
 		},
@@ -1750,19 +1832,13 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 				mockMember(t, 0, 1, "stopped"),
 				mockMember(t, 1, 1, "stopped"),
 				mockMember(t, 2, 2, "adminexcluded"),
-				mockMember(t, 3, 2, "stopped"),
+				mockMember(t, 3, 2, "joined"),
 			},
 			mResps: []*control.HostResponse{
 				hr(2, mockRankSuccess("start", 3)),
 			},
 			expResults: []*sharedpb.RankResult{
-				mockRankSuccess("start", 3, 2),
-			},
-			expMembers: system.Members{
-				mockMember(t, 0, 1, "stopped"),
-				mockMember(t, 1, 1, "stopped"),
-				mockMember(t, 2, 2, "adminexcluded"),
-				mockMember(t, 3, 2, "ready"),
+				mockJoinedRank(3, 2),
 			},
 			expFanoutRanks: ranklist.MustCreateRankSet("3"),
 		},
@@ -1800,17 +1876,40 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 			if tc.expFanoutRanks == nil {
 				tc.expFanoutRanks = getMemberRanks(tc.members)
 			}
+			// A start records nothing; only a join changes a member.
+			if tc.expMembers == nil {
+				tc.expMembers = tc.members
+			}
 
-			ctx, cancel := context.WithTimeout(test.Context(t), 200*time.Millisecond)
-			defer cancel()
-
-			ps := events.NewPubSub(ctx, log)
+			ps := events.NewPubSub(test.Context(t), log)
 			defer ps.Close()
 			svc.events = ps
 
 			subscriber := newMockSubscriber(1)
 			svc.events.Subscribe(events.RASTypeInfoOnly, subscriber)
 
+			if len(tc.joinLater) > 0 {
+				go func() {
+					time.Sleep(instanceUpdateDelay)
+					for _, m := range tc.joinLater {
+						if err := svc.sysdb.UpdateMember(m); err != nil {
+							t.Error(err)
+						}
+					}
+				}()
+			}
+
+			ctx := test.Context(t)
+			if tc.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = withRequestTimeout(ctx, tc.timeout)
+				defer cancel()
+			}
+			if tc.ctxTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.ctxTimeout)
+				defer cancel()
+			}
 			if tc.req != nil && tc.req.Sys == "" {
 				tc.req.Sys = build.DefaultSystemName
 			}
@@ -1830,7 +1929,7 @@ func TestServer_MgmtSvc_SystemStart(t *testing.T) {
 			ranksReqSent := mockInvoker.SentReqs[0].(*control.RanksReq)
 			test.AssertEqual(t, tc.expFanoutRanks.String(), ranksReqSent.Ranks, "")
 
-			<-ctx.Done()
+			time.Sleep(200 * time.Millisecond)
 
 			if diff := cmp.Diff(tc.expDispatched, subscriber.getRx(), defEvtCmpOpts...); diff != "" {
 				t.Fatalf("unexpected events dispatched (-want, +got)\n%s\n", diff)
@@ -1979,6 +2078,7 @@ func TestServer_MgmtSvc_SystemInitialize(t *testing.T) {
 		hasPool    bool
 		joinLater  system.Members
 		mResps     []*control.HostResponse
+		timeout    time.Duration
 		ctxTimeout time.Duration
 		expResults []*sharedpb.RankResult
 		expErr     error
@@ -2007,8 +2107,9 @@ func TestServer_MgmtSvc_SystemInitialize(t *testing.T) {
 			expErr:  FaultSystemInitialized(1),
 		},
 		"rerun after partial join": {
-			req:    &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 5},
-			mResps: []*control.HostResponse{mockStartEnginesResp(1, 0, 1), mockStartEnginesResp(2, 2, 3)},
+			req:     &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]"},
+			timeout: 5 * time.Second,
+			mResps:  []*control.HostResponse{mockStartEnginesResp(1, 0, 1), mockStartEnginesResp(2, 2, 3)},
 			members: system.Members{
 				mockMember(t, 0, 1, "joined"),
 				mockMember(t, 1, 1, "joined"),
@@ -2039,7 +2140,8 @@ func TestServer_MgmtSvc_SystemInitialize(t *testing.T) {
 			},
 		},
 		"started engine without uuid is reported": {
-			req: &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.1", JoinTimeout: 5},
+			req:     &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.1"},
+			timeout: 5 * time.Second,
 			mResps: []*control.HostResponse{{
 				Addr: test.MockHostAddr(1).String(),
 				Message: &ctlpb.StartEnginesResp{Results: []*ctlpb.EngineResult{
@@ -2049,7 +2151,8 @@ func TestServer_MgmtSvc_SystemInitialize(t *testing.T) {
 			expResults: []*sharedpb.RankResult{mockHostFailure(1)},
 		},
 		"host awaiting format is reported without waiting": {
-			req: &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 5},
+			req:     &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]"},
+			timeout: 5 * time.Second,
 			mResps: []*control.HostResponse{
 				mockStartEnginesResp(1, 0),
 				{
@@ -2068,7 +2171,8 @@ func TestServer_MgmtSvc_SystemInitialize(t *testing.T) {
 			},
 		},
 		"host whose engine exits is reported without waiting": {
-			req: &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 5},
+			req:     &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]"},
+			timeout: 5 * time.Second,
 			mResps: []*control.HostResponse{
 				mockStartEnginesResp(1, 0),
 				{
@@ -2090,8 +2194,9 @@ func TestServer_MgmtSvc_SystemInitialize(t *testing.T) {
 			},
 		},
 		"engines join under another control address": {
-			req:    &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.1", JoinTimeout: 5},
-			mResps: []*control.HostResponse{mockStartEnginesResp(1, 0, 1)},
+			req:     &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.1"},
+			timeout: 5 * time.Second,
+			mResps:  []*control.HostResponse{mockStartEnginesResp(1, 0, 1)},
 			joinLater: system.Members{
 				mockMember(t, 0, 3, "joined"),
 				mockMember(t, 1, 3, "joined"),
@@ -2101,8 +2206,9 @@ func TestServer_MgmtSvc_SystemInitialize(t *testing.T) {
 			},
 		},
 		"engines join": {
-			req:    &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 5},
-			mResps: []*control.HostResponse{mockStartEnginesResp(1, 0, 1), mockStartEnginesResp(2, 2, 3)},
+			req:     &mgmtpb.SystemInitializeReq{Hosts: "10.0.0.[1-2]"},
+			timeout: 5 * time.Second,
+			mResps:  []*control.HostResponse{mockStartEnginesResp(1, 0, 1), mockStartEnginesResp(2, 2, 3)},
 			joinLater: system.Members{
 				mockMember(t, 0, 1, "joined"),
 				mockMember(t, 1, 1, "joined"),
@@ -2137,6 +2243,11 @@ func TestServer_MgmtSvc_SystemInitialize(t *testing.T) {
 			}
 
 			ctx := test.Context(t)
+			if tc.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = withRequestTimeout(ctx, tc.timeout)
+				defer cancel()
+			}
 			if tc.ctxTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, tc.ctxTimeout)
@@ -2160,6 +2271,7 @@ func TestServer_MgmtSvc_SystemExtend(t *testing.T) {
 		req        *mgmtpb.SystemExtendReq
 		members    system.Members
 		mResps     []*control.HostResponse
+		timeout    time.Duration
 		expResults []*sharedpb.RankResult
 		expErr     error
 	}{
@@ -2168,7 +2280,8 @@ func TestServer_MgmtSvc_SystemExtend(t *testing.T) {
 			expErr: FaultSystemNotInitialized(),
 		},
 		"host unreachable": {
-			req: &mgmtpb.SystemExtendReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 1},
+			req:     &mgmtpb.SystemExtendReq{Hosts: "10.0.0.[1-2]"},
+			timeout: time.Second,
 			members: system.Members{
 				mockMember(t, 0, 1, "joined"),
 				mockMember(t, 1, 1, "joined"),
@@ -2182,7 +2295,8 @@ func TestServer_MgmtSvc_SystemExtend(t *testing.T) {
 			},
 		},
 		"engines do not all join": {
-			req: &mgmtpb.SystemExtendReq{Hosts: "10.0.0.[1-2]", JoinTimeout: 1},
+			req:     &mgmtpb.SystemExtendReq{Hosts: "10.0.0.[1-2]"},
+			timeout: time.Second,
 			members: system.Members{
 				mockMember(t, 0, 1, "joined"),
 				mockMember(t, 1, 1, "joined"),
@@ -2202,7 +2316,13 @@ func TestServer_MgmtSvc_SystemExtend(t *testing.T) {
 			svc := mgmtSystemTestSetup(t, log, tc.members, tc.mResps)
 			tc.req.Sys = build.DefaultSystemName
 
-			gotResp, gotErr := svc.SystemExtend(test.Context(t), tc.req)
+			ctx := test.Context(t)
+			if tc.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = withRequestTimeout(ctx, tc.timeout)
+				defer cancel()
+			}
+			gotResp, gotErr := svc.SystemExtend(ctx, tc.req)
 			test.CmpErr(t, tc.expErr, gotErr)
 			if tc.expErr != nil {
 				return
@@ -2213,6 +2333,82 @@ func TestServer_MgmtSvc_SystemExtend(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mockStoppingRank(r uint32, n ...int32) *sharedpb.RankResult {
+	rr := mockRankSuccess("stop", r, n...)
+	rr.State = stateString(system.MemberStateStopping)
+	return rr
+}
+
+// mockHostInvoker answers each host with its own responses in turn, the
+// last of them again on every later request.
+type mockHostInvoker struct {
+	*control.MockInvoker
+	sync.Mutex
+	answers map[string][]mockHostAnswer
+}
+
+type mockHostAnswer struct {
+	resp  *control.HostResponse
+	delay time.Duration
+}
+
+// newMockHostInvoker takes the responses to successive requests, and
+// optionally a delay for each.
+func newMockHostInvoker(log logging.Logger, resps [][]*control.HostResponse, delays [][]time.Duration) *mockHostInvoker {
+	mi := &mockHostInvoker{
+		MockInvoker: control.NewMockInvoker(log, nil),
+		answers:     make(map[string][]mockHostAnswer),
+	}
+	for i, hrs := range resps {
+		for j, hr := range hrs {
+			answer := mockHostAnswer{resp: hr}
+			if len(delays) > i && len(delays[i]) > j {
+				answer.delay = delays[i][j]
+			}
+			mi.answers[hr.Addr] = append(mi.answers[hr.Addr], answer)
+		}
+	}
+
+	return mi
+}
+
+func (mi *mockHostInvoker) InvokeUnaryRPCAsync(ctx context.Context, req control.UnaryRequest) (control.HostResponseChan, error) {
+	mi.Lock()
+	defer mi.Unlock()
+
+	mi.SentReqs = append(mi.SentReqs, req)
+
+	hosts := req.(*control.RanksReq).HostList
+	responses := make(control.HostResponseChan, len(hosts))
+	var wg sync.WaitGroup
+	for _, host := range hosts {
+		answers := mi.answers[host]
+		if len(answers) == 0 {
+			return nil, errors.Errorf("no response provided for host %s", host)
+		}
+		if len(answers) > 1 {
+			mi.answers[host] = answers[1:]
+		}
+
+		wg.Add(1)
+		go func(answer mockHostAnswer) {
+			defer wg.Done()
+			select {
+			case <-time.After(answer.delay):
+				responses <- answer.resp
+			case <-ctx.Done():
+				responses <- &control.HostResponse{Addr: answer.resp.Addr, Error: ctx.Err()}
+			}
+		}(answers[0])
+	}
+	go func() {
+		wg.Wait()
+		close(responses)
+	}()
+
+	return responses, nil
 }
 
 func TestServer_MgmtSvc_SystemStop(t *testing.T) {
@@ -2274,6 +2470,9 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 		req            *mgmtpb.SystemStopReq
 		members        system.Members
 		mResps         [][]*control.HostResponse
+		mDelays        [][]time.Duration
+		timeout        time.Duration
+		ctxTimeout     time.Duration
 		expMembers     func() system.Members
 		expResults     []*sharedpb.RankResult
 		expAbsentRanks string
@@ -2308,8 +2507,121 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 			expResults:     rankResStopFail,
 			expMembers:     expMembersStopFail,
 			expDispatched:  expEventsStopFail("stop"),
-			expInvokeCount: 2,
+			expInvokeCount: 3, // prep, then each host is asked to stop
 			expFanoutRanks: ranklist.MustCreateRankSet("0-1,3"),
+		},
+		"ranks stop on a later ask": {
+			req: &mgmtpb.SystemStopReq{Force: true},
+			mResps: [][]*control.HostResponse{
+				{
+					hr(1, mockRankSuccess("stop", 0), mockStoppingRank(1)),
+					hr(2, mockStoppingRank(3)),
+				},
+				{
+					hr(1, mockRankSuccess("stop", 1)),
+					hr(2, mockRankSuccess("stop", 3)),
+				},
+			},
+			expResults: rankResStopSuccess,
+			expMembers: func() system.Members {
+				return system.Members{
+					mockMember(t, 0, 1, "stopped"),
+					mockMember(t, 1, 1, "stopped"),
+					mockMember(t, 3, 2, "stopped"),
+				}
+			},
+			expInvokeCount: 4, // each host is asked twice
+			expFanoutRanks: ranklist.MustCreateRankSet("0-1,3"),
+		},
+		"ranks still running at timeout": {
+			req: &mgmtpb.SystemStopReq{Force: true},
+			// Between the second ask and what would be the third.
+			timeout: 3 * instanceUpdateDelay / 2,
+			mResps: [][]*control.HostResponse{
+				{
+					hr(1, mockRankSuccess("stop", 0), mockStoppingRank(1)),
+					hr(2, mockStoppingRank(3)),
+				},
+				{
+					hr(1, mockStoppingRank(1)),
+					hr(2, mockStoppingRank(3)),
+				},
+			},
+			expResults: []*sharedpb.RankResult{
+				mockRankSuccess("stop", 0, 1),
+				{
+					Rank: 1, Action: "stop", Errored: true, Msg: "still running",
+					State: stateString(system.MemberStateStopping),
+					Addr:  test.MockHostAddr(1).String(),
+				},
+				{
+					Rank: 3, Action: "stop", Errored: true, Msg: "still running",
+					State: stateString(system.MemberStateStopping),
+					Addr:  test.MockHostAddr(2).String(),
+				},
+			},
+			expMembers: func() system.Members {
+				return system.Members{
+					mockMember(t, 0, 1, "stopped"),
+					mockMember(t, 1, 1, "stopping"),
+					mockMember(t, 3, 2, "stopping"),
+				}
+			},
+			expDispatched: func() []string {
+				e := newSystemStopFailedEvent("stop", "failed ranks 1,3")
+				e.Timestamp = ""
+				return []string{e.String()}
+			}(),
+			expInvokeCount: 4, // each host is asked twice
+			expFanoutRanks: ranklist.MustCreateRankSet("0-1,3"),
+		},
+		"host does not answer in time": {
+			req:     &mgmtpb.SystemStopReq{Force: true},
+			timeout: time.Second,
+			mResps: [][]*control.HostResponse{
+				{
+					hr(1, mockRankSuccess("stop", 0), mockStoppingRank(1)),
+					hr(2, mockRankSuccess("stop", 3)),
+				},
+				{
+					hr(1, mockRankSuccess("stop", 1)),
+				},
+			},
+			mDelays: [][]time.Duration{{0, time.Hour}},
+			expResults: []*sharedpb.RankResult{
+				mockRankSuccess("stop", 0, 1),
+				mockRankSuccess("stop", 1, 1),
+				{
+					Rank: 3, Action: "stop", Errored: true, Msg: "no answer from server",
+					State: stateString(system.MemberStateUnresponsive),
+					Addr:  test.MockHostAddr(2).String(),
+				},
+			},
+			expMembers: func() system.Members {
+				return system.Members{
+					mockMember(t, 0, 1, "stopped"),
+					mockMember(t, 1, 1, "stopped"),
+					mockMember(t, 3, 2, "joined"),
+				}
+			},
+			expDispatched: func() []string {
+				e := newSystemStopFailedEvent("stop", "failed rank 3")
+				e.Timestamp = ""
+				return []string{e.String()}
+			}(),
+			expInvokeCount: 3, // the host that answers is asked again
+			expFanoutRanks: ranklist.MustCreateRankSet("0-1,3"),
+		},
+		"caller gives up": {
+			req: &mgmtpb.SystemStopReq{Force: true},
+			mResps: [][]*control.HostResponse{
+				{
+					hr(1, mockStoppingRank(0), mockStoppingRank(1)),
+					hr(2, mockStoppingRank(3)),
+				},
+			},
+			ctxTimeout: 2 * instanceUpdateDelay,
+			expAPIErr:  context.DeadlineExceeded,
 		},
 		"stop some ranks": {
 			req: &mgmtpb.SystemStopReq{Ranks: "0,1", Force: true},
@@ -2343,7 +2655,7 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 					mockMember(t, 3, 2, "stopped"),
 				}
 			},
-			expInvokeCount: 1, // prep should not be called
+			expInvokeCount: 2, // prep should not be called
 			expFanoutRanks: ranklist.MustCreateRankSet("0-1,3"),
 		},
 		"full system stop": {
@@ -2357,7 +2669,7 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 					mockMember(t, 3, 2, "stopped"),
 				}
 			},
-			expInvokeCount: 2, // prep should be called
+			expInvokeCount: 3, // prep should be called
 			expFanoutRanks: ranklist.MustCreateRankSet("0-1,3"),
 		},
 		"full system stop; partial ranks in req": {
@@ -2399,7 +2711,7 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 					mockMember(t, 3, 2, "stopped"),
 				}
 			},
-			expInvokeCount: 1, // prep should not be called
+			expInvokeCount: 2, // prep should not be called
 			expFanoutRanks: ranklist.MustCreateRankSet("0-1,3"),
 		},
 		"stop with admin-excluded ranks": {
@@ -2412,8 +2724,7 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 			},
 			mResps: [][]*control.HostResponse{
 				{
-					hr(1, mockRankSuccess("stop", 0)),
-					hr(1, mockRankSuccess("stop", 1)),
+					hr(1, mockRankSuccess("stop", 0), mockRankSuccess("stop", 1)),
 					hr(2, mockRankSuccess("stop", 3)),
 				},
 			},
@@ -2430,7 +2741,7 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 					mockMember(t, 3, 2, "stopped"),
 				}
 			},
-			expInvokeCount: 1,
+			expInvokeCount: 2,
 			expFanoutRanks: ranklist.MustCreateRankSet("0-1,3"),
 		},
 		"requested admin-excluded ranks": {
@@ -2487,7 +2798,7 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 					mockMember(t, 3, 2, "stopped"),
 				}
 			},
-			expInvokeCount: 1,
+			expInvokeCount: 2,
 			expFanoutRanks: ranklist.MustCreateRankSet("1,3"),
 		},
 		"ignore requested admin-excluded ranks (hosts)": {
@@ -2537,17 +2848,27 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 				}
 			}
 			svc := mgmtSystemTestSetup(t, log, tc.members, tc.mResps...)
+			mi := newMockHostInvoker(log, tc.mResps, tc.mDelays)
+			svc.rpcClient = mi
 
-			ctx, cancel := context.WithTimeout(test.Context(t), 200*time.Millisecond)
-			defer cancel()
-
-			ps := events.NewPubSub(ctx, log)
+			ps := events.NewPubSub(test.Context(t), log)
 			svc.events = ps
 			defer ps.Close()
 
 			subscriber := newMockSubscriber(1)
 			svc.events.Subscribe(events.RASTypeInfoOnly, subscriber)
 
+			ctx := test.Context(t)
+			if tc.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = withRequestTimeout(ctx, tc.timeout)
+				defer cancel()
+			}
+			if tc.ctxTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.ctxTimeout)
+				defer cancel()
+			}
 			if tc.req != nil && tc.req.Sys == "" {
 				tc.req.Sys = build.DefaultSystemName
 			}
@@ -2563,20 +2884,20 @@ func TestServer_MgmtSvc_SystemStop(t *testing.T) {
 			test.AssertEqual(t, tc.expAbsentRanks, gotResp.Absentranks, "absent ranks")
 
 			if tc.expInvokeCount > 0 {
-				mockInvoker := svc.rpcClient.(*control.MockInvoker)
-				test.AssertEqual(t, tc.expInvokeCount, len(mockInvoker.SentReqs), "fanoutRequests sent")
-				ranksReqSent := mockInvoker.SentReqs[0].(*control.RanksReq)
-				test.AssertEqual(t, tc.expFanoutRanks.String(), ranksReqSent.Ranks, "")
+				ranksSent := ranklist.NewRankSet()
+				for _, sent := range mi.SentReqs {
+					ranksSent.Merge(ranklist.MustCreateRankSet(sent.(*control.RanksReq).Ranks))
+				}
+				test.AssertEqual(t, tc.expFanoutRanks.String(), ranksSent.String(), "")
 			}
 
-			<-ctx.Done()
+			time.Sleep(200 * time.Millisecond)
 
 			if diff := cmp.Diff(tc.expDispatched, subscriber.getRx(), defEvtCmpOpts...); diff != "" {
 				t.Fatalf("unexpected events dispatched (-want, +got)\n%s\n", diff)
 			}
 
-			mi := svc.rpcClient.(*control.MockInvoker)
-			test.AssertEqual(t, tc.expInvokeCount, mi.GetInvokeCount(), "rpc client invoke count")
+			test.AssertEqual(t, tc.expInvokeCount, len(mi.SentReqs), "rpc client invoke count")
 		})
 	}
 }

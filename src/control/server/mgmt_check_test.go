@@ -12,6 +12,7 @@ import (
 	"net"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -2392,6 +2393,7 @@ func TestServer_mgmtSvc_SystemCheckEnable(t *testing.T) {
 		members    system.Members
 		enabled    bool
 		mResps     []*control.HostResponse
+		joinLater  system.Members
 		expErr     error
 		expStatus  daos.Status
 		expEnabled bool
@@ -2418,6 +2420,10 @@ func TestServer_mgmtSvc_SystemCheckEnable(t *testing.T) {
 			mResps: []*control.HostResponse{
 				hr(1, mockRankSuccess("start", 0, 1), mockRankSuccess("start", 1, 1)),
 			},
+			joinLater: system.Members{
+				mockMember(t, 0, 1, "checkerstarted"),
+				mockMember(t, 1, 1, "checkerstarted"),
+			},
 			expEnabled: true,
 		},
 		"nothing to start": {
@@ -2435,6 +2441,16 @@ func TestServer_mgmtSvc_SystemCheckEnable(t *testing.T) {
 				if err := svc.enableChecker(); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if len(tc.joinLater) > 0 {
+				go func() {
+					time.Sleep(instanceUpdateDelay)
+					for _, m := range tc.joinLater {
+						if err := svc.sysdb.UpdateMember(m); err != nil {
+							t.Error(err)
+						}
+					}
+				}()
 			}
 
 			resp, gotErr := svc.SystemCheckEnable(test.Context(t), &mgmtpb.CheckEnableReq{Sys: build.DefaultSystemName})

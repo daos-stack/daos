@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"google.golang.org/protobuf/proto"
 
 	mgmtpb "github.com/daos-stack/daos/src/control/common/proto/mgmt"
 	sharedpb "github.com/daos-stack/daos/src/control/common/proto/shared"
@@ -309,8 +310,7 @@ func TestDmg_SystemCommands(t *testing.T) {
 			"system initialize -l foo-[1-4] --timeout 90s",
 			strings.Join([]string{
 				printRequest(t, &control.SystemInitializeReq{
-					Hosts:       *hostlist.MustCreateSet("foo-[1-4]"),
-					JoinTimeout: 90 * time.Second,
+					Hosts: *hostlist.MustCreateSet("foo-[1-4]"),
 				}),
 			}, " "),
 			nil,
@@ -639,6 +639,53 @@ func TestDmg_leaderQueryCmd(t *testing.T) {
 
 			gotErr := leaderQueryCmd.Execute(nil)
 			test.CmpErr(t, tc.expErr, gotErr)
+		})
+	}
+}
+
+func TestDmg_SystemCommands_timeout(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cmd        string
+		resp       proto.Message
+		expTimeout time.Duration
+	}{
+		"system stop": {
+			cmd:  "system stop",
+			resp: new(mgmtpb.SystemStopResp),
+		},
+		"system stop with timeout": {
+			cmd:        "system stop --timeout 90s",
+			resp:       new(mgmtpb.SystemStopResp),
+			expTimeout: 90 * time.Second,
+		},
+		"system start with timeout": {
+			cmd:        "system start --timeout 90s",
+			resp:       new(mgmtpb.SystemStartResp),
+			expTimeout: 90 * time.Second,
+		},
+		"system initialize with timeout": {
+			cmd:        "system initialize -l foo-[1-4] --timeout 90s",
+			resp:       new(mgmtpb.SystemInitializeResp),
+			expTimeout: 90 * time.Second,
+		},
+		"system extend with timeout": {
+			cmd:        "system extend -l foo-[1-4] --timeout 90s",
+			resp:       new(mgmtpb.SystemExtendResp),
+			expTimeout: 90 * time.Second,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			mi := control.NewMockInvoker(log, &control.MockInvokerConfig{
+				UnaryResponse: control.MockMSResponse("10.0.0.1:10001", nil, tc.resp),
+			})
+
+			if err := runCmd(t, tc.cmd, log, mi); err != nil {
+				t.Fatal(err)
+			}
+			test.AssertEqual(t, tc.expTimeout, mi.GetRequestTimeout(0), "request timeout")
 		})
 	}
 }

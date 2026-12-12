@@ -9,13 +9,18 @@ package control
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/pkg/errors"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 
+	"github.com/daos-stack/daos/src/control/build"
+	pbUtil "github.com/daos-stack/daos/src/control/common/proto"
 	ctlpb "github.com/daos-stack/daos/src/control/common/proto/ctl"
 	mgmtpb "github.com/daos-stack/daos/src/control/common/proto/mgmt"
 	sharedpb "github.com/daos-stack/daos/src/control/common/proto/shared"
@@ -338,9 +343,43 @@ func TestControl_StopRanks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		uErr    error
 		uResps  []*HostResponse
+		uDelays []time.Duration
+		timeout time.Duration
 		expResp *RanksResp
 		expErr  error
 	}{
+		"one host does not answer in time": {
+			uResps: []*HostResponse{
+				{
+					Addr: "host1",
+					Message: &mgmtpb.SystemStopResp{
+						Results: []*sharedpb.RankResult{
+							{
+								Rank: 0, Action: "stop",
+								State: system.MemberStateStopped.String(),
+							},
+							{
+								Rank: 1, Action: "stop",
+								State: system.MemberStateStopped.String(),
+							},
+						},
+					},
+				},
+				{
+					Addr:    "host2",
+					Message: &mgmtpb.SystemStopResp{},
+				},
+			},
+			uDelays: []time.Duration{0, time.Hour},
+			timeout: 100 * time.Millisecond,
+			expResp: &RanksResp{
+				RankResults: system.MemberResults{
+					{Rank: 0, Action: "stop", State: system.MemberStateStopped},
+					{Rank: 1, Action: "stop", State: system.MemberStateStopped},
+				},
+				HostErrorsResp: MockHostErrorsResp(t, &MockHostError{"host2", "context deadline exceeded"}),
+			},
+		},
 		"local failure": {
 			uErr:   errors.New("local failed"),
 			expErr: errors.New("local failed"),
@@ -419,11 +458,21 @@ func TestControl_StopRanks(t *testing.T) {
 			defer test.ShowBufferOnFailure(t, buf)
 
 			mi := NewMockInvoker(log, &MockInvokerConfig{
-				UnaryError:    tc.uErr,
-				UnaryResponse: &UnaryResponse{Responses: tc.uResps},
+				UnaryError:          tc.uErr,
+				UnaryResponse:       &UnaryResponse{Responses: tc.uResps},
+				UnaryResponseDelays: [][]time.Duration{tc.uDelays},
 			})
 
-			gotResp, gotErr := StopRanks(test.Context(t), mi, &RanksReq{Ranks: "0-3", Force: true})
+			ctx := test.Context(t)
+			if tc.timeout != 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
+				defer cancel()
+			}
+			req := &RanksReq{Ranks: "0-3", Force: true}
+			req.SetHostList([]string{"host1", "host2"})
+
+			gotResp, gotErr := StopRanks(ctx, mi, req)
 			test.CmpErr(t, tc.expErr, gotErr)
 			if tc.expErr != nil {
 				return
@@ -756,8 +805,160 @@ func TestControl_SystemQuery(t *testing.T) {
 	}
 }
 
-func mockInitializeReq(joinTimeout time.Duration) *SystemInitializeReq {
-	req := &SystemInitializeReq{JoinTimeout: joinTimeout}
+func TestControl_serverTimeoutRequest_noDefaultTimeout(t *testing.T) {
+	for name, req := range map[string]UnaryRequest{
+		"system stop":       new(SystemStopReq),
+		"system start":      new(SystemStartReq),
+		"system initialize": new(SystemInitializeReq),
+		"system extend":     new(SystemExtendReq),
+		"rank fan-out":      new(RanksReq),
+		"start engines":     new(StartEnginesReq),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := setDeadlineIfUnset(test.Context(t), req)
+			defer cancel()
+
+			if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+				t.Fatalf("expected no deadline, got %s", deadline)
+			}
+		})
+	}
+}
+
+// timeoutTestSvc answers the requests whose timeout the server enforces.
+type timeoutTestSvc struct {
+	mgmtpb.UnimplementedMgmtSvcServer
+}
+
+func (timeoutTestSvc) SystemStop(context.Context, *mgmtpb.SystemStopReq) (*mgmtpb.SystemStopResp, error) {
+	return new(mgmtpb.SystemStopResp), nil
+}
+
+func (timeoutTestSvc) SystemStart(context.Context, *mgmtpb.SystemStartReq) (*mgmtpb.SystemStartResp, error) {
+	return new(mgmtpb.SystemStartResp), nil
+}
+
+func (timeoutTestSvc) SystemInitialize(context.Context, *mgmtpb.SystemInitializeReq) (*mgmtpb.SystemInitializeResp, error) {
+	return new(mgmtpb.SystemInitializeResp), nil
+}
+
+func (timeoutTestSvc) SystemExtend(context.Context, *mgmtpb.SystemExtendReq) (*mgmtpb.SystemExtendResp, error) {
+	return new(mgmtpb.SystemExtendResp), nil
+}
+
+func (timeoutTestSvc) SystemQuery(context.Context, *mgmtpb.SystemQueryReq) (*mgmtpb.SystemQueryResp, error) {
+	return new(mgmtpb.SystemQueryResp), nil
+}
+
+func TestControl_System_ServerTimeout(t *testing.T) {
+	// The client sends no request without a version to put in its headers.
+	defer func(version string) { build.DaosVersion = version }(build.DaosVersion)
+	build.DaosVersion = "1.2.3"
+
+	for name, tc := range map[string]struct {
+		invoke    func(context.Context, UnaryInvoker) error
+		expHeader []string
+	}{
+		"stop": {
+			invoke: func(ctx context.Context, client UnaryInvoker) error {
+				_, err := SystemStop(ctx, client, new(SystemStopReq))
+				return err
+			},
+		},
+		"stop with timeout": {
+			invoke: func(ctx context.Context, client UnaryInvoker) error {
+				req := new(SystemStopReq)
+				req.SetTimeout(90 * time.Second)
+				_, err := SystemStop(ctx, client, req)
+				return err
+			},
+			expHeader: []string{"1m30s"},
+		},
+		"start with timeout": {
+			invoke: func(ctx context.Context, client UnaryInvoker) error {
+				req := new(SystemStartReq)
+				req.SetTimeout(90 * time.Second)
+				_, err := SystemStart(ctx, client, req)
+				return err
+			},
+			expHeader: []string{"1m30s"},
+		},
+		"initialize with timeout": {
+			invoke: func(ctx context.Context, client UnaryInvoker) error {
+				_, err := SystemInitialize(ctx, client, mockInitializeReq(90*time.Second))
+				return err
+			},
+			expHeader: []string{"1m30s"},
+		},
+		"extend with timeout": {
+			invoke: func(ctx context.Context, client UnaryInvoker) error {
+				req := new(SystemExtendReq)
+				req.SetTimeout(90 * time.Second)
+				req.Hosts.Replace(hostlist.MustCreateSet("10.0.0.[1-2]"))
+				_, err := SystemExtend(ctx, client, req)
+				return err
+			},
+			expHeader: []string{"1m30s"},
+		},
+		"timeout of a request that the client times out": {
+			invoke: func(ctx context.Context, client UnaryInvoker) error {
+				req := new(SystemQueryReq)
+				req.SetTimeout(90 * time.Second)
+				_, err := SystemQuery(ctx, client, req)
+				return err
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			gotMD := make(chan metadata.MD, 1)
+			srv := grpc.NewServer(grpc.UnaryInterceptor(
+				func(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
+					md, _ := metadata.FromIncomingContext(ctx)
+					gotMD <- md
+					return handler(ctx, req)
+				}))
+			mgmtpb.RegisterMgmtSvcServer(srv, timeoutTestSvc{})
+
+			lis, err := net.Listen("tcp", "localhost:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lis.Close()
+
+			go srv.Serve(lis)
+			defer srv.Stop()
+
+			clientCfg := DefaultConfig()
+			clientCfg.TransportConfig.AllowInsecure = true
+			clientCfg.HostList = []string{lis.Addr().String()}
+			client := NewClient(
+				WithConfig(clientCfg),
+				WithClientLogger(log),
+				WithClientComponent(build.ComponentAdmin),
+			)
+
+			if err := tc.invoke(test.Context(t), client); err != nil {
+				t.Fatal(err)
+			}
+
+			md := <-gotMD
+			if diff := cmp.Diff(tc.expHeader, md.Get(pbUtil.RequestTimeoutHeader)); diff != "" {
+				t.Fatalf("unexpected timeout header (-want, +got):\n%s\n", diff)
+			}
+			// The timeout must not displace the caller's identity.
+			if diff := cmp.Diff([]string{"admin"}, md.Get(build.DaosComponentHeader)); diff != "" {
+				t.Fatalf("unexpected component header (-want, +got):\n%s\n", diff)
+			}
+		})
+	}
+}
+
+func mockInitializeReq(timeout time.Duration) *SystemInitializeReq {
+	req := &SystemInitializeReq{}
+	req.SetTimeout(timeout)
 	req.Hosts.Replace(hostlist.MustCreateSet("10.0.0.[1-2]"))
 	return req
 }
@@ -777,18 +978,14 @@ func TestControl_SystemInitialize(t *testing.T) {
 			expErr: errors.New("nil *control.SystemInitializeReq request"),
 		},
 		"no hosts": {
-			req:    &SystemInitializeReq{JoinTimeout: time.Minute},
+			req:    &SystemInitializeReq{},
 			expErr: errors.New("no hosts specified"),
 		},
-		"negative join timeout": {
+		"negative timeout": {
 			req:    mockInitializeReq(-time.Minute),
-			expErr: errors.New("join timeout must be at least 1s"),
+			expErr: errors.New("timeout must not be negative"),
 		},
-		"sub-second join timeout": {
-			req:    mockInitializeReq(500 * time.Millisecond),
-			expErr: errors.New("join timeout must be at least 1s"),
-		},
-		"no join timeout": {
+		"no timeout": {
 			req: mockInitializeReq(0),
 			uResp: MockMSResponse("10.0.0.1:10001", nil, &mgmtpb.SystemInitializeResp{
 				Results: []*sharedpb.RankResult{
@@ -909,6 +1106,14 @@ func TestControl_SystemStart(t *testing.T) {
 		"nil req": {
 			req:    nil,
 			expErr: errors.New("nil *control.SystemStartReq request"),
+		},
+		"negative timeout": {
+			req: func() *SystemStartReq {
+				req := new(SystemStartReq)
+				req.SetTimeout(-time.Second)
+				return req
+			}(),
+			expErr: errors.New("timeout must not be negative"),
 		},
 		"local failure": {
 			req:    new(SystemStartReq),
@@ -1112,6 +1317,14 @@ func TestControl_SystemStop(t *testing.T) {
 				Full:  true,
 			},
 			expErr: errors.New("may not be mixed"),
+		},
+		"negative timeout": {
+			req: func() *SystemStopReq {
+				req := new(SystemStopReq)
+				req.SetTimeout(-time.Second)
+				return req
+			}(),
+			expErr: errors.New("timeout must not be negative"),
 		},
 		"request full and host set options": {
 			req:    withFull(testReqHS),

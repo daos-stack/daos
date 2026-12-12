@@ -71,9 +71,8 @@ message SystemStartResp {
 // SystemInitializeReq supplies system initialize parameters.
 message SystemInitializeReq
 {
-	string sys          = 1; // DAOS system name
-	string hosts        = 2; // hostset to start engines on
-	uint32 join_timeout = 3; // seconds to wait for engines to join (0: no limit)
+	string sys   = 1; // DAOS system name
+	string hosts = 2; // hostset to start engines on
 }
 
 // SystemInitializeResp returns results of attempts to start and join engines.
@@ -85,9 +84,8 @@ message SystemInitializeResp
 // SystemExtendReq supplies system extend parameters.
 message SystemExtendReq
 {
-	string sys          = 1; // DAOS system name
-	string hosts        = 2; // hostset to start engines on
-	uint32 join_timeout = 3; // seconds to wait for engines to join (0: no limit)
+	string sys   = 1; // DAOS system name
+	string hosts = 2; // hostset to start engines on
 }
 
 // SystemExtendResp returns results of attempts to start and join engines.

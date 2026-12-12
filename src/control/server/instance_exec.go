@@ -202,9 +202,12 @@ func (ei *EngineInstance) finishStartup(ctx context.Context, ready *srvpb.Notify
 }
 
 // createPublishInstanceExitFunc returns onInstanceExitFn which will publish an exit
-// event using the provided publish function.
-func createPublishInstanceExitFunc(publish func(*events.RASEvent), hostname string) onInstanceExitFn {
+// event using the provided publish function, unless the engine was asked to stop.
+func createPublishInstanceExitFunc(ei *EngineInstance, publish func(*events.RASEvent), hostname string) onInstanceExitFn {
 	return func(_ context.Context, engineIdx uint32, rank ranklist.Rank, incarnation uint64, exitErr error, exPid int) error {
+		if ei.stopRequested.Load() {
+			return nil
+		}
 		if exitErr == nil {
 			return errors.New("expected non-nil exit error")
 		}

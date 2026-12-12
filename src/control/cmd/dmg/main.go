@@ -72,6 +72,12 @@ type (
 		cmdutil.NoArgsCmd
 		cmdutil.LogCmd
 	}
+
+	// timeoutCmd is embedded by commands that wait for the server to
+	// finish and accept an optional timeout for that wait.
+	timeoutCmd struct {
+		Timeout time.Duration `long:"timeout" description:"Time to wait for the command to complete (default: until interrupted)"`
+	}
 )
 
 func (cmd *ctlInvokerCmd) setInvoker(c control.Invoker) {
