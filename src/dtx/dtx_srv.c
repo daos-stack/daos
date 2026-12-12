@@ -164,7 +164,7 @@ dtx_abort_check(struct ds_pool *pool, struct dtx_id *xid, uint32_t version, uint
 	struct pool_domain    *dom;
 	struct pool_component *comp;
 	uint32_t               status = PO_COMP_ST_UNKNOWN;
-	int                    rc;
+	int                    rc     = 0;
 
 	/* The engine just restarted without pool map yet. */
 	if (unlikely(pool->sp_map == NULL)) {
@@ -176,35 +176,36 @@ dtx_abort_check(struct ds_pool *pool, struct dtx_id *xid, uint32_t version, uint
 		}
 	}
 
+	ABT_rwlock_rdlock(pool->sp_lock);
 	if (unlikely(pool->sp_map_version > version)) {
-		ABT_rwlock_rdlock(pool->sp_lock);
 		dom = pool_map_find_dom_by_rank(pool->sp_map, rank);
 		if (dom != NULL)
 			status = dom->do_comp.co_status;
-		ABT_rwlock_unlock(pool->sp_lock);
 
 		/* Only UPIN or DRAIN target can be as the DTX leader. */
 		if (status != PO_COMP_ST_UPIN && status != PO_COMP_ST_DRAIN) {
 			D_ERROR("Refuse opc %u for " DF_DTI " from %u:%u, status %u, version %u\n",
 				opc, DP_DTI(xid), rank, tag, status, version);
-			return -DER_NO_PERM;
+			D_GOTO(out, rc = -DER_NO_PERM);
 		}
 
 		if (unlikely(tag >= dss_tgt_nr)) {
 			D_ERROR("Invalid leader %u:%u for opc %u with " DF_DTI ", version %u\n",
 				rank, tag, opc, DP_DTI(xid), version);
-			return -DER_NO_PERM;
+			D_GOTO(out, rc = -DER_NO_PERM);
 		}
 
 		comp = &dom->do_targets[tag].ta_comp;
 		if (comp->co_status != PO_COMP_ST_UPIN && comp->co_status != PO_COMP_ST_DRAIN) {
 			D_ERROR("Refuse opc %u for " DF_DTI " from %u:%u, status %u, version %u\n",
 				opc, DP_DTI(xid), rank, tag, status, version);
-			return -DER_NO_PERM;
+			D_GOTO(out, rc = -DER_NO_PERM);
 		}
 	}
 
-	return 0;
+out:
+	ABT_rwlock_unlock(pool->sp_lock);
+	return rc;
 }
 
 static void
