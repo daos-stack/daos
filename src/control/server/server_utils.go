@@ -930,7 +930,6 @@ func getGrpcOpts(log logging.Logger, cfgTransport *security.TransportConfig, ldr
 		unaryErrorInterceptor,
 		unaryStatusInterceptor,
 		unaryVersionInterceptor(log),
-		unaryTimeoutInterceptor,
 	}
 	streamInterceptors := []grpc.StreamServerInterceptor{
 		streamErrorInterceptor,

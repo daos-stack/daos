@@ -61,7 +61,7 @@ type (
 		SetTimeout(time.Duration)
 		getDeadline() time.Time
 		getTimeout() time.Duration
-		timeoutOnServer() bool
+		isUnbounded() bool
 	}
 
 	hostResponseReporter interface {
@@ -147,9 +147,9 @@ func (r *request) SetTimeout(timeout time.Duration) {
 	}
 }
 
-// timeoutOnServer implements part of the deadliner interface,
+// isUnbounded implements part of the deadliner interface,
 // and will always return false for a basic request.
-func (r *request) timeoutOnServer() bool {
+func (r *request) isUnbounded() bool {
 	return false
 }
 
@@ -211,16 +211,25 @@ func (r *msRequest) isMSRequest() bool {
 	return true
 }
 
-// serverTimeoutRequest is an embeddable struct for requests whose timeout,
-// if any, is sent to the server to enforce, so that the server can answer
-// with what did not finish in time instead of the caller giving up and
-// learning nothing. Such a request has no default timeout. A timeout should
-// only be set where the handler answers when it passes.
-type serverTimeoutRequest struct{}
+// AnswerGrace is how long before the deadline of an unbounded request its
+// handler stops waiting and answers, for the answer to arrive in time. A
+// handler that waits on the handlers of other hosts leaves each the same.
+const AnswerGrace = 10 * time.Second
 
-// timeoutOnServer implements part of the deadliner interface,
-// and will always return true for a serverTimeoutRequest.
-func (r *serverTimeoutRequest) timeoutOnServer() bool {
+// minUnboundedTimeout is the shortest timeout that leaves time to wait once
+// the MS and the servers it calls have each kept their grace.
+const minUnboundedTimeout = 2 * AnswerGrace
+
+// unboundedRequest is an embeddable struct for requests that wait for an
+// operation to finish, however long that takes, so that they have no default
+// timeout. A timeout that the caller sets is a deadline for the request, and
+// the handler answers AnswerGrace ahead of it with what did not finish. A
+// timeout should only be set where the handler does so.
+type unboundedRequest struct{}
+
+// isUnbounded implements part of the deadliner interface,
+// and will always return true for an unboundedRequest.
+func (r *unboundedRequest) isUnbounded() bool {
 	return true
 }
 

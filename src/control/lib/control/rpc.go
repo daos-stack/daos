@@ -209,18 +209,14 @@ func (c *Client) Debugf(fmtStr string, args ...interface{}) {
 }
 
 // dialOptions is a helper method to return a set of gRPC
-// client dialer options for the request.
-func (c *Client) dialOptions(req UnaryRequest) ([]grpc.DialOption, error) {
-	unaryInterceptors := []grpc.UnaryClientInterceptor{
-		unaryErrorInterceptor(),
-		unaryVersionedComponentInterceptor(c.GetComponent()),
-	}
-	if timeout := req.getTimeout(); req.timeoutOnServer() && timeout > 0 {
-		unaryInterceptors = append(unaryInterceptors, unaryServerTimeoutInterceptor(timeout))
-	}
+// client dialer options.
+func (c *Client) dialOptions() ([]grpc.DialOption, error) {
 	opts := []grpc.DialOption{
 		streamErrorInterceptor(),
-		grpc.WithChainUnaryInterceptor(unaryInterceptors...),
+		grpc.WithChainUnaryInterceptor(
+			unaryErrorInterceptor(),
+			unaryVersionedComponentInterceptor(c.GetComponent()),
+		),
 		grpc.FailOnNonTempDialError(true),
 	}
 
@@ -235,20 +231,17 @@ func (c *Client) dialOptions(req UnaryRequest) ([]grpc.DialOption, error) {
 
 // setDeadlineIfUnset sets a deadline on the context unless there is already
 // one set. If the request does not define a specific deadline, then the
-// default timeout is used.
+// default timeout is used unless the request is unbounded.
 func setDeadlineIfUnset(parent context.Context, req UnaryRequest) (context.Context, context.CancelFunc) {
 	if _, hasDeadline := parent.Deadline(); hasDeadline {
 		return parent, func() {}
 	}
 
-	// The server enforces the request's timeout, if any, and answers when
-	// it passes, so the request waits for that answer.
-	if req.timeoutOnServer() {
-		return parent, func() {}
-	}
-
 	rd := req.getDeadline()
 	if rd.IsZero() {
+		if req.isUnbounded() {
+			return parent, func() {}
+		}
 		req.SetTimeout(defaultRequestTimeout)
 		rd = req.getDeadline()
 	}
@@ -302,7 +295,7 @@ func (c *Client) InvokeUnaryRPCAsync(parent context.Context, req UnaryRequest) (
 			wg.Add(1)
 			go func(hostAddr string) {
 				var msg proto.Message
-				opts, err := c.dialOptions(req)
+				opts, err := c.dialOptions()
 				if err == nil {
 					var conn *grpc.ClientConn
 					conn, err = grpc.DialContext(ctx, hostAddr, opts...)
@@ -345,8 +338,12 @@ func invokeUnaryRPC(parentCtx context.Context, log debugLogger, c UnaryInvoker, 
 		}
 	}
 
-	if req.getTimeout() < 0 {
+	switch timeout := req.getTimeout(); {
+	case timeout < 0:
 		return nil, errors.New("timeout must not be negative")
+	case req.isUnbounded() && timeout != 0 && timeout <= minUnboundedTimeout:
+		return nil, errors.Errorf("timeout must be longer than the %s kept for collecting results",
+			minUnboundedTimeout)
 	}
 
 	// Set a deadline for the request across all retries.

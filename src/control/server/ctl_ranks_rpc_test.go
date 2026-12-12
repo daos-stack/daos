@@ -28,6 +28,7 @@ import (
 	"github.com/daos-stack/daos/src/control/common/test"
 	"github.com/daos-stack/daos/src/control/drpc"
 	"github.com/daos-stack/daos/src/control/events"
+	"github.com/daos-stack/daos/src/control/lib/control"
 	"github.com/daos-stack/daos/src/control/lib/ranklist"
 	"github.com/daos-stack/daos/src/control/logging"
 	"github.com/daos-stack/daos/src/control/server/config"
@@ -686,6 +687,61 @@ func TestServer_CtlSvc_ResetFormatRanks_ControlMetadata(t *testing.T) {
 	}
 }
 
+func TestServer_withAnswerGrace(t *testing.T) {
+	for name, tc := range map[string]struct {
+		callerTimeout time.Duration
+		callerGone    bool
+		expDeadline   bool
+		expTimedOut   bool
+		expGone       error
+	}{
+		"no deadline": {},
+		"deadline": {
+			callerTimeout: control.AnswerGrace + time.Hour,
+			expDeadline:   true,
+		},
+		"time has run out": {
+			callerTimeout: control.AnswerGrace,
+			expDeadline:   true,
+			expTimedOut:   true,
+		},
+		"caller gone": {
+			callerTimeout: control.AnswerGrace + time.Hour,
+			callerGone:    true,
+			expDeadline:   true,
+			expGone:       context.Canceled,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent, cancelParent := context.WithCancel(test.Context(t))
+			defer cancelParent()
+			if tc.callerTimeout != 0 {
+				var cancel context.CancelFunc
+				parent, cancel = context.WithTimeout(parent, tc.callerTimeout)
+				defer cancel()
+			}
+
+			ctx, cancel := withAnswerGrace(parent)
+			defer cancel()
+			if tc.callerGone {
+				cancelParent()
+			}
+			if tc.expTimedOut || tc.callerGone {
+				<-ctx.Done()
+			}
+
+			deadline, hasDeadline := ctx.Deadline()
+			test.AssertEqual(t, tc.expDeadline, hasDeadline, "deadline")
+			if hasDeadline {
+				callerDeadline, _ := parent.Deadline()
+				test.AssertEqual(t, control.AnswerGrace, callerDeadline.Sub(deadline), "grace")
+			}
+			test.AssertEqual(t, tc.expTimedOut, timedOut(ctx), "timed out")
+			test.CmpErr(t, tc.expGone, callerGone(ctx))
+		})
+	}
+}
+
 func TestServer_CtlSvc_StartRanks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		missingSB        bool
@@ -695,6 +751,7 @@ func TestServer_CtlSvc_StartRanks(t *testing.T) {
 		startFails       bool
 		notReady         bool
 		exitAfterLaunch  bool
+		failsRunning     bool
 		failingInstances map[uint32]bool
 		callerGivesUp    bool
 		req              *ctlpb.RanksReq
@@ -749,6 +806,15 @@ func TestServer_CtlSvc_StartRanks(t *testing.T) {
 			instancesStopped: true,
 			startFails:       true,
 			expResults: []*sharedpb.RankResult{
+				{Rank: 1, State: msStarting},
+				{Rank: 2, State: msStarting},
+			},
+		},
+		"instances fail while their process still runs": {
+			req:              &ctlpb.RanksReq{Ranks: "0-3"},
+			instancesStopped: true,
+			failsRunning:     true,
+			expResults: []*sharedpb.RankResult{
 				{Rank: 1, State: msErrored, Errored: true},
 				{Rank: 2, State: msErrored, Errored: true},
 			},
@@ -771,7 +837,7 @@ func TestServer_CtlSvc_StartRanks(t *testing.T) {
 		},
 		"instances not ready by the deadline": {
 			req:              &ctlpb.RanksReq{Ranks: "0-3"},
-			timeout:          2 * time.Second,
+			timeout:          time.Second,
 			instancesStopped: true,
 			notReady:         true,
 			expResults: []*sharedpb.RankResult{
@@ -801,7 +867,7 @@ func TestServer_CtlSvc_StartRanks(t *testing.T) {
 			t.Cleanup(outerCancel)
 			if tc.timeout != time.Duration(0) {
 				t.Logf("timeout of %s being applied", tc.timeout)
-				inner, cancel := context.WithTimeout(ctx, tc.timeout)
+				inner, cancel := withCallerTimeout(ctx, tc.timeout)
 				defer cancel()
 				ctx = inner
 			}
@@ -813,6 +879,7 @@ func TestServer_CtlSvc_StartRanks(t *testing.T) {
 			svc := mockControlService(t, log, cfg, nil, nil, nil)
 			// The goroutines below can outlive the subtest, so they do not read tc.
 			failing, exits, notReady := tc.failingInstances, tc.exitAfterLaunch, tc.notReady
+			failsRunning := tc.failsRunning
 			stopped := tc.instancesStopped
 
 			for i, e := range svc.harness.instances {
@@ -863,6 +930,11 @@ func TestServer_CtlSvc_StartRanks(t *testing.T) {
 						time.Sleep(instanceUpdateDelay)
 						s.runner.(*engine.TestRunner).GetRunnerConfig().Running.SetFalse()
 						s.handleExit(ctx, 0, errors.New("exit status 1"))
+						return
+					}
+					if failsRunning {
+						// A refused join is recorded before the engine is gone.
+						s.handleExit(ctx, 0, errors.New("join refused"))
 						return
 					}
 					s.ready.Store(!notReady)
@@ -942,8 +1014,8 @@ func TestServer_CtlSvc_StartEngines(t *testing.T) {
 			instancesStopped: true,
 			startFails:       true,
 			expResults: []*ctlpb.EngineResult{
-				{Index: 0, State: msStopped, Uuid: test.MockUUID(0)},
-				{Index: 1, State: msStopped, Uuid: test.MockUUID(1)},
+				{Index: 0, State: msStarting, Uuid: test.MockUUID(0)},
+				{Index: 1, State: msStarting, Uuid: test.MockUUID(1)},
 			},
 		},
 		"engine that exits is reported without waiting": {
@@ -968,7 +1040,7 @@ func TestServer_CtlSvc_StartEngines(t *testing.T) {
 		},
 		"engines not ready by the deadline": {
 			req:              &ctlpb.StartEnginesReq{},
-			timeout:          2 * time.Second,
+			timeout:          time.Second,
 			instancesStopped: true,
 			notReady:         true,
 			expResults: []*ctlpb.EngineResult{
@@ -993,7 +1065,7 @@ func TestServer_CtlSvc_StartEngines(t *testing.T) {
 			ctx, outerCancel := context.WithCancel(test.Context(t))
 			t.Cleanup(outerCancel)
 			if tc.timeout != time.Duration(0) {
-				inner, cancel := context.WithTimeout(ctx, tc.timeout)
+				inner, cancel := withCallerTimeout(ctx, tc.timeout)
 				defer cancel()
 				ctx = inner
 			}

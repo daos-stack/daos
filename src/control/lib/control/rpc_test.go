@@ -34,13 +34,13 @@ var defaultMessage = &MockMessage{}
 
 type testRequest struct {
 	retryableRequest
-	rpcFn       unaryRPC
-	toMS        bool
-	HostList    []string
-	Deadline    time.Time
-	Timeout     time.Duration
-	ServerTimed bool
-	Sys         string
+	rpcFn     unaryRPC
+	toMS      bool
+	HostList  []string
+	Deadline  time.Time
+	Timeout   time.Duration
+	Unbounded bool
+	Sys       string
 }
 
 func (tr *testRequest) isMSRequest() bool {
@@ -68,8 +68,8 @@ func (tr *testRequest) getTimeout() time.Duration {
 	return tr.Timeout
 }
 
-func (tr *testRequest) timeoutOnServer() bool {
-	return tr.ServerTimed
+func (tr *testRequest) isUnbounded() bool {
+	return tr.Unbounded
 }
 
 func (tr *testRequest) SetSystem(sys string) {
@@ -134,15 +134,16 @@ func TestControl_setDeadlineIfUnset(t *testing.T) {
 			req:         &testRequest{Deadline: time.Now().Add(time.Hour)},
 			expDeadline: true,
 		},
-		"server timeout": {
-			req: &testRequest{
-				ServerTimed: true,
-				Timeout:     time.Hour,
-				Deadline:    time.Now().Add(time.Hour),
-			},
+		"unbounded": {
+			req: &testRequest{Unbounded: true},
 		},
-		"no server timeout": {
-			req: &testRequest{ServerTimed: true},
+		"unbounded with a timeout": {
+			req: &testRequest{
+				Unbounded: true,
+				Timeout:   time.Hour,
+				Deadline:  time.Now().Add(time.Hour),
+			},
+			expDeadline: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -369,6 +370,11 @@ func TestControl_InvokeUnaryRPC(t *testing.T) {
 			timeout: -time.Second,
 			req:     &testRequest{},
 			expErr:  errors.New("timeout must not be negative"),
+		},
+		"unbounded request timeout leaves no time to wait": {
+			timeout: minUnboundedTimeout,
+			req:     &testRequest{Unbounded: true},
+			expErr:  errors.Errorf("longer than the %s kept", minUnboundedTimeout),
 		},
 		"request timeout": {
 			timeout: 1 * time.Nanosecond,

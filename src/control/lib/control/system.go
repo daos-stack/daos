@@ -439,7 +439,7 @@ type SystemInitializeReq struct {
 	unaryRequest
 	msRequest
 	retryableRequest
-	serverTimeoutRequest
+	unboundedRequest
 	Hosts hostlist.HostSet
 }
 
@@ -453,7 +453,7 @@ type SystemExtendReq struct {
 	unaryRequest
 	msRequest
 	retryableRequest
-	serverTimeoutRequest
+	unboundedRequest
 	Hosts hostlist.HostSet
 }
 
@@ -549,7 +549,7 @@ type SystemStartReq struct {
 	msRequest
 	sysRequest
 	retryableRequest
-	serverTimeoutRequest
+	unboundedRequest
 	IgnoreAdminExcluded bool // Ignore AdminExcluded ranks in the Ranks/Hosts lists
 }
 
@@ -624,7 +624,7 @@ type SystemStopReq struct {
 	unaryRequest
 	msRequest
 	sysRequest
-	serverTimeoutRequest
+	unboundedRequest
 	Force               bool
 	Full                bool
 	IgnoreAdminExcluded bool // Ignore any ranks in the rank/host list in the AdminExcluded state
@@ -1026,7 +1026,7 @@ func LeaderQuery(ctx context.Context, rpcClient UnaryInvoker, req *LeaderQueryRe
 // RanksReq contains the parameters for a system ranks request.
 type RanksReq struct {
 	unaryRequest
-	serverTimeoutRequest
+	unboundedRequest
 	respReportCb HostResponseReportFn
 	Ranks        string `json:"ranks"`
 	Force        bool   `json:"force"`
@@ -1162,7 +1162,7 @@ type (
 	// StartEnginesReq contains the parameters for a start engines request.
 	StartEnginesReq struct {
 		unaryRequest
-		serverTimeoutRequest
+		unboundedRequest
 	}
 
 	// EngineResult contains the result of a start request for one engine.
@@ -1190,13 +1190,14 @@ func StartEngines(ctx context.Context, rpcClient UnaryInvoker, req *StartEngines
 	})
 
 	rpcClient.Debugf("DAOS start-engines request: %s", pbUtil.Debug(pbReq))
-	ur, err := rpcClient.InvokeUnaryRPC(ctx, req)
+	resps, err := rpcClient.InvokeUnaryRPCAsync(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 
+	// Every host answers or fails by the time the context ends.
 	resp := new(StartEnginesResp)
-	for _, hostResp := range ur.Responses {
+	for hostResp := range resps {
 		if hostResp.Error != nil {
 			if err := resp.addHostError(hostResp.Addr, hostResp.Error); err != nil {
 				return nil, err

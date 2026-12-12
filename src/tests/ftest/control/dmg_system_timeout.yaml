@@ -17,4 +17,6 @@ server_config:
       storage: auto
 
 unresponsive_server:
-  dmg_timeout: 10s
+  # Longer than the 20s that dmg keeps for collecting results, and short enough for the MS to
+  # give up on the silent server before gRPC gives up on connecting to it (20s).
+  dmg_timeout: 25s
