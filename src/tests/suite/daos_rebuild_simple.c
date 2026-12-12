@@ -750,6 +750,30 @@ rebuild_objects(void **state)
 	T_END();
 }
 
+/* Update one record of an array akey and return the result instead of asserting on it. */
+static int
+update_single_rc(const char *dkey, const char *akey, const char *rec, struct ioreq *req)
+{
+	d_iov_t     dkey_iov;
+	d_iov_t     val_iov;
+	d_sg_list_t sgl  = {0};
+	daos_iod_t  iod  = {0};
+	daos_recx_t recx = {.rx_idx = 0, .rx_nr = 1};
+
+	d_iov_set(&dkey_iov, (void *)dkey, strlen(dkey));
+	d_iov_set(&iod.iod_name, (void *)akey, strlen(akey));
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_size  = strlen(rec);
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+
+	d_iov_set(&val_iov, (void *)rec, strlen(rec));
+	sgl.sg_nr   = 1;
+	sgl.sg_iovs = &val_iov;
+
+	return daos_obj_update(req->oh, DAOS_TX_NONE, 0, &dkey_iov, 1, &iod, &sgl, NULL);
+}
+
 static void
 rebuild_sx_object_internal(void **state, daos_oclass_id_t oclass,
 			   bool verify, bool wait_rebuild)
@@ -788,11 +812,19 @@ rebuild_sx_object_internal(void **state, daos_oclass_id_t oclass,
 			lookup_single(dkey, akey, 0, buffer, 32, DAOS_TX_NONE, &req);
 			assert_string_equal(buffer, rec);
 		}
+		/*
+		 * The pool property reaches the targets asynchronously: an update may still be
+		 * accepted right after it is set. Wait until updates are refused.
+		 */
 		sprintf(dkey, "dkey_101\n");
-		arg->expect_result = -DER_NO_PERM;
-		insert_single(dkey, akey, 0, (void *)rec, strlen(rec),
-			      DAOS_TX_NONE, &req);
-		arg->expect_result = 0;
+		for (i = 0; i < 30; i++) {
+			rc = update_single_rc(dkey, akey, rec, &req);
+			if (rc == -DER_NO_PERM)
+				break;
+			assert_rc_equal(rc, 0);
+			sleep(1);
+		}
+		assert_rc_equal(rc, -DER_NO_PERM);
 	}
 
 	get_killing_rank_by_oid(arg, oid, 1, 0, &rank, &rank_nr);
