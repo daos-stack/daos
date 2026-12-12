@@ -934,7 +934,7 @@ func getGrpcOpts(log logging.Logger, cfgTransport *security.TransportConfig, ldr
 	streamInterceptors := []grpc.StreamServerInterceptor{
 		streamErrorInterceptor,
 	}
-	tcOpt, err := security.ServerOptionForTransportConfig(cfgTransport)
+	tcOpt, err := security.ServerOptionForTransportConfig(log, cfgTransport)
 	if err != nil {
 		return nil, err
 	}
