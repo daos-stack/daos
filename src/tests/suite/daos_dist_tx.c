@@ -1585,9 +1585,15 @@ dtx_26(void **state)
 	}
 
 	par_barrier(PAR_COMM_WORLD);
-	if (arg->myrank == 0)
-		daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
-				      0, 0, NULL);
+	if (arg->myrank == 0) {
+		d_rank_t rank = get_rank_by_oid_shard(arg, oids[0], 0);
+
+		daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+
+		/* Trigger DTX resync to cleanup those prepared DTX entries. */
+		rebuild_single_pool_rank(arg, rank, false);
+		reintegrate_single_pool_rank(arg, rank, false);
+	}
 	par_barrier(PAR_COMM_WORLD);
 }
 
@@ -3466,7 +3472,8 @@ static const struct CMUnitTest dtx_tests[] = {
     {"DTX24: async batched commit", dtx_24, NULL, test_case_teardown},
 
     {"DTX25: uncertain status check - committable", dtx_25, NULL, test_case_teardown},
-    {"DTX26: uncertain status check - non-committable", dtx_26, NULL, test_case_teardown},
+    {"DTX26: uncertain status check - non-committable", dtx_26, dtx_sub_rf1_setup,
+     dtx_sub_teardown},
     {"DTX27: uncertain status check - miss commit", dtx_27, NULL, test_case_teardown},
     {"DTX28: uncertain status check - miss abort", dtx_28, NULL, test_case_teardown},
 

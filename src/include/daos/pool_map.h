@@ -75,6 +75,13 @@ enum pool_component_flags {
 	 * The component has been processed by DAOS check, only in DRAM.
 	 */
 	PO_COMPF_CHK_DONE = (1 << 2),
+	/**
+	 * For the target in status PO_COMP_ST_UPIN (or PO_COMP_ST_DRAIN), co_in_ver is the map
+	 * version when the target became PO_COMP_ST_UP, means that it is not refreshed when the
+	 * target became PO_COMP_ST_UPIN. The target that became PO_COMP_ST_UPIN via old release
+	 * has no such flag, its co_in_ver is the map version when it became PO_COMP_ST_UPIN.
+	 */
+	PO_COMPF_IN_VER_UP = (1 << 3),
 };
 
 #define co_in_ver	co_out_ver
@@ -481,6 +488,20 @@ pool_target_is_down2up(struct pool_target *tgt)
 {
 	return (tgt->ta_comp.co_status == PO_COMP_ST_UP) &&
 	       (tgt->ta_comp.co_flags & PO_COMPF_DOWN2UP);
+}
+
+/**
+ * Whether the healthy (UP, UPIN or DRAIN) component started to serve I/O after the given pool
+ * map version \a ver. For the component that became UPIN via old release, co_in_ver is not the
+ * version of becoming UP, so cannot be trusted, then handle it as joined before \a ver.
+ */
+static inline bool
+pool_comp_joined_after(struct pool_component *comp, uint32_t ver)
+{
+	if (comp->co_status != PO_COMP_ST_UP && !(comp->co_flags & PO_COMPF_IN_VER_UP))
+		return false;
+
+	return comp->co_in_ver > ver;
 }
 
 /** Check if the target is in PO_COMP_ST_DOWN status */

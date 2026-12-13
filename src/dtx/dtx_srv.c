@@ -304,22 +304,38 @@ dtx_handler(crt_rpc_t *rpc)
 					       din->di_dtx_array.ca_count, DTE_CORRUPTED);
 		}
 		break;
-	case DTX_CHECK:
+	case DTX_CHECK: {
+		struct dtx_id *dti;
+
 		/* Currently, only support to check single DTX state. */
 		if (din->di_dtx_array.ca_count != 1)
 			D_GOTO(out, rc = -DER_PROTO);
 
-		rc = vos_dtx_check(cont->sc_hdl, din->di_dtx_array.ca_arrays, NULL,
-				   &din->di_version, NULL, DCI_RESYNC_FOLLOWER);
+		dti = din->di_dtx_array.ca_arrays;
+		rc  = vos_dtx_check(cont->sc_hdl, dti, NULL, &din->di_version, NULL,
+				    DCI_RESYNC_FOLLOWER);
 		if (rc == -DER_INPROGRESS && !dtx_cont_opened(cont)) {
 			/* Trigger DTX re-index for subsequent (retry) DTX_CHECK. */
 			rc1 = start_dtx_reindex_ult(cont);
 			if (rc1 != 0)
 				D_ERROR(DF_UUID": Failed to trigger DTX reindex: "DF_RC"\n",
 					DP_UUID(cont->sc_uuid), DP_RC(rc1));
+		} else if (rc == -DER_NONEXIST) {
+			struct dtx_stat stat = {0};
+
+			/*
+			 * If the DTX is older than the newest aggregated DTX, then it may have been
+			 * committed and then removed by DTX aggregation. Reply -DER_EP_OLD (that is
+			 * never returned by vos_dtx_check()) to the DTX leader, then the leader
+			 * will skip such DTX instead of aborting it. See dtx_merge_check_result().
+			 */
+			vos_dtx_stat(cont->sc_hdl, &stat, DSF_SKIP_BAD);
+			if (dti->dti_hlc <= stat.dtx_newest_aggregated)
+				rc = -DER_EP_OLD;
 		}
 
 		break;
+	}
 	case DTX_REFRESH:
 		count = din->di_dtx_array.ca_count;
 		if (count == 0)
@@ -441,103 +457,82 @@ dtx_coll_prep_on_tgt(crt_rpc_t *rpc, uint32_t tgt_id, struct dtx_coll_prep_args 
 }
 
 /*
- * The hint VOS target has no DTX entry, then the MBS is unknown, and all local VOS targets
- * have been checked, including the ones that are not the participants of the DTX. So the
- * -DER_NONEXIST from some target cannot be trusted directly.
- *
- * Return false if the MBS is found on another local VOS target, then the caller needs to
- * merge the results based on the bitmap in dcpa::dcpa_dce. Otherwise, return true with the
- * final status. Do not return -DER_INPROGRESS unless the status can be changed some time
- * later, otherwise, the DTX resync leader will retry for ever.
+ * Re-calculate which local targets may have taken part in the collective DTX. The object
+ * layout is generated against the pool map version when the DTX was executed (@dtx_ver),
+ * so the targets failed or (re-)joined after that are not handled as the participants.
  */
-static bool
-dtx_coll_force_check(crt_rpc_t *rpc, struct dtx_coll_prep_args *dcpa, int *results, int len,
-		     int *status)
+static int
+dtx_coll_bitmap_from_oid(uuid_t po_uuid, daos_obj_id_t oid, uint32_t dtx_ver, uint32_t fdom_lvl,
+			 uint32_t pda, uint32_t pdom_lvl, uint32_t layout_ver, uint32_t *bitmap_sz,
+			 uint8_t **p_bitmap)
 {
-	int  tgt  = -1;
-	int  err  = 0;
-	bool busy = false;
-	bool aged = false;
-	int  rc;
-	int  i;
+	struct pool_target   *target;
+	struct pl_map        *map    = NULL;
+	struct pl_obj_layout *layout = NULL;
+	uint8_t              *bitmap = NULL;
+	struct daos_obj_md    md     = {0};
+	d_rank_t              rank   = dss_self_rank();
+	uint32_t              size   = ((dss_tgt_nr - 1) >> 3) + 1;
+	int                   rc     = 0;
+	int                   i;
+	int                   j;
 
-	for (i = 0; i < len; i++) {
-		switch (results[i]) {
-		case DTX_ST_COMMITTED:
-		case DTX_ST_COMMITTABLE:
-			/* As long as one target has committed, then the DTX is committable. */
-			D_GOTO(out, rc = results[i]);
-		case DTX_ST_PREPARED:
-		case DTX_ST_CORRUPTED:
-			if (tgt < 0)
-				tgt = i;
-			break;
-		case -DER_NONEXIST:
-			break;
-		case -DER_EP_OLD:
-			/* May have been committed and then aggregated, see dtx_coll_local_one(). */
-			aged = true;
-			break;
-		case -DER_INPROGRESS:
-			/* DTX re-index, commit or abort is in processing. */
-			busy = true;
-			break;
-		default:
-			if (err == 0)
-				err = results[i] < 0 ? results[i] : -DER_IO;
-			break;
-		}
+	map = pl_map_find(po_uuid, oid);
+	if (map == NULL) {
+		D_ERROR("Failed to find valid placement map in pool " DF_UUID "\n",
+			DP_UUID(po_uuid));
+		D_GOTO(out, rc = -DER_INVAL);
 	}
 
-	if (tgt >= 0) {
-		/* The hint may be stale, load the MBS from the target that has the DTX entry. */
-		rc = dtx_coll_prep_on_tgt(rpc, tgt, dcpa);
-		if (rc != 0)
-			goto out;
+	md.omd_id       = oid;
+	md.omd_ver      = dtx_ver;
+	md.omd_fdom_lvl = fdom_lvl;
+	md.omd_pda      = pda;
+	md.omd_pdom_lvl = pdom_lvl;
 
-		switch (dcpa->dcpa_result) {
-		case 0:
-			D_ASSERT(dcpa->dcpa_dce != NULL);
-
-			/* All local shards are either migrated or not suitable for check. */
-			if (unlikely(dcpa->dcpa_dce->dce_bitmap == NULL))
-				D_GOTO(out, rc = DTX_ST_PREPARED);
-
-			return false;
-		case 1:
-			D_GOTO(out, rc = DTX_ST_COMMITTED);
-		case -DER_NONEXIST:
-			/* Committed or aborted by race, the next check will get it. */
-			D_GOTO(out, rc = -DER_INPROGRESS);
-		default:
-			D_GOTO(out, rc = dcpa->dcpa_result < 0 ? dcpa->dcpa_result : -DER_IO);
-		}
+	rc = pl_obj_place(map, layout_ver, &md, DAOS_OO_RW, NULL, &layout);
+	if (rc != 0) {
+		D_ERROR("Failed to load object layout for " DF_OID " in pool " DF_UUID "\n",
+			DP_OID(oid), DP_UUID(po_uuid));
+		goto out;
 	}
 
-	if (busy)
-		rc = -DER_INPROGRESS;
-	else if (err != 0)
-		/* Not sure about the DTX status on some target, the leader will skip the DTX. */
-		rc = err;
-	else if (aged)
-		/*
-		 * No local target has the DTX entry, but it is old enough to have been committed
-		 * and then aggregated on some target. That will not be changed in the future, so
-		 * do not ask the leader to retry.
-		 */
-		rc = -DER_TX_UNCERTAIN;
-	else
-		/*
-		 * None of the local targets has the DTX (neither active nor committed, and all
-		 * the committed DTX tables have been indexed), and the DTX is newer than the
-		 * newest aggregated one on each of them, then the DTX was never prepared on this
-		 * rank, for example the engine was restarted before the collective RPC arrived.
-		 */
-		rc = -DER_NONEXIST;
+	D_ALLOC(bitmap, size);
+	if (bitmap == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+
+	for (i = 0, j = 0; i < layout->ol_nr; i++) {
+		if (layout->ol_shards[i].po_target == -1 || layout->ol_shards[i].po_shard == -1)
+			continue;
+
+		rc = pool_map_find_target(map->pl_poolmap, layout->ol_shards[i].po_target, &target);
+		D_ASSERT(rc == 1);
+
+		if (target->ta_comp.co_rank != rank)
+			continue;
+
+		if (!dtx_coll_is_valid_target(target, dtx_ver))
+			continue;
+
+		setbit(bitmap, target->ta_comp.co_index);
+		j++;
+	}
+
+	if (unlikely(j == 0)) {
+		D_FREE(bitmap);
+		goto out;
+	}
+
+	*p_bitmap  = bitmap;
+	*bitmap_sz = size;
 
 out:
-	*status = rc;
-	return true;
+	if (layout != NULL)
+		pl_obj_layout_free(layout);
+	if (map != NULL)
+		pl_map_decref(map);
+
+	return rc > 0 ? 0 : rc;
 }
 
 static void
@@ -551,8 +546,7 @@ dtx_coll_handler(crt_rpc_t *rpc)
 	uint32_t			 opc = opc_get(rpc->cr_opc);
 	uint8_t				*hints = dci->dci_hints.ca_arrays;
 	uint8_t				*bitmap = NULL;
-	int				*results = NULL;
-	bool				 force_check = false;
+	int                             *results   = NULL;
 	int				 len;
 	int				 rc;
 	int				 i;
@@ -594,14 +588,15 @@ dtx_coll_handler(crt_rpc_t *rpc)
 	case 0:
 		D_ASSERT(dcpa.dcpa_dce != NULL);
 
-		if (unlikely(dcpa.dcpa_dce->dce_bitmap == NULL))
-			/*
-			 * For DTX check, if all local shards are either migrated or
-			 * not suitable for check, then assume that they are prepared.
-			 * For other cases, DTX commit or abort, the bitmap should not
-			 * be empty, so there must be some data corruption if empty.
-			 */
-			D_GOTO(out, rc = (opc == DTX_COLL_CHECK) ? DTX_ST_PREPARED : -DER_IO);
+		/*
+		 * We found the DTX entry on the specified target, but the bitmap is empty,
+		 * then it must be some on-disk data (MBS) corruption.
+		 */
+		if (unlikely(dcpa.dcpa_dce->dce_bitmap == NULL)) {
+			D_ERROR("Empty bitmap for collective DTX " DF_DTI " with hint %d, opc %u\n",
+				DP_DTI(&dci->dci_xid), (int)hints[myrank - dci->dci_min_rank], opc);
+			D_GOTO(out, rc = -DER_IO);
+		}
 
 		bitmap = dcpa.dcpa_dce->dce_bitmap;
 		bitmap_sz = dcpa.dcpa_dce->dce_bitmap_sz;
@@ -621,18 +616,19 @@ dtx_coll_handler(crt_rpc_t *rpc)
 		/*
 		 * We do not know whether the DTX on the other VOS targets has been committed
 		 * or not, let's continue the commit on the other local VOS targets by force.
+		 *
+		 * Fall through.
 		 */
-		break;
 	case -DER_INPROGRESS:
-		/* Fall through. */
 	case -DER_NONEXIST:
-		/* The shard on the hint VOS target may not exist, then depends on the RPC type. */
-		if (opc == DTX_COLL_CHECK)
-			force_check = true;
-		/*
-		 * It is unknown whether the DTX on the other VOS targets has been committed/aborted
-		 * or not, let's continue related operation on the other local VOS targets by force.
-		 */
+		rc = dtx_coll_bitmap_from_oid(dci->dci_po_uuid, dci->dci_oid, dci->dci_dtx_ver,
+					      dci->dci_fdom_lvl, dci->dci_pda, dci->dci_pdom_lvl,
+					      dci->dci_layout_ver, &bitmap_sz, &bitmap);
+		if (rc != 0)
+			goto out;
+
+		if (unlikely(bitmap == NULL))
+			D_GOTO(out, rc = (opc == DTX_COLL_CHECK) ? DTX_ST_PREPARED : 0);
 		break;
 	default:
 		D_ASSERTF(dcpa.dcpa_result < 0, "Unexpected result when load MBS for DTX "
@@ -640,33 +636,25 @@ dtx_coll_handler(crt_rpc_t *rpc)
 		D_GOTO(out, rc = dcpa.dcpa_result);
 	}
 
+	D_ASSERT(bitmap != NULL);
+
 	len = dtx_coll_local_exec(dci->dci_po_uuid, dci->dci_co_uuid, &dci->dci_xid, dci->dci_epoch,
 				  dci->dci_version, opc, bitmap_sz, bitmap, &results);
 	if (len < 0)
 		D_GOTO(out, rc = len);
 
+	/* The bitmap may be shorter than dss_tgt_nr, do not read beyond it. */
+	if (len > (int)(bitmap_sz << 3))
+		len = bitmap_sz << 3;
+
 	if (opc == DTX_COLL_CHECK) {
-		if (force_check) {
-			if (dtx_coll_force_check(rpc, &dcpa, results, len, &rc))
-				goto out;
-
-			/* Found the MBS on another local target, only trust the participants. */
-			bitmap = dcpa.dcpa_dce->dce_bitmap;
-			rc     = 0;
-		}
-
 		for (i = 0; i < len; i++) {
-			if (bitmap != NULL && isclr(bitmap, i))
-				continue;
-
-			/* See dtx_coll_local_one() for -DER_EP_OLD. */
-			if (results[i] == -DER_EP_OLD)
-				results[i] = -DER_NONEXIST;
-			dtx_merge_check_result(&rc, results[i]);
+			if (isset(bitmap, i))
+				dtx_merge_check_result(&rc, results[i]);
 		}
 	} else {
 		for (i = 0; i < len; i++) {
-			if (bitmap == NULL || isset(bitmap, i)) {
+			if (isset(bitmap, i)) {
 				if (results[i] >= 0)
 					dco->dco_misc += results[i];
 				else if (results[i] != -DER_NONEXIST && rc == 0)
@@ -689,6 +677,8 @@ out:
 	if (rc < 0)
 		D_ERROR("Failed to send collective RPC %p reply: "DF_RC"\n", rpc, DP_RC(rc));
 
+	if (dcpa.dcpa_dce == NULL || bitmap != dcpa.dcpa_dce->dce_bitmap)
+		D_FREE(bitmap);
 	dtx_coll_entry_put(dcpa.dcpa_dce);
 	D_FREE(results);
 }

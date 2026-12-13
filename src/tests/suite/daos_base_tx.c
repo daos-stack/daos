@@ -1199,6 +1199,97 @@ dtx_25(void **state)
 	}
 }
 
+static void
+dtx_26(void **state)
+{
+	test_arg_t   *arg = *state;
+	char         *buf;
+	char          dkey[TSIZE];
+	const char   *akey = dts_dtx_akey;
+	daos_obj_id_t oid;
+	struct ioreq  req;
+	d_rank_t      rank;
+	int           rc;
+	int           i;
+	int           j;
+
+	FAULT_INJECTION_REQUIRED();
+
+	print_message("DTX26: DTX resync for collective transaction\n");
+
+	test_runnable_or_skip(arg, 4);
+
+	D_ALLOC(buf, dts_dtx_iosize);
+	assert_non_null(buf);
+
+	oid = daos_test_oid_gen(arg->coh, OC_RP_2GX, 0, 0, arg->myrank);
+	ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
+
+	daos_fail_loc_set(DAOS_DTX_COMMIT_SYNC | DAOS_FAIL_ALWAYS);
+
+	print_message("Generate base data synchronously\n");
+
+	for (i = 0; i < 32; i++) {
+		snprintf(dkey, TSIZE, "dkey-%d", i);
+		memset(buf, 'a' + i, dts_dtx_iosize);
+		insert_single(dkey, akey, 0, buf, dts_dtx_iosize, DAOS_TX_NONE, &req);
+	}
+
+	rank = get_rank_by_oid_shard(arg, oid, 0);
+
+	par_barrier(PAR_COMM_WORLD);
+	/* Choose shard_0 as DTX leader for collective punch_obj via set DAOS_DTX_NO_COMMITTABLE. */
+	daos_fail_loc_set(DAOS_DTX_NO_COMMITTABLE | DAOS_FAIL_ALWAYS);
+	if (arg->myrank == 0)
+		daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				      DAOS_DTX_NO_COMMITTABLE | DAOS_FAIL_ALWAYS, 0, NULL);
+	par_barrier(PAR_COMM_WORLD);
+
+	print_message("Asynchronously punch object\n");
+
+	rc = daos_obj_punch(req.oh, DAOS_TX_NONE, 0, NULL);
+	assert_success(rc);
+
+	par_barrier(PAR_COMM_WORLD);
+	daos_fail_loc_set(0);
+	if (arg->myrank == 0) {
+		daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				      DAOS_COLL_DTX_RESYNC_NONEXIST | DAOS_FAIL_ALWAYS, 0, NULL);
+
+		print_message("Exclude rank %u to trigger DTX resync and rebuild\n", rank);
+
+		rebuild_single_pool_rank(arg, rank, false);
+	}
+	par_barrier(PAR_COMM_WORLD);
+
+	print_message("Verify object after rebuild\n");
+
+	arg->expect_result = -DER_NONEXIST;
+	for (i = 0; i < 32; i++) {
+		snprintf(dkey, TSIZE, "dkey-%d", i);
+
+		for (j = 0; j < 30; j++) {
+			lookup_empty_single(dkey, akey, 0, buf, dts_dtx_iosize, DAOS_TX_NONE, &req);
+			if (req.result != -DER_INPROGRESS)
+				break;
+			sleep(1);
+		}
+		assert_rc_equal(req.result, -DER_NONEXIST);
+	}
+
+	par_barrier(PAR_COMM_WORLD);
+	arg->expect_result = 0;
+	if (arg->myrank == 0) {
+		daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+		print_message("Reintegrate rank %u after test\n", rank);
+		reintegrate_single_pool_rank(arg, rank, false);
+	}
+	par_barrier(PAR_COMM_WORLD);
+
+	D_FREE(buf);
+	ioreq_fini(&req);
+}
+
 static int
 dtx_base_rf0_setup(void **state)
 {
@@ -1281,6 +1372,9 @@ static const struct CMUnitTest dtx_tests[] = {
 	 dtx_24, NULL, dtx_base_teardown},
 	{"DTX25: DTX under space pressure with multiple containers",
 	 dtx_25, NULL, dtx_base_teardown},
+
+	{"DTX26: DTX resync for collective transaction", dtx_26, dtx_base_rf1_setup,
+	 rebuild_sub_teardown},
 };
 /* clang-format on */
 

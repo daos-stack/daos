@@ -56,9 +56,10 @@ struct dtx_batched_cont_args {
 };
 
 struct dtx_partial_cmt_item {
-	d_list_t		dpci_link;
-	uint32_t		dpci_inline_mbs:1;
-	struct dtx_entry	dpci_dte;
+	d_list_t         dpci_link;
+	daos_unit_oid_t  dpci_oid;
+	uint32_t         dpci_inline_mbs : 1;
+	struct dtx_entry dpci_dte;
 };
 
 struct dtx_cleanup_cb_args {
@@ -235,6 +236,8 @@ dtx_cleanup_iter_cb(uuid_t co_uuid, vos_iter_entry_t *ent, void *args)
 		if (dpci == NULL)
 			return -DER_NOMEM;
 
+		dpci->dpci_oid = ent->ie_dtx_oid;
+
 		dte = &dpci->dpci_dte;
 		dte->dte_xid = ent->ie_dtx_xid;
 		dte->dte_ver = ent->ie_dtx_ver;
@@ -303,12 +306,10 @@ int
 dtx_cleanup_internal(struct ds_cont_child *cont, struct sched_request *sr, uint32_t thd,
 		     bool for_orphan)
 {
-	struct dss_module_info          *dmi = dss_get_module_info();
 	struct dtx_share_peer		*dsp;
 	struct dtx_partial_cmt_item	*dpci;
 	struct dtx_entry		*dte;
-	struct dtx_cleanup_cb_args	 dcca;
-	daos_unit_oid_t			 oid;
+	struct dtx_cleanup_cb_args       dcca;
 	d_list_t			 cmt_list;
 	d_list_t			 abt_list;
 	d_list_t			 act_list;
@@ -367,18 +368,19 @@ dtx_cleanup_internal(struct ds_cont_child *cont, struct sched_request *sr, uint3
 
 		dte = &dpci->dpci_dte;
 		if (dte->dte_mbs == NULL)
-			rc = vos_dtx_load_mbs(cont->sc_hdl, &dte->dte_xid, &oid, &dte->dte_mbs);
+			rc = vos_dtx_load_mbs(cont->sc_hdl, &dte->dte_xid, NULL, &dte->dte_mbs);
 		if (dte->dte_mbs != NULL) {
 			if (dte->dte_mbs->dm_flags & DMF_COLL_TARGET) {
 				struct dtx_coll_entry	*dce = NULL;
 
-				rc = dtx_coll_prep(cont->sc_pool_uuid, oid, &dte->dte_xid,
-						   dte->dte_mbs, dmi->dmi_tgt_id, dte->dte_ver,
-						   cont->sc_pool->spc_map_version, false, true, &dce);
+				rc = dtx_coll_prep(cont->sc_pool_uuid, dpci->dpci_oid,
+						   &dte->dte_xid, dte->dte_mbs, dte->dte_ver,
+						   cont->sc_pool->spc_map_version, true, &dce);
 				if (rc == 0) {
 					D_ASSERT(dce != NULL);
 
-					rc = dtx_coll_commit(cont, dce, NULL, false);
+					if (likely(dce->dce_bitmap != NULL))
+						rc = dtx_coll_commit(cont, dce, NULL, false);
 					dtx_coll_entry_put(dce);
 				}
 			} else {
@@ -737,8 +739,7 @@ dtx_batched_commit(void *arg)
 			goto check;
 		}
 
-		if (DAOS_FAIL_CHECK(DAOS_DTX_NO_BATCHED_CMT) ||
-		    DAOS_FAIL_CHECK(DAOS_DTX_NO_COMMITTABLE))
+		if (DAOS_FAIL_CHECK(DAOS_DTX_NO_BATCHED_CMT))
 			goto check;
 
 		dbca = d_list_entry(dmi->dmi_dtx_batched_cont_open_list.next,
@@ -1293,8 +1294,11 @@ dtx_leader_end(struct dtx_leader_handle *dlh, struct ds_cont_child *cont, int re
 	D_ASSERT(dth->dth_mbs != NULL);
 
 cache:
-	/* For DAOS_DTX_LEADER_SWITCH case, neither mark committable nor batched commit. */
-	if (DAOS_FAIL_CHECK(DAOS_DTX_LEADER_SWITCH))
+	/*
+	 * For DAOS_DTX_LEADER_SWITCH or DAOS_DTX_NO_COMMITTABLE cases,
+	 * neither mark committable nor batched commit.
+	 */
+	if (DAOS_FAIL_CHECK(DAOS_DTX_LEADER_SWITCH) || DAOS_FAIL_CHECK(DAOS_DTX_NO_COMMITTABLE))
 		goto out;
 
 	if (dlh->dlh_coll) {
@@ -1341,11 +1345,9 @@ cache:
 		D_GOTO(out, result = 0);
 	}
 
-	if (!DAOS_FAIL_CHECK(DAOS_DTX_NO_COMMITTABLE)) {
-		vos_dtx_mark_committable(dth);
-		if (cont->sc_dtx_committable_count > DTX_THRESHOLD_COUNT || dlh->dlh_coll)
-			sched_req_wakeup(dss_get_module_info()->dmi_dtx_cmt_req);
-	}
+	vos_dtx_mark_committable(dth);
+	if (cont->sc_dtx_committable_count > DTX_THRESHOLD_COUNT || dlh->dlh_coll)
+		sched_req_wakeup(dss_get_module_info()->dmi_dtx_cmt_req);
 
 sync:
 	if (dth->dth_sync) {
@@ -2420,40 +2422,57 @@ void
 dtx_merge_check_result(int *tgt, int src)
 {
 	/* As long as one target has committed, then the DTX is committable on all targets. */
-	if (*tgt != DTX_ST_COMMITTED && *tgt != DTX_ST_COMMITTABLE) {
-		switch (src) {
-		case DTX_ST_COMMITTED:
-		case DTX_ST_COMMITTABLE:
+	if (src == DTX_ST_COMMITTED || src == DTX_ST_COMMITTABLE)
+		*tgt = src;
+
+	if (*tgt == DTX_ST_COMMITTED || *tgt == DTX_ST_COMMITTABLE)
+		return;
+
+	/* Someone is still in processing, the leader needs to retry. */
+	if (src == -DER_INPROGRESS)
+		*tgt = src;
+
+	if (*tgt == -DER_INPROGRESS)
+		return;
+
+	/*
+	 * The DTX may have been committed and then aggregated on some target,
+	 * so -DER_NONEXIST from the others cannot be trusted. Skip the DTX.
+	 */
+	if (src == -DER_EP_OLD)
+		*tgt = src;
+
+	if (*tgt == -DER_EP_OLD)
+		return;
+
+	switch (src) {
+	case -DER_EXCLUDED:
+		/*
+		 * If non-leader is excluded, handle it as 'prepared'. If other
+		 * non-leaders are also 'prepared' then related DTX maybe still
+		 * committable or 'corrupted'. The subsequent DTX resync logic
+		 * will handle related things, see dtx_verify_groups().
+		 *
+		 * Fall through.
+		 */
+	case DTX_ST_PREPARED:
+		if (*tgt == 0 || *tgt == DTX_ST_CORRUPTED)
+			*tgt = DTX_ST_PREPARED;
+		break;
+	case DTX_ST_CORRUPTED:
+		if (*tgt == 0)
 			*tgt = src;
-			break;
-		case -DER_EXCLUDED:
-			/*
-			 * If non-leader is excluded, handle it as 'prepared'. If other
-			 * non-leaders are also 'prepared' then related DTX maybe still
-			 * committable or 'corrupted'. The subsequent DTX resync logic
-			 * will handle related things, see dtx_verify_groups().
-			 *
-			 * Fall through.
-			 */
-		case DTX_ST_PREPARED:
-			if (*tgt == 0 || *tgt == DTX_ST_CORRUPTED)
+		break;
+	default:
+		if (src >= 0) {
+			if (*tgt != -DER_NONEXIST)
+				*tgt = -DER_IO;
+		} else {
+			if (src == -DER_NONEXIST || *tgt >= 0 ||
+			    (*tgt != -DER_IO && *tgt != -DER_NONEXIST))
 				*tgt = src;
-			break;
-		case DTX_ST_CORRUPTED:
-			if (*tgt == 0)
-				*tgt = src;
-			break;
-		default:
-			if (src >= 0) {
-				if (*tgt != -DER_NONEXIST)
-					*tgt = -DER_IO;
-			} else {
-				if (src == -DER_NONEXIST || *tgt >= 0 ||
-				    (*tgt != -DER_IO && *tgt != -DER_NONEXIST))
-					*tgt = src;
-			}
-			break;
 		}
+		break;
 	}
 }
 
