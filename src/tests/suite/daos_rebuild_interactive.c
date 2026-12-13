@@ -940,6 +940,455 @@ int_rebuild_3nodes_rf0_setup(void **state)
 	return rc;
 }
 
+/*
+ * Completion and revert of a rebuild by its version: which targets a rebuild task completes or
+ * reverts in the pool map, and what it does while that cannot be done.
+ */
+#define SCOPE_OBJ_NR   20
+#define SCOPE_REPLICAS 3
+
+static void
+int_scope_write(test_arg_t *arg, daos_obj_id_t *oids)
+{
+	struct ioreq req;
+	int          i;
+	int          j;
+
+	for (i = 0; i < SCOPE_OBJ_NR; i++) {
+		oids[i] = daos_test_oid_gen(arg->coh, OC_RP_3G1, 0, 0, arg->myrank);
+		ioreq_init(&req, arg->coh, oids[i], DAOS_IOD_ARRAY, arg);
+		for (j = 0; j < KEY_NR; j++) {
+			char key[32] = {0};
+
+			sprintf(key, "dkey_%d", j);
+			insert_single(key, "a_key", 0, "data", strlen("data") + 1, DAOS_TX_NONE,
+				      &req);
+		}
+		ioreq_fini(&req);
+	}
+}
+
+/* Read every record from replica @shard only; returns how many did not come back as written. */
+static int
+int_scope_read_shard(test_arg_t *arg, daos_obj_id_t *oids, uint32_t shard, const char *when)
+{
+	struct ioreq req;
+	int          failed = 0;
+	int          wrong  = 0;
+	int          i;
+	int          j;
+
+	arg->not_check_result = 1;
+	for (i = 0; i < SCOPE_OBJ_NR; i++) {
+		ioreq_init(&req, arg->coh, oids[i], DAOS_IOD_ARRAY, arg);
+		/* ioreq_init() resets the fail_loc: set it afterwards */
+		daos_fail_loc_set(DAOS_OBJ_SPECIAL_SHARD | DAOS_FAIL_ALWAYS);
+		daos_fail_value_set(shard);
+		for (j = 0; j < KEY_NR; j++) {
+			char key[32] = {0};
+			char buf[16] = {0};
+
+			sprintf(key, "dkey_%d", j);
+			lookup_single(key, "a_key", 0, buf, sizeof(buf), DAOS_TX_NONE, &req);
+			if (req.result != 0)
+				failed++;
+			else if (strcmp(buf, "data") != 0)
+				wrong++;
+		}
+		ioreq_fini(&req);
+	}
+	daos_fail_loc_set(0);
+	daos_fail_value_set(0);
+	arg->not_check_result = 0;
+
+	print_message("SCOPE %s: replica %u: %d of %d records failed, %d empty or wrong\n", when,
+		      shard, failed, SCOPE_OBJ_NR * KEY_NR, wrong);
+
+	return failed + wrong;
+}
+
+/* every replica has every record */
+static void
+int_scope_verify(test_arg_t *arg, daos_obj_id_t *oids, const char *when)
+{
+	uint32_t s;
+	int      bad = 0;
+
+	for (s = 0; s < SCOPE_REPLICAS; s++)
+		bad += int_scope_read_shard(arg, oids, s, when);
+	assert_int_equal(bad, 0);
+}
+
+static void
+int_scope_state(test_arg_t *arg, d_rank_t rank, int tgt, const char *when)
+{
+	daos_target_info_t          tgt_info = {0};
+	daos_pool_info_t            pinfo    = {0};
+	struct daos_rebuild_status *rst      = &pinfo.pi_rebuild_st;
+	int                         rc;
+
+	rc = daos_pool_query_target(arg->pool.poh, tgt, rank, &tgt_info, NULL);
+	assert_rc_equal(rc, 0);
+	pinfo.pi_bits = DPI_REBUILD_STATUS;
+	rc            = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	print_message("SCOPE %s: rank %u tgt %d is %s, map ver %u, rebuild ver %u state %d "
+		      "errno %d\n",
+		      when, rank, tgt, daos_target_state_enum_to_str(tgt_info.ta_state),
+		      pinfo.pi_map_ver, rst->rs_version, rst->rs_state, rst->rs_errno);
+}
+
+/* pick a replica of the first object which is not on the pool service leader */
+static void
+int_scope_pick(test_arg_t *arg, daos_obj_id_t oid, uint32_t *shard, d_rank_t *rank, int *tgt)
+{
+	d_rank_t leader;
+	uint32_t s;
+	int      rc;
+
+	rc = test_get_leader(arg, &leader);
+	assert_rc_equal(rc, 0);
+	for (s = 0; s < SCOPE_REPLICAS; s++) {
+		*rank = get_rank_by_oid_shard(arg, oid, s);
+		if (*rank != leader)
+			break;
+	}
+	assert_true(s < SCOPE_REPLICAS);
+	*shard = s;
+	*tgt   = get_tgt_idx_by_oid_shard(arg, oid, s);
+	print_message("SCOPE leader %u, use replica %u on rank %u tgt %d\n", leader, s, *rank,
+		      *tgt);
+}
+
+static daos_target_state_t
+int_scope_tgt_state(test_arg_t *arg, d_rank_t rank, int tgt)
+{
+	daos_target_info_t tgt_info = {0};
+	int                rc;
+
+	rc = daos_pool_query_target(arg->pool.poh, tgt, rank, &tgt_info, NULL);
+	assert_rc_equal(rc, 0);
+
+	return tgt_info.ta_state;
+}
+
+/* set @fail_loc on every engine but @rank, and @rank_loc on that one */
+static void
+int_scope_fail_loc(test_arg_t *arg, d_rank_t rank, uint64_t rank_loc, uint64_t fail_loc)
+{
+	d_rank_t r;
+
+	for (r = 0; r < (d_rank_t)arg->srv_nnodes; r++)
+		daos_debug_set_params(arg->group, r, DMG_KEY_FAIL_LOC,
+				      r == rank ? rank_loc : fail_loc, 0, NULL);
+}
+
+/*
+ * These tests set fail_loc on the engines with DAOS_FAIL_ALWAYS, and a failed assertion skips
+ * the reset in the test. Reset them here: otherwise the pool may not be destroyed, see
+ * pool_destroy_safe(), and the next test would inherit them.
+ */
+static int
+int_scope_teardown(void **state)
+{
+	test_arg_t *arg = *state;
+	int         rc  = 0;
+
+	daos_fail_loc_set(0);
+	daos_fail_value_set(0);
+	if (arg != NULL && arg->myrank == 0) {
+		rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+		if (rc != 0)
+			print_message("failed to reset the fail_loc of the engines: %d\n", rc);
+	}
+
+	return test_teardown(state) ?: rc;
+}
+
+/*
+ * Revert of a failed rebuild:
+ *
+ * - the reintegration of a target fails with an error which is not retried: the leader
+ *   reverts the target, retrying the revert if it fails, and the reintegration does not come
+ *   back;
+ * - a stop is refused while the target is being reverted;
+ * - a second target, excluded while rebuilds were disabled, is in no task list. The failed
+ *   rebuild covers it by version: its retry takes the target and completes it once the
+ *   migration works, without any other event.
+ */
+static void
+int_scope_revert_retry(void **state)
+{
+	test_arg_t      *arg = *state;
+	daos_obj_id_t    oids[SCOPE_OBJ_NR];
+	daos_pool_info_t pinfo = {0};
+	d_rank_t         leader;
+	d_rank_t         rank;
+	d_rank_t         rank2 = 0;
+	uint32_t         shard;
+	uint32_t         s;
+	uint32_t         rebuild_ver;
+	int              tgt;
+	int              tgt2 = -1;
+	int              rc;
+	int              i;
+
+	FAULT_INJECTION_REQUIRED();
+
+	/* One client picks the targets and drives dmg and the fault injection. */
+	if (!test_runnable(arg, 6) || arg->rank_size > 1)
+		skip();
+
+	T_BEGIN();
+	int_scope_write(arg, oids);
+	int_scope_pick(arg, oids[0], &shard, &rank, &tgt);
+	/* another replica of the same object, to be excluded without a rebuild */
+	for (s = 0; s < SCOPE_REPLICAS; s++) {
+		if (s == shard)
+			continue;
+		rank2 = get_rank_by_oid_shard(arg, oids[0], s);
+		tgt2  = get_tgt_idx_by_oid_shard(arg, oids[0], s);
+		break;
+	}
+	assert_true(tgt2 >= 0);
+	assert_int_not_equal(rank2, rank);
+	rc = test_get_leader(arg, &leader);
+	assert_rc_equal(rc, 0);
+	assert_int_not_equal(leader, rank);
+
+	rebuild_single_pool_target(arg, rank, tgt, false);
+	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN_OUT);
+
+	/* exclude the second target with rebuild disabled: DOWN, in no task list */
+	int_scope_fail_loc(arg, leader, DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS,
+			   DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS);
+	rc = ctl_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank2, tgt2);
+	assert_rc_equal(rc, 0);
+	sleep(5);
+	int_scope_fail_loc(arg, leader, 0, 0);
+	sleep(5);
+	int_scope_state(arg, rank2, tgt2, "excluded, rebuild disabled");
+	pinfo.pi_bits = DPI_REBUILD_STATUS;
+	rc            = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	assert_int_not_equal(pinfo.pi_rebuild_st.rs_state, DRS_IN_PROGRESS);
+	assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN);
+
+	/* the migration to the target fails, and so does the revert on the leader, for now */
+	int_scope_fail_loc(arg, leader, DAOS_REBUILD_REVERT_FAIL | DAOS_FAIL_ALWAYS,
+			   DAOS_REBUILD_TGT_NOSPACE | DAOS_FAIL_ALWAYS);
+	rc = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank, tgt);
+	assert_rc_equal(rc, 0);
+	test_rebuild_wait_to_start_next(&arg, 1);
+	int_scope_state(arg, rank, tgt, "reintegrating, no space");
+	pinfo.pi_bits = DPI_REBUILD_STATUS;
+	rc            = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	rebuild_ver = pinfo.pi_rebuild_st.rs_version;
+
+	/* The migration failed: give the leader time to reach the revert, which it retries
+	 * for longer than this.
+	 */
+	for (i = 0; i < 60 && pinfo.pi_rebuild_st.rs_errno == 0; i++) {
+		sleep(1);
+		rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+		assert_rc_equal(rc, 0);
+	}
+	assert_int_equal(pinfo.pi_rebuild_st.rs_errno, -DER_NOSPACE);
+	sleep(8);
+	int_scope_state(arg, rank, tgt, "revert fails");
+	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_UP);
+	/* the target is being reverted: a stop is refused */
+	rc = rebuild_stop_with_dmg(arg);
+	assert_rc_equal(rc, -DER_BUSY);
+	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_UP);
+	/* let the revert work; keep every migration failing, on the leader as well */
+	daos_debug_set_params(arg->group, leader, DMG_KEY_FAIL_LOC,
+			      DAOS_REBUILD_TGT_NOSPACE | DAOS_FAIL_ALWAYS, 0, NULL);
+
+	/* reverted, by a retry of the revert */
+	for (i = 0; i < 90 && int_scope_tgt_state(arg, rank, tgt) != DAOS_TS_DOWN_OUT; i++) {
+		if (i % 10 == 0)
+			int_scope_state(arg, rank, tgt, "wait for the revert");
+		sleep(1);
+	}
+	int_scope_state(arg, rank, tgt, "reverted");
+	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN_OUT);
+
+	/* While the migration keeps failing, the reintegration does not come back and the
+	 * second target, which a revert never takes back, stays DOWN.
+	 */
+	for (i = 0; i < 20; i++) {
+		if (i % 10 == 0) {
+			int_scope_state(arg, rank, tgt, "after the revert");
+			int_scope_state(arg, rank2, tgt2, "after the revert, second target");
+		}
+		assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN_OUT);
+		assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN);
+		sleep(1);
+	}
+
+	/* The migration works again: the retry has the second target, which was not in the
+	 * task list, and completes it. No other event schedules a rebuild for it.
+	 */
+	int_scope_fail_loc(arg, leader, 0, 0);
+	for (i = 0; i < 300 && int_scope_tgt_state(arg, rank2, tgt2) != DAOS_TS_DOWN_OUT; i++) {
+		if (i % 20 == 0)
+			int_scope_state(arg, rank2, tgt2, "wait for the retry, second target");
+		sleep(1);
+	}
+	int_scope_state(arg, rank2, tgt2, "retried, second target");
+	assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN_OUT);
+	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN_OUT);
+	test_rebuild_wait(&arg, 1);
+	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	print_message("SCOPE rebuild ver %u of the reintegration, %u at the end\n", rebuild_ver,
+		      pinfo.pi_rebuild_st.rs_version);
+	assert_int_equal(pinfo.pi_rebuild_st.rs_errno, 0);
+
+	int_scope_verify(arg, oids, "final");
+	T_END();
+}
+
+/*
+ * Completion of a rebuild in the pool map:
+ *
+ * - a target excluded while rebuilds were disabled is in no task list; the rebuild of a later
+ *   exclusion covers it by version and completes it as well;
+ * - while the targets cannot be completed the rebuild waits: they stay as they are, no reclaim
+ *   is scheduled, and a stop is refused;
+ * - if the pool service leader changes meanwhile, the old leader gives the rebuild up and the
+ *   new one runs it again, and waits as well;
+ * - once it is possible the targets are completed and the reclaim runs.
+ */
+static void
+int_scope_finish(void **state)
+{
+	test_arg_t      *arg = *state;
+	daos_obj_id_t    oids[SCOPE_OBJ_NR];
+	daos_pool_info_t pinfo = {0};
+	d_rank_t         leader;
+	d_rank_t         new_leader;
+	d_rank_t         rank;
+	d_rank_t         rank2 = 0;
+	uint32_t         shard;
+	uint32_t         s;
+	uint32_t         rebuild_ver;
+	int              tgt;
+	int              tgt2 = -1;
+	int              rc;
+	int              i;
+
+	FAULT_INJECTION_REQUIRED();
+
+	/* One client picks the targets and drives dmg and the fault injection. */
+	if (!test_runnable(arg, 6) || arg->rank_size > 1)
+		skip();
+
+	T_BEGIN();
+	int_scope_write(arg, oids);
+	int_scope_pick(arg, oids[0], &shard, &rank, &tgt);
+	/* another replica of the same object, for the second exclusion */
+	for (s = 0; s < SCOPE_REPLICAS; s++) {
+		if (s == shard)
+			continue;
+		rank2 = get_rank_by_oid_shard(arg, oids[0], s);
+		tgt2  = get_tgt_idx_by_oid_shard(arg, oids[0], s);
+		break;
+	}
+	assert_true(tgt2 >= 0);
+	assert_int_not_equal(rank2, rank);
+	rc = test_get_leader(arg, &leader);
+	assert_rc_equal(rc, 0);
+	pinfo.pi_bits = DPI_REBUILD_STATUS;
+
+	/* (1) the first target is excluded without a rebuild */
+	int_scope_fail_loc(arg, leader, DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS,
+			   DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS);
+	rc = ctl_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank, tgt);
+	assert_rc_equal(rc, 0);
+	sleep(5);
+	int_scope_fail_loc(arg, leader, 0, 0);
+	sleep(5);
+	/* no rebuild is running and none ran: it would have made the target DOWNOUT */
+	int_scope_state(arg, rank, tgt, "excluded, rebuild disabled");
+	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	assert_int_not_equal(pinfo.pi_rebuild_st.rs_state, DRS_IN_PROGRESS);
+	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN);
+
+	/* (2) the second target is excluded and rebuilt, but the targets can not be completed */
+	int_scope_fail_loc(arg, leader, DAOS_REBUILD_FINISH_FAIL | DAOS_FAIL_ALWAYS,
+			   DAOS_REBUILD_FINISH_FAIL | DAOS_FAIL_ALWAYS);
+	arg->no_rebuild = 1;
+	rebuild_single_pool_target(arg, rank2, tgt2, false);
+	arg->no_rebuild = 0;
+	test_rebuild_wait_to_start_next(&arg, 1);
+	/* long enough for the migration of these few objects, and for a reclaim to show up */
+	sleep(40);
+	int_scope_state(arg, rank2, tgt2, "completion fails");
+	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	rebuild_ver = pinfo.pi_rebuild_st.rs_version;
+	/* still the rebuild of the exclusion, with nothing wrong, and the targets as they were */
+	assert_int_equal(pinfo.pi_rebuild_st.rs_errno, 0);
+	assert_int_not_equal(pinfo.pi_rebuild_st.rs_state, DRS_COMPLETED);
+	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN);
+	assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN);
+
+	/* (3) effectively done: not to be stopped */
+	rc = rebuild_stop_with_dmg(arg);
+	assert_rc_equal(rc, -DER_BUSY);
+	sleep(3);
+	int_scope_state(arg, rank2, tgt2, "stop refused");
+	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(pinfo.pi_rebuild_st.rs_version, rebuild_ver);
+	assert_int_equal(pinfo.pi_rebuild_st.rs_errno, 0);
+	assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN);
+
+	/* (4) the leader stops replicating and is replaced; the completion still fails */
+	if (arg->pool.alive_svc->rl_nr >= 3) {
+		daos_debug_set_params(arg->group, leader, DMG_KEY_FAIL_LOC,
+				      DAOS_RDB_SKIP_APPENDENTRIES_FAIL | DAOS_FAIL_ALWAYS, 0, NULL);
+		new_leader = leader;
+		for (i = 0; i < 60; i++) {
+			sleep(2);
+			rc = test_get_leader(arg, &new_leader);
+			if (rc == 0 && new_leader != leader)
+				break;
+		}
+		print_message("SCOPE leader %u -> %u\n", leader, new_leader);
+		assert_int_not_equal(new_leader, leader);
+		daos_debug_set_params(arg->group, leader, DMG_KEY_FAIL_LOC,
+				      DAOS_REBUILD_FINISH_FAIL | DAOS_FAIL_ALWAYS, 0, NULL);
+
+		/* the new leader runs the rebuild again, and waits as well */
+		sleep(40);
+		int_scope_state(arg, rank2, tgt2, "completion fails on the new leader");
+		assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN);
+		assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN);
+	} else {
+		print_message("SCOPE %d pool service replicas, no leader change\n",
+			      arg->pool.alive_svc->rl_nr);
+	}
+
+	/* (5) both targets are completed, the one no task had as well, then the reclaim runs */
+	int_scope_fail_loc(arg, leader, 0, 0);
+	test_rebuild_wait(&arg, 1);
+	int_scope_state(arg, rank, tgt, "all rebuilds done");
+	int_scope_state(arg, rank2, tgt2, "all rebuilds done");
+	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN_OUT);
+	assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN_OUT);
+	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(pinfo.pi_rebuild_st.rs_errno, 0);
+	assert_true(pinfo.pi_rebuild_st.rs_version > rebuild_ver);
+	int_scope_verify(arg, oids, "final");
+	T_END();
+}
+
 /** create a new pool/container for each test */
 static const struct CMUnitTest rebuild_interactive_tests[] = {
     {"IREBUILD1: interactive exclude: records with multiple snapshots",
@@ -960,6 +1409,10 @@ static const struct CMUnitTest rebuild_interactive_tests[] = {
      int_rebuild_dkeys_stop_failing, rebuild_small_sub_setup, test_teardown},
     {"IREBUILD9: interactive kill: stranded lower-fseq target (DAOS-19381)",
      int_rebuild_stranded_lower_fseq_target, rebuild_sub_setup, test_teardown},
+    {"IREBUILD10: complete the targets of a rebuild in the pool map", int_scope_finish,
+     rebuild_sub_setup, int_scope_teardown},
+    {"IREBUILD11: revert a failed reintegration, with a retry of the revert",
+     int_scope_revert_retry, rebuild_sub_setup, int_scope_teardown},
 };
 
 int
