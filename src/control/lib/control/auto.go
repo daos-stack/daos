@@ -862,21 +862,16 @@ func trimStorageDeviceMaps(nodeSet []int, sd *storageDetails) {
 	}
 }
 
-// Find min nr ssds across numa node set and first node with that number.
+// Find the minimum number of local SSDs, including nodes with no SSDs.
 func lowestCommonNrSSDs(nodeSet []int, numaSSDs numaSSDsMap) (int, error) {
-	nodesToUse := nodeSetToMap(nodeSet)
-	minNrSSDs := math.MaxUint32
-
-	for numaID, ssds := range numaSSDs {
-		if nodesToUse[numaID] && ssds.Len() < minNrSSDs {
-			minNrSSDs = ssds.Len()
-		}
-	}
-
-	if minNrSSDs == math.MaxUint32 {
+	if len(nodeSet) == 0 {
 		return 0, errors.New("lowest common number of ssds could not be calculated")
 	}
 
+	minNrSSDs := math.MaxUint32
+	for _, node := range nodeSet {
+		minNrSSDs = min(minNrSSDs, numaSSDs[node].Len())
+	}
 	return minNrSSDs, nil
 }
 
