@@ -534,7 +534,7 @@ func (nsm numaSSDsMap) distribute(log logging.Logger, nodes []int) (numaSSDsMap,
 }
 
 // fromNVMe maps NUMA node ID to NVMe SSD PCI address set.
-func (nsm numaSSDsMap) fromNVMe(req *ConfGenerateReq, ssds storage.NvmeControllers, numaCount int) error {
+func (nsm numaSSDsMap) fromNVMe(ssds storage.NvmeControllers) error {
 	if nsm == nil {
 		return errors.Errorf("%T receiver is nil", nsm)
 	}
@@ -553,29 +553,6 @@ func (nsm numaSSDsMap) fromNVMe(req *ConfGenerateReq, ssds storage.NvmeControlle
 			return err
 		}
 		nsm[nn] = newAddrSet
-	}
-
-	if req.AllowNumaImbalance {
-		// Skip the artificial redistribution if the SSDs' native NUMA affinity
-		// already provides at least as many distinct NUMA groups as the number
-		// of engines explicitly requested; there's nothing to balance in that
-		// case, and spreading devices onto NUMA nodes that won't host an engine
-		// would only discard real affinity information.
-		if !(req.NrEngines > 0 && len(nsm) >= req.NrEngines) {
-			// Pretend NVMe devices are distributed equally across NUMA nodes
-			nodes := make([]int, numaCount)
-			for i := range nodes {
-				nodes[i] = i
-			}
-			balanced, err := nsm.distribute(req.Log, nodes)
-			if err != nil {
-				return errors.Wrap(err, "redistributing numa-imbalanced ssds")
-			}
-			clear(nsm)
-			for node, addrs := range balanced {
-				nsm[node] = addrs
-			}
-		}
 	}
 
 	return nil
@@ -610,7 +587,7 @@ func getStorageDetails(req ConfGenerateReq, numaCount int, hs *HostStorage) (*st
 		return nil, errors.New("requires nonzero HugepageSizeKiB")
 	}
 
-	if err := sd.NumaSSDs.fromNVMe(&req, hs.NvmeDevices, numaCount); err != nil {
+	if err := sd.NumaSSDs.fromNVMe(hs.NvmeDevices); err != nil {
 		return nil, errors.Wrap(err, "mapping ssd addresses to numa node")
 	}
 
@@ -645,11 +622,6 @@ func getStorageDetails(req ConfGenerateReq, numaCount int, hs *HostStorage) (*st
 func checkNvmeAffinity(req ConfGenerateReq, sd *storageDetails) error {
 	req.Log.Debugf("numa to pmem mappings: %v", sd.NumaSCMs)
 	req.Log.Debugf("numa to nvme mappings: %v", sd.NumaSSDs)
-
-	if len(sd.NumaSCMs) < req.NrEngines {
-		return errors.Errorf(errInsufNrPMemGroups, sd.NumaSCMs, req.NrEngines,
-			len(sd.NumaSCMs))
-	}
 
 	if req.SCMOnly {
 		req.Log.Debug("nvme disabled, skip validation")
@@ -877,7 +849,7 @@ func lowestCommonNrSSDs(nodeSet []int, numaSSDs numaSSDsMap) (int, error) {
 
 // Generate scores for interfaces supporting a specific provider across a set of NUMA nodes whose
 // length matches engineCount. Score is sum of interface priority values. Choose lowest score.
-func chooseEngineAffinity(req ConfGenerateReq, nd *networkDetails, sd *storageDetails) ([]int, error) {
+func chooseEngineAffinity(req ConfGenerateReq, nd *networkDetails, sd *storageDetails, redistribute bool) ([]int, error) {
 	nodes := sd.NumaSCMs.keys()
 
 	// retrieve numa node combinations that meet storage requirements for an engine config
@@ -933,6 +905,14 @@ func chooseEngineAffinity(req ConfGenerateReq, nd *networkDetails, sd *storageDe
 	req.Log.Debugf("fabric provider %s chosen on numa nodes %v", bestFabric.provider,
 		bestNumaSet)
 
+	if redistribute {
+		ssds, err := sd.NumaSSDs.distribute(req.Log, bestNumaSet)
+		if err != nil {
+			return nil, errors.Wrap(err, "redistributing numa-imbalanced ssds")
+		}
+		sd.NumaSSDs = ssds
+	}
+
 	// populate specific fabric interfaces to use for each numa node
 	nd.NumaIfaces = make(numaNetIfaceMap)
 	for _, nn := range bestNumaSet {
@@ -964,7 +944,31 @@ func chooseEngineAffinity(req ConfGenerateReq, nd *networkDetails, sd *storageDe
 	return bestNumaSet, nil
 }
 
+func needsSSDRedistribution(req ConfGenerateReq, nd *networkDetails, sd *storageDetails) bool {
+	if !req.AllowNumaImbalance || req.SCMOnly {
+		return false
+	}
+	if req.NrEngines == 0 {
+		return true // Balance across all engines when the count is automatic.
+	}
+
+	// Keep native affinity if one provider can serve all requested engines with local storage.
+	for _, ifaces := range nd.ProviderIfaces {
+		local := 0
+		for node := range ifaces {
+			if len(sd.NumaSCMs[node]) > 0 && sd.NumaSSDs[node].Len() >= minNrSSDs {
+				local++
+			}
+		}
+		if local >= req.NrEngines {
+			return false
+		}
+	}
+	return true
+}
+
 func filterDevicesByAffinity(req ConfGenerateReq, nd *networkDetails, sd *storageDetails) ([]int, error) {
+	redistribute := needsSSDRedistribution(req, nd, sd)
 	// if unset, assign number of engines based on number of NUMA nodes
 	if req.NrEngines == 0 {
 		req.NrEngines = nd.NumaCount
@@ -975,11 +979,17 @@ func filterDevicesByAffinity(req ConfGenerateReq, nd *networkDetails, sd *storag
 
 	req.Log.Debugf("attempting to generate config with %d engines", req.NrEngines)
 
-	if err := checkNvmeAffinity(req, sd); err != nil {
-		return nil, err
+	if len(sd.NumaSCMs) < req.NrEngines {
+		return nil, errors.Errorf(errInsufNrPMemGroups, sd.NumaSCMs, req.NrEngines,
+			len(sd.NumaSCMs))
+	}
+	if !redistribute {
+		if err := checkNvmeAffinity(req, sd); err != nil {
+			return nil, err
+		}
 	}
 
-	nodeSet, err := chooseEngineAffinity(req, nd, sd)
+	nodeSet, err := chooseEngineAffinity(req, nd, sd, redistribute)
 	if err != nil {
 		return nil, err
 	}

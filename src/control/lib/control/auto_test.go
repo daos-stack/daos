@@ -696,10 +696,12 @@ func TestControl_AutoConfig_getStorageDetails(t *testing.T) {
 	}
 }
 
-func TestControl_AutoConfig_fromNVMe(t *testing.T) {
+func TestControl_AutoConfig_ssdPlacement(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ssds           storage.NvmeControllers
 		numaCount      int
+		nrEngines      int
+		fabricNodes    []int
 		allowImbalance bool
 		expErr         error
 		expNumaSSDs    numaSSDsMap
@@ -785,12 +787,29 @@ func TestControl_AutoConfig_fromNVMe(t *testing.T) {
 				1: hardware.MustNewPCIAddressSet("0000:5d:05.5"),
 			},
 		},
+		"balance across two fabric nodes, not all four sockets": {
+			ssds: storage.NvmeControllers{
+				{PciAddr: test.MockPCIAddr(0), SocketID: 0},
+				{PciAddr: test.MockPCIAddr(1), SocketID: 0},
+				{PciAddr: test.MockPCIAddr(2), SocketID: 0},
+				{PciAddr: test.MockPCIAddr(3), SocketID: 0},
+			},
+			numaCount:      4,
+			nrEngines:      2,
+			fabricNodes:    []int{1, 3},
+			allowImbalance: true,
+			expNumaSSDs: numaSSDsMap{
+				1: hardware.MustNewPCIAddressSet(test.MockPCIAddrs(0, 1)...),
+				3: hardware.MustNewPCIAddressSet(test.MockPCIAddrs(2, 3)...),
+			},
+		},
 		"one VMD domain cannot supply two engines": {
 			ssds: storage.NvmeControllers{
 				{PciAddr: "850505:01:00.0", SocketID: 1},
 				{PciAddr: "850505:02:00.0", SocketID: 1},
 			},
 			numaCount:      2,
+			nrEngines:      2,
 			allowImbalance: true,
 			expErr:         errors.New("insufficient SSDs for 2 engines: got 1"),
 		},
@@ -835,17 +854,30 @@ func TestControl_AutoConfig_fromNVMe(t *testing.T) {
 
 			req := ConfGenerateReq{
 				Log:                log,
+				NrEngines:          tc.nrEngines,
 				AllowNumaImbalance: tc.allowImbalance,
 			}
-
-			nsm := make(numaSSDsMap)
-			gotErr := nsm.fromNVMe(&req, tc.ssds, tc.numaCount)
+			sd := storageDetails{NumaSCMs: make(numaSCMsMap), NumaSSDs: make(numaSSDsMap)}
+			if err := sd.NumaSSDs.fromNVMe(tc.ssds); err != nil {
+				t.Fatal(err)
+			}
+			for node := 0; node < tc.numaCount; node++ {
+				sd.NumaSCMs[node] = []string{fmt.Sprintf("/dev/pmem%d", node)}
+			}
+			if tc.fabricNodes == nil {
+				tc.fabricNodes = sd.NumaSCMs.keys()
+			}
+			nd := networkDetails{NumaCount: tc.numaCount, ProviderIfaces: make(providerIfaceMap)}
+			for _, node := range tc.fabricNodes {
+				nd.ProviderIfaces.add(&HostFabricInterface{Provider: "ofi+tcp", NumaNode: uint32(node)})
+			}
+			_, gotErr := filterDevicesByAffinity(req, &nd, &sd)
 			test.CmpErr(t, tc.expErr, gotErr)
 			if tc.expErr != nil {
 				return
 			}
 
-			if diff := cmp.Diff(tc.expNumaSSDs, nsm, defStorCmpOpts...); diff != "" {
+			if diff := cmp.Diff(tc.expNumaSSDs, sd.NumaSSDs, defStorCmpOpts...); diff != "" {
 				t.Fatalf("unexpected numa SSDs (-want, +got):\n%s\n", diff)
 			}
 		})
