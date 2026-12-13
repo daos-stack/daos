@@ -785,6 +785,15 @@ func TestControl_AutoConfig_fromNVMe(t *testing.T) {
 				1: hardware.MustNewPCIAddressSet("0000:5d:05.5"),
 			},
 		},
+		"one VMD domain cannot supply two engines": {
+			ssds: storage.NvmeControllers{
+				{PciAddr: "850505:01:00.0", SocketID: 1},
+				{PciAddr: "850505:02:00.0", SocketID: 1},
+			},
+			numaCount:      2,
+			allowImbalance: true,
+			expErr:         errors.New("insufficient SSDs for 2 engines: got 1"),
+		},
 		"allow imbalance with 4 NUMA nodes and heterogeneous drives": {
 			ssds: storage.NvmeControllers{
 				&storage.NvmeController{PciAddr: test.MockPCIAddr(0), SocketID: 0},

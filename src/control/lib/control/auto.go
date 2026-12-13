@@ -478,113 +478,59 @@ func (nsm numaSSDsMap) keys() (keys []int) {
 	return
 }
 
-// redistributeSsdsIgnNuma allocates SSDs across engines with preference for NUMA affinity.
-// First assigns SSDs to their native NUMA nodes, then redistributes excess SSDs to balance
-// distribution. If the total number of SSDs is not evenly divisible by the number of engines,
-// only the maximum divisible number of SSDs are used and remainder SSDs are not included.
-func redistributeSsdsIgnNuma(req *ConfGenerateReq, numaCount int, nsm numaSSDsMap) error {
-	if numaCount == 0 {
-		return errors.New("no numa nodes detected")
+// distribute assigns an equal share of the SSDs to each engine node, keeping local devices first.
+func (nsm numaSSDsMap) distribute(log logging.Logger, nodes []int) (numaSSDsMap, error) {
+	if len(nodes) == 0 {
+		return nil, errors.New("no numa nodes detected")
 	}
 	if len(nsm) == 0 {
-		return errors.New("no ssds detected")
+		return nil, errors.New("no ssds detected")
 	}
 
-	req.Log.Debug("allow-numa-imbalance enabled, distributing SSDs with affinity preference")
-
-	// Convert VMD backing addresses to logical addresses and collect all SSDs
-	var allSSDs []string
-	var numaIDs []int
+	var totalSSDs int
 	numaToAddrs := make(map[int][]string)
-
-	for numaID := range nsm {
-		numaIDs = append(numaIDs, numaID)
-	}
-	sort.Ints(numaIDs)
-
-	for _, numaID := range numaIDs {
-		ssdAddrs := nsm[numaID]
-		addrs := ssdAddrs.Strings()
-
-		if ssdAddrs.HasVMD() {
-			// If addresses are for VMD backing devices, convert to the logical VMD
-			// domain address as this is what is expected in the server config.
-			newAddrSet, err := ssdAddrs.BackingToVMDAddresses()
-			if err != nil {
-				return errors.Wrap(err, "converting backing addresses to vmd")
-			}
-			addrs = newAddrSet.Strings()
+	for node, ssds := range nsm {
+		// A VMD domain, not an individual backing device, is the unit of allocation.
+		addrs, err := ssds.BackingToVMDAddresses()
+		if err != nil {
+			return nil, errors.Wrap(err, "converting backing addresses to vmd")
 		}
-
-		sort.Strings(addrs)
-		numaToAddrs[numaID] = addrs
-		allSSDs = append(allSSDs, addrs...)
+		numaToAddrs[node] = addrs.Strings()
+		totalSSDs += addrs.Len()
 	}
 
-	// Calculate target SSDs per NUMA node
-	totalSSDs := len(allSSDs)
-	ssdsPerNuma := totalSSDs / numaCount
-	remainder := totalSSDs % numaCount
-	ssdsToUse := ssdsPerNuma * numaCount
-
-	if remainder > 0 {
-		req.Log.Noticef("total SSDs (%d) not evenly divisible by NUMA nodes (%d); "+
-			"using %d SSDs (%d per node), %d SSDs will not be used",
-			totalSSDs, numaCount, ssdsToUse, ssdsPerNuma, remainder)
+	perEngine := totalSSDs / len(nodes)
+	if perEngine < minNrSSDs {
+		return nil, errors.Errorf("insufficient SSDs for %d engines: got %d", len(nodes), totalSSDs)
+	}
+	if remainder := totalSSDs % len(nodes); remainder != 0 {
+		log.Noticef("total SSDs (%d) not evenly divisible by engines (%d); "+
+			"using %d SSDs (%d per engine), %d SSDs will not be used",
+			totalSSDs, len(nodes), perEngine*len(nodes), perEngine, remainder)
 	}
 
-	req.Log.Debugf("distributing %d SSDs with affinity preference across %d NUMA nodes "+
-		"(%d per node)", ssdsToUse, numaCount, ssdsPerNuma)
-
-	// Create new distribution: first assign SSDs to each NUMA node by affinity
-	newNsm := make(map[int][]string)
-	for i := 0; i < numaCount; i++ {
-		newNsm[i] = []string{}
-	}
-
-	// Assign SSDs by affinity to their native NUMA nodes
-	for _, numaID := range numaIDs {
-		newNsm[numaID] = append(newNsm[numaID], numaToAddrs[numaID]...)
-	}
-
-	// Collect excess SSDs from nodes that have more than the target
-	var excessSSDs []string
-	for numaID := 0; numaID < numaCount; numaID++ {
-		if len(newNsm[numaID]) > ssdsPerNuma {
-			excessSSDs = append(excessSSDs, newNsm[numaID][ssdsPerNuma:]...)
-			newNsm[numaID] = newNsm[numaID][:ssdsPerNuma]
+	selected := nodeSetToMap(nodes)
+	var spare []string
+	for node, addrs := range numaToAddrs {
+		keep := 0
+		if selected[node] {
+			keep = min(len(addrs), perEngine)
 		}
+		spare = append(spare, addrs[keep:]...)
+		numaToAddrs[node] = addrs[:keep]
+	}
+	sort.Strings(spare)
+
+	result := make(numaSSDsMap, len(nodes))
+	for _, node := range nodes {
+		local := numaToAddrs[node]
+		need := perEngine - len(local)
+		result[node] = hardware.MustNewPCIAddressSet(append(local, spare[:need]...)...)
+		spare = spare[need:]
+		log.Debugf("assigned %d SSDs to NUMA-%d: %s", perEngine, node, result[node])
 	}
 
-	sort.Strings(excessSSDs)
-
-	// Distribute excess SSDs to nodes that have less than target
-	excessIdx := 0
-	for numaID := 0; numaID < numaCount; numaID++ {
-		for len(newNsm[numaID]) < ssdsPerNuma && excessIdx < len(excessSSDs) {
-			newNsm[numaID] = append(newNsm[numaID], excessSSDs[excessIdx])
-			excessIdx++
-		}
-	}
-
-	// Clear existing map and repopulate with redistributed SSDs
-	for k := range nsm {
-		delete(nsm, k)
-	}
-
-	// Populate result map
-	for numaID := 0; numaID < numaCount; numaID++ {
-		if len(newNsm[numaID]) > 0 {
-			sort.Strings(newNsm[numaID])
-			nsm[numaID] = hardware.MustNewPCIAddressSet(newNsm[numaID]...)
-			req.Log.Debugf("assigned %d SSDs to NUMA-%d: %v", len(newNsm[numaID]), numaID,
-				newNsm[numaID])
-		} else {
-			nsm[numaID] = hardware.MustNewPCIAddressSet()
-		}
-	}
-
-	return nil
+	return result, nil
 }
 
 // fromNVMe maps NUMA node ID to NVMe SSD PCI address set.
@@ -617,8 +563,17 @@ func (nsm numaSSDsMap) fromNVMe(req *ConfGenerateReq, ssds storage.NvmeControlle
 		// would only discard real affinity information.
 		if !(req.NrEngines > 0 && len(nsm) >= req.NrEngines) {
 			// Pretend NVMe devices are distributed equally across NUMA nodes
-			if err := redistributeSsdsIgnNuma(req, numaCount, nsm); err != nil {
+			nodes := make([]int, numaCount)
+			for i := range nodes {
+				nodes[i] = i
+			}
+			balanced, err := nsm.distribute(req.Log, nodes)
+			if err != nil {
 				return errors.Wrap(err, "redistributing numa-imbalanced ssds")
+			}
+			clear(nsm)
+			for node, addrs := range balanced {
+				nsm[node] = addrs
 			}
 		}
 	}
