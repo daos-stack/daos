@@ -367,43 +367,137 @@ update_one_dom(struct pool_map *map, struct pool_domain *dom, struct pool_target
 			update_dom_status_by_tgt_id(map, tgt->ta_comp.co_id, PO_COMP_ST_DOWN,
 						    *version, &updated, false);
 		break;
-	case MAP_FINISH_REBUILD:
-		if (dom->do_comp.co_status == PO_COMP_ST_UP)
-			update_dom_status_by_tgt_id(map, tgt->ta_comp.co_id, PO_COMP_ST_UPIN,
-						    *version, &updated, false);
-		else if (dom->do_comp.co_status == PO_COMP_ST_DOWN && exclude_rank)
-			update_dom_status_by_tgt_id(map, tgt->ta_comp.co_id, PO_COMP_ST_DOWNOUT,
-						    *version, &updated, false);
-		break;
-	case MAP_REVERT_REBUILD:
-		if (dom->do_comp.co_status == PO_COMP_ST_UP) {
-			/*
-			 * See update_one_tgt() MAP_REVERT_REBUILD PO_COMP_ST_UP for the tri-
-			 * partite discriminator on (co_fseq, co_ver).
-			 */
-			if (dom->do_comp.co_fseq < dom->do_comp.co_ver)
-				update_dom_status_by_tgt_id(map, tgt->ta_comp.co_id, PO_COMP_ST_NEW,
-							    *version, &updated, true);
-			else if (dom->do_comp.co_fseq == dom->do_comp.co_ver)
-				update_dom_status_by_tgt_id(map, tgt->ta_comp.co_id,
-							    PO_COMP_ST_DOWNOUT, *version, &updated,
-							    true);
-			else if (dom->do_comp.co_flags == PO_COMPF_DOWN2UP)
-				update_dom_status_by_tgt_id(map, tgt->ta_comp.co_id,
-							    PO_COMP_ST_DOWN, *version, &updated,
-							    true);
-			else
-				update_dom_status_by_tgt_id(map, tgt->ta_comp.co_id,
-							    PO_COMP_ST_DOWNOUT, *version, &updated,
-							    true);
-		}
-		break;
 	default:
 		break;
 	}
 
 	if (updated)
 		(*version)++;
+}
+
+/*
+ * Domain status after MAP_FINISH_REBUILD and MAP_REVERT_REBUILD.
+ *
+ * It is derived bottom up from the children, once per domain, after all the targets of the
+ * request are updated, so that it does not depend on the order of the targets.
+ *
+ * UP domain:
+ * - stays UP while a child is UP: a newer rebuild completes or reverts that child;
+ * - else UPIN if a child is UPIN or DRAIN;
+ * - else, on completion: DOWNOUT if all children are DOWN or DOWNOUT (the reintegrated child
+ *   was excluded again), UPIN otherwise;
+ * - else, on revert: back to its previous status, which (co_fseq, co_ver, co_flags) tell as
+ *   for a target, see update_one_tgt().
+ *
+ * DOWN domain: DOWNOUT on completion with exclude_rank, once all children are DOWN or DOWNOUT.
+ */
+struct dom_derive_arg {
+	struct pool_map *dda_map;
+	/* per target index in the pool map: updated by this request */
+	uint8_t         *dda_tgts;
+	int              dda_opc;
+	bool             dda_exclude_rank;
+	uint32_t         dda_version;
+	bool             dda_updated;
+};
+
+/* Whether any child of @dom, or with @all every child, is in one of @status. */
+static bool
+dom_child_match(struct pool_domain *dom, uint32_t status, bool all)
+{
+	int i;
+
+	if (dom->do_children == NULL) {
+		for (i = 0; i < dom->do_target_nr; i++)
+			if (!(dom->do_targets[i].ta_comp.co_status & status) == all)
+				return !all;
+	} else {
+		for (i = 0; i < dom->do_child_nr; i++)
+			if (!(dom->do_children[i].do_comp.co_status & status) == all)
+				return !all;
+	}
+
+	return all;
+}
+
+static void
+dom_derive_one(struct pool_domain *dom, struct dom_derive_arg *arg)
+{
+	struct pool_component *comp   = &dom->do_comp;
+	const uint32_t         down   = PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT;
+	uint32_t               status = comp->co_status;
+
+	if (comp->co_status == PO_COMP_ST_UP) {
+		if (dom_child_match(dom, PO_COMP_ST_UP, false /* any */))
+			return;
+
+		if (dom_child_match(dom, PO_COMP_ST_UPIN | PO_COMP_ST_DRAIN, false /* any */)) {
+			/* also on revert: a child completed earlier keeps the domain in */
+			status          = PO_COMP_ST_UPIN;
+			comp->co_in_ver = arg->dda_version;
+		} else if (arg->dda_opc == MAP_FINISH_REBUILD) {
+			if (dom_child_match(dom, down, true /* all */)) {
+				/* The reintegrated child was excluded again: nothing of the
+				 * domain is in the pool.
+				 */
+				status = PO_COMP_ST_DOWNOUT;
+				if (comp->co_flags == PO_COMPF_DOWN2UP)
+					comp->co_flags = PO_COMPF_DOWN2OUT;
+			} else {
+				/* only NEW children left, not expected: unchanged behavior */
+				status          = PO_COMP_ST_UPIN;
+				comp->co_in_ver = arg->dda_version;
+			}
+		} else if (comp->co_fseq < comp->co_ver) {
+			status          = PO_COMP_ST_NEW;
+			comp->co_in_ver = 0;
+		} else {
+			if (comp->co_fseq > comp->co_ver && comp->co_flags == PO_COMPF_DOWN2UP)
+				status = PO_COMP_ST_DOWN;
+			else
+				status = PO_COMP_ST_DOWNOUT;
+			/* Only change to DOWNOUT/DOWN if all of children are DOWNOUT/DOWN */
+			if (!dom_child_match(dom, down, true /* all */))
+				return;
+		}
+	} else if (comp->co_status == PO_COMP_ST_DOWN && arg->dda_opc == MAP_FINISH_REBUILD &&
+		   arg->dda_exclude_rank) {
+		if (!dom_child_match(dom, down, true /* all */))
+			return;
+		status         = PO_COMP_ST_DOWNOUT;
+		comp->co_flags = PO_COMPF_DOWN2OUT;
+	}
+
+	if (status == comp->co_status)
+		return;
+
+	D_DEBUG(DB_MD, "rank %u id %u status %u --> %u\n", comp->co_rank, comp->co_id,
+		comp->co_status, status);
+	comp->co_status  = status;
+	arg->dda_updated = true;
+}
+
+/* Derive the status of the domains above the updated targets; true if @dom has one. */
+static bool
+dom_derive(struct pool_domain *dom, bool is_root, struct dom_derive_arg *arg)
+{
+	bool handled = false;
+	int  i;
+
+	if (dom->do_children == NULL) {
+		for (i = 0; i < dom->do_target_nr; i++)
+			if (arg->dda_tgts[&dom->do_targets[i] - pool_map_targets(arg->dda_map)])
+				handled = true;
+	} else {
+		for (i = 0; i < dom->do_child_nr; i++)
+			if (dom_derive(&dom->do_children[i], false, arg))
+				handled = true;
+	}
+
+	if (handled && !is_root)
+		dom_derive_one(dom, arg);
+
+	return handled;
 }
 
 /*
@@ -414,6 +508,8 @@ int
 ds_pool_map_tgts_update(uuid_t pool_uuid, struct pool_map *map, struct pool_target_id_list *tgts,
 			int opc, bool exclude_rank, uint32_t *tgt_map_ver, bool print_changes)
 {
+	bool            derive_doms = (opc == MAP_FINISH_REBUILD || opc == MAP_REVERT_REBUILD);
+	uint8_t        *handled     = NULL;
 	uint32_t	version;
 	int		i;
 	int		rc;
@@ -424,6 +520,12 @@ ds_pool_map_tgts_update(uuid_t pool_uuid, struct pool_map *map, struct pool_targ
 	if (tgt_map_ver != NULL)
 		*tgt_map_ver = version;
 
+	if (derive_doms) {
+		D_ALLOC_ARRAY(handled, pool_map_target_nr(map));
+		if (handled == NULL)
+			return -DER_NOMEM;
+	}
+
 	for (i = 0; i < tgts->pti_number; i++) {
 		struct pool_target	*target = NULL;
 		struct pool_domain	*dom = NULL;
@@ -433,19 +535,22 @@ ds_pool_map_tgts_update(uuid_t pool_uuid, struct pool_map *map, struct pool_targ
 		if (rc <= 0) {
 			D_ERROR(DF_MAP ": Got request to change nonexistent target %u\n",
 				DP_MAP(pool_uuid, map), tgts->pti_ids[i].pti_id);
-			return -DER_NONEXIST;
+			D_GOTO(out, rc = -DER_NONEXIST);
 		}
 
-		dom = pool_map_find_dom_by_rank(map, target->ta_comp.co_rank);
-		if (dom == NULL) {
-			D_ERROR(DF_MAP ": Got request to change nonexistent rank %u\n",
-				DP_MAP(pool_uuid, map), target->ta_comp.co_rank);
-			return -DER_NONEXIST;
+		/* only for the per target domain update: a linear search over the ranks */
+		if (!derive_doms) {
+			dom = pool_map_find_dom_by_rank(map, target->ta_comp.co_rank);
+			if (dom == NULL) {
+				D_ERROR(DF_MAP ": Got request to change nonexistent rank %u\n",
+					DP_MAP(pool_uuid, map), target->ta_comp.co_rank);
+				D_GOTO(out, rc = -DER_NONEXIST);
+			}
 		}
 
 		rc = update_one_tgt(pool_uuid, map, target, opc, &version, print_changes);
 		if (rc < 0)
-			return rc;
+			D_GOTO(out, rc);
 
 		/* if the rank status does not need to change */
 		if (rc == 0 && !exclude_rank) {
@@ -454,9 +559,31 @@ ds_pool_map_tgts_update(uuid_t pool_uuid, struct pool_map *map, struct pool_targ
 			continue;
 		}
 
-		update_one_dom(map, dom, target, opc, exclude_rank, &version);
+		if (derive_doms)
+			handled[target - pool_map_targets(map)] = 1;
+		else
+			update_one_dom(map, dom, target, opc, exclude_rank, &version);
 		if (tgt_map_ver != NULL && *tgt_map_ver < version)
 			*tgt_map_ver = version;
+	}
+
+	if (derive_doms) {
+		struct dom_derive_arg arg = {0};
+		struct pool_domain   *root;
+
+		rc = pool_map_find_domain(map, PO_COMP_TP_ROOT, PO_COMP_ID_ALL, &root);
+		D_ASSERT(rc == 1);
+		arg.dda_map          = map;
+		arg.dda_tgts         = handled;
+		arg.dda_opc          = opc;
+		arg.dda_exclude_rank = exclude_rank;
+		arg.dda_version      = version;
+		dom_derive(root, true, &arg);
+		if (arg.dda_updated) {
+			version++;
+			if (tgt_map_ver != NULL)
+				*tgt_map_ver = version;
+		}
 	}
 
 	/* If no target is being changed, let's reset the tgt_map_ver to 0,
@@ -471,6 +598,116 @@ ds_pool_map_tgts_update(uuid_t pool_uuid, struct pool_map *map, struct pool_targ
 			version);
 		rc = pool_map_set_version(map, version);
 		D_ASSERTF(rc == 0, ""DF_RC"\n", DP_RC(rc));
+	}
+
+	rc = 0;
+out:
+	D_FREE(handled);
+	return rc;
+}
+
+/*
+ * Select the targets a rebuild completes (MAP_FINISH_REBUILD) or reverts (MAP_REVERT_REBUILD).
+ *
+ * Both take the targets covered by the rebuild version, in the task list or not, see
+ * pool_map_find_rebuild_done_tgts(). A target reintegrated again since belongs to a newer
+ * rebuild. A revert only takes DRAIN and UP targets: DOWN is never reverted.
+ *
+ * A completion also takes the task targets which are DOWN or DRAIN now, whatever their
+ * version. That covers a task target excluded again during its reintegration: its data is
+ * on the spares of the earlier rebuild, and the reclaim that follows only keeps them once
+ * the target is DOWNOUT.
+ */
+static int
+rebuild_end_tgts(struct pool_map *map, int opc, uint32_t rebuild_ver,
+		 struct pool_target_id_list *task_tgts, struct pool_target_id_list *tgts)
+{
+	const uint32_t down_drain = PO_COMP_ST_DOWN | PO_COMP_ST_DRAIN;
+	uint32_t       states     = PO_COMP_ST_DRAIN | PO_COMP_ST_UP;
+	unsigned int   i;
+	int            rc;
+
+	if (opc == MAP_FINISH_REBUILD)
+		states |= PO_COMP_ST_DOWN;
+
+	rc = pool_map_find_rebuild_done_tgts(map, rebuild_ver, states, NULL, tgts);
+	if (rc != 0)
+		return rc;
+
+	for (i = 0; opc == MAP_FINISH_REBUILD && task_tgts != NULL && i < task_tgts->pti_number;
+	     i++) {
+		struct pool_target *target = NULL;
+
+		if (pool_map_find_target(map, task_tgts->pti_ids[i].pti_id, &target) <= 0)
+			continue;
+		if (!(target->ta_comp.co_status & down_drain))
+			continue;
+		/* no-op if already selected by version */
+		rc = pool_target_id_list_append(tgts, &task_tgts->pti_ids[i]);
+		if (rc != 0) {
+			pool_target_id_list_free(tgts);
+			return rc;
+		}
+	}
+
+	return 0;
+}
+
+/*
+ * Complete (MAP_FINISH_REBUILD) or revert (MAP_REVERT_REBUILD) the rebuild of pool map version
+ * "rebuild_ver" in "map", for the targets selected by rebuild_end_tgts().
+ *
+ * task_tgts	targets of the rebuild task (completion only)
+ * tgt_map_ver	map version after the update; 0 if no target was left (map unchanged)
+ * down_tgts	optional, empty on entry (revert only): targets covered by the rebuild which
+ *		are DOWN after the revert, in the task list or not; they still need a
+ *		rebuild. Free with pool_target_id_list_free().
+ * down_ver	required with down_tgts: their lowest co_fseq in this map; 0 if there is none
+ */
+int
+ds_pool_map_rebuild_end(uuid_t pool_uuid, struct pool_map *map, int opc, uint32_t rebuild_ver,
+			struct pool_target_id_list *task_tgts, uint32_t *tgt_map_ver,
+			bool print_changes, struct pool_target_id_list *down_tgts,
+			uint32_t *down_ver)
+{
+	struct pool_target_id_list tgts = {0};
+	uint32_t                   i;
+	int                        rc;
+
+	D_ASSERT(opc == MAP_FINISH_REBUILD || opc == MAP_REVERT_REBUILD);
+
+	rc = rebuild_end_tgts(map, opc, rebuild_ver, task_tgts, &tgts);
+	if (rc != 0)
+		return rc;
+
+	if (tgts.pti_number == 0) {
+		if (tgt_map_ver != NULL)
+			*tgt_map_ver = 0;
+	} else {
+		/* a rebuild always completes with exclude_rank */
+		rc = ds_pool_map_tgts_update(pool_uuid, map, &tgts, opc, opc == MAP_FINISH_REBUILD,
+					     tgt_map_ver, print_changes);
+		pool_target_id_list_free(&tgts);
+		if (rc != 0)
+			return rc;
+	}
+
+	if (opc != MAP_REVERT_REBUILD || down_tgts == NULL)
+		return 0;
+
+	rc = pool_map_find_rebuild_done_tgts(map, rebuild_ver, PO_COMP_ST_DOWN, NULL, down_tgts);
+	if (rc != 0)
+		return rc;
+
+	D_ASSERT(down_ver != NULL);
+	*down_ver = 0;
+	for (i = 0; i < down_tgts->pti_number; i++) {
+		struct pool_target *target = NULL;
+
+		rc = pool_map_find_target(map, down_tgts->pti_ids[i].pti_id, &target);
+		D_ASSERT(rc == 1 && target != NULL);
+		if (i == 0 || target->ta_comp.co_fseq < *down_ver)
+			*down_ver = target->ta_comp.co_fseq;
 	}
 
 	return 0;

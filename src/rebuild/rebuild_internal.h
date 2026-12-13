@@ -166,7 +166,19 @@ struct rebuild_global_pool_tracker {
 	uint32_t	rgt_opc;
 	unsigned int                    rgt_abort : 1, /* abort: kill rebuild */
 	    rgt_init_scan : 1, rgt_stop_admin : 1,     /* stop: admin has asked to kill rebuild */
-	    rgt_include_up : 1;                        /* include UP rank domain for FAIL_RECLAIM */
+	    rgt_include_up    : 1,                     /* include UP rank domain for FAIL_RECLAIM */
+	    /* Migration of op:Rebuild succeeded and its targets are being completed in the pool
+	     * map. The result is final: late target errors and admin stops are ignored.
+	     */
+	    rgt_migrated      : 1,
+	    /* Migration of op:Rebuild failed and its targets are being reverted in the pool
+	     * map: an admin stop is refused, the targets are reverted anyway.
+	     */
+	    rgt_reverting     : 1,
+	    /* The leader gave this rebuild up, see rgt_leader_abort(). Unlike rgt_abort, which
+	     * is also set e.g. when the migration fails.
+	     */
+	    rgt_leader_cancel : 1;
 
 	/* only valid when rgt_include_up is true (FAIL_RECLAIM), the original rebuild version */
 	uint32_t rgt_orig_rb_ver;
@@ -261,6 +273,11 @@ struct rebuild_task {
 	 * Then, on fail_reclaim finish, the pool rebuild state will be set to idle (NOT_STARTED).
 	 */
 	bool                            dst_stop_admin;
+
+	/* The task gave back its rg_inflight slot while it waits to complete its targets in
+	 * the pool map, see rebuild_finish_wait().
+	 */
+	bool                            dst_slot_released;
 
 	/* Track how many tries for certain daos_rebuild_opc_t */
 	uint32_t                        dst_num_op_rb; /* count of tries to run rebuild */
