@@ -283,16 +283,27 @@ dfs_test_modes(void **state)
 	rc = dfs_init();
 	assert_int_equal(rc, 0);
 	attr.da_mode = DFS_BALANCED;
-	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_CREAT | O_RDWR, &attr, &dfs);
+	rc = dfs_cont_create_with_label(arg->pool.poh, "bal_cont", &attr, NULL, NULL, NULL);
+	assert_int_equal(rc, 0);
+	/** first connect has no cached container handle and mounts through the retry loop */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR, NULL, &dfs);
 	assert_int_equal(rc, 0);
 	rc = dfs_disconnect(dfs);
 	assert_int_equal(rc, 0);
+	/** the container handle is now cached */
 	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR, NULL, &dfs);
 	assert_int_equal(rc, 0);
 	rc = dfs_disconnect(dfs);
 	assert_int_equal(rc, 0);
 	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR | DFS_BALANCED, NULL,
 			 &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, "bal_cont", 0, NULL);
+	assert_int_equal(rc, 0);
+	/** dfs_connect creating a balanced container */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_CREAT | O_RDWR, &attr, &dfs);
 	assert_int_equal(rc, 0);
 	rc = dfs_disconnect(dfs);
 	assert_int_equal(rc, 0);
