@@ -59,31 +59,6 @@ class PoolReintMultiRanks(TestWithServers):
             return ["Failed to disable fault injection on the engines"]
         return []
 
-    def wait_for_target_state(self, pool, ranks, state, timeout=300):
-        """Wait for all the pool targets of the ranks to reach a state.
-
-        Unlike the rebuild status, which may still be the one of an earlier rebuild, the state
-        of the targets tells that the rebuild of the last pool map change completed.
-
-        Args:
-            pool (TestPool): the pool whose target state to check
-            ranks (list): the ranks to check
-            state (str): the expected dmg pool query-targets target state, e.g. "up_in"
-            timeout (int, optional): number of seconds to wait. Defaults to 300.
-        """
-        self.log.info("Waiting for the targets of ranks %s to be %s", ranks, state)
-        states = None
-        start = time.time()
-        while time.time() - start < timeout:
-            states = {
-                rank: {info["target_state"]
-                       for info in pool.query_targets(rank=rank)["response"]["Infos"]}
-                for rank in ranks}
-            if all(rank_states == {state} for rank_states in states.values()):
-                return
-            time.sleep(5)
-        self.fail(f"Targets of ranks {ranks} not {state} after {timeout}s: {states}")
-
     def get_pool_state(self, pool):
         """Get the pool map version and the disabled ranks of the pool.
 
@@ -113,7 +88,7 @@ class PoolReintMultiRanks(TestWithServers):
         self.log_step(f"Excluding ranks {ranks} (pool service leader: rank {leader})")
         for rank in ranks:
             pool.exclude(str(rank))
-            self.wait_for_target_state(pool, [rank], "down_out")
+            pool.wait_for_target_state([rank], "down_out")
         _, disabled = self.get_pool_state(pool)
         if disabled != ranks:
             self.fail(f"Disabled ranks after exclude: {disabled}, expected {ranks}")
@@ -183,7 +158,7 @@ class PoolReintMultiRanks(TestWithServers):
 
         self.log_step(f"Reintegrating ranks {ranks} with one command")
         self.reintegrate_ranks(pool, ranks)
-        self.wait_for_target_state(pool, ranks, "up_in")
+        pool.wait_for_target_state(ranks, "up_in")
         _, disabled = self.get_pool_state(pool)
         if disabled:
             self.fail(f"Disabled ranks after reintegrate: {disabled}")
@@ -238,7 +213,7 @@ class PoolReintMultiRanks(TestWithServers):
 
         self.log_step(f"Reintegrating ranks {ranks} with one command")
         self.reintegrate_ranks(pool, ranks)
-        self.wait_for_target_state(pool, ranks, "up_in")
+        pool.wait_for_target_state(ranks, "up_in")
         _, disabled = self.get_pool_state(pool)
         if disabled:
             self.fail(f"Disabled ranks after reintegrate: {disabled}")
@@ -291,7 +266,7 @@ class PoolReintMultiRanks(TestWithServers):
 
         self.log_step(f"Reintegrating ranks {ranks} with one command")
         self.reintegrate_ranks(pool, ranks)
-        self.wait_for_target_state(pool, ranks, "up_in")
+        pool.wait_for_target_state(ranks, "up_in")
         _, disabled = self.get_pool_state(pool)
         if disabled:
             self.fail(f"Disabled ranks after reintegrate: {disabled}")

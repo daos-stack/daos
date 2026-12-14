@@ -1648,6 +1648,33 @@ class TestPool(TestDaosApiBase):
                         f'Expected target {target} to be in state {expected_target_state}, '
                         f'but current state is {info["target_state"]}')
 
+    def wait_for_target_state(self, ranks, state, timeout=300):
+        """Wait for all the pool targets of the ranks to reach a state.
+
+        Unlike the rebuild status, which may still be the one of an earlier rebuild, the state
+        of the targets tells that the rebuild of the last pool map change completed.
+
+        Args:
+            ranks (list): the ranks to check
+            state (str): the expected dmg pool query-targets target state, e.g. "up_in"
+            timeout (int, optional): number of seconds to wait. Defaults to 300.
+
+        Raises:
+            AssertionError: if the targets are not in the expected state after the timeout
+        """
+        self.log.info("Waiting for the targets of ranks %s to be %s", ranks, state)
+        states = None
+        start = time.time()
+        while time.time() - start < timeout:
+            states = {
+                rank: {info["target_state"]
+                       for info in self.query_targets(rank=rank)["response"]["Infos"]}
+                for rank in ranks}
+            if all(rank_states == {state} for rank_states in states.values()):
+                return
+            time.sleep(5)
+        raise AssertionError(f"Targets of ranks {ranks} not {state} after {timeout}s: {states}")
+
     def get_fault_domains(self, rank_info):
         """Get the fault domains for this pool.
 
