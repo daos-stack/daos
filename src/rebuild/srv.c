@@ -1885,22 +1885,6 @@ rebuild_handed_over(struct ds_pool *pool, struct rebuild_global_pool_tracker *rg
 	return rgt->rgt_leader_cancel || pool->sp_stopping || rebuild_gst.rg_abort;
 }
 
-/* Whether this engine is no longer the pool service leader of the term which ran the rebuild.
- * Errors other than the handover ones do not count.
- */
-static bool
-rebuild_term_changed(struct ds_pool *pool, struct rebuild_global_pool_tracker *rgt)
-{
-	uint64_t term = 0;
-	int      rc;
-
-	rc = ds_pool_svc_term_get(pool->sp_uuid, &term);
-	if (rc != 0)
-		return rebuild_err_handover(rc);
-
-	return term != rgt->rgt_leader_term;
-}
-
 /**
  * Decide how a failed task is retried (\a opc), reverting the pool map if it is not retried
  * as it is.
@@ -1912,8 +1896,8 @@ static bool
 retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
 		   struct rebuild_global_pool_tracker *rgt, daos_rebuild_opc_t *opc)
 {
-	struct pool_target_id_list down_tgts = {0};
-	uint32_t                   down_ver  = 0;
+	struct pool_target_id_list retry_tgts = {0};
+	uint32_t                   down_ver   = 0;
 	int                        rc;
 	int                        i;
 	int                        error = rgt->rgt_status.rs_errno;
@@ -1970,7 +1954,8 @@ retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
 			rc = -DER_NOMEM;
 		else
 			rc = ds_pool_rebuild_revert(task->dst_pool_uuid, rgt->rgt_leader_term,
-						    task->dst_map_ver, &down_tgts, &down_ver);
+						    task->dst_map_ver, &task->dst_tgts, &retry_tgts,
+						    &down_ver);
 		if (rc == 0 || rebuild_err_handover(rc) || i >= REBUILD_PREPARE_RETRY_MAX)
 			break;
 		DL_ERROR(rc, DF_UUID " revert pool map, retry %d", DP_UUID(task->dst_pool_uuid), i);
@@ -1985,54 +1970,33 @@ retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
 	if (rc < 0)
 		D_ERROR(DF_UUID " revert pool map status: %d\n", DP_UUID(task->dst_pool_uuid), rc);
 
-	/* Add the DOWN targets covered by the rebuild version to the task: they still need a
-	 * rebuild, and the retry only starts for targets of its list, see rebuild_prepare().
-	 * Not all are in the list: e.g. a target excluded while rebuild was disabled, or one
-	 * reintegrated while DOWN and reverted to DOWN. Nothing else would rebuild them.
+	/* The revert returned the targets for the retry: the task list plus the DOWN targets
+	 * covered by the rebuild version. Those still need a rebuild, and the retry only starts
+	 * for targets of its list, see rebuild_prepare(). Not all are in the list: e.g. a
+	 * target excluded while rebuild was disabled, or one reintegrated while DOWN and
+	 * reverted to DOWN. Nothing else would rebuild them.
 	 */
-	if (down_tgts.pti_number > 0) {
+	if (retry_tgts.pti_number > 0) {
 		uint32_t nr = task->dst_tgts.pti_number;
 
-		/* The revert is committed, so do not give the targets up on an allocation
-		 * failure: retry the merge, which skips the targets already added.
-		 *
-		 * The rebuild may be handed over while this ULT sleeps. Check that before
-		 * merging again, term included as no call here validates it, so that nothing
-		 * is queued for a rebuild this leader no longer owns.
-		 */
-		for (i = 0;; i++) {
-			if (i > 0 &&
-			    (rebuild_handed_over(pool, rgt) || rebuild_term_changed(pool, rgt))) {
-				D_INFO(DF_UUID " opc %u/%u is handed over, targets not merged\n",
-				       DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op,
-				       task->dst_map_ver);
-				pool_target_id_list_free(&down_tgts);
-				return true;
-			}
-			rc = pool_target_id_list_merge(&task->dst_tgts, &down_tgts);
-			if (rc == 0)
-				break;
-			if (i % 10 == 0)
-				DL_ERROR(rc, DF_UUID " opc %u/%u, merge %u DOWN targets, retry %d",
-					 DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op,
-					 task->dst_map_ver, down_tgts.pti_number, i);
-			dss_sleep(REBUILD_PREPARE_RETRY_INTV * 1000);
-		}
+		pool_target_id_list_free(&task->dst_tgts);
+		task->dst_tgts = retry_tgts;
 
 		/* The Fail_reclaim runs at the version before the first event of the task
 		 * targets, see rebuild_task_complete_schedule(), and the exclusion of an added
-		 * target may be older than the events of the list. Use the version from the
+		 * target may be older than the events of the list. The version is from the
 		 * pool map of the revert: a target excluded again since has a newer one,
 		 * which belongs to a newer rebuild.
 		 */
-		D_ASSERT(down_ver > 0);
-		task->dst_reclaim_ver = min(task->dst_reclaim_ver, down_ver);
+		if (down_ver > 0)
+			task->dst_reclaim_ver = min(task->dst_reclaim_ver, down_ver);
 
-		D_INFO(DF_UUID " opc %u/%u/%u, %u targets are DOWN, %u more for the retry\n",
-		       DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op, task->dst_map_ver,
-		       task->dst_reclaim_ver, down_tgts.pti_number, task->dst_tgts.pti_number - nr);
+		if (task->dst_tgts.pti_number > nr)
+			D_INFO(DF_UUID " opc %u/%u/%u, %u DOWN targets added for the retry\n",
+			       DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op,
+			       task->dst_map_ver, task->dst_reclaim_ver,
+			       task->dst_tgts.pti_number - nr);
 	}
-	pool_target_id_list_free(&down_tgts);
 
 	/* Though there might be DOWN targets in the list needs to retry anyway,
 	 * NB: those drain/extend/reintegration targets have been revert to UPIN

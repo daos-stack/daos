@@ -7546,10 +7546,12 @@ struct pool_rebuild_end {
 	uint64_t                    pre_term;
 	/* rebuild pool map version */
 	uint32_t                    pre_ver;
-	/* targets of the rebuild task (completion only) */
+	/* targets of the rebuild task */
 	struct pool_target_id_list *pre_tgts;
-	/* out, optional (revert only): targets left DOWN, and their lowest co_fseq */
-	struct pool_target_id_list *pre_down_tgts;
+	/* out, optional (revert only): targets for the retry, and the lowest co_fseq of
+	 * the DOWN targets among them
+	 */
+	struct pool_target_id_list *pre_retry_tgts;
 	uint32_t                   *pre_down_ver;
 };
 
@@ -7713,7 +7715,7 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 	if (rbe != NULL)
 		rc = ds_pool_map_rebuild_end(svc->ps_uuid, map, opc, rbe->pre_ver, rbe->pre_tgts,
 					     tgt_map_ver, true /* print_changes */,
-					     rbe->pre_down_tgts, rbe->pre_down_ver);
+					     rbe->pre_retry_tgts, rbe->pre_down_ver);
 	else
 		rc = ds_pool_map_tgts_update(svc->ps_uuid, map, tgts, opc, exclude_rank,
 					     tgt_map_ver, true /* print_changes */);
@@ -8027,30 +8029,34 @@ ds_pool_rebuild_finish(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
  * Revert the failed rebuild of pool map version \a rebuild_ver: move its DRAIN and UP targets
  * back to their previous status. See ds_pool_rebuild_finish() for the other parameters.
  *
- * \param[out]	down_tgts	optional, empty on entry: targets covered by the rebuild
- *				which are DOWN after the revert, in the task list or not;
- *				they still need a rebuild. Free with
- *				pool_target_id_list_free(). Empty on error.
- * \param[out]	down_ver	required with \a down_tgts: their lowest co_fseq in the pool
- *				map of the revert; 0 if there is none.
+ * \param[out]	retry_tgts	optional, empty on entry: targets for the retry of the
+ *				rebuild, i.e. \a tgts plus the targets covered by the
+ *				rebuild which are DOWN after the revert, in the task list
+ *				or not, and still need a rebuild. Built in the transaction
+ *				of the revert. Free with pool_target_id_list_free(). Empty
+ *				on error.
+ * \param[out]	down_ver	required with \a retry_tgts: lowest co_fseq of these DOWN
+ *				targets in the pool map of the revert; 0 if there is none.
  */
 int
 ds_pool_rebuild_revert(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
-		       struct pool_target_id_list *down_tgts, uint32_t *down_ver)
+		       struct pool_target_id_list *tgts, struct pool_target_id_list *retry_tgts,
+		       uint32_t *down_ver)
 {
-	struct pool_rebuild_end rbe = {.pre_term      = term,
-				       .pre_ver       = rebuild_ver,
-				       .pre_down_tgts = down_tgts,
-				       .pre_down_ver  = down_ver};
+	struct pool_rebuild_end rbe = {.pre_term       = term,
+				       .pre_ver        = rebuild_ver,
+				       .pre_tgts       = tgts,
+				       .pre_retry_tgts = retry_tgts,
+				       .pre_down_ver   = down_ver};
 	int                     rc;
 
-	D_ASSERT(down_tgts == NULL || down_ver != NULL);
+	D_ASSERT(retry_tgts == NULL || down_ver != NULL);
 
 	rc = pool_rebuild_end(pool_uuid, MAP_REVERT_REBUILD, false, &rbe, NULL);
 	/* the list is from a transaction which was not committed */
-	if (rc != 0 && down_tgts != NULL) {
-		pool_target_id_list_free(down_tgts);
-		down_tgts->pti_number = 0;
+	if (rc != 0 && retry_tgts != NULL) {
+		pool_target_id_list_free(retry_tgts);
+		retry_tgts->pti_number = 0;
 	}
 
 	return rc;

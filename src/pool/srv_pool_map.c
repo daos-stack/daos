@@ -657,20 +657,22 @@ rebuild_end_tgts(struct pool_map *map, int opc, uint32_t rebuild_ver,
  * Complete (MAP_FINISH_REBUILD) or revert (MAP_REVERT_REBUILD) the rebuild of pool map version
  * "rebuild_ver" in "map", for the targets selected by rebuild_end_tgts().
  *
- * task_tgts	targets of the rebuild task (completion only)
+ * task_tgts	targets of the rebuild task
  * tgt_map_ver	map version after the update; 0 if no target was left (map unchanged)
- * down_tgts	optional, empty on entry (revert only): targets covered by the rebuild which
- *		are DOWN after the revert, in the task list or not; they still need a
- *		rebuild. Free with pool_target_id_list_free().
- * down_ver	required with down_tgts: their lowest co_fseq in this map; 0 if there is none
+ * retry_tgts	optional, empty on entry (revert only): targets for the retry of the rebuild,
+ *		i.e. task_tgts plus the targets covered by the rebuild which are DOWN after
+ *		the revert and still need a rebuild. Free with pool_target_id_list_free().
+ * down_ver	required with retry_tgts: lowest co_fseq of these DOWN targets in this map;
+ *		0 if there is none
  */
 int
 ds_pool_map_rebuild_end(uuid_t pool_uuid, struct pool_map *map, int opc, uint32_t rebuild_ver,
 			struct pool_target_id_list *task_tgts, uint32_t *tgt_map_ver,
-			bool print_changes, struct pool_target_id_list *down_tgts,
+			bool print_changes, struct pool_target_id_list *retry_tgts,
 			uint32_t *down_ver)
 {
 	struct pool_target_id_list tgts = {0};
+	struct pool_target_id_list down = {0};
 	uint32_t                   i;
 	int                        rc;
 
@@ -692,23 +694,35 @@ ds_pool_map_rebuild_end(uuid_t pool_uuid, struct pool_map *map, int opc, uint32_
 			return rc;
 	}
 
-	if (opc != MAP_REVERT_REBUILD || down_tgts == NULL)
+	if (opc != MAP_REVERT_REBUILD || retry_tgts == NULL)
 		return 0;
 
-	rc = pool_map_find_rebuild_done_tgts(map, rebuild_ver, PO_COMP_ST_DOWN, NULL, down_tgts);
+	/* Built here, before the map update is committed: nothing is left to fail after it. */
+	rc = pool_map_find_rebuild_done_tgts(map, rebuild_ver, PO_COMP_ST_DOWN, NULL, &down);
 	if (rc != 0)
 		return rc;
 
 	D_ASSERT(down_ver != NULL);
 	*down_ver = 0;
-	for (i = 0; i < down_tgts->pti_number; i++) {
+	for (i = 0; i < down.pti_number; i++) {
 		struct pool_target *target = NULL;
 
-		rc = pool_map_find_target(map, down_tgts->pti_ids[i].pti_id, &target);
+		rc = pool_map_find_target(map, down.pti_ids[i].pti_id, &target);
 		D_ASSERT(rc == 1 && target != NULL);
 		if (i == 0 || target->ta_comp.co_fseq < *down_ver)
 			*down_ver = target->ta_comp.co_fseq;
 	}
 
-	return 0;
+	rc = 0;
+	if (task_tgts != NULL)
+		rc = pool_target_id_list_merge(retry_tgts, task_tgts);
+	if (rc == 0)
+		rc = pool_target_id_list_merge(retry_tgts, &down);
+	pool_target_id_list_free(&down);
+	if (rc != 0) {
+		pool_target_id_list_free(retry_tgts);
+		retry_tgts->pti_number = 0;
+	}
+
+	return rc;
 }

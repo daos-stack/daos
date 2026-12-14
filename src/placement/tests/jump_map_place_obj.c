@@ -4441,7 +4441,8 @@ rebuild_done_tgts_by_version(void **state)
 
 /*
  * Complete or revert the rebuild of @ver, whose task has the targets @ids. On revert, @down
- * and @down_ver get the targets left DOWN and their lowest co_fseq.
+ * gets the targets for the retry (@ids plus the targets left DOWN) and @down_ver the lowest
+ * co_fseq of the DOWN ones.
  */
 static uint32_t
 jtc_scope_end_down(struct pool_map *po_map, int opc, uint32_t ver, uint32_t *ids, int nr,
@@ -4633,8 +4634,8 @@ finish_rebuild_by_version(void **state)
 }
 
 /*
- * Targets a revert leaves DOWN: the rebuild failed for them as well, so its retry has to take
- * them, in the task list or not.
+ * Targets a revert returns for the retry: the task list plus the targets it leaves DOWN, in
+ * the list or not. The rebuild failed for those as well, so its retry has to take them.
  */
 static void
 revert_rebuild_down_tgts(void **state)
@@ -4666,11 +4667,20 @@ revert_rebuild_down_tgts(void **state)
 	jtc_scope_update(po_map, &id_b, 1, MAP_REINT, false);
 	ver = pool_map_get_version(po_map);
 
-	/* nothing else: the revert takes B back, and no target is left for a retry */
+	/* nothing else: the revert takes B back, and the retry has the task list only */
 	map_ver = pool_map_get_version(po_map);
-	assert_true(jtc_scope_end_down(po_map, MAP_REVERT_REBUILD, ver, NULL, 0, &down, &down_ver) >
-		    map_ver);
+	assert_true(jtc_scope_end_down(po_map, MAP_REVERT_REBUILD, ver, &id_b, 1, &down,
+				       &down_ver) > map_ver);
 	assert_int_equal(tgt_b->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
+	assert_int_equal(down.pti_number, 1);
+	assert_int_equal(down.pti_ids[0].pti_id, id_b);
+	assert_int_equal(down_ver, 0);
+	pool_target_id_list_free(&down);
+	down.pti_number = 0;
+
+	/* no task list and no DOWN target: nothing */
+	assert_int_equal(
+	    jtc_scope_end_down(po_map, MAP_REVERT_REBUILD, ver, NULL, 0, &down, &down_ver), 0);
 	assert_int_equal(down.pti_number, 0);
 	assert_null(down.pti_ids);
 	assert_int_equal(down_ver, 0);
@@ -4698,19 +4708,22 @@ revert_rebuild_down_tgts(void **state)
 	pool_target_id_list_free(&down);
 	down.pti_number = 0;
 
-	/* once more, B is reverted already: the map does not change, A is still to be done */
+	/* Once more, B is reverted already: the map does not change, A is still to be done.
+	 * It is in the task list this time, and is not returned twice.
+	 */
 	map_ver = pool_map_get_version(po_map);
 	assert_int_equal(
-	    jtc_scope_end_down(po_map, MAP_REVERT_REBUILD, ver, NULL, 0, &down, &down_ver), 0);
+	    jtc_scope_end_down(po_map, MAP_REVERT_REBUILD, ver, &id_a, 1, &down, &down_ver), 0);
 	assert_int_equal(pool_map_get_version(po_map), map_ver);
 	assert_int_equal(down.pti_number, 1);
 	assert_int_equal(down.pti_ids[0].pti_id, id_a);
+	assert_int_equal(down_ver, fseq_a);
 	pool_target_id_list_free(&down);
 	down.pti_number = 0;
 
 	/*
 	 * A is reintegrated while it is DOWN, with B: the revert takes it back to DOWN, not
-	 * to DOWNOUT, and tells of it.
+	 * to DOWNOUT. The retry gets the task list {B} and, behind it, the DOWN targets.
 	 */
 	jtc_scope_update(po_map, &id_a, 1, MAP_REINT, false);
 	assert_int_equal(tgt_a->ta_comp.co_status, PO_COMP_ST_UP);
@@ -4720,9 +4733,10 @@ revert_rebuild_down_tgts(void **state)
 	    jtc_scope_end_down(po_map, MAP_REVERT_REBUILD, ver, &id_b, 1, &down, &down_ver) > 0);
 	assert_int_equal(tgt_b->ta_comp.co_status, PO_COMP_ST_DOWNOUT);
 	assert_int_equal(tgt_a->ta_comp.co_status, PO_COMP_ST_DOWN);
-	assert_int_equal(down.pti_number, 2);
-	assert_int_equal(down.pti_ids[0].pti_id, id_a);
-	assert_int_equal(down.pti_ids[1].pti_id, id_c);
+	assert_int_equal(down.pti_number, 3);
+	assert_int_equal(down.pti_ids[0].pti_id, id_b);
+	assert_int_equal(down.pti_ids[1].pti_id, id_a);
+	assert_int_equal(down.pti_ids[2].pti_id, id_c);
 	/* the first of the two exclusions; the reintegration of A did not change its own */
 	assert_int_equal(down_ver, fseq_a);
 	assert_true(tgt_c->ta_comp.co_fseq > fseq_a);
