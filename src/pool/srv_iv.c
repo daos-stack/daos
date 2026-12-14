@@ -400,6 +400,62 @@ pool_iv_conn_lookup(struct pool_iv_conns *conns, uuid_t uuid)
 	return NULL;
 }
 
+static uint32_t
+pool_iv_conns_count(struct pool_iv_conns *conns)
+{
+	struct pool_iv_conn *conn = conns->pic_conns;
+	char                *end  = (char *)conn + conns->pic_size;
+	uint32_t             nr   = 0;
+
+	while (pool_iv_conn_valid(conn, end)) {
+		nr++;
+		conn = pool_iv_conn_next(conn);
+	}
+
+	return nr;
+}
+
+static int
+pool_iv_conns_index_cmp(const void *a, const void *b)
+{
+	return memcmp(a, b, sizeof(uuid_t));
+}
+
+/*
+ * Create an index, a sorted array of UUIDs, of the connections in conns.
+ * Return NULL if there is no connection or no memory. The caller frees the
+ * index with D_FREE.
+ */
+static uuid_t *
+pool_iv_conns_index_create(struct pool_iv_conns *conns, uint32_t *len)
+{
+	struct pool_iv_conn *conn = conns->pic_conns;
+	char                *end  = (char *)conn + conns->pic_size;
+	uuid_t              *index;
+	uint32_t             nr;
+	uint32_t             i = 0;
+
+	nr = pool_iv_conns_count(conns);
+	if (nr == 0)
+		return NULL;
+
+	D_ALLOC_ARRAY(index, nr);
+	if (index == NULL)
+		return NULL;
+
+	while (pool_iv_conn_valid(conn, end)) {
+		uuid_copy(index[i], conn->pic_hdl);
+		i++;
+		conn = pool_iv_conn_next(conn);
+	}
+	D_ASSERTF(i == nr, "%u == %u\n", i, nr);
+
+	qsort(index, nr, sizeof(*index), pool_iv_conns_index_cmp);
+
+	*len = nr;
+	return index;
+}
+
 static int
 pool_iv_conn_delete(struct pool_iv_conns *conns, uuid_t hdl_uuid)
 {
@@ -426,19 +482,14 @@ pool_iv_conn_delete(struct pool_iv_conns *conns, uuid_t hdl_uuid)
 	return 0;
 }
 
+/* Append new_conn to conns. The caller ensures that new_conn is not in conns already. */
 static int
-pool_iv_conn_insert(struct pool_iv_conns *conns, struct pool_iv_conn *new_conn)
+pool_iv_conn_append(struct pool_iv_conns *conns, struct pool_iv_conn *new_conn)
 {
-	struct pool_iv_conn	*conn;
 	uint32_t		new_conn_size;
 	char			*end;
 
 	D_ASSERT(conns != NULL);
-	conn = pool_iv_conn_lookup(conns, new_conn->pic_hdl);
-	if (conn != NULL)
-		return 0;
-
-	/* append new_conn to the buffer */
 	new_conn_size = pool_iv_conn_size(new_conn->pic_cred_size);
 	if (conns->pic_buf_size < conns->pic_size + new_conn_size)
 		return -DER_REC2BIG;
@@ -451,28 +502,64 @@ pool_iv_conn_insert(struct pool_iv_conns *conns, struct pool_iv_conn *new_conn)
 	return 0;
 }
 
+/*
+ * If src_conns has more connections than this, pool_iv_conns_buf_insert looks
+ * them up through an index of the existing connections in dst_conns.
+ */
+#define POOL_IV_CONNS_INDEX_THRESHOLD 32
+
+/*
+ * Insert all connections from src_conns to dst_conns, skipping those that
+ * dst_conns already has. Any two connections in src_conns must be different.
+ */
 static int
 pool_iv_conns_buf_insert(struct pool_iv_conns *dst_conns,
 			 struct pool_iv_conns *src_conns)
 {
-	struct pool_iv_conn	*conn;
-	char			*end;
-	int			rc = 0;
+	struct pool_iv_conn *conn;
+	bool                 dst_conns_nonempty = dst_conns->pic_size > 0;
+	uuid_t              *index              = NULL;
+	uint32_t             index_len          = 0;
+	char                *end;
+	int                  rc = 0;
 
-	/* Insert all connections from src_conns to dst_sgl */
 	D_ASSERT(src_conns->pic_size != (uint32_t)(-1));
+	D_ASSERT(dst_conns->pic_size != (uint32_t)(-1));
+
+	/*
+	 * Since src_conns has no duplicates, there is nothing to look up if
+	 * dst_conns is empty. Otherwise, a linear lookup per connection takes
+	 * too long when both sides are large (e.g., a new PS leader updating
+	 * all connections of a pool), so look up through an index of the
+	 * existing connections in dst_conns in that case. If the index can't be
+	 * created, fall back to linear lookups instead of failing the insert.
+	 */
+	if (dst_conns_nonempty && pool_iv_conns_count(src_conns) > POOL_IV_CONNS_INDEX_THRESHOLD)
+		index = pool_iv_conns_index_create(dst_conns, &index_len);
+
 	conn = src_conns->pic_conns;
 	end = (char *)conn + src_conns->pic_size;
 	while (pool_iv_conn_valid(conn, end)) {
-		rc = pool_iv_conn_insert(dst_conns, conn);
-		if (rc)
-			break;
+		void *found = NULL;
+
+		if (index != NULL)
+			found = bsearch(conn->pic_hdl, index, index_len, sizeof(*index),
+					pool_iv_conns_index_cmp);
+		else if (dst_conns_nonempty)
+			found = pool_iv_conn_lookup(dst_conns, conn->pic_hdl);
+
+		if (found == NULL) {
+			rc = pool_iv_conn_append(dst_conns, conn);
+			if (rc)
+				break;
+		}
 
 		D_DEBUG(DB_MD, "insert conn "DF_UUID": %d\n",
 			DP_UUID(conn->pic_hdl), rc);
 		conn = pool_iv_conn_next(conn);
 	}
 
+	D_FREE(index);
 	return rc;
 }
 
