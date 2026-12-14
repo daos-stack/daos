@@ -356,6 +356,17 @@ dtx_coll_local_one(void *args)
 					" on target %u/%u: "DF_RC"\n",
 					DP_UUID(dcla->dcla_po_uuid), DP_UUID(dcla->dcla_co_uuid),
 					dss_self_rank(), dmi->dmi_tgt_id, DP_RC(rc1));
+		} else if (rc == -DER_NONEXIST) {
+			struct dtx_stat stat = {0};
+
+			/*
+			 * If the DTX is older than the newest aggregated DTX, then it may have been
+			 * committed and then removed by DTX aggregation. Mark it via -DER_EP_OLD,
+			 * that is only used locally and never returned by vos_dtx_check().
+			 */
+			vos_dtx_stat(cont->sc_hdl, &stat, DSF_SKIP_BAD);
+			if (dcla->dcla_xid.dti_hlc <= stat.dtx_newest_aggregated)
+				rc = -DER_EP_OLD;
 		}
 		break;
 	default:

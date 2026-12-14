@@ -349,8 +349,18 @@ vos_tx_end(struct vos_container *cont, struct dtx_handle *dth_in,
 commit:
 	dth->dth_local_tx_started = 0;
 
-	if (dtx_is_valid_handle(dth_in) && err == 0 && !dth->dth_local)
+	if (dtx_is_valid_handle(dth_in) && err == 0 && !dth->dth_local) {
 		err = vos_dtx_prepared(dth, &cmt);
+		dae = dth->dth_ent;
+		/* Simulate DTX abort by race when the sponsor yield during local TX commit. */
+		if (err == 0 && dae != NULL && dae->dae_preparing &&
+		    DAOS_FAIL_CHECK(DAOS_DTX_DELAY_ABORT)) {
+			rc = vos_dtx_abort(dth->dth_coh, &dth->dth_xid, dth->dth_epoch, 0);
+			D_ASSERTF(rc == 0, "Failed to inject DTX abort: %d\n", rc);
+			if (daos_fail_value_get() != 0)
+				err = -DER_IO;
+		}
+	}
 
 	if (err == 0)
 		err = vos_tx_publish(dth, true);
@@ -369,20 +379,9 @@ cancel:
 		}
 
 		dae = dth->dth_ent;
-		if (dae != NULL) {
-			if (unlikely(dae->dae_preparing && dae->dae_aborting)) {
-				dae->dae_preparing = 0;
-				rc = vos_dtx_abort_internal(cont, dae, true);
-				D_CDEBUG(rc != 0, DLOG_ERR, DB_IO,
-					 "Delay abort DTX "DF_DTI" (1): rc = %d\n",
-					 DP_DTI(&dth->dth_xid), rc);
-
-				/* Aborted by race, return -DER_INPROGRESS for client retry. */
-				return -DER_INPROGRESS;
-			}
-
-			dae->dae_preparing = 0;
-		}
+		/* Aborted by race, return -DER_INPROGRESS for retry. */
+		if (dae != NULL && vos_dtx_delay_abort(cont, dth, err))
+			return -DER_INPROGRESS;
 
 		if (err == 0 && dth->dth_active) {
 			err = vos_dtx_validation(dth);
