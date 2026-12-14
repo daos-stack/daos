@@ -2942,36 +2942,77 @@ vos_dtx_abort_internal(struct vos_container *cont, struct vos_dtx_act_ent *dae, 
 	if (rc == 0) {
 		rc = umem_tx_commit(umm);
 		D_ASSERTF(rc == 0, "local TX commit failure %d\n", rc);
-		dth = dae->dae_dth;
 	} else {
 		rc = umem_tx_abort(umm, rc);
 	}
 
-	if (dth != NULL) {
-		dae->dae_dth     = NULL;
-		dth->dth_aborted = 1;
-		dth->dth_ent     = NULL;
-		dth->dth_pinned  = 0;
-		/*
-		 * dtx_act_ent_cleanup() will be triggered via vos_dtx_post_handle()
-		 * when remove the DTX entry from active DTX table.
-		 */
-	}
-
-	/*
-	 * NOTE: Do not reset dth_need_validation for "else" case,
-	 *	 because it may be also co-set (shared) by others.
-	 */
-
 out:
 	dtx_unpin(cont, pin_hdl);
 
-	if (rc == 0 || force)
+	if (rc == 0 || force) {
+		/*
+		 * For 'force' case, the DTX entry will be removed from the active DTX table
+		 * in spite of whether the abort succeeded or not, so detach it from the DTX
+		 * handle, otherwise the handle owner may access the released DTX entry later.
+		 * For the failed 'force' case, the persistent DTX entry will be handled by
+		 * subsequent DTX resync.
+		 */
+		dth = dae->dae_dth;
+		if (dth != NULL) {
+			dth->dth_aborted = 1;
+			dth->dth_pinned  = 0;
+			dth->dth_ent     = NULL;
+			dae->dae_dth     = NULL;
+		}
+
+		/* dtx_act_ent_cleanup() will be triggered via vos_dtx_post_handle(). */
 		vos_dtx_post_handle(cont, &dae, NULL, 1, true, false, false);
-	else
+	} else {
+		/*
+		 * NOTE: Do not reset dth_need_validation,
+		 *	 because it may be also co-set (shared) by others.
+		 */
 		dae->dae_aborting = 0;
+	}
 
 	return rc;
+}
+
+bool
+vos_dtx_delay_abort(struct vos_container *cont, struct dtx_handle *dth, int rc)
+{
+	struct vos_dtx_act_ent *dae = dth->dth_ent;
+	bool                    aborting;
+
+	D_ASSERT(dae != NULL);
+
+	aborting           = dae->dae_preparing && dae->dae_aborting;
+	dae->dae_preparing = 0;
+	if (likely(!aborting))
+		return false;
+
+	if (rc != 0) {
+		/*
+		 * Local prepare failed, the persistent DTX entry has been rolled back with the
+		 * local TX, nothing to be aborted. The caller will do the failure cleanup.
+		 */
+		dae->dae_aborting = 0;
+		return false;
+	}
+
+	/*
+	 * The DTX has been locally prepared, mark it as 'prepared' before aborting it, that is
+	 * required by DTX abort logic. The local TX has been committed, so are the DTXs in the
+	 * CoS list which commit shares the same local TX, set dth_delay_aborted to notify the
+	 * caller to not handle them as rollback.
+	 */
+	dae->dae_prepared      = 1;
+	dth->dth_delay_aborted = 1;
+
+	rc = vos_dtx_abort_internal(cont, dae, true);
+	DL_CDEBUG(rc != 0, DLOG_ERR, DB_IO, rc, "Delay abort DTX " DF_DTI, DP_DTI(&dth->dth_xid));
+
+	return true;
 }
 
 int
@@ -4090,17 +4131,10 @@ out:
 
 		dae = dth->dth_ent;
 		if (dae != NULL) {
-			if (unlikely(dae->dae_preparing && dae->dae_aborting)) {
-				dae->dae_preparing = 0;
-				rc = vos_dtx_abort_internal(cont, dae, true);
-				DL_CDEBUG(rc != 0, DLOG_ERR, DB_IO, rc,
-					  "Delay abort DTX " DF_DTI " (2)", DP_DTI(&dth->dth_xid));
-
-				/* Aborted by race, return -DER_INPROGRESS for client retry. */
+			/* Aborted by race, return -DER_INPROGRESS for retry. */
+			if (vos_dtx_delay_abort(cont, dth, rc))
 				return -DER_INPROGRESS;
-			}
 
-			dae->dae_preparing = 0;
 			if (dth->dth_solo)
 				vos_dtx_post_handle(cont, &dae, &dce, 1, false, rc != 0, false);
 			else if (rc == 0)
