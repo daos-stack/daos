@@ -1848,6 +1848,7 @@ vos_obj_iter_prep(vos_iter_type_t type, vos_iter_param_t *param,
 	bool			 is_sysdb = false;
 	struct dtx_handle	*dth = NULL;
 	daos_epoch_t		 bound;
+	uint64_t		 flags;
 	int			 rc;
 
 	D_ALLOC_PTR(oiter);
@@ -1903,10 +1904,15 @@ vos_obj_iter_prep(vos_iter_type_t type, vos_iter_param_t *param,
 	 * the object/key if it's punched more than once. However, rebuild
 	 * system should guarantee this will never happen.
 	 */
+	flags = (oiter->it_flags & VOS_IT_PUNCHED) ? 0 : VOS_OBJ_VISIBLE;
+	if (type == VOS_ITER_DKEY) {
+		if (oiter->it_iter.it_for_discard)
+			flags |= VOS_OBJ_DISCARD;
+		else if (oiter->it_iter.it_for_agg)
+			flags |= VOS_OBJ_AGGREGATE;
+	}
 	rc = vos_obj_hold(cont, param->ip_oid, &oiter->it_epr, oiter->it_iter.it_bound,
-			  (oiter->it_flags & VOS_IT_PUNCHED) ? 0 :
-			  VOS_OBJ_VISIBLE, vos_iter_intent(&oiter->it_iter),
-			  &oiter->it_obj, ts_set);
+			  flags, vos_iter_intent(&oiter->it_iter), &oiter->it_obj, ts_set);
 	if (rc != 0) {
 		VOS_TX_LOG_FAIL(rc, "Could not hold object to iterate: "DF_RC
 				"\n", DP_RC(rc));
@@ -2154,6 +2160,9 @@ vos_obj_dkey_iter_nested_prep(vos_iter_type_t type, struct vos_iter_info *info,
 	rc = nested_prep_common_init(vos_hdl2cont(info->ii_hdl), &oiter, info);
 	if (rc != 0)
 		return rc;
+
+	if (info->ii_flags & VOS_IT_FOR_AGG)
+		oiter->it_iter.it_for_agg = 1;
 
 	rc = dkey_nested_iter_init(oiter, info);
 	if (rc == 0) {
