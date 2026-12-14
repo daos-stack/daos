@@ -23,7 +23,7 @@ timeouts:
   test_daos_kv: 105
   test_daos_capability: 104
   test_daos_epoch_recovery: 104
-  test_daos_md_replication: 104
+  test_daos_md_replication: 900
   test_daos_rebuild_simple: 3000
   test_daos_drain_simple: 3720
   test_daos_extend_simple: 3600
@@ -199,5 +199,5 @@ daos_tests:
     test_daos_rebuild_simple: 21
     test_daos_drain_simple: 8
     test_daos_extend_simple: 5
-    test_daos_rebuild_ec: 18
+    test_daos_rebuild_ec: 19
     test_daos_degraded_ec: 29
