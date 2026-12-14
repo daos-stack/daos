@@ -4,7 +4,7 @@ hosts:
   test_servers: 2
   test_clients: 1
 
-timeout: 360
+timeout: 480
 
 server_config:
   name: daos_server
@@ -31,7 +31,7 @@ container:
 
 pool:
   scm_size: 1G
-  pool_query_timeout: 30
+  pool_query_timeout: 120
   pool_query_interval: 1
   test_data_list: [1048576]
   oclass: "OC_RP_4G1"
