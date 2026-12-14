@@ -83,10 +83,13 @@ class ControlTestBase(TestWithServers):
         raise CommandFailure("No member state returned from dmg system query")
 
     def get_freezable_ranks(self):
-        """Get the ranks whose engine can be frozen without stalling its daos_server.
+        """Get the ranks whose engine can be frozen without blocking the management service.
 
-        daos_server waits without a timeout for an engine to answer a request, and the
-        management service sends its requests to the first engine on its host.
+        The management service sends dRPC requests in engine index order, so skipping the
+        first engine avoids a test hang.
+
+        Raises:
+            AssertionError: if no host has a second engine
 
         Returns:
             list: the ranks served by an engine other than the first on its host
@@ -94,7 +97,7 @@ class ControlTestBase(TestWithServers):
         engines = self.server_managers[0].get_rank_engines()
         ranks = [rank for rank, (_, index) in engines.items() if index != 0]
         if not ranks:
-            self.fail("Test requires at least 2 engines per host")
+            raise AssertionError("Test requires at least 2 engines per host")
         return ranks
 
     def freeze_ranks_until_excluded(self, ranks):
@@ -107,16 +110,17 @@ class ControlTestBase(TestWithServers):
             ranks (list): Ranks to freeze
         """
         manager = self.server_managers[0]
+        engines = manager.get_rank_engines()
         self.log_step(f"Freezing ranks {ranks} until they are excluded")
-        manager.signal_ranks(ranks, "STOP")
         start_time = time.time()
         try:
+            manager.signal_ranks(ranks, "STOP", engines)
             failed_ranks = manager.check_rank_state(
                 ranks=ranks, valid_states=["excluded"], max_checks=60)
         finally:
             self.log.info("Ranks %s frozen for %.1fs", ranks, time.time() - start_time)
             self.log_step(f"Thawing ranks {ranks}")
-            manager.signal_ranks(ranks, "CONT")
+            manager.signal_ranks(ranks, "CONT", engines)
         if failed_ranks:
             self.fail(f"Ranks {failed_ranks} were not excluded while frozen")
 
