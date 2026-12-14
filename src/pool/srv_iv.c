@@ -581,10 +581,14 @@ pool_iv_conns_ent_update(d_sg_list_t *dst_sgl, struct pool_iv_entry *src_iv, boo
 	 * a bit hacky here XXX, will clean this up when supporting on-line
 	 * pool reintegration.
 	 */
-	if (dst_conns->pic_size == (uint32_t)(-1) || replace)
+	if (dst_conns->pic_size == (uint32_t)(-1))
 		dst_conns->pic_size = 0;
 
-	dst_conns_size = dst_conns->pic_size + src_conns->pic_size;
+	/*
+	 * For a replace, size the buffer for src_conns alone, but keep the existing
+	 * connections until the resize below has succeeded.
+	 */
+	dst_conns_size = (replace ? 0 : dst_conns->pic_size) + src_conns->pic_size;
 	if (dst_conns_size > dst_conns->pic_buf_size ||
 	    dst_conns->pic_buf_size > dst_sgl->sg_iovs[0].iov_buf_len) {
 		unsigned int new_size;
@@ -598,7 +602,12 @@ pool_iv_conns_ent_update(d_sg_list_t *dst_sgl, struct pool_iv_entry *src_iv, boo
 		dst_conns = &dst_entry->piv_conn_hdls;
 	}
 
+	if (replace)
+		dst_conns->pic_size = 0;
+
 	rc = pool_iv_conns_buf_insert(dst_conns, src_conns);
+	/* The buffer was sized above for everything in src_conns. */
+	D_ASSERTF(rc == 0, "pool_iv_conns_buf_insert: " DF_RC "\n", DP_RC(rc));
 
 	return rc;
 }
