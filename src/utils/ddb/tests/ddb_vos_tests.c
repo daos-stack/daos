@@ -1429,23 +1429,21 @@ dump_csum_recx_cb_001(void *cb_args, struct daos_recx_ep_list *recx_rel, daos_ep
 }
 
 /* Every entry of the recx list must be paired with the checksum info of the same index. */
-static void
-assert_csum_recx_consistent(struct daos_recx_ep_list *recx_rel, struct dcs_ci_list *cil)
-{
-	int i;
-
-	assert_non_null(recx_rel);
-	assert_non_null(cil);
-	assert_int_equal(cil->dcl_csum_infos_nr, recx_rel->re_nr);
-	for (i = 0; i < recx_rel->re_nr; i++) {
-		struct daos_recx_ep  *rep = &recx_rel->re_items[i];
-		struct dcs_csum_info *ci  = dcs_csum_info_get(cil, i);
-
-		assert_true(ci_is_valid(ci));
-		assert_int_equal(ci->cs_nr, daos_recx_calc_chunks(rep->re_recx, rep->re_rec_size,
-								  ci->cs_chunksize));
-	}
-}
+#define assert_csum_recx_consistent(recx_rel, cil)                                                 \
+	do {                                                                                       \
+		int _i;                                                                            \
+		assert_non_null(recx_rel);                                                         \
+		assert_non_null(cil);                                                              \
+		assert_int_equal((cil)->dcl_csum_infos_nr, (recx_rel)->re_nr);                     \
+		for (_i = 0; _i < (recx_rel)->re_nr; _i++) {                                       \
+			struct daos_recx_ep  *_rep = &(recx_rel)->re_items[_i];                    \
+			struct dcs_csum_info *_ci  = dcs_csum_info_get((cil), _i);                 \
+			assert_true(ci_is_valid(_ci));                                             \
+			assert_int_equal(_ci->cs_nr,                                               \
+					 daos_recx_calc_chunks(_rep->re_recx, _rep->re_rec_size,   \
+							       _ci->cs_chunksize));                \
+		}                                                                                  \
+	} while (0)
 
 /*
  * g_oids[DVT_FAKE_CSUM_OID_VALID]: A [0, S)@1, B [S/2, 3S/2)@2 with checksum infos.
@@ -1497,27 +1495,24 @@ dump_csum_recx_cb_002(void *cb_args, struct daos_recx_ep_list *recx_rel, daos_ep
  * fetching at recx [0, S)@DAOS_EPOCH_MAX
  * result: B [0, S/2)@2, A [0, S)@1
  */
-static void
-assert_partial_recx_layout(struct dt_csum_ctx *csum_ctx, struct daos_recx_ep_list *recx_rel,
-			   struct dcs_ci_list *cil)
-{
-	assert_non_null(cil);
-	assert_int_equal(recx_rel->re_nr, DVT_FAKE_PART_RECX_COUNT);
-
-	/* B: fully visible, one chunk */
-	assert_int_equal(recx_rel->re_items[0].re_recx.rx_idx, 0);
-	assert_int_equal(recx_rel->re_items[0].re_recx.rx_nr, csum_ctx->dct_recx_size / 2);
-	assert_int_equal(recx_rel->re_items[0].re_ep, 2);
-	assert_int_equal(dcs_csum_info_get(cil, 0)->cs_nr, 1);
-
-	/* A: partially visible, all two chunks */
-	assert_int_equal(recx_rel->re_items[1].re_recx.rx_idx, 0);
-	assert_int_equal(recx_rel->re_items[1].re_recx.rx_nr, csum_ctx->dct_recx_size);
-	assert_int_equal(recx_rel->re_items[1].re_ep, 1);
-	assert_int_equal(dcs_csum_info_get(cil, 1)->cs_nr, 2);
-
-	assert_csum_recx_consistent(recx_rel, cil);
-}
+#define assert_partial_recx_layout(csum_ctx, recx_rel, cil)                                        \
+	do {                                                                                       \
+		struct dt_csum_ctx *_csum_ctx = (csum_ctx);                                        \
+		assert_non_null(cil);                                                              \
+		assert_int_equal((recx_rel)->re_nr, DVT_FAKE_PART_RECX_COUNT);                     \
+		/* B: fully visible, one chunk */                                                  \
+		assert_int_equal((recx_rel)->re_items[0].re_recx.rx_idx, 0);                       \
+		assert_int_equal((recx_rel)->re_items[0].re_recx.rx_nr,                            \
+				 _csum_ctx->dct_recx_size / 2);                                    \
+		assert_int_equal((recx_rel)->re_items[0].re_ep, 2);                                \
+		assert_int_equal(dcs_csum_info_get((cil), 0)->cs_nr, 1);                           \
+		/* A: partially visible, all two chunks */                                         \
+		assert_int_equal((recx_rel)->re_items[1].re_recx.rx_idx, 0);                       \
+		assert_int_equal((recx_rel)->re_items[1].re_recx.rx_nr, _csum_ctx->dct_recx_size); \
+		assert_int_equal((recx_rel)->re_items[1].re_ep, 1);                                \
+		assert_int_equal(dcs_csum_info_get((cil), 1)->cs_nr, 2);                           \
+		assert_csum_recx_consistent(recx_rel, cil);                                        \
+	} while (0)
 
 /*
  * g_oids[DVT_FAKE_PART_OID_VALID]: A [0, S)@1, B [0, S/2)@2 with valid checksum infos.
@@ -2050,27 +2045,26 @@ check_csum_recx_cb_002(void *cb_args, struct daos_recx_ep_list *recx_rel, daos_e
 /*
  * Check that only the chunk at index \a bad_chunk is flipped.
  */
-static void
-assert_recx_csum_chunk_flipped(struct dcs_csum_info *stored_ci, struct dcs_csum_info *got_ci,
-			       uint32_t bad_chunk)
-{
-	uint32_t chunk;
-
-	assert_non_null(got_ci);
-	assert_int_equal(got_ci->cs_len, stored_ci->cs_len);
-	assert_int_equal(got_ci->cs_nr, stored_ci->cs_nr);
-	for (chunk = 0; chunk < stored_ci->cs_nr; chunk++) {
-		uint8_t *stored = ci_idx2csum(stored_ci, chunk);
-		uint8_t *got    = ci_idx2csum(got_ci, chunk);
-
-		if (chunk != bad_chunk) {
-			assert_memory_equal(got, stored, stored_ci->cs_len);
-			continue;
-		}
-		assert_int_equal(got[0], (uint8_t)(stored[0] ^ 0xff));
-		assert_memory_equal(got + 1, stored + 1, stored_ci->cs_len - 1);
-	}
-}
+#define assert_recx_csum_chunk_flipped(stored_ci, got_ci, bad_chunk)                               \
+	do {                                                                                       \
+		struct dcs_csum_info *_stored_ci = (stored_ci);                                    \
+		struct dcs_csum_info *_got_ci    = (got_ci);                                       \
+		uint32_t              _bad_chunk = (bad_chunk);                                    \
+		uint32_t              _chunk;                                                      \
+		assert_non_null(_got_ci);                                                          \
+		assert_int_equal(_got_ci->cs_len, _stored_ci->cs_len);                             \
+		assert_int_equal(_got_ci->cs_nr, _stored_ci->cs_nr);                               \
+		for (_chunk = 0; _chunk < _stored_ci->cs_nr; _chunk++) {                           \
+			uint8_t *_stored = ci_idx2csum(_stored_ci, _chunk);                        \
+			uint8_t *_got    = ci_idx2csum(_got_ci, _chunk);                           \
+			if (_chunk != _bad_chunk) {                                                \
+				assert_memory_equal(_got, _stored, _stored_ci->cs_len);            \
+				continue;                                                          \
+			}                                                                          \
+			assert_int_equal(_got[0], (uint8_t)(_stored[0] ^ 0xff));                   \
+			assert_memory_equal(_got + 1, _stored + 1, _stored_ci->cs_len - 1);        \
+		}                                                                                  \
+	} while (0)
 
 /*
  * g_oids[DVT_FAKE_CSUM_OID_BAD]: A [0, S)@1, B [S/2, 3S/2)@2 with B's checksum info corrupted
@@ -2322,16 +2316,16 @@ check_csum_recx_tests(void **state)
 }
 
 /*
- * Entry i of the recx list is the extent [idx, idx + nr) written at DVT_FAKE_MAJOR_EPOCH.
+ * Check that item, an entry of the recx list, is the extent [idx, idx + nr) written at
+ * DVT_FAKE_MAJOR_EPOCH.
  * TODO DAOS-20080: Also check the minor epoch of the entry once the callback receives it.
  */
-static void
-assert_minor_recx(struct daos_recx_ep_list *recx_rel, unsigned int i, uint64_t idx, uint64_t nr)
-{
-	assert_int_equal(recx_rel->re_items[i].re_recx.rx_idx, idx);
-	assert_int_equal(recx_rel->re_items[i].re_recx.rx_nr, nr);
-	assert_int_equal(recx_rel->re_items[i].re_ep, DVT_FAKE_MAJOR_EPOCH);
-}
+#define assert_minor_recx(item, idx, nr)                                                           \
+	do {                                                                                       \
+		assert_int_equal((item).re_recx.rx_idx, (idx));                                    \
+		assert_int_equal((item).re_recx.rx_nr, (nr));                                      \
+		assert_int_equal((item).re_ep, DVT_FAKE_MAJOR_EPOCH);                              \
+	} while (0)
 
 /*
  * g_oids[DVT_FAKE_MINOR_OID_HEAD]: A [0, S)@10.1, B [0, S/2)@10.2 with valid checksum infos.
@@ -2351,9 +2345,9 @@ check_csum_recx_minor_cb_001(void *cb_args, struct daos_recx_ep_list *recx_rel,
 	assert_int_equal(recx_rel->re_nr, 2);
 	assert_non_null(got_csums);
 
-	assert_minor_recx(recx_rel, 0, 0, csum_ctx->dct_recx_size / 2);
+	assert_minor_recx(recx_rel->re_items[0], 0, csum_ctx->dct_recx_size / 2);
 	assert_null(got_csums[0]);
-	assert_minor_recx(recx_rel, 1, 0, csum_ctx->dct_recx_size);
+	assert_minor_recx(recx_rel->re_items[1], 0, csum_ctx->dct_recx_size);
 	assert_null(got_csums[1]);
 
 	return 0;
@@ -2379,11 +2373,11 @@ check_csum_recx_minor_cb_002(void *cb_args, struct daos_recx_ep_list *recx_rel,
 	assert_non_null(got_csums);
 
 	chunk = csum_ctx->dct_chunk_size;
-	assert_minor_recx(recx_rel, 0, 0, 3 * chunk);
+	assert_minor_recx(recx_rel->re_items[0], 0, 3 * chunk);
 	assert_null(got_csums[0]);
-	assert_minor_recx(recx_rel, 1, chunk, chunk);
+	assert_minor_recx(recx_rel->re_items[1], chunk, chunk);
 	assert_null(got_csums[1]);
-	assert_minor_recx(recx_rel, 2, 0, 3 * chunk);
+	assert_minor_recx(recx_rel->re_items[2], 0, 3 * chunk);
 	assert_null(got_csums[2]);
 
 	return 0;
@@ -2411,11 +2405,11 @@ check_csum_recx_minor_cb_003(void *cb_args, struct daos_recx_ep_list *recx_rel,
 
 	size  = csum_ctx->dct_recx_size;
 	chunk = csum_ctx->dct_chunk_size;
-	assert_minor_recx(recx_rel, 0, 0, size);
+	assert_minor_recx(recx_rel->re_items[0], 0, size);
 	assert_null(got_csums[0]);
-	assert_minor_recx(recx_rel, 1, chunk / 4, chunk / 4);
+	assert_minor_recx(recx_rel->re_items[1], chunk / 4, chunk / 4);
 	assert_null(got_csums[1]);
-	assert_minor_recx(recx_rel, 2, 0, size);
+	assert_minor_recx(recx_rel->re_items[2], 0, size);
 	assert_null(got_csums[2]);
 
 	return 0;
@@ -2439,7 +2433,7 @@ check_csum_recx_minor_cb_004(void *cb_args, struct daos_recx_ep_list *recx_rel,
 	assert_int_equal(recx_rel->re_nr, 1);
 	assert_non_null(got_csums);
 
-	assert_minor_recx(recx_rel, 0, 0, csum_ctx->dct_recx_size);
+	assert_minor_recx(recx_rel->re_items[0], 0, csum_ctx->dct_recx_size);
 	assert_null(got_csums[0]);
 
 	return 0;
@@ -2464,9 +2458,9 @@ check_csum_recx_minor_cb_005(void *cb_args, struct daos_recx_ep_list *recx_rel,
 	assert_int_equal(recx_rel->re_nr, 2);
 	assert_non_null(got_csums);
 
-	assert_minor_recx(recx_rel, 0, 0, csum_ctx->dct_recx_size / 2);
+	assert_minor_recx(recx_rel->re_items[0], 0, csum_ctx->dct_recx_size / 2);
 	assert_null(got_csums[0]);
-	assert_minor_recx(recx_rel, 1, 0, csum_ctx->dct_recx_size);
+	assert_minor_recx(recx_rel->re_items[1], 0, csum_ctx->dct_recx_size);
 	assert_recx_csum_chunk_flipped(dcs_csum_info_get(cil, 1), got_csums[1], 0);
 
 	return 0;
@@ -2491,9 +2485,9 @@ check_csum_recx_minor_cb_006(void *cb_args, struct daos_recx_ep_list *recx_rel,
 	assert_int_equal(recx_rel->re_nr, 2);
 	assert_non_null(got_csums);
 
-	assert_minor_recx(recx_rel, 0, 0, csum_ctx->dct_recx_size / 2);
+	assert_minor_recx(recx_rel->re_items[0], 0, csum_ctx->dct_recx_size / 2);
 	assert_recx_csum_chunk_flipped(dcs_csum_info_get(cil, 0), got_csums[0], 0);
-	assert_minor_recx(recx_rel, 1, 0, csum_ctx->dct_recx_size);
+	assert_minor_recx(recx_rel->re_items[1], 0, csum_ctx->dct_recx_size);
 	assert_null(got_csums[1]);
 
 	return 0;
@@ -2523,11 +2517,11 @@ check_csum_recx_minor_cb_007(void *cb_args, struct daos_recx_ep_list *recx_rel,
 
 	size  = csum_ctx->dct_recx_size;
 	chunk = csum_ctx->dct_chunk_size;
-	assert_minor_recx(recx_rel, 0, 0, size);
+	assert_minor_recx(recx_rel->re_items[0], 0, size);
 	assert_recx_csum_chunk_flipped(dcs_csum_info_get(cil, 0), got_csums[0], 0);
-	assert_minor_recx(recx_rel, 1, chunk / 4, chunk / 4);
+	assert_minor_recx(recx_rel->re_items[1], chunk / 4, chunk / 4);
 	assert_null(got_csums[1]);
-	assert_minor_recx(recx_rel, 2, 0, size);
+	assert_minor_recx(recx_rel->re_items[2], 0, size);
 	assert_recx_csum_chunk_flipped(dcs_csum_info_get(cil, 2), got_csums[2], 0);
 
 	return 0;
