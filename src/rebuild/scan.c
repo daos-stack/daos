@@ -1192,26 +1192,22 @@ static int
 reclaim_eph_init(struct rebuild_tgt_pool_tracker *rpt, struct ds_pool_child *child,
 		 struct rebuild_pool_tls *tls)
 {
-	int wait = 0;
-
 	tls->rebuild_pool_reclaim_eph = rpt->rt_reclaim_epoch;
 	if (rpt->rt_rebuild_op != RB_OP_RECLAIM || rpt->rt_new_layout_ver != 0)
 		return 0;
 
-	/* The pool map is updated on the targets one by one, see ds_pool_tgt_map_update().
-	 * Without it the updates of the older maps are still accepted, and reclaim would
-	 * finish with success while it left them: fail it instead, it is tried again.
+	/*
+	 * The target has the pool map of this reclaim: the scan starts after the DTX resync of
+	 * that map version is done on all the engines, see rebuild_scan_leader(), and the resync
+	 * is started after the map is set on all the targets, see ds_pool_tgt_map_update().
+	 * Without it the updates of the older maps are still accepted, and reclaim would finish
+	 * with success while it left them. A target which was stopped when the map was set does
+	 * not get it, so fail the reclaim instead of an assertion: it is tried again.
 	 */
-	while (child->spc_map_version < rpt->rt_rebuild_ver) {
-		/* the scan is given up anyway */
-		if (rpt->rt_abort || rpt->rt_finishing)
-			return 0;
-		if (wait++ >= 300) {
-			D_ERROR(DF_RB " pool map version %u < %u after 30 seconds", DP_RB_RPT(rpt),
-				child->spc_map_version, rpt->rt_rebuild_ver);
-			return -DER_TIMEDOUT;
-		}
-		dss_sleep(100);
+	if (child->spc_map_version < rpt->rt_rebuild_ver) {
+		D_ERROR(DF_RB " pool map version %u < %u", DP_RB_RPT(rpt), child->spc_map_version,
+			rpt->rt_rebuild_ver);
+		return -DER_STALE;
 	}
 
 	tls->rebuild_pool_reclaim_eph = max(rpt->rt_reclaim_epoch, d_hlc_get());
