@@ -20,6 +20,7 @@ container:
   type: POSIX
   properties: compression:lz4
 ior:
+  api: DFS
   client_processes:
     np: 1
   test_file: testFile

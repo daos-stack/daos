@@ -43,6 +43,8 @@ largefilecount:
       - EC_2P1G1
 
 ior:
+  api: DFS
+  dfs_oclass: SX
   client_processes:
     np: 30
   flags: "-v -D 300 -W -w -r -R"

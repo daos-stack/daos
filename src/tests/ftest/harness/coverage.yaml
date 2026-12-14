@@ -26,6 +26,7 @@ container:
 ior: &ior_base
   ppn: 4
   api: DFS
+  dfs_oclass: SX
   transfer_size: 32B
   block_size: 32B
 

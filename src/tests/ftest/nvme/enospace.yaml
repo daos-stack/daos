@@ -48,6 +48,7 @@ container:
 
 ior:
   api: "DFS"
+  dfs_oclass: SX
   client_processes:
     np: 32
   daos_destroy: false
