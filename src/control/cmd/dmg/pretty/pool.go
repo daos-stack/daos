@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2020-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -276,5 +276,102 @@ func PrintPoolRanksResps(out io.Writer, resps ...*control.PoolRanksResp) error {
 	}
 
 	fmt.Fprintln(out, formatter.Format(table))
+	return nil
+}
+
+// PrintPoolDiscardResp writes the per-rank discard submission results.
+func PrintPoolDiscardResp(out io.Writer, resp *control.PoolDiscardResp) error {
+	if resp == nil {
+		return errors.Errorf("nil %T", resp)
+	}
+
+	for _, result := range resp.Results {
+		if result == nil {
+			return errors.New("nil pool discard submission result")
+		}
+		var outcome string
+		switch result.Outcome {
+		case control.PoolDiscardOutcomeAccepted:
+			outcome = "accepted"
+		case control.PoolDiscardOutcomeReused:
+			outcome = "reused active manual discard"
+		case control.PoolDiscardOutcomeRejected:
+			outcome = "rejected"
+		case control.PoolDiscardOutcomeNotSent:
+			outcome = "not sent"
+		case control.PoolDiscardOutcomeUnknown:
+			outcome = "acceptance unknown"
+		default:
+			outcome = fmt.Sprintf("unknown outcome %d", result.Outcome)
+		}
+		if result.Status != 0 {
+			outcome += fmt.Sprintf(": %s", daos.Status(result.Status))
+		}
+		if _, err := fmt.Fprintf(out, "rank %d: %s\n", result.Rank, outcome); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprintln(out, "Submission results describe this attempt, not completion; "+
+		"use 'dmg pool query-discard' to inspect history and progress")
+	return err
+}
+
+// PrintPoolDiscardQueryResp writes the per-rank discard progress or query failures.
+func PrintPoolDiscardQueryResp(out io.Writer, resp *control.PoolDiscardQueryResp) error {
+	if resp == nil {
+		return errors.Errorf("nil %T", resp)
+	}
+
+	for _, s := range resp.States {
+		if s == nil {
+			return errors.New("nil pool discard query state")
+		}
+		if s.QueryStatus != 0 {
+			if _, err := fmt.Fprintf(out, "rank %d: query failed: %s; discard state unknown\n", s.Rank,
+				daos.Status(s.QueryStatus)); err != nil {
+				return err
+			}
+			continue
+		}
+
+		var status string
+
+		switch s.Phase {
+		case control.PoolDiscardNever:
+			status = "no discard since engine start"
+		case control.PoolDiscardDiscarding:
+			status = "discarding"
+		case control.PoolDiscardQuiescing:
+			status = "quiescing (waiting for NVMe GC)"
+		case control.PoolDiscardDone:
+			status = fmt.Sprintf("done (%d sec ago)", s.DoneAgeSec)
+		case control.PoolDiscardFailed:
+			status = fmt.Sprintf("discard failed: %s", daos.Status(s.Status))
+		default:
+			status = fmt.Sprintf("unknown phase %d", s.Phase)
+		}
+
+		source := "unknown"
+		versionLabel := "map version"
+		switch s.Source {
+		case control.PoolDiscardSourceManual:
+			source = "manual"
+			versionLabel = "leader map version"
+		case control.PoolDiscardSourceAutomatic:
+			source = "automatic"
+			versionLabel = "local map version"
+		case control.PoolDiscardSourceUnknown:
+		default:
+			source = fmt.Sprintf("unknown (%d)", s.Source)
+		}
+		version := "unknown"
+		if s.MapVersion != 0 {
+			version = fmt.Sprintf("%d", s.MapVersion)
+		}
+		if _, err := fmt.Fprintf(out, "rank %d: %s; source %s, %s %s\n", s.Rank,
+			status, source, versionLabel, version); err != nil {
+			return err
+		}
+	}
 	return nil
 }

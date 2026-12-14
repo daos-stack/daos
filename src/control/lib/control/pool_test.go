@@ -946,6 +946,582 @@ func TestControl_PoolEvict(t *testing.T) {
 	}
 }
 
+func TestControl_PoolDiscardEnums_JSON(t *testing.T) {
+	for _, tc := range []struct {
+		value fmt.Stringer
+		name  string
+	}{
+		{PoolDiscardOutcomeUnknown, "unknown"},
+		{PoolDiscardOutcomeAccepted, "accepted"},
+		{PoolDiscardOutcomeReused, "reused"},
+		{PoolDiscardOutcomeRejected, "rejected"},
+		{PoolDiscardOutcomeNotSent, "not_sent"},
+		{PoolDiscardNever, "never"},
+		{PoolDiscardDiscarding, "discarding"},
+		{PoolDiscardQuiescing, "quiescing"},
+		{PoolDiscardDone, "done"},
+		{PoolDiscardFailed, "failed"},
+		{PoolDiscardSourceUnknown, "unknown"},
+		{PoolDiscardSourceManual, "manual"},
+		{PoolDiscardSourceAutomatic, "automatic"},
+		{PoolDiscardOutcome(99), "invalid"},
+		{PoolDiscardPhase(99), "invalid"},
+		{PoolDiscardPhase(-1), "invalid"},
+		{PoolDiscardSource(99), "invalid"},
+	} {
+		t.Run(fmt.Sprintf("%T/%d", tc.value, tc.value), func(t *testing.T) {
+			if got := tc.value.String(); got != tc.name {
+				t.Fatalf("expected name %q, got %q", tc.name, got)
+			}
+			data, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := fmt.Sprintf("%q", tc.name); string(data) != want {
+				t.Fatalf("expected string JSON %s, got %s", want, data)
+			}
+			if tc.name == "invalid" {
+				return
+			}
+			inputs := []string{
+				string(data), strings.ToUpper(string(data)),
+				fmt.Sprintf("%d", tc.value), fmt.Sprintf(`"%d"`, tc.value),
+			}
+			for _, input := range inputs {
+				got := reflect.New(reflect.TypeOf(tc.value))
+				if err := json.Unmarshal([]byte(input), got.Interface()); err != nil {
+					t.Fatalf("failed to decode %s: %s", input, err)
+				}
+				if diff := cmp.Diff(tc.value, got.Elem().Interface()); diff != "" {
+					t.Fatalf("unexpected decoded enum (-want, +got):\n%s", diff)
+				}
+			}
+		})
+	}
+}
+
+func TestControl_PoolDiscardEnums_InvalidJSON(t *testing.T) {
+	outcome, phase, source := PoolDiscardOutcomeAccepted, PoolDiscardDone, PoolDiscardSourceManual
+	for name, target := range map[string]json.Unmarshaler{
+		"outcome": &outcome, "phase": &phase, "source": &source,
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := reflect.ValueOf(target).Elem().Interface()
+			inputs := []string{
+				`"unrecognized"`, `"invalid"`, `"INVALID"`, `null`, `true`,
+				`99`, `"99"`, `-1`, `"-1"`, `2147483648`, `"2147483648"`,
+			}
+			if name == "phase" {
+				inputs = append(inputs, `"unknown"`, `"UNKNOWN"`)
+			}
+			for _, input := range inputs {
+				if err := json.Unmarshal([]byte(input), target); err == nil {
+					t.Fatalf("expected an error for %s", input)
+				}
+				if got := reflect.ValueOf(target).Elem().Interface(); got != before {
+					t.Fatalf("invalid JSON changed enum from %v to %v", before, got)
+				}
+			}
+		})
+	}
+}
+
+func TestControl_PoolDiscard(t *testing.T) {
+	unknownResult := func(rank ranklist.Rank) *PoolDiscardRankResult {
+		return &PoolDiscardRankResult{
+			Rank: rank, Status: int32(daos.ProtocolError), Outcome: PoolDiscardOutcomeUnknown,
+		}
+	}
+	for name, tc := range map[string]struct {
+		mic        *MockInvokerConfig
+		req        *PoolDiscardReq
+		expResp    *PoolDiscardResp
+		expErr     error
+		expRankErr error
+	}{
+		"nil request": {
+			expErr: errors.New("nil request"),
+		},
+		"empty pool id": {
+			req: &PoolDiscardReq{
+				Ranks: []ranklist.Rank{2},
+			},
+			expErr: errors.New("empty pool id"),
+		},
+		"no ranks": {
+			req: &PoolDiscardReq{
+				ID: test.MockUUID(),
+			},
+			expErr: errors.New("no ranks in request"),
+		},
+		"excessive quiesce": {
+			req: &PoolDiscardReq{
+				ID:         test.MockUUID(),
+				Ranks:      []ranklist.Rank{2},
+				QuiesceSec: daos.PoolDiscardMaxQuiesceSec + 1,
+			},
+			expErr: errors.New("quiesce-sec must not exceed 1800"),
+		},
+		"maximum quiesce": {
+			req: &PoolDiscardReq{
+				ID:         test.MockUUID(),
+				Ranks:      []ranklist.Rank{2},
+				QuiesceSec: daos.PoolDiscardMaxQuiesceSec,
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardResp{
+					Results: []*mgmtpb.PoolDiscardResp_RankResult{
+						{Rank: 2, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+					},
+				}),
+			},
+			expResp: &PoolDiscardResp{
+				Results: []*PoolDiscardRankResult{
+					{Rank: 2, Outcome: PoolDiscardOutcomeAccepted},
+				},
+			},
+		},
+		"local failure": {
+			req: &PoolDiscardReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryError: errors.New("local failed"),
+			},
+			expErr: errors.New("local failed"),
+		},
+		"remote failure": {
+			req: &PoolDiscardReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", errors.New("remote failed"), nil),
+			},
+			expErr: errors.New("remote failed"),
+		},
+		"discard refused by leader": {
+			req: &PoolDiscardReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardResp{
+					Status: int32(daos.MiscError),
+				}),
+			},
+			expErr: errors.New("pool discard submission failed"),
+		},
+		"missing result": {
+			req: &PoolDiscardReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1, 2}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardResp{
+					Results: []*mgmtpb.PoolDiscardResp_RankResult{
+						{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+					},
+				}),
+			},
+			expResp: &PoolDiscardResp{Results: []*PoolDiscardRankResult{
+				{Rank: 1, Outcome: PoolDiscardOutcomeAccepted},
+				unknownResult(2),
+			}},
+			expErr: errors.New("check 'query-discard' before resubmitting: expected 2 discard results, got 1"),
+		},
+		"malformed results preserve valid ranks": {
+			req: &PoolDiscardReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1, 2, 3, 4, 5, 6}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardResp{
+					Results: []*mgmtpb.PoolDiscardResp_RankResult{
+						{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+						{Rank: 2, Outcome: 99},
+						{Rank: 3, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED, Status: int32(daos.MiscError)},
+						nil,
+						{Rank: 99, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+						{Rank: 6, Outcome: mgmtpb.PoolDiscardResp_RankResult_REUSED},
+					},
+				}),
+			},
+			expResp: &PoolDiscardResp{Results: []*PoolDiscardRankResult{
+				{Rank: 1, Outcome: PoolDiscardOutcomeAccepted},
+				unknownResult(2), unknownResult(3), unknownResult(4), unknownResult(5),
+				{Rank: 6, Outcome: PoolDiscardOutcomeReused},
+			}},
+			expErr: errors.New("invalid discard outcome 99 for rank 2"),
+		},
+		"invalid rejected status preserves accepted ranks": {
+			req: &PoolDiscardReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1, 2}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardResp{
+					Results: []*mgmtpb.PoolDiscardResp_RankResult{
+						{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+						{Rank: 2, Outcome: mgmtpb.PoolDiscardResp_RankResult_REJECTED, Status: 0},
+					},
+				}),
+			},
+			expResp: &PoolDiscardResp{Results: []*PoolDiscardRankResult{
+				{Rank: 1, Outcome: PoolDiscardOutcomeAccepted},
+				unknownResult(2),
+			}},
+			expErr: errors.Errorf("invalid discard status 0 for rank 2 outcome %d", PoolDiscardOutcomeRejected),
+		},
+		"duplicate results stay unconfirmed": {
+			req: &PoolDiscardReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1, 2, 3, 4}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardResp{
+					Results: []*mgmtpb.PoolDiscardResp_RankResult{
+						{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+						{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_REJECTED, Status: int32(daos.MiscError)},
+						{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+						{Rank: 4, Outcome: mgmtpb.PoolDiscardResp_RankResult_REUSED},
+					},
+				}),
+			},
+			expResp: &PoolDiscardResp{Results: []*PoolDiscardRankResult{
+				unknownResult(1), unknownResult(2), unknownResult(3),
+				{Rank: 4, Outcome: PoolDiscardOutcomeReused},
+			}},
+			expErr: errors.New("duplicate discard result for rank 1"),
+		},
+		"unexpected rank": {
+			req: &PoolDiscardReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardResp{
+					Results: []*mgmtpb.PoolDiscardResp_RankResult{
+						{Rank: 99, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+					},
+				}),
+			},
+			expResp: &PoolDiscardResp{Results: []*PoolDiscardRankResult{unknownResult(1)}},
+			expErr:  errors.New("unexpected discard result for rank 99"),
+		},
+		"extra result preserves accepted ranks": {
+			req: &PoolDiscardReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1, 2}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardResp{
+					Results: []*mgmtpb.PoolDiscardResp_RankResult{
+						{Rank: 2, Outcome: mgmtpb.PoolDiscardResp_RankResult_REUSED},
+						{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+						{Rank: 99, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+					},
+				}),
+			},
+			expResp: &PoolDiscardResp{Results: []*PoolDiscardRankResult{
+				{Rank: 1, Outcome: PoolDiscardOutcomeAccepted},
+				{Rank: 2, Outcome: PoolDiscardOutcomeReused},
+			}},
+			expErr: errors.New("expected 2 discard results, got 3"),
+		},
+		"mixed outcomes and duplicate input ranks": {
+			req: &PoolDiscardReq{
+				ID: test.MockUUID(), Ranks: []ranklist.Rank{5, 3, 2, 1, 4, 2}, QuiesceSec: 180,
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardResp{
+					Results: []*mgmtpb.PoolDiscardResp_RankResult{
+						{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
+						{Rank: 2, Outcome: mgmtpb.PoolDiscardResp_RankResult_REUSED},
+						{Rank: 3, Outcome: mgmtpb.PoolDiscardResp_RankResult_REJECTED, Status: int32(daos.MiscError)},
+						{Rank: 4, Outcome: mgmtpb.PoolDiscardResp_RankResult_NOT_SENT, Status: int32(daos.MiscError)},
+						{Rank: 5, Outcome: mgmtpb.PoolDiscardResp_RankResult_UNKNOWN, Status: int32(daos.MiscError)},
+					},
+				}),
+			},
+			expResp: &PoolDiscardResp{
+				Results: []*PoolDiscardRankResult{
+					{Rank: 1, Outcome: PoolDiscardOutcomeAccepted},
+					{Rank: 2, Outcome: PoolDiscardOutcomeReused},
+					{Rank: 3, Outcome: PoolDiscardOutcomeRejected, Status: int32(daos.MiscError)},
+					{Rank: 4, Outcome: PoolDiscardOutcomeNotSent, Status: int32(daos.MiscError)},
+					{Rank: 5, Outcome: PoolDiscardOutcomeUnknown, Status: int32(daos.MiscError)},
+				},
+			},
+			expRankErr: errors.New("pool discard acceptance not confirmed on rank(s) [3-5]"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			mic := tc.mic
+			if mic == nil {
+				mic = DefaultMockInvokerConfig()
+			}
+
+			ctx := test.Context(t)
+			mi := NewMockInvoker(log, mic)
+
+			gotResp, gotErr := PoolDiscard(ctx, mi, tc.req)
+			test.CmpErr(t, tc.expErr, gotErr)
+			if diff := cmp.Diff(tc.expResp, gotResp); diff != "" {
+				t.Fatalf("unexpected response (-want, +got):\n%s\n", diff)
+			}
+			if tc.expErr == nil {
+				test.CmpErr(t, tc.expRankErr, gotResp.Errors())
+			}
+		})
+	}
+}
+
+func TestControl_PoolDiscardQuery(t *testing.T) {
+	unknownState := func(rank ranklist.Rank) *PoolDiscardRankState {
+		return &PoolDiscardRankState{Rank: rank, QueryStatus: int32(daos.ProtocolError)}
+	}
+	for name, tc := range map[string]struct {
+		mic        *MockInvokerConfig
+		req        *PoolDiscardQueryReq
+		expResp    *PoolDiscardQueryResp
+		expErr     error
+		expRankErr error
+	}{
+		"nil request": {
+			expErr: errors.New("nil request"),
+		},
+		"empty pool id": {
+			req: &PoolDiscardQueryReq{
+				Ranks: []ranklist.Rank{2},
+			},
+			expErr: errors.New("empty pool id"),
+		},
+		"no ranks": {
+			req: &PoolDiscardQueryReq{
+				ID: test.MockUUID(),
+			},
+			expErr: errors.New("no ranks in request"),
+		},
+		"local failure": {
+			req: &PoolDiscardQueryReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryError: errors.New("local failed"),
+			},
+			expErr: errors.New("local failed"),
+		},
+		"remote failure": {
+			req: &PoolDiscardQueryReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", errors.New("remote failed"), nil),
+			},
+			expErr: errors.New("remote failed"),
+		},
+		"query refused by leader": {
+			req: &PoolDiscardQueryReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardQueryResp{
+					Status: int32(daos.MiscError),
+				}),
+			},
+			expErr: errors.New("pool discard query failed"),
+		},
+		"missing state": {
+			req: &PoolDiscardQueryReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{2, 3}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardQueryResp{
+					States: []*mgmtpb.PoolDiscardQueryResp_RankState{{Rank: 2}},
+				}),
+			},
+			expResp: &PoolDiscardQueryResp{States: []*PoolDiscardRankState{
+				{Rank: 2}, unknownState(3),
+			}},
+			expErr: errors.New("expected 2 discard query states, got 1"),
+		},
+		"malformed states preserve valid ranks": {
+			req: &PoolDiscardQueryReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1, 2, 3, 4}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardQueryResp{
+					States: []*mgmtpb.PoolDiscardQueryResp_RankState{
+						{Rank: 1, Phase: mgmtpb.PoolDiscardQueryResp_RankState_DONE, DoneAgeSec: 42},
+						nil,
+						{Rank: 99},
+						{Rank: 4, QueryStatus: int32(daos.MiscError)},
+					},
+				}),
+			},
+			expResp: &PoolDiscardQueryResp{States: []*PoolDiscardRankState{
+				{Rank: 1, Phase: PoolDiscardDone, DoneAgeSec: 42},
+				unknownState(2), unknownState(3),
+				{Rank: 4, QueryStatus: int32(daos.MiscError)},
+			}},
+			expErr: errors.New("invalid discard query state for some rank"),
+		},
+		"duplicate states clear metadata and stay unknown": {
+			req: &PoolDiscardQueryReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1, 2, 3, 4}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardQueryResp{
+					States: []*mgmtpb.PoolDiscardQueryResp_RankState{
+						{
+							Rank: 1, Phase: mgmtpb.PoolDiscardQueryResp_RankState_FAILED,
+							DoneAgeSec: 999, Status: int32(daos.MiscError),
+							Source: mgmtpb.PoolDiscardQueryResp_RankState_MANUAL, MapVersion: 99,
+						},
+						{Rank: 1, Phase: mgmtpb.PoolDiscardQueryResp_RankState_QUIESCING},
+						{Rank: 1, Phase: mgmtpb.PoolDiscardQueryResp_RankState_DONE, DoneAgeSec: 42},
+						{Rank: 4, Phase: mgmtpb.PoolDiscardQueryResp_RankState_DISCARDING},
+					},
+				}),
+			},
+			expResp: &PoolDiscardQueryResp{States: []*PoolDiscardRankState{
+				unknownState(1), unknownState(2), unknownState(3),
+				{Rank: 4, Phase: PoolDiscardDiscarding},
+			}},
+			expErr: errors.New("duplicate discard query state for rank 1"),
+		},
+		"unexpected rank": {
+			req: &PoolDiscardQueryReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardQueryResp{
+					States: []*mgmtpb.PoolDiscardQueryResp_RankState{{Rank: 99}},
+				}),
+			},
+			expResp: &PoolDiscardQueryResp{States: []*PoolDiscardRankState{unknownState(1)}},
+			expErr:  errors.New("unexpected discard query state for rank 99"),
+		},
+		"extra state preserves valid ranks": {
+			req: &PoolDiscardQueryReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1, 2}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardQueryResp{
+					States: []*mgmtpb.PoolDiscardQueryResp_RankState{
+						{Rank: 2, Phase: mgmtpb.PoolDiscardQueryResp_RankState_DISCARDING},
+						{Rank: 1, Phase: mgmtpb.PoolDiscardQueryResp_RankState_DONE, DoneAgeSec: 42},
+						{Rank: 99},
+					},
+				}),
+			},
+			expResp: &PoolDiscardQueryResp{States: []*PoolDiscardRankState{
+				{Rank: 1, Phase: PoolDiscardDone, DoneAgeSec: 42},
+				{Rank: 2, Phase: PoolDiscardDiscarding},
+			}},
+			expErr: errors.New("expected 2 discard query states, got 3"),
+		},
+		"unrecognized metadata is preserved": {
+			req: &PoolDiscardQueryReq{ID: test.MockUUID(), Ranks: []ranklist.Rank{1}},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardQueryResp{
+					States: []*mgmtpb.PoolDiscardQueryResp_RankState{{Rank: 1, Phase: 99, Source: 99}},
+				}),
+			},
+			expResp: &PoolDiscardQueryResp{States: []*PoolDiscardRankState{{Rank: 1, Phase: 99, Source: 99}}},
+		},
+		"success with metadata and duplicate input ranks": {
+			req: &PoolDiscardQueryReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{3, 2, 1, 2, 4},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolDiscardQueryResp{
+					States: []*mgmtpb.PoolDiscardQueryResp_RankState{
+						{
+							Rank: 1, Phase: mgmtpb.PoolDiscardQueryResp_RankState_DISCARDING,
+							Source: mgmtpb.PoolDiscardQueryResp_RankState_MANUAL, MapVersion: 7,
+						},
+						{
+							Rank: 2, Phase: mgmtpb.PoolDiscardQueryResp_RankState_DONE, DoneAgeSec: 42,
+							Source: mgmtpb.PoolDiscardQueryResp_RankState_AUTOMATIC, MapVersion: 8,
+						},
+						{
+							Rank: 3, Phase: mgmtpb.PoolDiscardQueryResp_RankState_FAILED,
+							Status: int32(daos.MiscError),
+						},
+						{
+							Rank: 4, QueryStatus: int32(daos.MiscError),
+							Phase: mgmtpb.PoolDiscardQueryResp_RankState_DONE, DoneAgeSec: 999,
+							Source: mgmtpb.PoolDiscardQueryResp_RankState_MANUAL, MapVersion: 99,
+						},
+					},
+				}),
+			},
+			expResp: &PoolDiscardQueryResp{
+				States: []*PoolDiscardRankState{
+					{Rank: 1, Phase: PoolDiscardDiscarding, Source: PoolDiscardSourceManual, MapVersion: 7},
+					{
+						Rank: 2, Phase: PoolDiscardDone, DoneAgeSec: 42,
+						Source: PoolDiscardSourceAutomatic, MapVersion: 8,
+					},
+					{Rank: 3, Phase: PoolDiscardFailed, Status: int32(daos.MiscError)},
+					{
+						Rank: 4, QueryStatus: int32(daos.MiscError),
+						Phase: PoolDiscardDone, DoneAgeSec: 999,
+						Source: PoolDiscardSourceManual, MapVersion: 99,
+					},
+				},
+			},
+			expRankErr: errors.New("pool discard query failed on rank(s) 4"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			mic := tc.mic
+			if mic == nil {
+				mic = DefaultMockInvokerConfig()
+			}
+
+			ctx := test.Context(t)
+			mi := NewMockInvoker(log, mic)
+
+			gotResp, gotErr := PoolDiscardQuery(ctx, mi, tc.req)
+			test.CmpErr(t, tc.expErr, gotErr)
+			if diff := cmp.Diff(tc.expResp, gotResp); diff != "" {
+				t.Fatalf("unexpected response (-want, +got):\n%s\n", diff)
+			}
+			if tc.expErr == nil {
+				test.CmpErr(t, tc.expRankErr, gotResp.Errors())
+			}
+		})
+	}
+}
+
+func TestControl_PoolDiscardQueryResp_Errors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		resp   *PoolDiscardQueryResp
+		expErr error
+	}{
+		"nil response": {
+			expErr: errors.New("nil *control.PoolDiscardQueryResp"),
+		},
+		"empty states": {
+			resp:   &PoolDiscardQueryResp{},
+			expErr: errors.New("no pool discard query states"),
+		},
+		"nil state": {
+			resp:   &PoolDiscardQueryResp{States: []*PoolDiscardRankState{nil}},
+			expErr: errors.New("nil pool discard query state"),
+		},
+		"retrieved phases are not query failures": {
+			resp: &PoolDiscardQueryResp{States: []*PoolDiscardRankState{
+				{Rank: 1, Phase: PoolDiscardNever},
+				{Rank: 2, Phase: PoolDiscardDiscarding},
+				{Rank: 3, Phase: PoolDiscardQuiescing},
+				{Rank: 4, Phase: PoolDiscardDone},
+				{Rank: 5, Phase: PoolDiscardFailed, Status: int32(daos.MiscError)},
+			}},
+		},
+		"query failures are sorted and deduplicated": {
+			resp: &PoolDiscardQueryResp{States: []*PoolDiscardRankState{
+				{Rank: 4, QueryStatus: int32(daos.MiscError), Phase: PoolDiscardDone, DoneAgeSec: 999},
+				{Rank: 2, QueryStatus: int32(daos.ProtocolError)},
+				{Rank: 3, QueryStatus: 1},
+				{Rank: 2, QueryStatus: int32(daos.MiscError)},
+				{Rank: 1, Phase: PoolDiscardFailed, Status: int32(daos.MiscError)},
+			}},
+			expErr: errors.New("pool discard query failed on rank(s) [2-4]"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			test.CmpErr(t, tc.expErr, tc.resp.Errors())
+		})
+	}
+}
+
 func strVal(s string) daos.PoolPropertyValue {
 	v := daos.PoolPropertyValue{}
 	v.SetString(s)
