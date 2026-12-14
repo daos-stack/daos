@@ -81,12 +81,17 @@ def get_nvme_diagnostics_command(label):
     return '; '.join(commands)
 
 
-def record_nvme_devices(logger, hosts):
-    """Record the NVMe devices currently visible to the OS on each host.
+def record_nvme_devices(logger, hosts, bdev_list=None):
+    """Record visible NVMe devices, optionally limited to the test's selected storage.
 
     Args:
         logger (Logger): logger for the messages produced by this method
         hosts (NodeSet): hosts on which to detect the NVMe devices
+        bdev_list (list or str, optional): selected NVMe or VMD PCI addresses. None records all
+            visible NVMe devices; an empty list records none.
+
+    Raises:
+        StorageException: if the device detection command fails
 
     Returns:
         dict: sets of NVMe PCI addresses (values) detected on each host name (keys)
@@ -98,9 +103,30 @@ def record_nvme_devices(logger, hosts):
         # run_remote() with no hosts runs the command locally on the test control node
         logger.debug('Skipping NVMe device detection - no hosts specified')
         return devices
+    if bdev_list is not None:
+        selected = set(find_pci_address(bdev_list))
+        if not selected:
+            logger.debug('Skipping NVMe device detection - no PCI storage selected for the test')
+            return devices
+        # Sysfs paths identify both NVMe devices and their parent VMD controllers.
+        command = (
+            'devices=$(lspci -Dnn) || exit $?; '
+            'for device in $(printf "%s\\n" "$devices" | '
+            'awk \'/Non-Volatile memory controller/ {print $1}\'); do '
+            'readlink -f "/sys/bus/pci/devices/$device" || exit $?; done')
     result = run_remote(logger, hosts, command, verbose=False, timeout=60)
+    if not result.passed:
+        logger.error('Error detecting NVMe devices on %s', hosts)
+        result.log_output(logger)
+        raise StorageException(f'Error detecting NVMe devices on {hosts}')
     for data in result.output:
-        addresses = set(find_pci_address('\n'.join(data.stdout)))
+        addresses = set()
+        for line in data.stdout:
+            pci_addresses = find_pci_address(line)
+            if bdev_list is None:
+                addresses.update(pci_addresses)
+            elif pci_addresses and selected.intersection(pci_addresses):
+                addresses.add(pci_addresses[-1])
         for host in data.hosts:
             devices[str(host)] = addresses
     logger.debug('Detected NVMe devices on %s: %s', hosts, devices)

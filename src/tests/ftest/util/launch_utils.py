@@ -439,8 +439,9 @@ class TestRunner():
         if not check_server_storage(logger, test, self.test_result, "Prepare"):
             return 128
 
-        # Record the NVMe devices visible before the test to detect any lost by the test
-        test.nvme_devices = record_nvme_devices(logger, test.host_info.servers.hosts)
+        # Record only the selected test storage, including backing devices of selected VMDs.
+        test.nvme_devices = record_nvme_devices(
+            logger, test.host_info.servers.hosts, test.yaml_info.get("bdev_list") or [])
 
         # Generate certificate files for the test
         if not self._generate_certs(logger):

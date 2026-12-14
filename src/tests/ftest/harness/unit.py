@@ -1,13 +1,18 @@
 """
   (C) Copyright 2023-2024 Intel Corporation.
+  (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 """
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
 from apricot import TestWithoutServers
 from ClusterShell.NodeSet import NodeSet
 from data_utils import dict_extract_values, dict_subtract, list_flatten, list_stats, list_unique
 from host_utils import get_local_host
 from run_utils import ResultData, run_local, run_remote
+from util import storage_utils
 
 
 class HarnessUnitTest(TestWithoutServers):
@@ -15,6 +20,87 @@ class HarnessUnitTest(TestWithoutServers):
 
     :avocado: recursive
     """
+
+    def test_harness_unit_nvme_selection(self):
+        """Verify direct NVMe and VMD selection excludes unrelated devices.
+
+        :avocado: tags=all,vm,harness,nvme_utils
+        :avocado: tags=HarnessUnitTest,test_harness_unit_nvme_selection
+        """
+        hosts = NodeSet('server[1-2]')
+        paths = [
+            '/sys/devices/pci0000:00/0000:01:00.0',
+            '/sys/devices/pci0000:85/0000:85:05.5/pci10004:00/10004:05:00.0',
+            '/sys/devices/pci0000:ae/0000:ae:05.5/pci10002:00/10002:01:00.0']
+        result = SimpleNamespace(
+            passed=True, output=[SimpleNamespace(hosts=hosts, stdout=paths)])
+        with patch.object(storage_utils, 'run_remote', return_value=result):
+            recorded = storage_utils.record_nvme_devices(
+                self.log, hosts, ['0000:01:00.0', '0000:85:05.5'])
+        self.assertEqual(recorded, {
+            'server1': {'0000:01:00.0', '10004:05:00.0'},
+            'server2': {'0000:01:00.0', '10004:05:00.0'}})
+
+    def test_harness_unit_nvme_no_selection(self):
+        """Verify tests without PCI storage or server hosts do not record NVMe devices.
+
+        :avocado: tags=all,vm,harness,nvme_utils
+        :avocado: tags=HarnessUnitTest,test_harness_unit_nvme_no_selection
+        """
+        with patch.object(storage_utils, 'run_remote') as remote:
+            self.assertEqual(
+                storage_utils.record_nvme_devices(self.log, NodeSet('server1'), []), {})
+            self.assertEqual(
+                storage_utils.record_nvme_devices(self.log, NodeSet(), ['0000:01:00.0']), {})
+        remote.assert_not_called()
+
+    def test_harness_unit_nvme_missing_selected(self):
+        """Verify only disappearance of selected NVMe devices triggers diagnostics.
+
+        :avocado: tags=all,vm,harness,nvme_utils
+        :avocado: tags=HarnessUnitTest,test_harness_unit_nvme_missing_selected
+        """
+        hosts = NodeSet('server1')
+        paths = [
+            '/sys/devices/pci0000:85/0000:85:05.5/pci10004:00/10004:05:00.0',
+            '/sys/devices/pci0000:ae/0000:ae:05.5/pci10002:00/10002:01:00.0']
+        before = SimpleNamespace(
+            passed=True, output=[SimpleNamespace(hosts=hosts, stdout=paths)])
+        with patch.object(storage_utils, 'run_remote', return_value=before):
+            recorded = storage_utils.record_nvme_devices(self.log, hosts, ['0000:85:05.5'])
+
+        for current, expected in (
+                (['10004:05:00.0', '10002:01:00.0'], {}),
+                (['10004:05:00.0'], {}),
+                (['10002:01:00.0'], {'server1': {'10004:05:00.0'}})):
+            logger = Mock()
+            after = SimpleNamespace(
+                passed=True, output=[SimpleNamespace(hosts=hosts, stdout=current)])
+            with patch.object(storage_utils, 'FORCE_NVME_FAILURE', False), \
+                    patch.object(storage_utils, 'run_remote', return_value=after) as remote:
+                self.assertEqual(
+                    storage_utils.report_missing_nvme_devices(logger, hosts, recorded), expected)
+            self.assertEqual(logger.error.call_count, bool(expected))
+            self.assertEqual(remote.call_count, 2 if expected else 1)
+            if expected:
+                self.assertEqual(remote.call_args.args[1], hosts)
+                self.assertEqual(
+                    remote.call_args.args[2],
+                    storage_utils.get_nvme_diagnostics_command('missing NVMe devices'))
+
+    def test_harness_unit_nvme_detection_failure(self):
+        """Verify detection failures are not recorded as missing devices.
+
+        :avocado: tags=all,vm,harness,nvme_utils
+        :avocado: tags=HarnessUnitTest,test_harness_unit_nvme_detection_failure
+        """
+        logger = Mock()
+        result = Mock(passed=False)
+        with patch.object(storage_utils, 'run_remote', return_value=result), \
+                self.assertRaises(storage_utils.StorageException):
+            storage_utils.record_nvme_devices(logger, NodeSet('server1'), ['0000:01:00.0'])
+        logger.error.assert_called_once()
+        result.log_output.assert_called_once_with(logger)
 
     def _verify_command_result(self, result, passed, expected, timeout, homogeneous, passed_hosts,
                                failed_hosts, all_stdout, all_stderr, join_stdout, join_stderr):
