@@ -590,14 +590,18 @@ reset:
 
 	rc = vos_tx_end(cont, dth, NULL, NULL, tx_started, NULL, rc);
 	if (dtx_is_valid_handle(dth)) {
-		if (rc == 0)
+		/*
+		 * If the DTX is aborted by race after the local TX being committed, then the
+		 * DTXs in the CoS list have been committed with such local TX, not rollback.
+		 */
+		if (rc == 0 || dth->dth_delay_aborted)
 			dth->dth_cos_done = 1;
 		else
 			dth->dth_cos_done = 0;
 
 		if (daes != NULL)
 			vos_dtx_post_handle(cont, daes, cmts, dth->dth_dti_cos_count, false,
-					    rc != 0, false);
+					    !dth->dth_cos_done, false);
 	}
 
 	if (obj != NULL)
@@ -1119,7 +1123,8 @@ key_iter_fetch(struct vos_obj_iter *oiter, vos_iter_entry_t *ent,
 			feats = dbtree_feats_get(&krec->kr_btr);
 		else
 			feats = evt_feats_get(&krec->kr_evt);
-		if (!vos_feats_agg_time_get(feats, &desc.id_agg_write)) {
+		if ((oiter->it_flags & VOS_IT_AGG_LAST_WRITE) ||
+		    !vos_feats_agg_time_get(feats, &desc.id_agg_write)) {
 			if (desc.id_type == VOS_ITER_DKEY)
 				ts_type = VOS_TS_TYPE_DKEY;
 			else

@@ -138,6 +138,7 @@ class DaosServerManager(SubprocessManager):
         self.storage_format_timeout = BasicParameter(None, 64)
         self.storage_reset_timeout = BasicParameter(None, 120)
         self.collect_log_timeout = BasicParameter(None, 120)
+        self.system_initialize_timeout = BasicParameter(None, 120)
 
         # Optional external yaml data to use to create the server config file, bypassing the values
         # defined in the self.manager.job.yaml object.
@@ -687,7 +688,7 @@ class DaosServerManager(SubprocessManager):
         self.storage_format()
 
         # Start the engines and wait for them to join
-        timeout = f"{self.manager.job.pattern_timeout.value}s"
+        timeout = f"{self.system_initialize_timeout.value}s"
         if extend:
             self.log.info("<SERVER> Extending the system to hosts: <%s>", self.dmg.hostlist)
             self.dmg.system_extend(hosts=self._hosts, timeout=timeout)

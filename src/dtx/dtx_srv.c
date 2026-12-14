@@ -354,6 +354,134 @@ out:
 		ds_cont_child_put(cont);
 }
 
+/* Load the MBS for the collective DTX on the given local VOS target, and generate the bitmap. */
+static int
+dtx_coll_prep_on_tgt(crt_rpc_t *rpc, uint32_t tgt_id, struct dtx_coll_prep_args *dcpa)
+{
+	int rc;
+
+	dcpa->dcpa_rpc = rpc;
+	rc             = ABT_future_create(1, NULL, &dcpa->dcpa_future);
+	if (rc != ABT_SUCCESS) {
+		D_ERROR("ABT_future_create failed: rc = %d\n", rc);
+		return dss_abterr2der(rc);
+	}
+
+	rc = dss_ult_create(dtx_coll_prep_ult, dcpa, DSS_XS_VOS, tgt_id, 0, NULL);
+	if (rc != 0) {
+		ABT_future_free(&dcpa->dcpa_future);
+		DL_ERROR(rc, "Failed to create ult on XS %u", tgt_id);
+		return rc;
+	}
+
+	rc = ABT_future_wait(dcpa->dcpa_future);
+	D_ASSERT(rc == ABT_SUCCESS);
+
+	ABT_future_free(&dcpa->dcpa_future);
+
+	return 0;
+}
+
+/*
+ * The hint VOS target has no DTX entry, then the MBS is unknown, and all local VOS targets
+ * have been checked, including the ones that are not the participants of the DTX. So the
+ * -DER_NONEXIST from some target cannot be trusted directly.
+ *
+ * Return false if the MBS is found on another local VOS target, then the caller needs to
+ * merge the results based on the bitmap in dcpa::dcpa_dce. Otherwise, return true with the
+ * final status. Do not return -DER_INPROGRESS unless the status can be changed some time
+ * later, otherwise, the DTX resync leader will retry for ever.
+ */
+static bool
+dtx_coll_force_check(crt_rpc_t *rpc, struct dtx_coll_prep_args *dcpa, int *results, int len,
+		     int *status)
+{
+	int  tgt  = -1;
+	int  err  = 0;
+	bool busy = false;
+	bool aged = false;
+	int  rc;
+	int  i;
+
+	for (i = 0; i < len; i++) {
+		switch (results[i]) {
+		case DTX_ST_COMMITTED:
+		case DTX_ST_COMMITTABLE:
+			/* As long as one target has committed, then the DTX is committable. */
+			D_GOTO(out, rc = results[i]);
+		case DTX_ST_PREPARED:
+		case DTX_ST_CORRUPTED:
+			if (tgt < 0)
+				tgt = i;
+			break;
+		case -DER_NONEXIST:
+			break;
+		case -DER_EP_OLD:
+			/* May have been committed and then aggregated, see dtx_coll_local_one(). */
+			aged = true;
+			break;
+		case -DER_INPROGRESS:
+			/* DTX re-index, commit or abort is in processing. */
+			busy = true;
+			break;
+		default:
+			if (err == 0)
+				err = results[i] < 0 ? results[i] : -DER_IO;
+			break;
+		}
+	}
+
+	if (tgt >= 0) {
+		/* The hint may be stale, load the MBS from the target that has the DTX entry. */
+		rc = dtx_coll_prep_on_tgt(rpc, tgt, dcpa);
+		if (rc != 0)
+			goto out;
+
+		switch (dcpa->dcpa_result) {
+		case 0:
+			D_ASSERT(dcpa->dcpa_dce != NULL);
+
+			/* All local shards are either migrated or not suitable for check. */
+			if (unlikely(dcpa->dcpa_dce->dce_bitmap == NULL))
+				D_GOTO(out, rc = DTX_ST_PREPARED);
+
+			return false;
+		case 1:
+			D_GOTO(out, rc = DTX_ST_COMMITTED);
+		case -DER_NONEXIST:
+			/* Committed or aborted by race, the next check will get it. */
+			D_GOTO(out, rc = -DER_INPROGRESS);
+		default:
+			D_GOTO(out, rc = dcpa->dcpa_result < 0 ? dcpa->dcpa_result : -DER_IO);
+		}
+	}
+
+	if (busy)
+		rc = -DER_INPROGRESS;
+	else if (err != 0)
+		/* Not sure about the DTX status on some target, the leader will skip the DTX. */
+		rc = err;
+	else if (aged)
+		/*
+		 * No local target has the DTX entry, but it is old enough to have been committed
+		 * and then aggregated on some target. That will not be changed in the future, so
+		 * do not ask the leader to retry.
+		 */
+		rc = -DER_TX_UNCERTAIN;
+	else
+		/*
+		 * None of the local targets has the DTX (neither active nor committed, and all
+		 * the committed DTX tables have been indexed), and the DTX is newer than the
+		 * newest aggregated one on each of them, then the DTX was never prepared on this
+		 * rank, for example the engine was restarted before the collective RPC arrived.
+		 */
+		rc = -DER_NONEXIST;
+
+out:
+	*status = rc;
+	return true;
+}
+
 static void
 dtx_coll_handler(crt_rpc_t *rpc)
 {
@@ -388,26 +516,9 @@ dtx_coll_handler(crt_rpc_t *rpc)
 	D_DEBUG(DB_TRACE, "Handling collective DTX PRC %u on rank %d for " DF_DTI " with hint %d\n",
 		opc, myrank, DP_DTI(&dci->dci_xid), (int)hints[myrank - dci->dci_min_rank]);
 
-	dcpa.dcpa_rpc = rpc;
-	rc = ABT_future_create(1, NULL, &dcpa.dcpa_future);
-	if (rc != ABT_SUCCESS) {
-		D_ERROR("ABT_future_create failed: rc = %d\n", rc);
-		D_GOTO(out, rc = dss_abterr2der(rc));
-	}
-
-	rc = dss_ult_create(dtx_coll_prep_ult, &dcpa, DSS_XS_VOS, hints[myrank - dci->dci_min_rank],
-			    0, NULL);
-	if (rc != 0) {
-		ABT_future_free(&dcpa.dcpa_future);
-		D_ERROR("Failed to create ult on XS %u: " DF_RC "\n",
-			hints[myrank - dci->dci_min_rank], DP_RC(rc));
+	rc = dtx_coll_prep_on_tgt(rpc, hints[myrank - dci->dci_min_rank], &dcpa);
+	if (rc != 0)
 		goto out;
-	}
-
-	rc = ABT_future_wait(dcpa.dcpa_future);
-	D_ASSERT(rc == ABT_SUCCESS);
-
-	ABT_future_free(&dcpa.dcpa_future);
 
 	switch (dcpa.dcpa_result) {
 	case 0:
@@ -465,17 +576,24 @@ dtx_coll_handler(crt_rpc_t *rpc)
 		D_GOTO(out, rc = len);
 
 	if (opc == DTX_COLL_CHECK) {
-		for (i = 0; i < len; i++) {
-			if (bitmap == NULL || isset(bitmap, i))
-				dtx_merge_check_result(&rc, results[i]);
+		if (force_check) {
+			if (dtx_coll_force_check(rpc, &dcpa, results, len, &rc))
+				goto out;
+
+			/* Found the MBS on another local target, only trust the participants. */
+			bitmap = dcpa.dcpa_dce->dce_bitmap;
+			rc     = 0;
 		}
 
-		/*
-		 * For force check case, if no shard has been committed, we cannot trust the result
-		 * of -DER_NONEXIST, instead, returning -DER_INPROGRESS to make the leader to retry.
-		 */
-		if (force_check && rc == -DER_NONEXIST)
-			D_GOTO(out, rc = -DER_INPROGRESS);
+		for (i = 0; i < len; i++) {
+			if (bitmap != NULL && isclr(bitmap, i))
+				continue;
+
+			/* See dtx_coll_local_one() for -DER_EP_OLD. */
+			if (results[i] == -DER_EP_OLD)
+				results[i] = -DER_NONEXIST;
+			dtx_merge_check_result(&rc, results[i]);
+		}
 	} else {
 		for (i = 0; i < len; i++) {
 			if (bitmap == NULL || isset(bitmap, i)) {
