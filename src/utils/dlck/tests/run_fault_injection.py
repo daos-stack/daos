@@ -51,7 +51,7 @@ create a pool manually. Having that you can test these faults as shown below. \
 Note most of the templates are optimized for the MD-on-PMem mode so running faults other than list \
 below in the MD-on-SSD mode may report false negatives.
 
-{Path(__file__).name} --storage <STORAGE> --nvme <NVME_DEVICE> --pool_uuid <POOL_UUID> \
+{Path(__file__).name} --storage <STORAGE> --nvme <DAOS_NVME_CONF> --pool_uuid <POOL_UUID> \
 {' '.join(NVME_FAULTS)}
 """  # noqa: E501 line too long
 PARSER = argparse.ArgumentParser(description=USAGE,
