@@ -1123,6 +1123,112 @@ io_obj_cache_test(void **state)
 	free(po_name);
 }
 
+static int
+io_prepare_nested_dkey_iter(struct io_test_args *arg, daos_unit_oid_t oid, uint32_t flags,
+			    daos_handle_t *parent_ih, daos_handle_t *dkey_ih)
+{
+	vos_iter_param_t param = {0};
+	vos_iter_entry_t ent;
+	int              rc;
+
+	*parent_ih          = DAOS_HDL_INVAL;
+	*dkey_ih            = DAOS_HDL_INVAL;
+	param.ip_hdl        = arg->ctx.tc_co_hdl;
+	param.ip_epr.epr_lo = 0;
+	param.ip_epr.epr_hi = 1;
+
+	rc = vos_iter_prepare(VOS_ITER_OBJ, &param, parent_ih, NULL);
+	if (rc != 0)
+		return rc;
+
+	rc = vos_iter_probe(*parent_ih, NULL);
+	while (rc == 0) {
+		rc = vos_iter_fetch(*parent_ih, &ent, NULL);
+		if (rc != 0)
+			break;
+		if (memcmp(&ent.ie_oid, &oid, sizeof(oid)) == 0)
+			break;
+		rc = vos_iter_next(*parent_ih, NULL);
+	}
+
+	if (rc == 0 && memcmp(&ent.ie_oid, &oid, sizeof(oid)) == 0) {
+		param.ip_oid   = oid;
+		param.ip_ih    = *parent_ih;
+		param.ip_flags = flags;
+		rc             = vos_iter_prepare(VOS_ITER_DKEY, &param, dkey_ih, NULL);
+	}
+
+	if (rc != 0) {
+		vos_iter_finish(*parent_ih);
+		*parent_ih = DAOS_HDL_INVAL;
+	}
+
+	return rc;
+}
+
+static void
+io_obj_discard_agg_iter_test(void **state)
+{
+	struct io_test_args  *arg  = *state;
+	struct vos_container *cont = vos_hdl2cont(arg->ctx.tc_co_hdl);
+	struct vos_object    *obj;
+	daos_unit_oid_t       oids[2];
+	daos_epoch_range_t    epr       = {0, 1};
+	daos_handle_t         direct_ih = DAOS_HDL_INVAL;
+	daos_handle_t         parent_ih = DAOS_HDL_INVAL;
+	daos_handle_t         nested_ih = DAOS_HDL_INVAL;
+	vos_iter_param_t      param     = {0};
+	int                   i, rc;
+
+	for (i = 0; i < ARRAY_SIZE(oids); i++) {
+		oids[i] = gen_oid(arg->otype);
+		rc      = hold_obj(cont, oids[i], &epr, 0, VOS_OBJ_CREATE | VOS_OBJ_VISIBLE,
+				   DAOS_INTENT_UPDATE, &obj, 0, vos_cont2umm(cont));
+		assert_rc_equal(rc, 0);
+		vos_obj_release(obj, 0, false);
+	}
+
+	param.ip_hdl   = arg->ctx.tc_co_hdl;
+	param.ip_oid   = oids[0];
+	param.ip_epr   = epr;
+	param.ip_flags = VOS_IT_FOR_DISCARD;
+
+	/* A direct discard iterator must exclude a nested aggregation iterator. */
+	rc = vos_iter_prepare(VOS_ITER_DKEY, &param, &direct_ih, NULL);
+	assert_rc_equal(rc, 0);
+	rc = io_prepare_nested_dkey_iter(arg, oids[0], VOS_IT_FOR_AGG, &parent_ih, &nested_ih);
+	assert_rc_equal(rc, -DER_BUSY);
+	/* A failed nested preparation must not release the discard reservation. */
+	rc = io_prepare_nested_dkey_iter(arg, oids[0], VOS_IT_FOR_AGG, &parent_ih, &nested_ih);
+	assert_rc_equal(rc, -DER_BUSY);
+	vos_iter_finish(direct_ih);
+
+	/* Finishing the discard iterator releases the object for aggregation. */
+	rc = io_prepare_nested_dkey_iter(arg, oids[0], VOS_IT_FOR_AGG, &parent_ih, &nested_ih);
+	assert_rc_equal(rc, 0);
+	rc = vos_iter_prepare(VOS_ITER_DKEY, &param, &direct_ih, NULL);
+	assert_rc_equal(rc, -DER_BUSY);
+	/* A failed direct preparation must not release the aggregation reservation. */
+	rc = vos_iter_prepare(VOS_ITER_DKEY, &param, &direct_ih, NULL);
+	assert_rc_equal(rc, -DER_BUSY);
+	vos_iter_finish(nested_ih);
+	vos_iter_finish(parent_ih);
+
+	/* Finishing the aggregation iterator releases the object for discard. */
+	rc = vos_iter_prepare(VOS_ITER_DKEY, &param, &direct_ih, NULL);
+	assert_rc_equal(rc, 0);
+	vos_iter_finish(direct_ih);
+
+	/* Discard and aggregation on distinct objects remain independent. */
+	rc = vos_iter_prepare(VOS_ITER_DKEY, &param, &direct_ih, NULL);
+	assert_rc_equal(rc, 0);
+	rc = io_prepare_nested_dkey_iter(arg, oids[1], VOS_IT_FOR_AGG, &parent_ih, &nested_ih);
+	assert_rc_equal(rc, 0);
+	vos_iter_finish(nested_ih);
+	vos_iter_finish(parent_ih);
+	vos_iter_finish(direct_ih);
+}
+
 static void
 io_multiple_dkey_test(void **state, unsigned int flags)
 {
@@ -4923,6 +5029,8 @@ static const struct CMUnitTest io_tests[] = {
 static const struct CMUnitTest int_tests[] = {
     {"VOS201: VOS object IO index", io_oi_test, NULL, NULL},
     {"VOS202: VOS object cache test", io_obj_cache_test, NULL, NULL},
+    {"VOS202.1: Discard and aggregation iterator exclusion", io_obj_discard_agg_iter_test, NULL,
+     NULL},
     {"VOS300.1: Test key query punch with subsequent update", io_query_key_punch_update, NULL,
      NULL},
     {"VOS300.2: Key query test", io_query_key, NULL, NULL},
