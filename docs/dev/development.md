@@ -404,10 +404,10 @@ In order to properly upgrade a 3rd party component, do all of the following:
 
 ## Unified DAOS Build Procedure
 
-The scripts under [`utils/build`](../../utils/build) provide a straightforward,
-four-step workflow from installing pre-built dependencies to producing the
-final RPMs. The same workflow is used by CI, Docker image builds, and bare-host
-builds; none of the scripts are Docker-specific.
+The scripts under [`utils/build`](https://github.com/daos-stack/daos/tree/master/utils/build)
+provide a straightforward, four-step workflow from installing pre-built
+dependencies to producing the final RPMs. The same workflow is used by CI,
+Docker image builds, and bare-host builds; none of the scripts are Docker-specific.
 
 For standard builds, the scripts handle the underlying `scons` details.
 Advanced users can still invoke `scons` directly or pass additional options
@@ -419,7 +419,7 @@ distributions. However, `install_deps.sh` and `verify_packages.sh` support only
 RHEL and SUSE package layouts. On other distributions, build the dependencies
 from source or install them using the appropriate package manager.
 
-1. **[`utils/build/install_deps.sh [RPM_SUFFIX]`](../../utils/build/install_deps.sh)**
+1. **[`utils/build/install_deps.sh [RPM_SUFFIX]`](https://github.com/daos-stack/daos/blob/master/utils/build/install_deps.sh)**
    installs pre-built dependency RPMs (e.g. `argobots-devel`, `mercury-devel`,
    `libfabric-devel`) matching the versions expected by the current tree,
    so that the subsequent build steps can reuse them instead of rebuilding from
@@ -439,7 +439,7 @@ from source or install them using the appropriate package manager.
    ```
    To find out more, use the `install_deps.sh --help` command.
 
-1. **[`utils/build/build_deps.sh`](../../utils/build/build_deps.sh)**
+1. **[`utils/build/build_deps.sh`](https://github.com/daos-stack/daos/blob/master/utils/build/build_deps.sh)**
    builds from source any dependency not already satisfied by
    `install_deps.sh`, via `scons install --build-deps=only`.
    Pass the build configuration as a command-line variables, for example
@@ -447,13 +447,13 @@ from source or install them using the appropriate package manager.
 
    To find out more, use the `build_deps.sh --help` command.
 
-1. **[`utils/build/build_daos.sh`](../../utils/build/build_daos.sh)**
+1. **[`utils/build/build_daos.sh`](https://github.com/daos-stack/daos/blob/master/utils/build/build_daos.sh)**
    builds DAOS itself with `scons` assuming all dependencies are either
    installed or built previously (`scons install --build-deps=no USE_INSTALLED=all`).
 
    To find out more, use the `build_daos.sh --help` command.
 
-1. **[`utils/build/build_packages.sh [options] [PKG_OUTPUT_DIR]`](../../utils/build/build_packages.sh)**
+1. **[`utils/build/build_packages.sh [options] [PKG_OUTPUT_DIR]`](https://github.com/daos-stack/daos/blob/master/utils/build/build_packages.sh)**
    builds DAOS packages, dependency packages, or both (default).
    `PKG_OUTPUT_DIR` is an optional positional argument and is the root under
    which `deps/` and `daos/` are written. For RPM builds it defaults
@@ -463,7 +463,7 @@ from source or install them using the appropriate package manager.
    `<PKG_OUTPUT_DIR>/repodata`, producing a complete RPM repository.
 
    After the build step is successfully completed, the RPMs are verified using
-   the [`utils/build/verify_packages.sh`](../../utils/build/verify_packages.sh)
+   the [`utils/build/verify_packages.sh`](https://github.com/daos-stack/daos/blob/master/utils/build/verify_packages.sh)
    script. With the default `-Werror` setting, validation findings fail the
    build. With `-Wno-error`, verification still runs, but noncritical findings
    are reported as warnings. Missing tools, unsupported configurations, and
@@ -481,7 +481,7 @@ from source or install them using the appropriate package manager.
 
 > [NOTE]
 >
-> The [`utils/build/verify_packages.sh`](../../utils/build/verify_packages.sh)
+> The [`utils/build/verify_packages.sh`](https://github.com/daos-stack/daos/blob/master/utils/build/verify_packages.sh)
 > script can also be invoked separately.
 >
 > The verifier accepts the same RPM suffix values and uses the following form:
