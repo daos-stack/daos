@@ -97,11 +97,6 @@ class FaultCatalog:
         """Return the complete dictionary of faults (id, name) in the catalog."""
         return self._faults
 
-    @property
-    def faults_list(self):
-        """Return the complete list of fault names in the catalog."""
-        return [fault[1] for fault in self._faults]
-
     def _read_faults(self):
         """Return the (id, name) of each fault in the template config."""
         faults = []
@@ -346,12 +341,9 @@ class FaultInjectionTest:
         return None
 
     def run_fault(self, fault):
-        """Run one fault test; fault=None runs dlck without any fault injected."""
+        """Run one fault test."""
 
-        if fault is None:
-            fault_id, name = None, FaultCatalog.NO_FAULT_NAME
-        else:
-            fault_id, name = fault
+        fault_id, name = fault
         # skip faults that cannot run here
         skip_code = self._skip_code(name)
         if skip_code is not None:
