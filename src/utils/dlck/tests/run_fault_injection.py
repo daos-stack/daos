@@ -198,7 +198,7 @@ class TemplateMatcher:
     """Matches actual dlck output against template text with placeholders."""
 
     LOG_DIR_RE = "/tmp/dlck_check_[A-Za-z0-9]{6}"
-    STORAGE_RE = r"/[\w./-]+/daos(?=/)"
+    STORAGE_RE = r"/[\w./-]+/daos[\w.-]*(?=/|$)"
     _UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
     @classmethod
