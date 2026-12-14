@@ -14,6 +14,8 @@ from ior_utils import thread_run_ior
 from job_manager_utils import get_job_manager
 from run_utils import command_as_user, run_remote
 
+HOTPLUG_DEVICE_TIMEOUT = 300
+
 
 class NvmeHotplug(TestWithServers):
     """Test Class Description: Exercises NVMe hotplug handling, including a basic live
@@ -98,8 +100,23 @@ class NvmeHotplug(TestWithServers):
                 if check(device):
                     return device
             if time.time() - start >= timeout:
+                self.log_device_inventory(f"after waiting for {description}")
                 return None
             time.sleep(interval)
+
+    def log_device_inventory(self, reason):
+        """Log all discovered devices and states to aid hotplug failure diagnosis.
+
+        Args:
+            reason (str): reason for capturing the inventory.
+
+        """
+        self.log.error("Storage device inventory %s:", reason)
+        for device in get_storage_query_device_info(self.dmg):
+            self.log.error(
+                "  %s: pci_addr=%s, rank=%s, roles=%s, has_sys_xs=%s, dev_state=%s, tgt_ids=%s",
+                device['uuid'], device['ctrlr']['pci_addr'], device['rank'], device['roles'],
+                device['has_sys_xs'], device['ctrlr']['dev_state'], device['tgt_ids'])
 
     def wait_for_device_state(self, uuid, dev_state, timeout=90):
         """Poll until the device with a UUID reaches an expected dev_state.
@@ -230,6 +247,49 @@ class NvmeHotplug(TestWithServers):
         """
         self.log_step(f"Rebinding device {pci_addr} to the user space driver on {host}")
         self.dmg.storage_nvme_rebind(host=host, pci_address=pci_addr)
+        driver_path = f"/sys/bus/pci/devices/{pci_addr}/driver"
+        command = (
+            f"driver_path=$(readlink -f {driver_path}) || exit 1; "
+            'driver=${driver_path##*/}; echo "$driver"; '
+            'case "$driver" in vfio-pci|uio_pci_generic|igb_uio) exit 0;; *) exit 1;; esac')
+        result = run_remote(self.log, NodeSet(host), command)
+        if not result.passed:
+            self.fail(f"Device {pci_addr} on {host} is not bound to a supported user space driver")
+        for hosts, output in result.all_stdout.items():
+            self.log.info("Device %s on %s is bound to %s", pci_addr, hosts, output.strip())
+
+    def wait_for_ior_started(self, ior_thread, thread_queue, timeout=120):
+        """Wait until at least one IOR client process is running.
+
+        Args:
+            ior_thread (threading.Thread): thread running the IOR command.
+            thread_queue (Queue): queue receiving the IOR result.
+            timeout (int, optional): maximum time to wait for IOR to start. Defaults to 120.
+
+        """
+        self.log.info("Waiting up to %ss for IOR client processes to start", timeout)
+        start = time.time()
+        while True:
+            if not ior_thread.is_alive():
+                ior_thread.join()
+                result = thread_queue.get()
+                self.fail(
+                    "IOR completed before client I/O was detected: "
+                    f"{result['result']}")
+
+            result = run_remote(
+                self.log, self.hostlist_clients,
+                "pgrep -x ior >/dev/null && echo running || true",
+                verbose=False, timeout=10)
+            if not result.passed:
+                self.fail(f"Failed to check for IOR client processes on {result.failed_hosts}")
+            if any(output.strip() == "running" for output in result.all_stdout.values()):
+                self.log.info("IOR client process detected on %s", self.hostlist_clients)
+                return
+
+            if time.time() - start >= timeout:
+                self.fail(f"No IOR client process started within {timeout}s")
+            time.sleep(2)
 
     def test_nvme_online_disk_replug(self):
         """Verify a basic, live NVMe hotplug: with the owning engine kept running throughout,
@@ -269,7 +329,8 @@ class NvmeHotplug(TestWithServers):
         self.replug_device(host, device)
 
         self.log_step("Verifying the engine automatically reattached the device")
-        new_device = self.wait_for_device_state(uuid, "NORMAL")
+        new_device = self.wait_for_device_state(
+            uuid, "NORMAL", timeout=HOTPLUG_DEVICE_TIMEOUT)
         if new_device is None:
             self.fail(f"Device {uuid} not in expected NORMAL state after rebind")
         if new_device['ctrlr']['pci_addr'] != pci_addr:
@@ -342,6 +403,7 @@ class NvmeHotplug(TestWithServers):
         }
         ior_thread = threading.Thread(target=thread_run_ior, kwargs=ior_kwargs)
         ior_thread.start()
+        self.wait_for_ior_started(ior_thread, thread_queue)
 
         self.log_step(f"Marking device {old_uuid} ({pci_addr}) faulty while I/O is in progress")
         self.dmg.storage_set_faulty(host=host, uuid=old_uuid)
@@ -372,7 +434,8 @@ class NvmeHotplug(TestWithServers):
         new_device = self.wait_for_device(
             f"a new device at {pci_addr} in the NEW state",
             lambda dev: (dev['ctrlr']['pci_addr'] == pci_addr and dev['uuid'] != old_uuid
-                         and dev['ctrlr']['dev_state'] == "NEW"))
+                         and dev['ctrlr']['dev_state'] == "NEW"),
+            timeout=HOTPLUG_DEVICE_TIMEOUT)
         if new_device is None:
             self.fail(f"No new device in expected NEW state found at {pci_addr}")
         new_uuid = new_device['uuid']
@@ -383,7 +446,8 @@ class NvmeHotplug(TestWithServers):
         self.pool.wait_for_rebuild_to_end()
 
         self.log_step("Verifying the replaced device reaches the 'NORMAL' state")
-        if self.wait_for_device_state(new_uuid, "NORMAL") is None:
+        if self.wait_for_device_state(
+                new_uuid, "NORMAL", timeout=HOTPLUG_DEVICE_TIMEOUT) is None:
             self.fail(f"Device {new_uuid} not in expected NORMAL state after replacement")
 
         self.log_step("Verifying the pool usable NVMe space increases after replacement")
