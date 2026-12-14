@@ -673,7 +673,9 @@ ds_pool_map_rebuild_end(uuid_t pool_uuid, struct pool_map *map, int opc, uint32_
 {
 	struct pool_target_id_list tgts = {0};
 	struct pool_target_id_list down = {0};
+	uint32_t                   task_nr;
 	uint32_t                   i;
+	uint32_t                   j;
 	int                        rc;
 
 	D_ASSERT(opc == MAP_FINISH_REBUILD || opc == MAP_REVERT_REBUILD);
@@ -697,7 +699,9 @@ ds_pool_map_rebuild_end(uuid_t pool_uuid, struct pool_map *map, int opc, uint32_
 	if (opc != MAP_REVERT_REBUILD || retry_tgts == NULL)
 		return 0;
 
-	/* Built here, before the map update is committed: nothing is left to fail after it. */
+	/* Built here, before the map update is committed, so that taking over the list cannot
+	 * fail after it. Queueing the retry still can, see rebuild_task_complete_schedule().
+	 */
 	rc = pool_map_find_rebuild_done_tgts(map, rebuild_ver, PO_COMP_ST_DOWN, NULL, &down);
 	if (rc != 0)
 		return rc;
@@ -713,16 +717,31 @@ ds_pool_map_rebuild_end(uuid_t pool_uuid, struct pool_map *map, int opc, uint32_
 			*down_ver = target->ta_comp.co_fseq;
 	}
 
-	rc = 0;
-	if (task_tgts != NULL)
-		rc = pool_target_id_list_merge(retry_tgts, task_tgts);
-	if (rc == 0)
-		rc = pool_target_id_list_merge(retry_tgts, &down);
-	pool_target_id_list_free(&down);
-	if (rc != 0) {
-		pool_target_id_list_free(retry_tgts);
-		retry_tgts->pti_number = 0;
+	/* One allocation, under the pool service lock: the task list has no duplicates and is
+	 * copied as it is, only the DOWN targets are checked against it.
+	 */
+	task_nr = task_tgts != NULL ? task_tgts->pti_number : 0;
+	rc      = 0;
+	if (task_nr + down.pti_number > 0) {
+		D_ALLOC_ARRAY(retry_tgts->pti_ids, task_nr + down.pti_number);
+		if (retry_tgts->pti_ids == NULL) {
+			rc = -DER_NOMEM;
+		} else {
+			if (task_nr > 0)
+				memcpy(retry_tgts->pti_ids, task_tgts->pti_ids,
+				       task_nr * sizeof(*task_tgts->pti_ids));
+			retry_tgts->pti_number = task_nr;
+			for (i = 0; i < down.pti_number; i++) {
+				for (j = 0; j < task_nr; j++)
+					if (task_tgts->pti_ids[j].pti_id == down.pti_ids[i].pti_id)
+						break;
+				if (j == task_nr)
+					retry_tgts->pti_ids[retry_tgts->pti_number++] =
+					    down.pti_ids[i];
+			}
+		}
 	}
+	pool_target_id_list_free(&down);
 
 	return rc;
 }
