@@ -16,6 +16,8 @@ def scons():
                             LIBS=['daos_common_pmem', 'gurt', 'cmocka',
                                   'vos', 'bio', 'ssl', 'abt'])
 
+    unit_env.d_test_program(['srv_ec_agg_tests.c'], LIBS=['cmocka'])
+
     unit_env.d_test_program(['cli_checksum_tests.c',
                              '../cli_csum.c',
                              '../../common/tests_lib.c'],
