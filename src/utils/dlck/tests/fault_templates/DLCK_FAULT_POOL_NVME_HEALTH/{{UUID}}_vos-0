@@ -3,3 +3,4 @@ Check pool:
 	path: {{STORAGE}}/{{UUID}}/vos-0
 	uuid: {{UUID}}
 - NVMe devices (if applicable)... error: DER_INVAL(-1003): 'Invalid parameters'
+error: Check pool: DER_INVAL(-1003): 'Invalid parameters'

@@ -29,10 +29,10 @@ NVME_FAULTS = ["DLCK_FAULT_POOL_OPEN_BIO", "DLCK_FAULT_POOL_NVME_HEALTH"]
 
 # usage and arguments
 USAGE = f"""Run dlck with one fault from fault_injection_dlck.yaml enabled and compare the results \
-against the template.
+against the template. It also runs dlck without a fault enabled.
 
-FAULT is a fault name (e.g. DLCK_FAULT_GETGRNAM) or its id (e.g. 131329).
-Without FAULT, every fault in the template is run.
+FAULT is a fault name (e.g. DLCK_FAULT_GETGRNAM) or its id (e.g. 131329) or "no_fault".
+When no FAULT is specified, all test scenarios are run.
 Expected results live in fault_templates/FAULT/: output.txt and the log files next to it.
 Template placeholders:
   {{UUID}}      any UUID (e.g. the pool UUID)
@@ -51,7 +51,7 @@ create a pool manually. Having that you can test these faults as shown below. \
 Note most of the templates are optimized for the MD-on-PMem mode so running faults other than list \
 below in the MD-on-SSD mode may report false negatives.
 
-{Path(__file__).name} --storage <STORAGE> --nvme <NVME_DEVICE> --pool_uuid <POOL_UUID> \
+{Path(__file__).name} --storage <STORAGE> --nvme <DAOS_NVME_CONF> --pool_uuid <POOL_UUID> \
 {' '.join(NVME_FAULTS)}
 """  # noqa: E501 line too long
 PARSER = argparse.ArgumentParser(description=USAGE,
@@ -65,7 +65,7 @@ PARSER.add_argument("--nvme", default=None, help="dlck --nvme argument. "
 PARSER.add_argument("--update", action="store_true",
                     help="store the results of this run as the template")
 PARSER.add_argument("faults", nargs="*", metavar="FAULT",
-                    help="fault name or id (default: all faults in the template)")
+                    help="fault name or id or \"no_fault\" (default: all test scenarios)")
 
 
 class FaultCatalog:
@@ -80,6 +80,18 @@ class FaultCatalog:
 
     DISABLED_FAULTS = [
         # add here if necessary
+    ]
+
+    # template directory name for a run without any fault injected
+    NO_FAULT_NAME = "no_fault"
+
+    # faults that are expected to return a non-zero exit code
+    NON_ZERO_RC_FAULTS = [
+        "DLCK_FAULT_CREATE_LOG_DIR",
+        "DLCK_FAULT_CREATE_POOL_DIR",
+        "DLCK_FAULT_ENGINE_START",
+        "DLCK_FAULT_ENGINE_EXEC",
+        "DLCK_FAULT_ENGINE_JOIN"
     ]
 
     # '  # - id: 131333 # DLCK_FAULT_CREATE_LOG_DIR'
@@ -103,6 +115,8 @@ class FaultCatalog:
                 faults.append((match.group(1), match.group(2)))
         if not faults:
             raise SystemExit(f"No faults found in {self._config_path}")
+        # append no-fault entry to the list of faults
+        faults.append((None, self.NO_FAULT_NAME))
         return faults
 
     def find(self, key):
@@ -163,8 +177,12 @@ class DlckRunner:
         return self._nvme is not None
 
     def run(self, config, env):
-        """Run dlck with the fault config; return the exit code and stdout."""
-        env = dict(os.environ, D_FI_CONFIG=str(config), **env)
+        """Run dlck with the fault config (or without faults if config is None)."""
+        env = dict(os.environ, **env)
+        if config is not None:
+            env["D_FI_CONFIG"] = str(config)
+        else:
+            env.pop("D_FI_CONFIG", None)
         cmd = ["sudo", "-E", str(self._dlck), "--file", self._file_arg,
                "--storage", self._storage, "--targets", "1"]
         if self._nvme is not None:
@@ -180,7 +198,7 @@ class TemplateMatcher:
     """Matches actual dlck output against template text with placeholders."""
 
     LOG_DIR_RE = "/tmp/dlck_check_[A-Za-z0-9]{6}"
-    STORAGE_RE = r"/[\w./-]+/daos(?=/)"
+    STORAGE_RE = r"/[\w./-]+/daos[\w.-]*(?=/|$)"
     _UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
     @classmethod
@@ -342,9 +360,12 @@ class FaultInjectionTest:
 
         # generate result directory, config, and env for the fault
         result_dir = Path(tempfile.mkdtemp(prefix=f"{name}_"))
-        config = result_dir / "fault_injection_dlck.yaml"
-        config.write_text(self._make_config(fault_id))
-        env = self._env(name)
+        config = None
+        env = {}
+        if fault_id is not None:
+            config = result_dir / "fault_injection_dlck.yaml"
+            config.write_text(self._make_config(fault_id))
+            env = self._env(name)
 
         # run dlck with the generated config and capture output
         rc, output, errors = self._runner.run(config, env)
@@ -361,6 +382,19 @@ class FaultInjectionTest:
         print(f"fault: {name}, dlck exit code: {rc}, results: {result_dir}")
         if errors:
             print(errors, end="")
+            errors = None
+
+        if name in FaultCatalog.NON_ZERO_RC_FAULTS:
+            if rc == 0:
+                errors = f"error: dlck returned unexpected exit code: {rc} (non-zero expected)"
+        else:
+            if rc != 0:
+                errors = f"error: dlck returned unexpected exit code: {rc} != 0"
+        if errors:
+            print("FAIL")
+            print(errors)
+            print("skipping template comparison")
+            return self.ReturnCode.FAIL
 
         template_dir = self._templates_dir / name
         template = FaultTemplate(template_dir)
@@ -422,7 +456,7 @@ def main():
     failed = [name for name, code in results.items() if code == ReturnCode.FAIL]
     passed = sum(1 for code in results.values() if code == ReturnCode.OK)
     skipped = len(results) - passed - len(failed)
-    print(f"\nTotal: {len(results)}, pass: {passed}, skip: {skipped}, failed: {len(failed)}")
+    print(f"\nTests total: {len(results)}, pass: {passed}, skip: {skipped}, failed: {len(failed)}")
     if failed:
         print("\nFailed:\n  " + "\n  ".join(failed))
     print(f"\nResult: {'FAIL' if failed else 'OK'}")
