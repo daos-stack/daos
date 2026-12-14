@@ -884,6 +884,63 @@ func TestControl_AutoConfig_ssdPlacement(t *testing.T) {
 	}
 }
 
+// A single Ethernet engine can use remote VMD domains, but its NIC and SCM must remain local.
+func TestControl_AutoConfig_remoteVMD(t *testing.T) {
+	hs := &HostStorage{
+		ScmNamespaces: storage.ScmNamespaces{storage.MockScmNamespace(0), storage.MockScmNamespace(1)},
+		NvmeDevices: storage.NvmeControllers{
+			{PciAddr: "850505:01:00.0", SocketID: 1},
+			{PciAddr: "d70505:05:00.0", SocketID: 1},
+		},
+		SysMemInfo: MockSysMemInfo(),
+	}
+	for name, tc := range map[string]struct {
+		allowImbalance bool
+		ifaces         []*HostFabricInterface
+		wantIface      *HostFabricInterface
+		wantErr        error
+	}{
+		"strict affinity rejects remote SSDs": {
+			ifaces:  []*HostFabricInterface{eth0},
+			wantErr: errors.New(errInsufNrProvGroups),
+		},
+		"only eth0; use both remote domains": {
+			allowImbalance: true,
+			ifaces:         []*HostFabricInterface{eth0},
+			wantIface:      eth0,
+		},
+		"local placement available; keep both domains on eth1": {
+			allowImbalance: true,
+			ifaces:         []*HostFabricInterface{eth0, eth1},
+			wantIface:      eth1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+			req := ConfGenerateReq{
+				Log: log, NrEngines: 1, NetClass: hardware.Ether, NetProvider: "ofi+tcp",
+				MgmtSvcReplicas: []string{"localhost"}, AllowNumaImbalance: tc.allowImbalance,
+			}
+			hf := &HostFabric{Interfaces: tc.ifaces, NumaCount: 2, CoresPerNuma: 26}
+			resp, err := ConfGenerate(req, DefaultEngineCfg, hf, hs)
+			test.CmpErr(t, tc.wantErr, err)
+			if tc.wantErr != nil {
+				return
+			}
+			test.AssertEqual(t, 1, len(resp.Engines), "engine count")
+			ec := resp.Engines[0]
+			test.AssertEqual(t, uint(tc.wantIface.NumaNode), *ec.PinnedNumaNode, "engine NUMA node")
+			test.AssertEqual(t, tc.wantIface.Device, ec.Fabric.Interface, "fabric interface")
+			test.AssertEqual(t, 2, len(ec.Storage.Tiers), "storage tier count")
+			test.AssertEqual(t, []string{fmt.Sprintf("/dev/pmem%d", tc.wantIface.NumaNode)},
+				ec.Storage.Tiers[0].Scm.DeviceList, "SCM devices")
+			test.AssertEqual(t, []string{"0000:85:05.5", "0000:d7:05.5"},
+				ec.Storage.Tiers[1].Bdev.DeviceList.Devices(), "VMD domains")
+		})
+	}
+}
+
 func TestControl_AutoConfig_filterDevicesByAffinity(t *testing.T) {
 	singlePMemMap := numaSCMsMap{0: []string{"/dev/pmem0"}}
 
