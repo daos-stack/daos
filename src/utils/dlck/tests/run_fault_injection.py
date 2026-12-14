@@ -85,6 +85,15 @@ class FaultCatalog:
     # template directory name for a run without any fault injected
     NO_FAULT_NAME = "no_fault"
 
+    # faults that are expected to return a non-zero exit code
+    NON_ZERO_RC_FAULTS = [
+        "DLCK_FAULT_CREATE_LOG_DIR",
+        "DLCK_FAULT_CREATE_POOL_DIR",
+        "DLCK_FAULT_ENGINE_START",
+        "DLCK_FAULT_ENGINE_EXEC",
+        "DLCK_FAULT_ENGINE_JOIN"
+    ]
+
     # '  # - id: 131333 # DLCK_FAULT_CREATE_LOG_DIR'
     _FAULT_RE = re.compile(r"^\s*#?\s*-\s*id:\s*(\d+)\s*#\s*(\w+)")
 
@@ -373,6 +382,19 @@ class FaultInjectionTest:
         print(f"fault: {name}, dlck exit code: {rc}, results: {result_dir}")
         if errors:
             print(errors, end="")
+            errors = None
+
+        if name in FaultCatalog.NON_ZERO_RC_FAULTS:
+            if rc == 0:
+                errors = f"error: dlck returned unexpected exit code: {rc} (non-zero expected)"
+        else:
+            if rc != 0:
+                errors = f"error: dlck returned unexpected exit code: {rc} != 0"
+        if errors:
+            print("FAIL")
+            print(errors)
+            print("skipping template comparison")
+            return self.ReturnCode.FAIL
 
         template_dir = self._templates_dir / name
         template = FaultTemplate(template_dir)
