@@ -1010,7 +1010,7 @@ class DaosServerManager(SubprocessManager):
         """Send a signal to the daos_server process on each host.
 
         The system is not told: its other servers see one that died (KILL) or stopped answering
-        (STOP). The engines of the host are not signalled.
+        (STOP). The engines of the host are not signaled.
 
         Args:
             hosts (NodeSet): hosts on which to signal daos_server

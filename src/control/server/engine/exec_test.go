@@ -158,7 +158,7 @@ func TestRunnerStaleSignal(t *testing.T) {
 
 	select {
 	case ei := <-eiChan:
-		t.Fatalf("process signalled: %s", ei.Error)
+		t.Fatalf("process signaled: %s", ei.Error)
 	case <-time.After(100 * time.Millisecond):
 	}
 	cancel()
