@@ -2181,6 +2181,10 @@ obj_local_rw(crt_rpc_t *rpc, struct obj_io_context *ioc, struct dtx_handle *dth)
 	uint32_t               opc   = opc_get(rpc->cr_opc);
 	int                    rc;
 
+	/* Test only: the pool map version was checked, nothing is stored yet */
+	while (obj_rpc_is_update(rpc) && DAOS_FAIL_CHECK(DAOS_OBJ_UPDATE_HANG))
+		dss_sleep(100);
+
 again:
 	rc = obj_local_rw_internal_wrap(rpc, ioc, dth);
 	if (dth != NULL && obj_dtx_need_refresh(dth, rc)) {
