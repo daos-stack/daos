@@ -29,10 +29,10 @@ NVME_FAULTS = ["DLCK_FAULT_POOL_OPEN_BIO", "DLCK_FAULT_POOL_NVME_HEALTH"]
 
 # usage and arguments
 USAGE = f"""Run dlck with one fault from fault_injection_dlck.yaml enabled and compare the results \
-against the template.
+against the template. It also runs dlck without a fault enabled.
 
-FAULT is a fault name (e.g. DLCK_FAULT_GETGRNAM) or its id (e.g. 131329).
-Without FAULT, every fault in the template is run.
+FAULT is a fault name (e.g. DLCK_FAULT_GETGRNAM) or its id (e.g. 131329) or "no_fault".
+When no FAULT is specified, all test scenarios are run.
 Expected results live in fault_templates/FAULT/: output.txt and the log files next to it.
 Template placeholders:
   {{UUID}}      any UUID (e.g. the pool UUID)
@@ -65,7 +65,7 @@ PARSER.add_argument("--nvme", default=None, help="dlck --nvme argument. "
 PARSER.add_argument("--update", action="store_true",
                     help="store the results of this run as the template")
 PARSER.add_argument("faults", nargs="*", metavar="FAULT",
-                    help="fault name or id (default: all faults in the template)")
+                    help="fault name or id or \"no_fault\" (default: all test scenarios)")
 
 
 class FaultCatalog:
