@@ -11,7 +11,7 @@ Stop the engine... ok.
 ===============================
 Targets:
 ===============================
-[0] result: 1 error(s), 0 warning(s).
+[0] result: 2 error(s), 0 warning(s).
 ===============================
-Total: 1 error(s), 0 warning(s).
+Total: 2 error(s), 0 warning(s).
 ===============================
