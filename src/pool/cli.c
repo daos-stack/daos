@@ -470,23 +470,31 @@ failed:
 }
 
 /* Choose a pool service replica rank by label or UUID. If the rsvc module
- * indicates DER_NOTREPLICA, (clients only) try to refresh the list by querying
- * the MS.
+ * indicates DER_NOTREPLICA, or that its replica list may be stale (all the
+ * replicas have been tried without finding a leader), (clients only) try to
+ * refresh the list by querying the MS.
  */
 int
 dc_pool_choose_svc_rank(const char *label, uuid_t puuid,
 			struct rsvc_client *cli, pthread_mutex_t *cli_lock,
 			struct dc_mgmt_sys *sys, crt_endpoint_t *ep)
 {
+	struct rsvc_client      new_cli;
+	bool                    stale;
 	int			rc;
 	int			i;
 
 	if (cli_lock)
 		D_MUTEX_LOCK(cli_lock);
 choose:
-	rc = rsvc_client_choose(cli, ep);
-	if ((rc == -DER_NOTREPLICA) && !sys->sy_server) {
+	rc    = rsvc_client_choose(cli, ep);
+	stale = (rc == 0 && !sys->sy_server && rsvc_client_stale(cli));
+	if ((rc == -DER_NOTREPLICA && !sys->sy_server) || stale) {
 		d_rank_list_t *ranklist = NULL;
+
+		if (stale)
+			D_INFO(DF_UUID ":%s: no leader among %u replicas, refresh them",
+			       DP_UUID(puuid), label ? label : "", cli->sc_ranks->rl_nr);
 
 		/* Query MS for replica ranks. Not under client lock. */
 		if (cli_lock)
@@ -496,17 +504,31 @@ choose:
 			DL_CDEBUG(rc == -DER_NONEXIST, DB_PL, DLOG_ERR, rc,
 				  DF_UUID ":%s: dc_mgmt_pool_find() failed", DP_UUID(puuid),
 				  label ? label : "");
+			/* The replicas we have may still be right (e.g., they are
+			 * electing a leader): go on with the one chosen above.
+			 */
+			if (stale && rc != -DER_NONEXIST)
+				rc = 0;
 			return rc;
 		}
 		if (cli_lock)
 			D_MUTEX_LOCK(cli_lock);
 
-		/* Reinitialize rsvc client with new rank list, rechoose. */
-		rsvc_client_fini(cli);
-		rc = rsvc_client_init(cli, ranklist);
+		if (stale && cli->sc_leader_known && cli->sc_leader_aliveness > 0) {
+			/* A leader was found while the lock was released: keep it. */
+			d_rank_list_free(ranklist);
+			goto choose;
+		}
+
+		/* Replace the rsvc client with one of the new rank list, rechoose.
+		 * If that fails, the one we have stays as it is.
+		 */
+		rc = rsvc_client_init(&new_cli, ranklist);
 		d_rank_list_free(ranklist);
 		ranklist = NULL;
 		if (rc == 0) {
+			rsvc_client_fini(cli);
+			*cli = new_cli;
 			for (i = 0; i < cli->sc_ranks->rl_nr; i++) {
 				D_DEBUG(DB_MD, DF_UUID":%s: "
 					"sc_ranks[%d]=%u\n", DP_UUID(puuid),
@@ -515,6 +537,9 @@ choose:
 			}
 			goto choose;
 		}
+		/* go on with the replica chosen above */
+		if (stale)
+			rc = 0;
 	}
 	if (cli_lock)
 		D_MUTEX_UNLOCK(cli_lock);
@@ -3037,9 +3062,8 @@ dc_pool_query_target(tse_task_t *task)
 		args->tgt_idx, args->rank);
 
 	ep.ep_grp = pool->dp_sys->sy_group;
-	D_MUTEX_LOCK(&pool->dp_client_lock);
-	rc = rsvc_client_choose(&pool->dp_client, &ep);
-	D_MUTEX_UNLOCK(&pool->dp_client_lock);
+	rc        = dc_pool_choose_svc_rank(NULL /* label */, pool->dp_pool, &pool->dp_client,
+					    &pool->dp_client_lock, pool->dp_sys, &ep);
 	if (rc != 0) {
 		D_ERROR(DF_UUID": cannot find pool service: "DF_RC"\n",
 			DP_UUID(pool->dp_pool), DP_RC(rc));
@@ -3196,9 +3220,9 @@ pool_req_prepare(daos_handle_t poh, enum pool_operation opcode, crt_context_t *c
 	args->pra_tpriv = tpriv;
 
 	ep.ep_grp  = args->pra_pool->dp_sys->sy_group;
-	D_MUTEX_LOCK(&args->pra_pool->dp_client_lock);
-	rc = rsvc_client_choose(&args->pra_pool->dp_client, &ep);
-	D_MUTEX_UNLOCK(&args->pra_pool->dp_client_lock);
+	rc         = dc_pool_choose_svc_rank(NULL /* label */, args->pra_pool->dp_pool,
+					     &args->pra_pool->dp_client, &args->pra_pool->dp_client_lock,
+					     args->pra_pool->dp_sys, &ep);
 	if (rc != 0) {
 		D_ERROR(DF_UUID": cannot find pool service: "DF_RC"\n",
 			DP_UUID(args->pra_pool->dp_pool), DP_RC(rc));
