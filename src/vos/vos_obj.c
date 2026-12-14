@@ -1848,7 +1848,7 @@ vos_obj_iter_prep(vos_iter_type_t type, vos_iter_param_t *param,
 	bool			 is_sysdb = false;
 	struct dtx_handle	*dth = NULL;
 	daos_epoch_t		 bound;
-	uint64_t		 flags;
+	uint64_t                 flags;
 	int			 rc;
 
 	D_ALLOC_PTR(oiter);
@@ -1911,8 +1911,8 @@ vos_obj_iter_prep(vos_iter_type_t type, vos_iter_param_t *param,
 		else if (oiter->it_iter.it_for_agg)
 			flags |= VOS_OBJ_AGGREGATE;
 	}
-	rc = vos_obj_hold(cont, param->ip_oid, &oiter->it_epr, oiter->it_iter.it_bound,
-			  flags, vos_iter_intent(&oiter->it_iter), &oiter->it_obj, ts_set);
+	rc = vos_obj_hold(cont, param->ip_oid, &oiter->it_epr, oiter->it_iter.it_bound, flags,
+			  vos_iter_intent(&oiter->it_iter), &oiter->it_obj, ts_set);
 	if (rc != 0) {
 		VOS_TX_LOG_FAIL(rc, "Could not hold object to iterate: "DF_RC
 				"\n", DP_RC(rc));
