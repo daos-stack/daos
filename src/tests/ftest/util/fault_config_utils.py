@@ -22,7 +22,7 @@ FAULTS_DLCK = {
     'DLCK_FAULT_CREATE_POOL_DIR': {'id': '131334'},
     'DLCK_FAULT_ENGINE_START': {'id': '131335'},
     'DLCK_FAULT_ENGINE_EXEC': {'id': '131336'},
-    # 'DLCK_FAULT_ENGINE_JOIN': {'id': '131337'}, # produces a coredump
+    # 'DLCK_FAULT_ENGINE_JOIN': {'id': '131337'}, # produces a core-dump
     'DLCK_FAULT_POOL_PREALLOCATE': {'id': '131338'},
     'DLCK_FAULT_POOL_PATH_ALLOC': {'id': '131339'},
     'DLCK_FAULT_POOL_NVME_HEALTH': {'id': '131340'},

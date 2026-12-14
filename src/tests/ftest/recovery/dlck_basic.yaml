@@ -25,7 +25,7 @@ dlck_test_faults:
     - DLCK_FAULT_CREATE_POOL_DIR
     - DLCK_FAULT_ENGINE_START
     - DLCK_FAULT_ENGINE_EXEC
-    # - DLCK_FAULT_ENGINE_JOIN # produces a coredump
+    # - DLCK_FAULT_ENGINE_JOIN # produces a core-dump
     - DLCK_FAULT_POOL_PREALLOCATE
     - DLCK_FAULT_POOL_PATH_ALLOC
     - DLCK_FAULT_POOL_NVME_HEALTH # requires NVMe device

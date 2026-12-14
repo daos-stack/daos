@@ -26,7 +26,7 @@ a YAML test config.
 DISABLED_WITH_REASON = {
     "DLCK_FAULT_GETGROUPS": "requires a no-sudo run",
     "DLCK_MOCK_NOT_IN_DAOS_SERVER_GROUP": "requires a no-sudo run",
-    "DLCK_FAULT_ENGINE_JOIN": "produces a coredump",
+    "DLCK_FAULT_ENGINE_JOIN": "produces a core-dump",
 }
 TRAILING_NOTES = {
     "DLCK_FAULT_POOL_NVME_HEALTH": "requires NVMe device",
@@ -63,7 +63,7 @@ def print_yaml(faults):
     """Print a dlck_test_faults fault_list of fault names with comments."""
     print("dlck_test_faults:")
     print("  fault_list:")
-    for fault_id, name in faults:
+    for _, name in faults:
         if name in DISABLED_WITH_REASON:
             comment = DISABLED_WITH_REASON[name]
             print(f"    # - {name} # {comment}")
