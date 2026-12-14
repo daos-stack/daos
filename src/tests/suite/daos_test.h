@@ -415,7 +415,18 @@ daos_prop_t *get_daos_prop_with_owner_and_acl(char *owner, uint32_t owner_type,
 typedef int (*test_setup_cb_t)(void **state);
 typedef int (*test_teardown_cb_t)(void **state);
 
-bool test_runable(test_arg_t *arg, unsigned int required_nodes);
+/*
+ * Collective across PAR_COMM_WORLD. Use the boolean check for optional subcases;
+ * the macro skips the whole cmocka test at its call site when prerequisites are not met.
+ */
+bool
+test_runnable(test_arg_t *arg, unsigned int required_nodes);
+#define test_runnable_or_skip(arg, required_nodes)                                                 \
+	do {                                                                                       \
+		if (!test_runnable((arg), (required_nodes)))                                       \
+			skip();                                                                    \
+	} while (0)
+
 int test_pool_get_info(test_arg_t *arg, daos_pool_info_t *pinfo, d_rank_list_t **engine_ranks);
 int test_get_leader(test_arg_t *arg, d_rank_t *rank);
 bool test_rebuild_query(test_arg_t **args, int args_cnt);
@@ -771,9 +782,6 @@ void
      test_set_engine_fail_loc_quiet(test_arg_t *arg, d_rank_t engine_rank, uint64_t fail_loc);
 void test_set_engine_fail_value(test_arg_t *arg, d_rank_t engine_rank, uint64_t fail_value);
 void test_set_engine_fail_num(test_arg_t *arg, d_rank_t engine_rank, uint64_t fail_num);
-
-char *
-test_escape_self_heal(const char *value);
 
 void
 test_verify_cont(test_arg_t *arg, struct test_pool *pool, struct test_cont *conts, int cont_nr);

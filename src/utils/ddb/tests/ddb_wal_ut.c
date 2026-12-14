@@ -12,6 +12,7 @@
 #include <daos_errno.h>
 
 #include "ddb.h"
+#include "ddb_cmocka.h"
 #include "ddb_wal.h"
 #include "ddb_mocks.h"
 
@@ -68,6 +69,17 @@ dwa_can_proceed_mock(struct ddb_ctx *ctx, const char *nvme_conf_dir, bool *can_p
 	return rc;
 }
 
+/** Wrapped vos_self_init() for mocking the standalone VOS initialization of dw_open(). */
+static int
+vos_self_init_mock(const char *db_path, bool use_sys_db, int tgt_id)
+{
+	assert_string_equal(db_path, MOCK_DB_PATH);
+	assert_true(use_sys_db);
+	assert_int_equal(tgt_id, 0);
+
+	return mock_type(int);
+}
+
 /*
  * ----------------------------------------------------------------
  * Setup & Teardown functions
@@ -79,6 +91,7 @@ mock_setup(void **state)
 {
 	mock_ddb_parse_vos_file_parts_set(ddb_parse_vos_file_parts_mock);
 	mock_dwa_can_proceed_set(dwa_can_proceed_mock);
+	mock_vos_self_init_set(vos_self_init_mock);
 
 	return 0;
 }
@@ -86,6 +99,7 @@ mock_setup(void **state)
 static int
 mock_teardown(void **state)
 {
+	mock_vos_self_init_set(NULL);
 	mock_dwa_can_proceed_set(NULL);
 	mock_ddb_parse_vos_file_parts_set(NULL);
 
@@ -138,8 +152,7 @@ test_dw_open_002(void **state)
 }
 
 /**
- * When dwa_can_proceed() returns false, dw_open() returns -DER_NO_SERVICE without initializing
- * VOS.
+ * When dwa_can_proceed() returns false, dw_open() returns -DER_ALREADY without initializing VOS.
  */
 static void
 test_dw_open_003(void **state)
@@ -156,6 +169,30 @@ test_dw_open_003(void **state)
 	will_return(dwa_can_proceed_mock, false);
 
 	rc = dw_open(MOCK_VOS_PATH, NULL, &ctx, &mc);
+	assert_int_equal(rc, -DER_ALREADY);
+	assert_null(mc);
+}
+
+/**
+ * When vos_self_init() fails the error is not propagated verbatim, but is mapped to DER_NO_SERVICE.
+ */
+static void
+test_dw_open_004(void **state)
+{
+	struct ddb_ctx           ctx = {0};
+	struct bio_meta_context *mc  = NULL;
+	int                      rc;
+
+	will_return_int(ddb_parse_vos_file_parts_mock, 0);
+
+	expect_value(dwa_can_proceed_mock, ctx, &ctx);
+	expect_string(dwa_can_proceed_mock, nvme_conf_dir, MOCK_DB_PATH);
+	will_return_int(dwa_can_proceed_mock, 0);
+	will_return(dwa_can_proceed_mock, true);
+
+	will_return_int(vos_self_init_mock, -DER_UNINIT);
+
+	rc = dw_open(MOCK_VOS_PATH, NULL, &ctx, &mc);
 	assert_int_equal(rc, -DER_NO_SERVICE);
 	assert_null(mc);
 }
@@ -166,6 +203,7 @@ const struct CMUnitTest dw_test_cases[] = {
     TEST(dw_open_001),
     TEST(dw_open_002),
     TEST(dw_open_003),
+    TEST(dw_open_004),
 };
 
 int

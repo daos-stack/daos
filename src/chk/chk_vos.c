@@ -227,19 +227,15 @@ chk_prop_fetch(struct chk_property *cpp, d_rank_list_t **rank_list)
 		 * CHK_PROPERTY and CHK_RANKS are bound together, either both exist or both not.
 		 * Otherwise there is local corruption.
 		 */
-		if (rc == -DER_NONEXIST) {
-			d_rank_list_free(ranks);
-			ranks = NULL;
+		if (unlikely(rc == -DER_NONEXIST))
 			rc = -DER_IO;
-		}
-
-		if (rc != 0)
-			goto out;
 	}
 
 out:
 	if (rank_list != NULL)
-		*rank_list = ranks;
+		*rank_list = rc != 0 ? NULL : ranks;
+	if (rc != 0 || rank_list == NULL)
+		d_rank_list_free(ranks);
 
 	if (rc != 0 && rc != -DER_NONEXIST)
 		D_ERROR("Failed to fetch check property on rank %u: "DF_RC"\n",

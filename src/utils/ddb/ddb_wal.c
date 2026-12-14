@@ -43,13 +43,14 @@ dw_open(const char *path, const char *db_path, struct ddb_ctx *ctx, struct bio_m
 	if (!SUCCESS(rc))
 		goto out_vf;
 	if (!can_proceed)
-		D_GOTO(out_vf, rc = -DER_NO_SERVICE);
+		D_GOTO(out_vf, rc = -DER_ALREADY);
 
 	rc = vos_self_init(vf->vf_db_path, true, vf->vf_target_idx);
 	if (!SUCCESS(rc)) {
 		D_ERROR("Failed to initialize VOS with DB path '%s': " DF_RC "\n", vf->vf_db_path,
 			DP_RC(rc));
-		goto out_vf;
+		/* Remapped: vos_self_init() can fail with the same codes as bio_mc_hdr_verify() */
+		D_GOTO(out_vf, rc = -DER_NO_SERVICE);
 	}
 
 	if (!bio_nvme_configured(SMD_DEV_TYPE_META)) {
@@ -67,7 +68,8 @@ dw_open(const char *path, const char *db_path, struct ddb_ctx *ctx, struct bio_m
 	 */
 	rc = bio_mc_hdr_verify(vos_xsctxt_get(), vf->vf_pool_uuid, flags);
 	if (!SUCCESS(rc)) {
-		D_ERROR("Invalid meta/WAL headers for pool " DF_UUID " target %u: " DF_RC "\n",
+		D_ERROR("Failed to verify the meta/WAL headers of pool " DF_UUID
+			" target %u: " DF_RC "\n",
 			DP_UUID(vf->vf_pool_uuid), vf->vf_target_idx, DP_RC(rc));
 		goto out_fini;
 	}

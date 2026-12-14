@@ -15,7 +15,13 @@ class TestServerTimeouts(TestWithServers):
 
     def _verify_server_timeouts(self):
         """Verify the server prepare and format timeout values."""
-        for entry in ("storage_prepare_timeout", "storage_format_timeout"):
+        _timeouts = (
+            "storage_prepare_timeout",
+            "storage_format_timeout",
+            "storage_reset_timeout",
+            "collect_log_timeout",
+            "system_initialize_timeout")
+        for entry in _timeouts:
             self.log_step(f"Verifying server {entry}")
             value = self.params.get(entry)
             if getattr(self.server_managers[0], entry).value != value:

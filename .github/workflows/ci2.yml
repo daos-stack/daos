@@ -45,7 +45,7 @@ jobs:
         run: ./ci/gha_helper.py
         id: commit-hash
       - name: Fetch docker images from cache.
-        uses: jpribyl/action-docker-layer-caching@v0.1.1
+        uses: jpribyl/action-docker-layer-caching@c632825d12ec837065f49726ea27ddd40bcc7894  # v0.1.1
         continue-on-error: true
         with:
           key: ${{ steps.commit-hash.outputs.key }}
@@ -109,7 +109,7 @@ jobs:
         run: ./ci/gha_helper.py
         id: commit-hash
       - name: Fetch docker images from cache.
-        uses: jpribyl/action-docker-layer-caching@v0.1.1
+        uses: jpribyl/action-docker-layer-caching@c632825d12ec837065f49726ea27ddd40bcc7894  # v0.1.1
         continue-on-error: true
         with:
           key: ${{ steps.commit-hash.outputs.key }}

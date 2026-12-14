@@ -136,8 +136,7 @@ rebuild_ec_agg_on_excluded_tgt(void **state)
 	int           s, c, rc, bad = 0;
 
 	print_message("BEGIN %s\n", __FUNCTION__);
-	if (!test_runable(arg, 8))
-		return;
+	test_runnable_or_skip(arg, 8);
 
 	oid = daos_test_oid_gen(arg->coh, OC_EC_2P2G1, 0, 0, arg->myrank);
 	/* data cell @c of the stripe is EC shard (grp_start + c) % grp_size */
