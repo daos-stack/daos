@@ -2520,6 +2520,199 @@ rebuild_ec_fi_teardown(void **state)
 	return test_teardown(state);
 }
 
+/*
+ * REBUILD25: reclaim leaves nothing of a shard which is out of the layout.
+ *
+ * While a rank is reintegrated, the spare of its shard still gets the updates. They are
+ * newer than the epoch taken when the rebuild was scheduled, and reclaim has to discard
+ * them as well. Otherwise a punch does not reach them, and they are valid records when
+ * the spare is the shard again: here the parity of a punched dkey, from which the rebuild
+ * of a data shard generates data that the application then reads.
+ *
+ * Only the timing is controlled: DAOS_REBUILD_TGT_SCAN_HANG holds the rebuild back while
+ * the dkey is written, DAOS_FORCE_EC_AGG lets the aggregation drop the punched dkey.
+ */
+#define RSB_AGG_WAIT 60
+
+/* whether the parity of the stripe is visible on the shard */
+static bool
+rsb_parity_visible(struct ioreq *req, const char *dkey, int s, uint32_t shard)
+{
+	d_sg_list_t sgl;
+	d_iov_t     sg_iov;
+	d_iov_t     dkey_iov;
+	daos_iod_t  iod = {0};
+	daos_recx_t recx;
+	tse_task_t *task;
+	char       *buf;
+	int         retry, rc;
+
+	buf = malloc(CELL_SIZE);
+	assert_non_null(buf);
+	recx.rx_idx = DAOS_EC_PARITY_BIT | ((uint64_t)s * CELL_SIZE);
+	recx.rx_nr  = CELL_SIZE;
+	d_iov_set(&dkey_iov, (void *)dkey, strlen(dkey));
+	d_iov_set(&sg_iov, buf, CELL_SIZE);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &sg_iov;
+	d_iov_set(&iod.iod_name, "a_key", strlen("a_key"));
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	for (retry = 0; retry < 60; retry++) {
+		task         = NULL;
+		iod.iod_size = 1;
+		rc           = dc_obj_fetch_task_create(req->oh, DAOS_TX_NONE, 0, &dkey_iov, 1,
+							DIOF_TO_SPEC_SHARD, &iod, &sgl, NULL, &shard, NULL,
+							NULL, NULL, &task);
+		assert_rc_equal(rc, 0);
+		rc = dc_task_schedule(task, true);
+		if (rc != -DER_INPROGRESS)
+			break;
+		sleep(1);
+	}
+	free(buf);
+	assert_rc_equal(rc, 0);
+	return iod.iod_size != 0;
+}
+
+/* whether an application reads nothing from the stripe */
+static bool
+rsb_stripe_empty(struct ioreq *req, const char *dkey, int s, char *buf)
+{
+	d_sg_list_t sgl;
+	d_iov_t     sg_iov;
+	d_iov_t     dkey_iov;
+	daos_iod_t  iod = {0};
+	daos_recx_t recx;
+	int         rc;
+
+	memset(buf, 0, RCL_STRIPE_SIZE);
+	d_iov_set(&dkey_iov, (void *)dkey, strlen(dkey));
+	d_iov_set(&sg_iov, buf, RCL_STRIPE_SIZE);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &sg_iov;
+	d_iov_set(&iod.iod_name, "a_key", strlen("a_key"));
+	iod.iod_nr    = 1;
+	iod.iod_size  = 1;
+	recx.rx_idx   = (uint64_t)s * RCL_STRIPE_SIZE;
+	recx.rx_nr    = RCL_STRIPE_SIZE;
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	rc = daos_obj_fetch(req->oh, DAOS_TX_NONE, 0, &dkey_iov, 1, &iod, &sgl, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	return rcl_is_zero(buf, RCL_STRIPE_SIZE);
+}
+
+static void
+rsb_stale_copy(test_arg_t *arg)
+{
+	struct ioreq  req;
+	daos_obj_id_t oid;
+	daos_recx_t   recx;
+	d_rank_t      rank_p;
+	char          dkey[32];
+	char          dkey2[32];
+	char         *buf;
+	uint32_t      dshard = 0;
+	uint32_t      pshard;
+	int           d, c, i, rc;
+	bool          stale;
+
+	/* two dkeys with the cells on the same shards, a data cell on shard 0 */
+	for (d = 0;; d++) {
+		rcl_dkey(d, dkey, sizeof(dkey));
+		for (c = 0; c < RCL_DATA_NR; c++)
+			if (rcl_cell2shard(dkey, c) == dshard)
+				break;
+		if (c < RCL_DATA_NR)
+			break;
+	}
+	for (d++;; d++) {
+		rcl_dkey(d, dkey2, sizeof(dkey2));
+		if (rcl_cell2shard(dkey2, 0) == rcl_cell2shard(dkey, 0))
+			break;
+	}
+	pshard = rcl_cell2shard(dkey, RCL_P0);
+	oid    = daos_test_oid_gen(arg->coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+	rank_p = get_rank_by_oid_shard(arg, oid, pshard);
+	print_message("%s/%s: parity shard %u on rank %u\n", dkey, dkey2, pshard, rank_p);
+
+	buf = malloc(RCL_STRIPE_SIZE);
+	assert_non_null(buf);
+	ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
+	/* the object is there before, and stays */
+	memset(buf, 'a', RCL_STRIPE_SIZE);
+	recx.rx_idx = 0;
+	recx.rx_nr  = RCL_STRIPE_SIZE;
+	insert_recxs(dkey, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf, RCL_STRIPE_SIZE, &req);
+
+	print_message("exclude rank %u: the parity shard goes to its spare\n", rank_p);
+	rebuild_pools_ranks(&arg, 1, &rank_p, 1, false);
+
+	print_message("reintegrate rank %u, write %s while the rebuild is held back\n", rank_p,
+		      dkey2);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_REBUILD_TGT_SCAN_HANG | DAOS_FAIL_ALWAYS, 0, NULL);
+	assert_rc_equal(rc, 0);
+	for (i = 0; i < 60; i++) {
+		rc = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank_p,
+					  -1);
+		if (rc == 0)
+			break;
+		sleep(2);
+	}
+	assert_rc_equal(rc, 0);
+	sleep(10);
+	memset(buf, 'b', RCL_STRIPE_SIZE);
+	insert_recxs(dkey2, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf, RCL_STRIPE_SIZE, &req);
+	sleep(5);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+	test_rebuild_wait(&arg, 1);
+	/* the reclaim after the rebuild */
+	sleep(30);
+
+	print_message("punch %s, %d s for the aggregation to drop it\n", dkey2, RSB_AGG_WAIT);
+	punch_dkey(dkey2, DAOS_TX_NONE, &req);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_FORCE_EC_AGG | DAOS_FAIL_ALWAYS, 0, NULL);
+	assert_rc_equal(rc, 0);
+	sleep(RSB_AGG_WAIT);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+	assert_true(rsb_stripe_empty(&req, dkey2, 0, buf));
+
+	print_message("exclude rank %u again: the spare is the parity shard again\n", rank_p);
+	rebuild_pools_ranks(&arg, 1, &rank_p, 1, false);
+	stale = rsb_parity_visible(&req, dkey2, 0, pshard);
+	print_message("parity of the punched %s on the spare: %s\n", dkey2,
+		      stale ? "VISIBLE" : "none");
+
+	reintegrate_pools_ranks(&arg, 1, &rank_p, 1, false);
+	ioreq_fini(&req);
+	free(buf);
+	assert_false(stale);
+}
+
+static void
+rebuild_ec_reclaim_stale_copy(void **state)
+{
+	test_arg_t *arg = *state;
+
+	FAULT_INJECTION_REQUIRED();
+	print_message("BEGIN %s\n", __FUNCTION__);
+	/* the rebuild helpers are collective, and the test is for one process */
+	test_runnable_or_skip(arg, 8);
+	if (arg->rank_size > 1)
+		skip();
+
+	rsb_stale_copy(arg);
+	print_message("END %s\n", __FUNCTION__);
+}
+
 static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD0: rebuild all update types with data tgt fail", rebuild_fail_data,
      rebuild_ec_8nodes_rf1_setup, test_teardown},
@@ -2570,6 +2763,8 @@ static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD23: EC parity below a newer update after rebuild", rebuild_ec_parity_below_newer,
      rebuild_ec_8nodes_setup, test_teardown},
     {"REBUILD24: EC rebuild waits for global EC aggregation pause", rebuild_ec_global_agg_pause,
+     rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
+    {"REBUILD25: reclaim leaves no stale copy on the spare", rebuild_ec_reclaim_stale_copy,
      rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
 };
 
