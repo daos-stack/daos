@@ -20,12 +20,6 @@
 /* Offset of the first file, allow two entries for . and .. */
 #define OFFSET_BASE        2
 
-struct iterate_data {
-	off_t                     id_base_offset;
-	int                       id_index;
-	struct dfuse_readdir_hdl *id_hdl;
-};
-
 /* Mark a directory change so that any cache can be evicted.  The kernel pagecache is already
  * wiped on unlink if the directory isn't open, if it is then already open handles will return
  * the unlinked file, and a inval() call here does not change that.
@@ -48,62 +42,93 @@ dfuse_cache_evict_dir(struct dfuse_info *dfuse_info, struct dfuse_inode_entry *i
 	dfuse_cache_evict(ie);
 }
 
-static int
-filler_cb(dfs_t *dfs, dfs_obj_t *dir, const char name[], void *arg)
-{
-	struct iterate_data        *idata = arg;
-	struct dfuse_readdir_entry *dre;
-
-	dre = &idata->id_hdl->drh_dre[idata->id_index];
-
-	DFUSE_TRA_DEBUG(idata->id_hdl, "Adding at index %d offset %#lx " DF_DE, idata->id_index,
-			idata->id_base_offset + idata->id_index, DP_DE(name));
-
-	strncpy(dre->dre_name, name, NAME_MAX);
-	dre->dre_offset      = idata->id_base_offset + idata->id_index;
-	dre->dre_next_offset = dre->dre_offset + 1;
-	idata->id_index++;
-
-	return 0;
-}
-
+/* Entries come from the object enumeration API: names, and for DFS entries the mode and oid
+ * inlined with them, so readdir needs no per-entry fetch.  The kernel mixes readdirplus and
+ * readdir on one directory handle, so every fetch goes through the same iterator.
+ */
 static int
 fetch_dir_entries(struct dfuse_obj_hdl *oh, off_t offset, int to_fetch, bool *eod)
 {
-	struct iterate_data       idata = {};
-	uint32_t                  count = to_fetch;
-	int                       rc;
 	struct dfuse_readdir_hdl *hdl = oh->doh_rd;
+	struct dfs_dirent_x      *ents;
+	uint32_t                  count = to_fetch;
+	uint32_t                  i;
+	int                       rc;
 
-	idata.id_base_offset = offset;
-	idata.id_hdl         = hdl;
+	if (hdl->drh_xiter == NULL) {
+		rc = dfs_xiter_create(&hdl->drh_xiter);
+		if (rc)
+			return rc;
+	}
 
-	DFUSE_TRA_DEBUG(hdl, "Fetching new entries at offset %#lx", offset);
+	D_ALLOC_ARRAY(ents, to_fetch);
+	if (ents == NULL)
+		return ENOMEM;
 
-	D_ASSERT(oh->doh_rd);
-
-	rc = dfs_iterate(oh->doh_dfs, oh->doh_ie->ie_obj, &hdl->drh_anchor, &count,
-			 (NAME_MAX + 1) * count, filler_cb, &idata);
-
+	rc = dfs_readdir_x(oh->doh_dfs, oh->doh_ie->ie_obj, hdl->drh_xiter, &count, ents);
 	if (rc) {
-		DFUSE_TRA_ERROR(oh, "dfs_iterate() returned: %d (%s)", rc, strerror(rc));
+		DFUSE_TRA_ERROR(oh, "dfs_readdir_x() returned: %d (%s)", rc, strerror(rc));
+		D_FREE(ents);
 		return rc;
 	}
+
+	for (i = 0; i < count; i++) {
+		struct dfuse_readdir_entry *dre = &hdl->drh_dre[i];
+
+		strncpy(dre->dre_name, ents[i].dx_name, NAME_MAX);
+		dre->dre_offset      = offset + i;
+		dre->dre_next_offset = dre->dre_offset + 1;
+		dre->dre_inline      = ents[i].dx_inline;
+		dre->dre_mode        = ents[i].dx_mode;
+		dre->dre_oid         = ents[i].dx_oid;
+	}
+	D_FREE(ents);
 
 	hdl->drh_anchor_index += count;
 	hdl->drh_dre_index      = 0;
 	hdl->drh_dre_last_index = count;
 
-	DFUSE_TRA_DEBUG(hdl, "Added %d entries, anchor_index %d rc %d", count,
-			hdl->drh_anchor_index, rc);
-
 	if (count) {
-		if (daos_anchor_is_eof(&hdl->drh_anchor))
+		if (dfs_xiter_eof(hdl->drh_xiter))
 			hdl->drh_dre[count - 1].dre_next_offset = READDIR_EOD;
 	} else {
 		*eod = true;
 	}
+	return 0;
+}
 
+/* Seek on the dfs_readdir_x() iterator: step over num entries, returns EOF via *eof */
+static int
+skip_dir_entries(struct dfuse_obj_hdl *oh, uint32_t num, bool *eof)
+{
+	struct dfuse_readdir_hdl *hdl = oh->doh_rd;
+	struct dfs_dirent_x      *ents;
+	int                       rc = 0;
+
+	*eof = false;
+	if (hdl->drh_xiter == NULL) {
+		rc = dfs_xiter_create(&hdl->drh_xiter);
+		if (rc)
+			return rc;
+	}
+	D_ALLOC_ARRAY(ents, READDIR_BASE_COUNT);
+	if (ents == NULL)
+		return ENOMEM;
+
+	while (num) {
+		uint32_t n = num < READDIR_BASE_COUNT ? num : READDIR_BASE_COUNT;
+
+		rc = dfs_readdir_x(oh->doh_dfs, oh->doh_ie->ie_obj, hdl->drh_xiter, &n, ents);
+		if (rc)
+			break;
+		if (n == 0) {
+			*eof = true;
+			break;
+		}
+		hdl->drh_anchor_index += n;
+		num -= n;
+	}
+	D_FREE(ents);
 	return rc;
 }
 
@@ -170,6 +195,8 @@ dfuse_dre_drop(struct dfuse_info *dfuse_info, struct dfuse_obj_hdl *oh)
 			d_hash_rec_decref(&dfuse_info->dpi_iet, drc->drc_rlink);
 		D_FREE(drc);
 	}
+	if (hdl->drh_xiter)
+		dfs_xiter_destroy(hdl->drh_xiter);
 	D_FREE(hdl);
 unlock:
 	D_SPIN_UNLOCK(&dfuse_info->di_lock);
@@ -281,7 +308,10 @@ set_entry_params(struct fuse_entry_param *entry, struct dfuse_inode_entry *ie)
 static inline void
 dfuse_readdir_reset(struct dfuse_readdir_hdl *hdl)
 {
-	memset(&hdl->drh_anchor, 0, sizeof(hdl->drh_anchor));
+	if (hdl->drh_xiter) {
+		dfs_xiter_destroy(hdl->drh_xiter);
+		hdl->drh_xiter = NULL;
+	}
 	memset(hdl->drh_dre, 0, sizeof(*hdl->drh_dre) * READDIR_MAX_COUNT);
 	hdl->drh_dre_index      = 0;
 	hdl->drh_dre_last_index = 0;
@@ -562,8 +592,6 @@ restart:
 	}
 
 	if (to_seek) {
-		uint32_t num;
-
 		DFUSE_TRA_DEBUG(oh, "Seeking from offset %#lx to %#lx", oh->doh_rd_offset, offset);
 
 		oh->doh_kreaddir_invalid = true;
@@ -591,22 +619,15 @@ restart:
 				offset, hdl->drh_dre_index);
 
 		if (offset != 0) {
-			num = (uint32_t)offset - OFFSET_BASE;
-			while (num) {
-				rc = dfs_iterate(oh->doh_dfs, oh->doh_ie->ie_obj, &hdl->drh_anchor,
-						 &num, (NAME_MAX + 1) * num, NULL, NULL);
-				if (rc)
-					D_GOTO(out_reset, rc);
+			bool eof;
 
-				if (daos_anchor_is_eof(&hdl->drh_anchor)) {
-					dfuse_readdir_reset(hdl);
-					oh->doh_rd_offset = 0;
-					D_GOTO(reply, rc = 0);
-				}
-
-				hdl->drh_anchor_index += num;
-
-				num = offset - OFFSET_BASE - hdl->drh_anchor_index;
+			rc = skip_dir_entries(oh, (uint32_t)offset - OFFSET_BASE, &eof);
+			if (rc)
+				D_GOTO(out_reset, rc);
+			if (eof) {
+				dfuse_readdir_reset(hdl);
+				oh->doh_rd_offset = 0;
+				D_GOTO(reply, rc = 0);
 			}
 		}
 		large_fetch = false;
@@ -679,7 +700,13 @@ restart:
 					dre->dre_offset, dre->dre_next_offset,
 					DP_DE(dre->dre_name));
 
-			if (plus)
+			if (!plus && dre->dre_inline) {
+				/* The enumeration already gave us the mode and oid */
+				obj         = NULL;
+				stbuf.st_mode = dre->dre_mode;
+				oid         = dre->dre_oid;
+				rc          = 0;
+			} else if (plus)
 				rc = dfs_lookupx(oh->doh_dfs, oh->doh_ie->ie_obj, dre->dre_name,
 						 O_RDWR | O_NOFOLLOW, &obj, &stbuf.st_mode, &stbuf,
 						 1, &duns_xattr_name, (void **)&outp, &attr_len);
@@ -698,7 +725,8 @@ restart:
 				D_GOTO(reply, rc);
 			}
 
-			dfs_obj2id(obj, &oid);
+			if (obj)
+				dfs_obj2id(obj, &oid);
 
 			dfuse_compute_inode(oh->doh_ie->ie_dfs, &oid, &stbuf.st_ino);
 
@@ -742,7 +770,8 @@ restart:
 						d_hash_rec_decref(&dfuse_info->dpi_iet, rlink);
 				}
 			} else {
-				dfs_release(obj);
+				if (obj)
+					dfs_release(obj);
 
 				written = FAD(req, &reply_buff[buff_offset], size - buff_offset,
 					      dre->dre_name, &stbuf, dre->dre_next_offset);

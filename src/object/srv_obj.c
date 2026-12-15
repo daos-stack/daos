@@ -3945,8 +3945,12 @@ ds_obj_enum_handler(crt_rpc_t *rpc)
 	anchors->ia_akey = oei->oei_akey_anchor;
 	anchors->ia_ev = oei->oei_anchor;
 
-	/* TODO: Transfer the inline_thres from enumerate RPC */
-	enum_arg.inline_thres = 32;
+	/* TODO: Transfer the inline_thres from enumerate RPC.  Until then a flag asks for the
+	 * larger value, enough for a DFS inode entry; servers that predate the flag ignore it and
+	 * clients fall back to a fetch.
+	 */
+	enum_arg.inline_thres = (oei->oei_flags & ORF_ENUM_INLINE) ? OBJ_ENUM_INLINE_THRES_BIG : 32;
+	enum_arg.inline_recx  = !!(oei->oei_flags & ORF_ENUM_INLINE);
 
 	if (opc == DAOS_OBJ_RECX_RPC_ENUMERATE) {
 		oeo->oeo_eprs.ca_count = 0;

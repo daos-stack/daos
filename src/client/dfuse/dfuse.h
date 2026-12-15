@@ -232,11 +232,10 @@ struct dfuse_obj_hdl {
  * size and the dfuse can reply with less if it chooses - 0 is taken as end-of-directory.  The
  * length of the filenames affects the number of entries that will fit in the buffer.
  *
- * The dfs interface to reading entries is to call dfs_iterate() which then calls a dfuse callback
- * with the name of each entry, after the iterate completes dfuse then has to perform a lookup to
- * get any metadata for the entry.  DFS takes in a buffer size and max count which can be much
- * larger than the 4k buffer the kernel uses, for this dfuse will fetch up to 1024 entries at a
- *  time for larger directories.
+ * The dfs interface to reading entries is dfs_readdir_x(), built on the object enumeration API,
+ * which returns the name of each entry with its mode and oid inlined, so a plain readdir needs
+ * no per-entry lookup.  DFS takes in a max count which can be much larger than the 4k buffer the
+ * kernel uses, for this dfuse will fetch up to 1024 entries at a time for larger directories.
  *
  * The kernel uses "auto readdir plus" to switch between two types of readdir, the plus calls
  * return full stat information for each file including size (which is expensive to read) and
@@ -269,10 +268,10 @@ struct dfuse_obj_hdl {
  * call does not match the next_offset) from the previous call will switch to using a private
  * readdir handle if it's not already.  In this way shared readdir handles never seek.
  *
- * Entries that have been read by dfs_iterate but not passed to the kernel or put in the cache
+ * Entries that have been read by dfs_readdir_x but not passed to the kernel or put in the cache
  * are kept in the drh_dre entries in the readdir handle, as calls progress through the directory
  * then these are processed and added to the reply buffer and put into the cache.  When out of
- * entries in the array a new dfs_iterate call is made to repopulate the array.
+ * entries in the array a new dfs_readdir_x call is made to repopulate the array.
  *
  * The cache is kept as a list in dfh_cache_list on the readdir handle which is a standard d_list_t
  * however the directory handle also save a pointer to the appropriate entry for that caller.  When
@@ -303,6 +302,11 @@ struct dfuse_readdir_entry {
 	 * This could in theory be a boolean.
 	 */
 	off_t dre_next_offset;
+
+	/* Mode and oid when the server returned them with the name (dfs_readdir_x()) */
+	mode_t        dre_mode;
+	daos_obj_id_t dre_oid;
+	bool          dre_inline;
 };
 
 /* Readdir entry as saved by the cache.  These are backwards looking from the current position
@@ -322,8 +326,8 @@ struct dfuse_readdir_c {
 
 /* Readdir handle.  Pointed to by any open directory handle after the first readdir call */
 struct dfuse_readdir_hdl {
-	/** an anchor to track listing in readdir */
-	daos_anchor_t              drh_anchor;
+	/** Iterator tracking the listing in readdir */
+	struct dfs_xiter          *drh_xiter;
 
 	/** Array of entries returned by dfs but not reported to kernel */
 	struct dfuse_readdir_entry drh_dre[READDIR_MAX_COUNT];
