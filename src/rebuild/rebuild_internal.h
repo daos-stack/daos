@@ -164,13 +164,16 @@ struct rebuild_global_pool_tracker {
 	uint32_t	rgt_refcount;
 
 	uint32_t	rgt_opc;
-	unsigned int                    rgt_abort : 1, /* abort: kill rebuild */
-	    rgt_init_scan : 1, rgt_stop_admin : 1,     /* stop: admin has asked to kill rebuild */
-	    rgt_include_up    : 1,                     /* include UP rank domain for FAIL_RECLAIM */
-	    /* Migration of op:Rebuild succeeded and its targets are being completed in the pool
-	     * map. The result is final: late target errors and admin stops are ignored.
-	     */
-	    rgt_migrated      : 1,
+	/* Once migration succeeds, late target errors cannot change its result. */
+	enum {
+		RB_FINISH_NONE,
+		RB_FINISH_ACTIVE,
+		RB_FINISH_BACKOFF,
+		RB_FINISH_PAUSED,
+	} rgt_finish;
+	unsigned int rgt_abort : 1,                /* abort: kill rebuild */
+	    rgt_init_scan : 1, rgt_stop_admin : 1, /* stop: admin has asked to kill rebuild */
+	    rgt_include_up    : 1,                 /* include UP rank domain for FAIL_RECLAIM */
 	    /* Migration of op:Rebuild failed and its targets are being reverted in the pool
 	     * map: an admin stop is refused, the targets are reverted anyway.
 	     */

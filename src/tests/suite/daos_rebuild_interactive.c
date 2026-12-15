@@ -1019,7 +1019,7 @@ int_scope_verify(test_arg_t *arg, daos_obj_id_t *oids, const char *when)
 	assert_int_equal(bad, 0);
 }
 
-static void
+static daos_pool_info_t
 int_scope_state(test_arg_t *arg, d_rank_t rank, int tgt, const char *when)
 {
 	daos_target_info_t          tgt_info = {0};
@@ -1036,6 +1036,7 @@ int_scope_state(test_arg_t *arg, d_rank_t rank, int tgt, const char *when)
 		      "errno %d\n",
 		      when, rank, tgt, daos_target_state_enum_to_str(tgt_info.ta_state),
 		      pinfo.pi_map_ver, rst->rs_version, rst->rs_state, rst->rs_errno);
+	return pinfo;
 }
 
 /* pick a replica of the first object which is not on the pool service leader */
@@ -1251,13 +1252,33 @@ int_scope_revert_retry(void **state)
 	T_END();
 }
 
+/* A stop during migration would cancel it. Wait for the injected map update failure. */
+static void
+int_scope_wait_for_finish_retry(test_arg_t *arg, d_rank_t leader)
+{
+	daos_pool_info_t            pinfo = {.pi_bits = DPI_REBUILD_STATUS};
+	struct daos_rebuild_status *rst   = &pinfo.pi_rebuild_st;
+	int                         i;
+	int                         rc;
+
+	for (i = 0; i < 120; i++) {
+		rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+		assert_rc_equal(rc, 0);
+		if (pinfo.pi_leader == leader && (rst->rs_flags & DAOS_RSF_FINISH_RETRY))
+			return;
+		sleep(1);
+	}
+	fail_msg("No completion retry on leader %u: leader %u, rebuild %u state %d errno %d",
+		 leader, pinfo.pi_leader, rst->rs_version, rst->rs_state, rst->rs_errno);
+}
+
 /*
  * Completion of a rebuild in the pool map:
  *
  * - a target excluded while rebuilds were disabled is in no task list; the rebuild of a later
  *   exclusion covers it by version and completes it as well;
  * - while the targets cannot be completed the rebuild waits: they stay as they are, no reclaim
- *   is scheduled, and a stop is refused;
+ *   is scheduled, and only a forced stop can pause the retries;
  * - if the pool service leader changes meanwhile, the old leader gives the rebuild up and the
  *   new one runs it again, and waits as well;
  * - once it is possible the targets are completed and the reclaim runs.
@@ -1276,7 +1297,8 @@ int_scope_finish(void **state)
 	uint32_t         s;
 	uint32_t         rebuild_ver;
 	int              tgt;
-	int              tgt2 = -1;
+	int              tgt2       = -1;
+	int              queued_tgt = -1;
 	int              rc;
 	int              i;
 
@@ -1301,7 +1323,6 @@ int_scope_finish(void **state)
 	assert_int_not_equal(rank2, rank);
 	rc = test_get_leader(arg, &leader);
 	assert_rc_equal(rc, 0);
-	pinfo.pi_bits = DPI_REBUILD_STATUS;
 
 	/* (1) the first target is excluded without a rebuild */
 	int_scope_fail_loc(arg, leader, DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS,
@@ -1312,9 +1333,7 @@ int_scope_finish(void **state)
 	int_scope_fail_loc(arg, leader, 0, 0);
 	sleep(5);
 	/* no rebuild is running and none ran: it would have made the target DOWNOUT */
-	int_scope_state(arg, rank, tgt, "excluded, rebuild disabled");
-	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
-	assert_rc_equal(rc, 0);
+	pinfo = int_scope_state(arg, rank, tgt, "excluded, rebuild disabled");
 	assert_int_not_equal(pinfo.pi_rebuild_st.rs_state, DRS_IN_PROGRESS);
 	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN);
 
@@ -1324,12 +1343,8 @@ int_scope_finish(void **state)
 	arg->no_rebuild = 1;
 	rebuild_single_pool_target(arg, rank2, tgt2, false);
 	arg->no_rebuild = 0;
-	test_rebuild_wait_to_start_next(&arg, 1);
-	/* long enough for the migration of these few objects, and for a reclaim to show up */
-	sleep(40);
-	int_scope_state(arg, rank2, tgt2, "completion fails");
-	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
-	assert_rc_equal(rc, 0);
+	int_scope_wait_for_finish_retry(arg, leader);
+	pinfo       = int_scope_state(arg, rank2, tgt2, "completion fails");
 	rebuild_ver = pinfo.pi_rebuild_st.rs_version;
 	/* still the rebuild of the exclusion, with nothing wrong, and the targets as they were */
 	assert_int_equal(pinfo.pi_rebuild_st.rs_errno, 0);
@@ -1341,15 +1356,21 @@ int_scope_finish(void **state)
 	rc = rebuild_stop_with_dmg(arg);
 	assert_rc_equal(rc, -DER_BUSY);
 	sleep(3);
-	int_scope_state(arg, rank2, tgt2, "stop refused");
-	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
-	assert_rc_equal(rc, 0);
+	pinfo = int_scope_state(arg, rank2, tgt2, "stop refused");
 	assert_int_equal(pinfo.pi_rebuild_st.rs_version, rebuild_ver);
 	assert_int_equal(pinfo.pi_rebuild_st.rs_errno, 0);
 	assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN);
 
-	/* (4) the leader stops replicating and is replaced; the completion still fails */
+	/* (4) a pause belongs to this leader only */
 	if (arg->pool.alive_svc->rl_nr >= 3) {
+		rc = rebuild_force_stop_with_dmg(arg);
+		assert_rc_equal(rc, 0);
+		pinfo = int_scope_state(arg, rank2, tgt2, "paused before election");
+		assert_int_equal(pinfo.pi_rebuild_st.rs_version, rebuild_ver);
+		assert_int_equal(pinfo.pi_rebuild_st.rs_state, DRS_NOT_STARTED);
+		assert_int_equal(pinfo.pi_rebuild_st.rs_errno, -DER_OP_CANCELED);
+		assert_false(pinfo.pi_rebuild_st.rs_flags & DAOS_RSF_FINISH_RETRY);
+
 		daos_debug_set_params(arg->group, leader, DMG_KEY_FAIL_LOC,
 				      DAOS_RDB_SKIP_APPENDENTRIES_FAIL | DAOS_FAIL_ALWAYS, 0, NULL);
 		new_leader = leader;
@@ -1365,24 +1386,53 @@ int_scope_finish(void **state)
 				      DAOS_REBUILD_FINISH_FAIL | DAOS_FAIL_ALWAYS, 0, NULL);
 
 		/* the new leader runs the rebuild again, and waits as well */
-		sleep(40);
-		int_scope_state(arg, rank2, tgt2, "completion fails on the new leader");
+		int_scope_wait_for_finish_retry(arg, new_leader);
+		pinfo = int_scope_state(arg, rank2, tgt2, "new leader rebuilding");
+		assert_int_equal(pinfo.pi_rebuild_st.rs_version, rebuild_ver);
+		assert_int_equal(pinfo.pi_rebuild_st.rs_state, DRS_IN_PROGRESS);
+		assert_int_equal(pinfo.pi_rebuild_st.rs_errno, 0);
 		assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN);
 		assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN);
+		rc = rebuild_stop_with_dmg(arg);
+		assert_rc_equal(rc, -DER_BUSY);
 	} else {
 		print_message("SCOPE %d pool service replicas, no leader change\n",
 			      arg->pool.alive_svc->rl_nr);
 	}
 
-	/* (5) both targets are completed, the one no task had as well, then the reclaim runs */
+	/* (5) A queued exclusion must neither prevent a pause nor run past it. */
+	if (arg->srv_ntgts / arg->srv_nnodes > 1) {
+		queued_tgt = tgt2 == 0 ? 1 : 0;
+		rc = ctl_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank2,
+				      queued_tgt);
+		assert_rc_equal(rc, 0);
+	}
+	rc = rebuild_force_stop_with_dmg(arg);
+	assert_rc_equal(rc, 0);
 	int_scope_fail_loc(arg, leader, 0, 0);
+	/* Wait longer than the maximum retry interval with the fault removed. */
+	sleep(35);
+	pinfo = int_scope_state(arg, rank2, tgt2, "paused with fault cleared");
+	assert_false(pinfo.pi_rebuild_st.rs_flags & DAOS_RSF_FINISH_RETRY);
+	assert_int_equal(pinfo.pi_rebuild_st.rs_version, rebuild_ver);
+	assert_int_equal(pinfo.pi_rebuild_st.rs_state, DRS_NOT_STARTED);
+	assert_int_equal(pinfo.pi_rebuild_st.rs_errno, -DER_OP_CANCELED);
+	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN);
+	assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN);
+	if (queued_tgt >= 0)
+		assert_int_equal(int_scope_tgt_state(arg, rank2, queued_tgt), DAOS_TS_DOWN);
+
+	/* (6) Resume completion, then run the reclaim and any queued work. */
+	rc = rebuild_start_with_dmg(arg);
+	assert_rc_equal(rc, 0);
 	test_rebuild_wait(&arg, 1);
 	int_scope_state(arg, rank, tgt, "all rebuilds done");
-	int_scope_state(arg, rank2, tgt2, "all rebuilds done");
+	pinfo = int_scope_state(arg, rank2, tgt2, "all rebuilds done");
+	assert_false(pinfo.pi_rebuild_st.rs_flags & DAOS_RSF_FINISH_RETRY);
 	assert_int_equal(int_scope_tgt_state(arg, rank, tgt), DAOS_TS_DOWN_OUT);
 	assert_int_equal(int_scope_tgt_state(arg, rank2, tgt2), DAOS_TS_DOWN_OUT);
-	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
-	assert_rc_equal(rc, 0);
+	if (queued_tgt >= 0)
+		assert_int_equal(int_scope_tgt_state(arg, rank2, queued_tgt), DAOS_TS_DOWN_OUT);
 	assert_int_equal(pinfo.pi_rebuild_st.rs_errno, 0);
 	assert_true(pinfo.pi_rebuild_st.rs_version > rebuild_ver);
 	int_scope_verify(arg, oids, "final");

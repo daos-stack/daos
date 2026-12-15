@@ -148,7 +148,7 @@ rebuild_iv_ent_update(struct ds_iv_entry *entry, struct ds_iv_key *key,
 		}
 
 		rebuild_global_status_update(rgt, src_iv);
-		if (rgt->rgt_migrated) {
+		if (rgt->rgt_finish != RB_FINISH_NONE) {
 			/* Targets may still report until the final notification is sent, but
 			 * the migration succeeded and that result is final.
 			 */

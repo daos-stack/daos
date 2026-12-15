@@ -876,6 +876,12 @@ ds_rebuild_query(uuid_t pool_uuid, struct daos_rebuild_status *status)
 	} else {
 		memcpy(status, &rgt->rgt_status, sizeof(*status));
 		status->rs_version = rgt->rgt_rebuild_ver;
+		/* Report a stop without turning successful migration into a failure. */
+		if (rgt->rgt_finish == RB_FINISH_PAUSED) {
+			status->rs_state = DRS_NOT_STARTED;
+			status->rs_errno = -DER_OP_CANCELED;
+			status->rs_flags &= ~DAOS_RSF_FINISH_RETRY;
+		}
 		rgt_put(rgt);
 	}
 
@@ -962,7 +968,7 @@ rebuild_is_stoppable(struct rebuild_global_pool_tracker *rgt, bool force, int *r
 	/* NAK once the targets are being completed or reverted in the pool map: the rebuild is
 	 * effectively over, like for Reclaim.
 	 */
-	if (rgt->rgt_migrated || rgt->rgt_reverting) {
+	if (rgt->rgt_finish != RB_FINISH_NONE || rgt->rgt_reverting) {
 		*rcp = -DER_BUSY;
 		return false;
 	}
@@ -1028,11 +1034,19 @@ ds_rebuild_admin_stop(struct ds_pool *pool, uint32_t force)
 	/* look up the running rebuild and mark it as aborted (and by the administrator) */
 	rgt = rebuild_global_pool_tracker_lookup(pool->sp_uuid, -1 /* ver */, -1 /* gen */);
 
-	/* admin stop command only for specific cases (and force option for failing op:Fail_reclaim)
-	 */
 	if (rgt == NULL) {
 		D_INFO(DF_UUID ": nothing found to stop\n", DP_UUID(pool->sp_uuid));
 		return -DER_NONEXIST;
+	}
+	/* A pause keeps the running task in front of any queued work. Never acknowledge
+	 * a pause during a map transaction: it may already have committed.
+	 */
+	if (force &&
+	    (rgt->rgt_finish == RB_FINISH_BACKOFF || rgt->rgt_finish == RB_FINISH_PAUSED)) {
+		rgt->rgt_finish = RB_FINISH_PAUSED;
+		D_INFO(DF_RB ": paused pool map completion\n", DP_RB_RGT(rgt));
+		rgt_put(rgt);
+		return 0;
 	}
 	if (rebuild_is_stoppable(rgt, force, &rc)) {
 		D_INFO(DF_RB ": stopping rebuild force=%u opc %u(%s)\n", DP_RB_RGT(rgt), force,
@@ -1047,7 +1061,7 @@ ds_rebuild_admin_stop(struct ds_pool *pool, uint32_t force)
 	/* Only remember the admin-stop (to suppress retry of the original op:Rebuild) when the
 	 * stop was actually honored. A rejected stop (rc != 0, e.g. -DER_NO_PERM because another
 	 * rebuild is queued) must NOT latch rgt_stop_admin. */
-	if (!rgt->rgt_migrated && !rgt->rgt_reverting &&
+	if (rgt->rgt_finish == RB_FINISH_NONE && !rgt->rgt_reverting &&
 	    (rgt->rgt_abort || (rgt->rgt_opc == RB_OP_FAIL_RECLAIM && rc == 0)))
 		rgt->rgt_stop_admin = 1;
 	rgt_put(rgt);
@@ -2032,13 +2046,26 @@ rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
 	int      fails = 0;
 	int      rc;
 
-	rgt->rgt_migrated = 1;
 	while (1) {
 		if (rebuild_handed_over(pool, rgt)) {
 			rc = -DER_NOTLEADER;
 			break;
 		}
 
+		if (rgt->rgt_finish == RB_FINISH_PAUSED) {
+			uint64_t term;
+
+			/* No finish call to detect a change of leader while paused. */
+			rc = ds_pool_svc_term_get(pool->sp_uuid, &term);
+			if (rebuild_err_handover(rc) || (rc == 0 && term != rgt->rgt_leader_term)) {
+				rc = -DER_NOTLEADER;
+				break;
+			}
+			dss_sleep(REBUILD_FINISH_RETRY_INTV);
+			continue;
+		}
+
+		rgt->rgt_finish = RB_FINISH_ACTIVE;
 		if (DAOS_FAIL_CHECK(DAOS_REBUILD_FINISH_FAIL))
 			rc = -DER_NOMEM;
 		else
@@ -2048,9 +2075,14 @@ rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
 		if (rc == 0 || rebuild_err_handover(rc))
 			break;
 
+		/* Keep reporting the retry while the next map update is in flight. */
+		rgt->rgt_status.rs_flags |= DAOS_RSF_FINISH_RETRY;
 		fails++;
 		if (fails == 1 || fails % 10 == 0)
-			DL_ERROR(rc, DF_RB " migration is done, targets not completed, retry %d",
+			DL_ERROR(rc,
+				 DF_RB
+				 " migration is done, targets not completed, retry %d; "
+				 "use 'dmg pool rebuild stop --force' between attempts to pause",
 				 DP_RB_RGT(rgt), fails);
 		if (!task->dst_slot_released) {
 			task->dst_slot_released = true;
@@ -2059,12 +2091,15 @@ rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
 		/* Sleep in slices: rgt_leader_abort(), on the scan of a new leader or a pool
 		 * stop, waits for this ULT.
 		 */
-		for (slept = 0; slept < intv && !rebuild_handed_over(pool, rgt);
+		rgt->rgt_finish = RB_FINISH_BACKOFF;
+		for (slept = 0; slept < intv && rgt->rgt_finish == RB_FINISH_BACKOFF &&
+				!rebuild_handed_over(pool, rgt);
 		     slept += REBUILD_FINISH_RETRY_INTV)
 			dss_sleep(REBUILD_FINISH_RETRY_INTV);
 		intv = min(intv * 2, (uint64_t)REBUILD_FINISH_RETRY_INTV_MAX);
 	}
 
+	rgt->rgt_status.rs_flags &= ~DAOS_RSF_FINISH_RETRY;
 	if (rc != 0)
 		DL_INFO(rc, DF_RB " is handed over, targets not completed", DP_RB_RGT(rgt));
 
@@ -3015,12 +3050,27 @@ ds_rebuild_regenerate_task(struct ds_pool *pool, daos_prop_t *prop, uint64_t sys
 
 /* administrator (via dmg command) asks to start/resume rebuild for pool */
 int
-ds_rebuild_admin_start(struct ds_pool *pool)
+ds_rebuild_admin_start(struct ds_pool *pool, bool resume)
 {
 	daos_prop_t prop = {0};
 	int         rc;
 
 	D_INFO(DF_UUID ": resume/start rebuild\n", DP_UUID(pool->sp_uuid));
+
+	if (resume) {
+		struct rebuild_global_pool_tracker *rgt;
+
+		rgt = rebuild_global_pool_tracker_lookup(pool->sp_uuid, -1, -1);
+		if (rgt != NULL) {
+			if (rgt->rgt_finish == RB_FINISH_PAUSED) {
+				rgt->rgt_finish = RB_FINISH_ACTIVE;
+				D_INFO(DF_RB ": resuming pool map completion\n", DP_RB_RGT(rgt));
+				rgt_put(rgt);
+				return 0;
+			}
+			rgt_put(rgt);
+		}
+	}
 
 	rc = ds_pool_iv_prop_fetch(pool, &prop);
 	if (rc) {

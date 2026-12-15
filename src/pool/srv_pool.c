@@ -4115,7 +4115,7 @@ ds_pool_eval_self_heal_handler(crt_rpc_t *rpc)
 	if (in->pesi_sys_self_heal & DS_MGMT_SELF_HEAL_POOL_REBUILD &&
 	    entry->dpe_val & DAOS_SELF_HEAL_AUTO_REBUILD) {
 		D_INFO(DF_UUID ": evaluate pool_rebuild\n", DP_UUID(svc->ps_uuid));
-		rc = ds_rebuild_admin_start(svc->ps_pool);
+		rc = ds_rebuild_admin_start(svc->ps_pool, false /* resume */);
 		if (rc != 0)
 			DL_ERROR(rc, DF_UUID ": failed to evaluate pool_rebuild",
 				 DP_UUID(svc->ps_uuid));
@@ -9230,7 +9230,7 @@ ds_pool_rebuild_start(uuid_t pool_uuid, struct rsvc_hint *hint)
 	if (rc != 0)
 		return rc;
 
-	rc = ds_rebuild_admin_start(svc->ps_pool);
+	rc = ds_rebuild_admin_start(svc->ps_pool, true /* resume */);
 
 	if (hint != NULL)
 		ds_rsvc_set_hint(&svc->ps_rsvc, hint);
