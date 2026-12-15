@@ -1,5 +1,6 @@
 /*
  * (C) Copyright 2024 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -204,6 +205,178 @@ rsvc_test_subtract_above_next(void **state)
 	rsvc_client_fini(&client);
 }
 
+static int
+complete(struct rsvc_client *client, d_rank_t rank, int rc_crt, int rc_svc, struct rsvc_hint *hint)
+{
+	crt_endpoint_t ep = {.ep_grp = NULL, .ep_rank = rank, .ep_tag = 0};
+
+	return rsvc_client_complete_rpc(client, &ep, rc_crt, rc_svc, hint);
+}
+
+/*
+ * The service has moved to other ranks. The replicas the client knows are either gone or
+ * still have their databases, and reply NOTLEADER without a hint: once all of them have been
+ * tried, the client must be told (once) to get the replicas from somewhere else.
+ */
+static void
+rsvc_test_stale(void **state)
+{
+	struct rsvc_client client;
+	RANK_LIST(ranks, 4, 7);
+	int i;
+	int rc;
+
+	prepare(&client, &ranks, 0 /* leader_index */);
+	assert_false(rsvc_client_stale(&client));
+
+	for (i = 0; i < 3; i++) {
+		rc = complete(&client, 4, 0, -DER_NOTLEADER, NULL);
+		assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+		assert_false(rsvc_client_stale(&client));
+		/* no reply counts as well */
+		rc = complete(&client, 7, i == 1 ? -DER_TIMEDOUT : 0, -DER_NOTLEADER, NULL);
+		assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+		assert_true(rsvc_client_stale(&client));
+		assert_false(rsvc_client_stale(&client));
+	}
+
+	/* a removed replica does not count, the one which is left has to fail as well */
+	rc = complete(&client, 7, 0, -DER_NOTREPLICA, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_int_equal(client.sc_ranks->rl_nr, 1);
+	assert_false(rsvc_client_stale(&client));
+	rc = complete(&client, 4, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_true(rsvc_client_stale(&client));
+	rc = complete(&client, 4, 0, -DER_NOTREPLICA, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_int_equal(client.sc_ranks->rl_nr, 0);
+	assert_false(rsvc_client_stale(&client));
+
+	rsvc_client_fini(&client);
+}
+
+/* What the caller does when the replicas are stale: a new list, no leader, a new round. */
+static void
+rsvc_test_refresh(void **state)
+{
+	struct rsvc_client client;
+	RANK_LIST(ranks, 4, 7);
+	RANK_LIST(new_ranks, 3, 1, 2, 3);
+	crt_endpoint_t ep = {.ep_grp = NULL};
+	int            rc;
+
+	prepare(&client, &ranks, 0 /* leader_index */);
+	rc = complete(&client, 4, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	rc = complete(&client, 7, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+
+	rc = rsvc_client_refresh(&client, &new_ranks);
+	assert_rc_equal(rc, 0);
+	/* sorted, without the duplicate */
+	assert_int_equal(client.sc_ranks->rl_nr, 3);
+	assert_int_equal(at(client.sc_ranks, 0), 1);
+	assert_int_equal(at(client.sc_ranks, 2), 3);
+	assert_leader_unknown(&client);
+	assert_false(rsvc_client_stale(&client));
+	rc = rsvc_client_choose(&client, &ep);
+	assert_rc_equal(rc, 0);
+	assert_true(ep.ep_rank >= 1 && ep.ep_rank <= 3);
+
+	/* the failures before do not count for the new replicas */
+	rc = complete(&client, 1, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	rc = complete(&client, 2, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_false(rsvc_client_stale(&client));
+
+	rsvc_client_fini(&client);
+}
+
+/* Every replica has to fail, not as many RPCs as there are replicas. */
+static void
+rsvc_test_stale_all_replicas(void **state)
+{
+	struct rsvc_client client;
+	RANK_LIST(ranks, 0, 1, 2, 3);
+	int rc;
+
+	prepare(&client, &ranks, 0 /* leader_index */);
+
+	/* e.g., several RPCs to the leader which is gone, and the search which wraps */
+	rc = complete(&client, 0, -DER_TIMEDOUT, 0, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	rc = complete(&client, 0, -DER_TIMEDOUT, 0, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	rc = complete(&client, 3, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	rc = complete(&client, 0, -DER_TIMEDOUT, 0, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	rc = complete(&client, 1, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_false(rsvc_client_stale(&client));
+
+	/* deleting a replica keeps what is known of the ones after it: 1 and 3 failed */
+	rc = complete(&client, 0, 0, -DER_NOTREPLICA, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_int_equal(client.sc_ranks->rl_nr, 3);
+	assert_false(rsvc_client_stale(&client));
+	rc = complete(&client, 3, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_false(rsvc_client_stale(&client));
+	rc = complete(&client, 2, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_true(rsvc_client_stale(&client));
+	assert_false(rsvc_client_stale(&client));
+
+	rsvc_client_fini(&client);
+}
+
+/* A leader change must not look like a stale replica list. */
+static void
+rsvc_test_stale_not_on_failover(void **state)
+{
+	struct rsvc_client client;
+	struct rsvc_hint   hint = {.sh_flags = RSVC_HINT_VALID, .sh_term = 2, .sh_rank = 2};
+	RANK_LIST(ranks, 0, 1, 2);
+	int rc;
+
+	prepare(&client, &ranks, 0 /* leader_index */);
+
+	/* the leader is gone, rank 1 does not know the new one yet, then it does */
+	rc = complete(&client, 0, -DER_TIMEDOUT, 0, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	rc = complete(&client, 1, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_false(rsvc_client_stale(&client));
+	rc = complete(&client, 1, 0, -DER_NOTLEADER, &hint);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_false(rsvc_client_stale(&client));
+
+	/* the new leader is stepping up: the count starts again from the hint */
+	rc = complete(&client, 2, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	rc = complete(&client, 0, -DER_TIMEDOUT, 0, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_false(rsvc_client_stale(&client));
+
+	/* a reply of the leader ends the search: all of them have to fail again */
+	rc = complete(&client, 2, 0, 0, &hint);
+	assert_int_equal(rc, RSVC_CLIENT_PROCEED);
+	rc = complete(&client, 1, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_false(rsvc_client_stale(&client));
+	rc = complete(&client, 2, -DER_TIMEDOUT, 0, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_false(rsvc_client_stale(&client));
+	rc = complete(&client, 0, -DER_TIMEDOUT, 0, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_true(rsvc_client_stale(&client));
+
+	rsvc_client_fini(&client);
+}
+
 int
 main(void)
 {
@@ -214,7 +387,11 @@ main(void)
 		cmocka_unit_test(rsvc_test_subtract_next),
 		cmocka_unit_test(rsvc_test_subtract_next_wrap),
 		cmocka_unit_test(rsvc_test_subtract_next_end_up_empty),
-		cmocka_unit_test(rsvc_test_subtract_above_next)
+		cmocka_unit_test(rsvc_test_subtract_above_next),
+		cmocka_unit_test(rsvc_test_stale),
+		cmocka_unit_test(rsvc_test_refresh),
+		cmocka_unit_test(rsvc_test_stale_all_replicas),
+		cmocka_unit_test(rsvc_test_stale_not_on_failover)
 	};
 	/* clang-format on */
 
