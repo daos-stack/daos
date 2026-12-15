@@ -285,6 +285,15 @@ palloc_reservation_try_alt_classes(struct palloc_heap *heap, size_t size, palloc
 	int            j;
 	int            err;
 
+	/*
+	 * DAOS always allocates with type number 0 (UMEM_TYPE_ANY) and no object
+	 * flags. Alternate classes may be HEADER_NONE, which cannot store either,
+	 * so such requests skip them and fall back to the NEMB. Revisit if DAOS
+	 * starts using type numbers or flags.
+	 */
+	if (extra_field != 0 || object_flags != 0)
+		return ENOMEM;
+
 	ncand = alloc_class_get_alt_list(heap_alloc_classes(heap, true), size, (uint8_t)class_id,
 					 cand_ids, &ids);
 
