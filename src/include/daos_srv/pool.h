@@ -79,8 +79,7 @@ struct ds_pool {
 	d_list_t		sp_ec_ephs_list;
 	struct sched_request	*sp_ec_ephs_req;
 
-	uint32_t		sp_dtx_resync_version;
-	uint32_t                 sp_gl_dtx_resync_version; /* global DTX resync version */
+	uint32_t                 sp_dtx_resync_version;
 	/* Special pool/container handle uuid, which are
 	 * created on the pool leader step up, and propagated
 	 * to all servers by IV. Then they will be used by server
@@ -381,7 +380,7 @@ int ds_pool_svc_term_get(uuid_t uuid, uint64_t *term);
 int ds_pool_svc_query_map_dist(uuid_t uuid, uint32_t *version, bool *idle);
 
 int
-ds_pool_child_map_refresh_sync(struct ds_pool_child *dpc);
+ds_pool_map_refresh_sync(struct ds_pool *pool);
 int
 ds_pool_child_map_refresh_async(struct ds_pool_child *dpc);
 

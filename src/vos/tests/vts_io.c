@@ -3266,10 +3266,17 @@ io_csum_sv_epoch(void **state)
 	D_FREE(buf);
 }
 
+/**
+ * Helper: write the \a recx_nr records of \a rec_size bytes starting at the index \a recx_idx at
+ * \a epoch with the update flags \a flags and the checksum computed by \a csummer, returned in
+ * \a p_ic. The written bytes are returned in \a p_buf, to be freed by the caller, unless it is
+ * NULL.
+ */
 static void
-io_csum_update_recx(struct io_test_args *arg, daos_epoch_t epoch, daos_key_t *dkey,
-		    const daos_key_t *akey, uint64_t recx_idx, size_t recx_size,
-		    struct daos_csummer *csummer, struct dcs_iod_csums **p_ic)
+io_csum_update_recx_data(struct io_test_args *arg, daos_epoch_t epoch, uint64_t flags,
+			 daos_key_t *dkey, const daos_key_t *akey, uint64_t recx_idx,
+			 size_t recx_nr, size_t rec_size, struct daos_csummer *csummer,
+			 struct dcs_iod_csums **p_ic, char **p_buf)
 {
 	char       *buf;
 	daos_iod_t  iod;
@@ -3277,39 +3284,52 @@ io_csum_update_recx(struct io_test_args *arg, daos_epoch_t epoch, daos_key_t *dk
 	d_sg_list_t sgl;
 	int         rc;
 
-	D_ALLOC(buf, recx_size);
+	D_ALLOC(buf, recx_nr * rec_size);
 	assert_non_null(buf);
 
 	recx.rx_idx = recx_idx;
-	recx.rx_nr  = recx_size;
+	recx.rx_nr  = recx_nr;
 
 	iod.iod_type  = DAOS_IOD_ARRAY;
 	iod.iod_name  = *akey;
 	iod.iod_recxs = &recx;
-	iod.iod_size  = 1;
+	iod.iod_size  = rec_size;
 	iod.iod_nr    = 1;
 
 	/* Fill the buffer with random letters */
-	dts_buf_render(&buf[0], recx_size);
+	dts_buf_render(&buf[0], recx_nr * rec_size);
 	rc = d_sgl_init(&sgl, 1);
 	assert_rc_equal(rc, 0);
-	d_iov_set(sgl.sg_iovs, &buf[0], recx_size);
+	d_iov_set(sgl.sg_iovs, &buf[0], recx_nr * rec_size);
 
 	/* Compute update buffer checksum */
 	rc = daos_csummer_calc_iods(csummer, &sgl, &iod, NULL, 1, false, NULL, 0, p_ic);
 	assert_rc_equal(rc, 0);
 
 	/* Write/Update and update mocking counters */
-	rc = vos_obj_update(arg->ctx.tc_co_hdl, arg->oid, epoch, 0, 0, dkey, 1, &iod, *p_ic, &sgl);
+	rc = vos_obj_update(arg->ctx.tc_co_hdl, arg->oid, epoch, 0, flags, dkey, 1, &iod, *p_ic,
+			    &sgl);
 	assert_rc_equal(rc, 0);
 	inc_cntr(arg->ta_flags);
 
 	/* Cleanup */
 	d_sgl_fini(&sgl, false);
-	D_FREE(buf);
+	if (p_buf != NULL)
+		*p_buf = buf;
+	else
+		D_FREE(buf);
 }
 
-/*
+static void
+io_csum_update_recx(struct io_test_args *arg, daos_epoch_t epoch, daos_key_t *dkey,
+		    const daos_key_t *akey, uint64_t recx_idx, size_t recx_size,
+		    struct daos_csummer *csummer, struct dcs_iod_csums **p_ic)
+{
+	io_csum_update_recx_data(arg, epoch, 0, dkey, akey, recx_idx, recx_size, 1, csummer, p_ic,
+				 NULL);
+}
+
+/**
  * Verify that VOS correctly fills the checksum info list when fetching two
  * overlapping ARRAY extents written at different chunk-boundary alignments.
  *
@@ -3597,7 +3617,7 @@ io_csum_fetch_recx_check(struct io_test_args *arg, daos_key_t *dkey, const daos_
 	assert_rc_equal(rc, 0);
 }
 
-/*
+/**
  * Verify that VOS_OF_FETCH_CSUM reports the checksum of the whole physical extent, paired with the
  * whole physical extent in the recx list, even when only a part of the extent is visible.
  *
@@ -3771,7 +3791,7 @@ io_csum_fetch_refused(struct io_test_args *arg, daos_key_t *dkey, unsigned int n
 	assert_rc_equal(rc, -DER_INVAL);
 }
 
-/*
+/**
  * Verify that the invalid VOS_OF_FETCH_CSUM requests on arrays are refused with -DER_INVAL,
  * whatever the data.
  */
@@ -3853,7 +3873,7 @@ io_csum_fetch_recx_invalid(void **state)
 	daos_csummer_destroy(&csummer);
 }
 
-/* Verify that VOS refuses a VOS_OF_FETCH_CSUM request of several iods, whatever their types */
+/** Verify that VOS refuses a VOS_OF_FETCH_CSUM request of several iods, whatever their types */
 static void
 io_csum_fetch_iods_invalid(void **state)
 {
@@ -3908,6 +3928,770 @@ io_csum_fetch_iods_invalid(void **state)
 	daos_csummer_destroy(&csummer);
 }
 
+/** Number of akeys of the VOS402.x tests */
+#define CSUM_COPY_AKEY_MAX 4
+
+/** Keys and record size of the VOS402.x tests */
+struct csum_copy_keys {
+	daos_key_t cck_dkey;
+	daos_key_t cck_akey[CSUM_COPY_AKEY_MAX];
+	char       cck_dkey_name[UPDATE_DKEY_SIZE];
+	char       cck_akey_name[CSUM_COPY_AKEY_MAX][UPDATE_AKEY_SIZE];
+	size_t     cck_rec_size;
+};
+
+/** Expected entry of the recx list of a VOS_OF_FETCH_CSUM fetch, with the bytes of its extent */
+struct csum_copy_expect {
+	daos_off_t   cce_idx;
+	daos_size_t  cce_nr;
+	daos_epoch_t cce_ep;
+	const char  *cce_data;
+};
+
+static void
+io_csum_copy_keys_init(struct io_test_args *arg, struct csum_copy_keys *keys)
+{
+	int i;
+
+	assert_true(arg->dkey_size <= UPDATE_DKEY_SIZE);
+	assert_true(arg->akey_size <= UPDATE_AKEY_SIZE);
+
+	keys->cck_rec_size = 1;
+	vts_key_gen(&keys->cck_dkey_name[0], arg->dkey_size, true, arg);
+	set_iov(&keys->cck_dkey, &keys->cck_dkey_name[0],
+		is_daos_obj_type_set(arg->otype, DAOS_OT_DKEY_UINT64));
+	for (i = 0; i < CSUM_COPY_AKEY_MAX; i++) {
+		vts_key_gen(&keys->cck_akey_name[i][0], arg->akey_size, false, arg);
+		set_iov(&keys->cck_akey[i], &keys->cck_akey_name[i][0],
+			is_daos_obj_type_set(arg->otype, DAOS_OT_AKEY_UINT64));
+	}
+}
+
+/**
+ * Helper: write the records [recx_idx, recx_idx + recx_nr) of the akey \a akey_idx with a
+ * checksum, see io_csum_update_recx_data(). Returns the bytes written, to be freed by the caller.
+ */
+static char *
+io_csum_write(struct io_test_args *arg, struct daos_csummer *csummer, struct csum_copy_keys *keys,
+	      int akey_idx, daos_epoch_t epoch, uint64_t flags, uint64_t recx_idx, size_t recx_nr)
+{
+	struct dcs_iod_csums *ic  = NULL;
+	char                 *buf = NULL;
+
+	io_csum_update_recx_data(arg, epoch, flags, &keys->cck_dkey, &keys->cck_akey[akey_idx],
+				 recx_idx, recx_nr, keys->cck_rec_size, csummer, &ic, &buf);
+	daos_csummer_free_ic(csummer, &ic);
+
+	return buf;
+}
+
+/**
+ * Helper: fetch the ranges \a recxs of the akey \a akey_idx at DAOS_EPOCH_MAX with
+ * VOS_OF_FETCH_CSUM and check the entries listed.
+ */
+static void
+io_csum_copy_check_recxs(struct io_test_args *arg, struct csum_copy_keys *keys, int akey_idx,
+			 daos_recx_t *recxs, unsigned int recxs_nr,
+			 const struct csum_copy_expect *cce, unsigned int cce_nr)
+{
+	struct daos_recx_ep_list *rel;
+	daos_iod_t                iod;
+	daos_handle_t             ioh;
+	d_iov_t                   iov;
+	int                       i;
+	int                       rc;
+
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_name  = keys->cck_akey[akey_idx];
+	iod.iod_recxs = recxs;
+	iod.iod_size  = keys->cck_rec_size;
+	iod.iod_nr    = recxs_nr;
+
+	rc = vos_fetch_begin(arg->ctx.tc_co_hdl, arg->oid, DAOS_EPOCH_MAX, &keys->cck_dkey, 1, &iod,
+			     VOS_OF_FETCH_CSUM, NULL, &ioh, NULL);
+	assert_success(rc);
+
+	rel = vos_ioh2recx_list(ioh);
+	assert_non_null(rel);
+	assert_int_equal(rel->re_nr, cce_nr);
+	assert_int_equal(vos_ioh2ci_nr(ioh), cce_nr);
+
+	/*
+	 * The entries are copied in reverse order, to check that copying an entry does not depend
+	 * on the copies before it.
+	 */
+	for (i = (int)cce_nr - 1; i >= 0; i--) {
+		char  *buf;
+		size_t buf_len;
+
+		assert_int_equal(rel->re_items[i].re_recx.rx_idx, cce[i].cce_idx);
+		assert_int_equal(rel->re_items[i].re_recx.rx_nr, cce[i].cce_nr);
+		assert_int_equal(rel->re_items[i].re_ep, cce[i].cce_ep);
+		assert_int_equal(rel->re_items[i].re_rec_size, keys->cck_rec_size);
+
+		buf_len = cce[i].cce_nr * keys->cck_rec_size;
+		D_ALLOC(buf, buf_len);
+		assert_non_null(buf);
+
+		memset(buf, 0xA5, buf_len);
+		d_iov_set(&iov, buf, buf_len);
+		/* iov_len is an output: the accessor sets it to the number of bytes copied */
+		iov.iov_len = 0;
+
+		rc = vos_ioh_recx_copy(ioh, i, &iov);
+		assert_success(rc);
+		assert_int_equal(iov.iov_len, buf_len);
+		assert_memory_equal(buf, cce[i].cce_data, buf_len);
+
+		D_FREE(buf);
+	}
+
+	/* one recx list per iod, not per range of the iod */
+	daos_recx_ep_list_free(rel, 1);
+	rc = vos_fetch_end(ioh, NULL, 0);
+	assert_success(rc);
+}
+
+static void
+io_csum_copy_check(struct io_test_args *arg, struct csum_copy_keys *keys, int akey_idx,
+		   uint64_t recx_idx, size_t recx_nr, const struct csum_copy_expect *cce,
+		   unsigned int cce_nr)
+{
+	daos_recx_t recx = {recx_idx, recx_nr};
+
+	io_csum_copy_check_recxs(arg, keys, akey_idx, &recx, 1, cce, cce_nr);
+}
+
+/**
+ * Verify that vos_ioh_recx_copy() returns the bytes of the whole physical extent of every entry
+ * listed by VOS_OF_FETCH_CSUM, when extents written at distinct major epochs hide a part of it.
+ */
+static void
+io_csum_copy_distinct_epochs(void **state)
+{
+	const enum DAOS_HASH_TYPE csum_type  = HASH_TYPE_CRC32;
+	const size_t              chunk_size = 1u << 6; /* 64 bytes, one csum chunk */
+
+	struct io_test_args      *arg = *state;
+	struct csum_copy_keys     keys;
+	struct daos_csummer      *csummer;
+	char                     *w1;
+	char                     *w2;
+	int                       rc;
+
+	io_csum_copy_keys_init(arg, &keys);
+	rc = daos_csummer_init_with_type(&csummer, csum_type, chunk_size, 0);
+	assert_success(rc);
+
+	/* 1. leading overwrite: W1 [0, 128) @1, W2 [0, 64) @2, fetch [0, 128) -> {W2, W1} */
+	w1 = io_csum_write(arg, csummer, &keys, 0, 1, 0, 0, 2 * chunk_size);
+	w2 = io_csum_write(arg, csummer, &keys, 0, 2, 0, 0, chunk_size);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, chunk_size, 2, w2},
+		    {0, 2 * chunk_size, 1, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 0, 0, 2 * chunk_size, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	/* 2. fetch range clip: W1 [0, 128) @1, fetch [64, 128) -> {W1} */
+	w1 = io_csum_write(arg, csummer, &keys, 1, 1, 0, 0, 2 * chunk_size);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, 2 * chunk_size, 1, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 1, chunk_size, chunk_size, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+
+	/* 3. middle overwrite: W1 [0, 192) @1, W2 [64, 128) @2, fetch [0, 192) -> {W1, W2, W1} */
+	w1 = io_csum_write(arg, csummer, &keys, 2, 1, 0, 0, 3 * chunk_size);
+	w2 = io_csum_write(arg, csummer, &keys, 2, 2, 0, chunk_size, chunk_size);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, 3 * chunk_size, 1, w1},
+		    {chunk_size, chunk_size, 2, w2},
+		    {0, 3 * chunk_size, 1, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 2, 0, 3 * chunk_size, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	/* 4. no overlap: W1 [0, 64) @1, W2 [64, 128) @2, fetch [0, 128) -> {W1, W2} */
+	w1 = io_csum_write(arg, csummer, &keys, 3, 1, 0, 0, chunk_size);
+	w2 = io_csum_write(arg, csummer, &keys, 3, 2, 0, chunk_size, chunk_size);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, chunk_size, 1, w1},
+		    {chunk_size, chunk_size, 2, w2},
+		};
+
+		io_csum_copy_check(arg, &keys, 3, 0, 2 * chunk_size, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	daos_csummer_destroy(&csummer);
+}
+
+/** Same as VOS402.1, with extents written at the same major epoch, as the updates of a DTX are */
+static void
+io_csum_copy_same_epoch(void **state)
+{
+	const enum DAOS_HASH_TYPE csum_type  = HASH_TYPE_CRC32;
+	const size_t              chunk_size = 1u << 6; /* 64 bytes, one csum chunk */
+	const daos_epoch_t        epoch      = 42;
+
+	struct io_test_args      *arg = *state;
+	struct csum_copy_keys     keys;
+	struct daos_csummer      *csummer;
+	char                     *w1;
+	char                     *w2;
+	int                       rc;
+
+	io_csum_copy_keys_init(arg, &keys);
+	rc = daos_csummer_init_with_type(&csummer, csum_type, chunk_size, 0);
+	assert_success(rc);
+
+	/*
+	 * Wn [lo, hi) @E.m is the n-th write of a case: the bytes lo to hi (excluded) at the major
+	 * epoch E and the minor epoch of rank m, a later write having the greater one. Without a
+	 * DTX handle, an update has the minor epoch VOS_SUB_OP_MAX (m = 1), and a VOS_OF_REBUILD
+	 * update the greater EVT_REBUILD_MINOR_MIN (m = 2).
+	 */
+
+	/* 1. leading overwrite: W1 [0, 128) @42.1, W2 [0, 64) @42.2, fetch [0, 128) -> {W2, W1} */
+	w1 = io_csum_write(arg, csummer, &keys, 0, epoch, 0, 0, 2 * chunk_size);
+	w2 = io_csum_write(arg, csummer, &keys, 0, epoch, VOS_OF_REBUILD, 0, chunk_size);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, chunk_size, epoch, w2},
+		    {0, 2 * chunk_size, epoch, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 0, 0, 2 * chunk_size, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	/*
+	 * 2. middle overwrite: W1 [0, 192) @42.1, W2 [64, 128) @42.2, fetch [0, 192)
+	 *      -> {W1, W2, W1}
+	 */
+	w1 = io_csum_write(arg, csummer, &keys, 1, epoch, 0, 0, 3 * chunk_size);
+	w2 = io_csum_write(arg, csummer, &keys, 1, epoch, VOS_OF_REBUILD, chunk_size, chunk_size);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, 3 * chunk_size, epoch, w1},
+		    {chunk_size, chunk_size, epoch, w2},
+		    {0, 3 * chunk_size, epoch, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 1, 0, 3 * chunk_size, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	/* 3. hidden extent: W1 [0, 64) @42.1, W2 [0, 128) @42.2, fetch [0, 128) -> {W2} */
+	w1 = io_csum_write(arg, csummer, &keys, 2, epoch, 0, 0, chunk_size);
+	w2 = io_csum_write(arg, csummer, &keys, 2, epoch, VOS_OF_REBUILD, 0, 2 * chunk_size);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, 2 * chunk_size, epoch, w2},
+		};
+
+		io_csum_copy_check(arg, &keys, 2, 0, 2 * chunk_size, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	/*
+	 * 4. overwrite inside a chunk: W1 [0, 128) @42.1, W2 [16, 32) @42.2, fetch [0, 128)
+	 *      -> {W1, W2, W1}
+	 */
+	w1 = io_csum_write(arg, csummer, &keys, 3, epoch, 0, 0, 2 * chunk_size);
+	w2 = io_csum_write(arg, csummer, &keys, 3, epoch, VOS_OF_REBUILD, chunk_size / 4,
+			   chunk_size / 4);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, 2 * chunk_size, epoch, w1},
+		    {chunk_size / 4, chunk_size / 4, epoch, w2},
+		    {0, 2 * chunk_size, epoch, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 3, 0, 2 * chunk_size, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	daos_csummer_destroy(&csummer);
+}
+
+#define CSUM_COPY_NVME_LEN (VOS_BLK_SZ + 500) /* not a multiple of the block size */
+#define CSUM_COPY_SCM_LEN  1000
+/* A pool with a data blob stores an extent on NVMe if >= DAOS_PROP_PO_DATA_THRESH_DEFAULT bytes. */
+D_CASSERT(CSUM_COPY_SCM_LEN < DAOS_PROP_PO_DATA_THRESH_DEFAULT);
+D_CASSERT(CSUM_COPY_NVME_LEN >= DAOS_PROP_PO_DATA_THRESH_DEFAULT);
+D_CASSERT(CSUM_COPY_NVME_LEN % VOS_BLK_SZ != 0);
+
+/**
+ * Same kind of case as VOS402.2, on an extent stored on NVMe: the only VOS402.x test that copies
+ * one with bio_read() instead of a memcpy() from SCM.
+ */
+static void
+io_csum_copy_nvme(void **state)
+{
+	const enum DAOS_HASH_TYPE csum_type  = HASH_TYPE_CRC32;
+	const size_t              chunk_size = DAOS_PROP_PO_DATA_THRESH_DEFAULT;
+	const daos_epoch_t        epoch      = 42;
+
+	struct io_test_args      *arg = *state;
+	vos_pool_info_t           pool_info;
+	struct csum_copy_keys     keys;
+	struct daos_csummer      *csummer;
+	char                     *w1;
+	char                     *w2;
+	int                       rc;
+
+	rc = vos_pool_query(arg->ctx.tc_po_hdl, &pool_info);
+	assert_success(rc);
+	if (NVME_TOTAL(&pool_info.pif_space) == 0) {
+		print_message("NVMe isn't enabled (VOS_BDEV_CLASS=AIO emulates it), skip test\n");
+		skip();
+	}
+
+	io_csum_copy_keys_init(arg, &keys);
+	rc = daos_csummer_init_with_type(&csummer, csum_type, chunk_size, 0);
+	assert_success(rc);
+
+	/*
+	 * W1 [0, NVME_LEN) @42.1 is on NVMe, W2 [0, SCM_LEN) @42.2 is on SCM and hides its start:
+	 * fetch [0, NVME_LEN) -> {W2, W1}
+	 */
+	w1 = io_csum_write(arg, csummer, &keys, 0, epoch, 0, 0, CSUM_COPY_NVME_LEN);
+	w2 = io_csum_write(arg, csummer, &keys, 0, epoch, VOS_OF_REBUILD, 0, CSUM_COPY_SCM_LEN);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, CSUM_COPY_SCM_LEN, epoch, w2},
+		    {0, CSUM_COPY_NVME_LEN, epoch, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 0, 0, CSUM_COPY_NVME_LEN, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	daos_csummer_destroy(&csummer);
+}
+
+/**
+ * Verify that vos_ioh_recx_copy() copes with more entries than the array of extents of the fetch
+ * handle holds at first.
+ */
+static void
+io_csum_copy_many(void **state)
+{
+	/* save_ext_addr() allocates room for 8 entries and doubles the array when it is full */
+	enum { EXTENTS_NB = 20 };
+	const enum DAOS_HASH_TYPE csum_type  = HASH_TYPE_CRC32;
+	const size_t              chunk_size = 1u << 6; /* 64 bytes, one csum chunk */
+
+	struct io_test_args      *arg = *state;
+	struct csum_copy_keys     keys;
+	struct daos_csummer      *csummer;
+	struct csum_copy_expect   cce[EXTENTS_NB];
+	char                     *w[EXTENTS_NB];
+	int                       i;
+	int                       rc;
+
+	io_csum_copy_keys_init(arg, &keys);
+	rc = daos_csummer_init_with_type(&csummer, csum_type, chunk_size, 0);
+	assert_success(rc);
+
+	for (i = 0; i < EXTENTS_NB; i++) {
+		/* Wi [i * chunk_size, (i + 1) * chunk_size) @(i + 1), i = 0..19 */
+		w[i] = io_csum_write(arg, csummer, &keys, 0, i + 1, 0, i * chunk_size, chunk_size);
+		cce[i] = (struct csum_copy_expect){i * chunk_size, chunk_size, i + 1, w[i]};
+	}
+
+	/* fetch [0, EXTENTS_NB * chunk_size) -> {W0, W1, ..., W19} */
+	io_csum_copy_check(arg, &keys, 0, 0, EXTENTS_NB * chunk_size, cce, EXTENTS_NB);
+
+	for (i = 0; i < EXTENTS_NB; i++)
+		D_FREE(w[i]);
+	daos_csummer_destroy(&csummer);
+}
+
+/**
+ * Same as VOS402.2 with records of 4 bytes: the other VOS402.x tests use records of 1 byte, where a
+ * missing factor of the record size goes unnoticed.
+ */
+static void
+io_csum_copy_rec_size(void **state)
+{
+	const enum DAOS_HASH_TYPE csum_type  = HASH_TYPE_CRC32;
+	const size_t              rec_size   = 4;
+	const size_t              rec_nr     = 16;                /* records per csum chunk */
+	const size_t              chunk_size = rec_nr * rec_size; /* 64 bytes */
+	const daos_epoch_t        epoch      = 42;
+
+	struct io_test_args      *arg = *state;
+	struct csum_copy_keys     keys;
+	struct daos_csummer      *csummer;
+	char                     *w1;
+	char                     *w2;
+	int                       rc;
+
+	io_csum_copy_keys_init(arg, &keys);
+	keys.cck_rec_size = rec_size;
+	rc                = daos_csummer_init_with_type(&csummer, csum_type, chunk_size, 0);
+	assert_success(rc);
+
+	/* The offsets and lengths of the cases are in records */
+
+	/* 1. leading overwrite: W1 [0, 32) @42.1, W2 [0, 16) @42.2, fetch [0, 32) -> {W2, W1} */
+	w1 = io_csum_write(arg, csummer, &keys, 0, epoch, 0, 0, 2 * rec_nr);
+	w2 = io_csum_write(arg, csummer, &keys, 0, epoch, VOS_OF_REBUILD, 0, rec_nr);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, rec_nr, epoch, w2},
+		    {0, 2 * rec_nr, epoch, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 0, 0, 2 * rec_nr, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	/*
+	 * 2. middle overwrite: W1 [0, 48) @42.1, W2 [16, 32) @42.2, fetch [0, 48)
+	 *      -> {W1, W2, W1}
+	 */
+	w1 = io_csum_write(arg, csummer, &keys, 1, epoch, 0, 0, 3 * rec_nr);
+	w2 = io_csum_write(arg, csummer, &keys, 1, epoch, VOS_OF_REBUILD, rec_nr, rec_nr);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, 3 * rec_nr, epoch, w1},
+		    {rec_nr, rec_nr, epoch, w2},
+		    {0, 3 * rec_nr, epoch, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 1, 0, 3 * rec_nr, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	/*
+	 * 3. unaligned to the chunks: W1 [5, 45) @42.1, W2 [10, 20) @42.2, fetch [5, 45)
+	 *      -> {W1, W2, W1}
+	 */
+	w1 = io_csum_write(arg, csummer, &keys, 2, epoch, 0, 5, 40);
+	w2 = io_csum_write(arg, csummer, &keys, 2, epoch, VOS_OF_REBUILD, 10, 10);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {5, 40, epoch, w1},
+		    {10, 10, epoch, w2},
+		    {5, 40, epoch, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 2, 5, 40, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	/* 4. fetch range clip: W1 [0, 48) @42.1, fetch [20, 40) -> {W1} */
+	w1 = io_csum_write(arg, csummer, &keys, 3, epoch, 0, 0, 3 * rec_nr);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, 3 * rec_nr, epoch, w1},
+		};
+
+		io_csum_copy_check(arg, &keys, 3, 20, 20, cce, ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+
+	daos_csummer_destroy(&csummer);
+}
+
+/**
+ * Verify that, when the destination is larger than the extent, vos_ioh_recx_copy() sets iov_len to
+ * the length of the extent and writes no byte after it.
+ */
+static void
+io_csum_copy_larger_dest(void **state)
+{
+	const enum DAOS_HASH_TYPE csum_type  = HASH_TYPE_CRC32;
+	const size_t              chunk_size = 1u << 6; /* 64 bytes, one csum chunk */
+	const size_t              ext_size   = 2 * chunk_size;
+	const size_t              dest_size  = ext_size + 16;
+
+	struct io_test_args      *arg = *state;
+	struct csum_copy_keys     keys;
+	struct daos_csummer      *csummer;
+	struct daos_recx_ep_list *rel;
+	daos_recx_t               recx;
+	daos_iod_t                iod;
+	daos_handle_t             ioh;
+	d_iov_t                   iov;
+	char                     *w1;
+	char                     *dest;
+	size_t                    i;
+	int                       rc;
+
+	io_csum_copy_keys_init(arg, &keys);
+	rc = daos_csummer_init_with_type(&csummer, csum_type, chunk_size, 0);
+	assert_success(rc);
+
+	/* W1 [0, 2 * chunk_size) @1, fetch [0, 2 * chunk_size) -> {W1} */
+	w1 = io_csum_write(arg, csummer, &keys, 0, 1, 0, 0, ext_size);
+	io_csum_array_iod(&iod, &recx, &keys.cck_akey[0], 0, ext_size);
+	rc = vos_fetch_begin(arg->ctx.tc_co_hdl, arg->oid, DAOS_EPOCH_MAX, &keys.cck_dkey, 1, &iod,
+			     VOS_OF_FETCH_CSUM, NULL, &ioh, NULL);
+	assert_success(rc);
+	rel = vos_ioh2recx_list(ioh);
+	assert_non_null(rel);
+	assert_int_equal(rel->re_nr, 1);
+
+	/* the destination is 16 bytes larger than the extent, and filled with 0x5A */
+	D_ALLOC(dest, dest_size);
+	assert_non_null(dest);
+	memset(dest, 0x5A, dest_size);
+	d_iov_set(&iov, dest, dest_size);
+
+	rc = vos_ioh_recx_copy(ioh, 0, &iov);
+	assert_success(rc);
+	assert_int_equal(iov.iov_len, ext_size);
+	assert_memory_equal(dest, w1, ext_size);
+	for (i = ext_size; i < dest_size; i++)
+		assert_int_equal(dest[i], 0x5A);
+
+	D_FREE(dest);
+	daos_recx_ep_list_free(rel, iod.iod_nr);
+	rc = vos_fetch_end(ioh, NULL, 0);
+	assert_success(rc);
+
+	D_FREE(w1);
+	daos_csummer_destroy(&csummer);
+}
+
+/** Verify that one iod with several ranges is listed, and copied, range after range. */
+static void
+io_csum_copy_multi_recx(void **state)
+{
+	const enum DAOS_HASH_TYPE csum_type  = HASH_TYPE_CRC32;
+	const size_t              chunk_size = 1u << 6; /* 64 bytes, one csum chunk */
+
+	struct io_test_args      *arg = *state;
+	struct csum_copy_keys     keys;
+	struct daos_csummer      *csummer;
+	daos_recx_t               recxs[] = {{0, chunk_size}, {chunk_size, chunk_size}};
+	char                     *w1;
+	char                     *w2;
+	int                       rc;
+
+	io_csum_copy_keys_init(arg, &keys);
+	rc = daos_csummer_init_with_type(&csummer, csum_type, chunk_size, 0);
+	assert_success(rc);
+
+	/*
+	 * W1 [0, 128) @1, W2 [32, 96) @2, fetch [0, 64) and [64, 128)
+	 *      -> {W1, W2} for the first range, {W2, W1} for the second one
+	 */
+	w1 = io_csum_write(arg, csummer, &keys, 0, 1, 0, 0, 2 * chunk_size);
+	w2 = io_csum_write(arg, csummer, &keys, 0, 2, 0, chunk_size / 2, chunk_size);
+	{
+		const struct csum_copy_expect cce[] = {
+		    {0, 2 * chunk_size, 1, w1},
+		    {chunk_size / 2, chunk_size, 2, w2},
+		    {chunk_size / 2, chunk_size, 2, w2},
+		    {0, 2 * chunk_size, 1, w1},
+		};
+
+		io_csum_copy_check_recxs(arg, &keys, 0, recxs, ARRAY_SIZE(recxs), cce,
+					 ARRAY_SIZE(cce));
+	}
+	D_FREE(w1);
+	D_FREE(w2);
+
+	daos_csummer_destroy(&csummer);
+}
+
+/** Verify the errors of vos_ioh_recx_copy(), and that the handle is still usable after them */
+static void
+io_csum_copy_errors(void **state)
+{
+	const enum DAOS_HASH_TYPE csum_type  = HASH_TYPE_CRC32;
+	const size_t              chunk_size = 1u << 6; /* 64 bytes, one csum chunk */
+
+	struct io_test_args      *arg = *state;
+	struct csum_copy_keys     keys;
+	struct daos_csummer      *csummer;
+	struct daos_recx_ep_list *rel;
+	struct dcs_iod_csums     *ic = NULL;
+	daos_recx_t               recx;
+	daos_iod_t                iod;
+	d_sg_list_t               sgl;
+	daos_handle_t             ioh;
+	d_iov_t                   iov;
+	char                     *w1;
+	const size_t              buf_size = 2 * chunk_size;
+	char                     *buf;
+	int                       rc;
+
+	io_csum_copy_keys_init(arg, &keys);
+	rc = daos_csummer_init_with_type(&csummer, csum_type, chunk_size, 0);
+	assert_success(rc);
+
+	D_ALLOC(buf, buf_size);
+	assert_non_null(buf);
+
+	/* W1 [0, 2 * chunk_size) @1 */
+	w1 = io_csum_write(arg, csummer, &keys, 0, 1, 0, 0, buf_size);
+
+	recx.rx_idx   = 0;
+	recx.rx_nr    = buf_size;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_name  = keys.cck_akey[0];
+	iod.iod_recxs = &recx;
+	iod.iod_size  = 1;
+	iod.iod_nr    = 1;
+
+	rc = vos_fetch_begin(arg->ctx.tc_co_hdl, arg->oid, DAOS_EPOCH_MAX, &keys.cck_dkey, 1, &iod,
+			     VOS_OF_FETCH_CSUM, NULL, &ioh, NULL);
+	assert_success(rc);
+	rel = vos_ioh2recx_list(ioh);
+	assert_non_null(rel);
+	assert_int_equal(rel->re_nr, 1);
+
+	/* 1. an index out of the entries listed */
+	d_iov_set(&iov, buf, buf_size);
+	rc = vos_ioh_recx_copy(ioh, 1, &iov);
+	assert_rc_equal(rc, -DER_INVAL);
+	rc = vos_ioh_recx_copy(ioh, UINT_MAX, &iov);
+	assert_rc_equal(rc, -DER_INVAL);
+
+	/* 2. NULL destination */
+	rc = vos_ioh_recx_copy(ioh, 0, NULL);
+	assert_rc_equal(rc, -DER_INVAL);
+	d_iov_set(&iov, NULL, buf_size);
+	rc = vos_ioh_recx_copy(ioh, 0, &iov);
+	assert_rc_equal(rc, -DER_INVAL);
+
+	/* 3. too small buffer: -DER_OVERFLOW, and the destination is left unchanged */
+	memset(buf, 0x5A, buf_size);
+	d_iov_set(&iov, buf, buf_size - 1);
+	rc = vos_ioh_recx_copy(ioh, 0, &iov);
+	assert_rc_equal(rc, -DER_OVERFLOW);
+	assert_int_equal(iov.iov_len, buf_size - 1);
+	assert_true(buf[0] == 0x5A && buf[buf_size - 1] == 0x5A);
+
+	/* the failed calls left the handle usable: the entry can still be copied */
+	d_iov_set(&iov, buf, buf_size);
+	rc = vos_ioh_recx_copy(ioh, 0, &iov);
+	assert_success(rc);
+	assert_int_equal(iov.iov_len, buf_size);
+	assert_memory_equal(buf, w1, buf_size);
+
+	daos_recx_ep_list_free(rel, iod.iod_nr);
+	rc = vos_fetch_end(ioh, NULL, 0);
+	assert_success(rc);
+
+	/* 4. fetch handle that was not opened with VOS_OF_FETCH_CSUM */
+	iod.iod_size = DAOS_REC_ANY;
+	rc = vos_fetch_begin(arg->ctx.tc_co_hdl, arg->oid, DAOS_EPOCH_MAX, &keys.cck_dkey, 1, &iod,
+			     VOS_OF_FETCH_SIZE_ONLY, NULL, &ioh, NULL);
+	assert_success(rc);
+	d_iov_set(&iov, buf, buf_size);
+	rc = vos_ioh_recx_copy(ioh, 0, &iov);
+	assert_rc_equal(rc, -DER_INVAL);
+	rc = vos_fetch_end(ioh, NULL, 0);
+	assert_success(rc);
+
+	/* 5. single value, that lists no extent */
+	iod.iod_type  = DAOS_IOD_SINGLE;
+	iod.iod_name  = keys.cck_akey[1];
+	iod.iod_recxs = NULL;
+	iod.iod_size  = buf_size;
+	rc            = d_sgl_init(&sgl, 1);
+	assert_success(rc);
+	d_iov_set(sgl.sg_iovs, w1, buf_size);
+	rc = daos_csummer_calc_iods(csummer, &sgl, &iod, NULL, 1, false, NULL, 0, &ic);
+	assert_success(rc);
+	rc = vos_obj_update(arg->ctx.tc_co_hdl, arg->oid, 1, 0, 0, &keys.cck_dkey, 1, &iod, ic,
+			    &sgl);
+	assert_success(rc);
+	inc_cntr(arg->ta_flags);
+	daos_csummer_free_ic(csummer, &ic);
+	d_sgl_fini(&sgl, false);
+
+	iod.iod_size = 0;
+	rc = vos_fetch_begin(arg->ctx.tc_co_hdl, arg->oid, DAOS_EPOCH_MAX, &keys.cck_dkey, 1, &iod,
+			     VOS_OF_FETCH_CSUM, NULL, &ioh, NULL);
+	assert_success(rc);
+	assert_int_equal(vos_ioh2ci_nr(ioh), 1);
+	d_iov_set(&iov, buf, buf_size);
+	rc = vos_ioh_recx_copy(ioh, 0, &iov);
+	assert_rc_equal(rc, -DER_INVAL);
+
+	rc = vos_fetch_end(ioh, NULL, 0);
+	assert_success(rc);
+
+	D_FREE(w1);
+	D_FREE(buf);
+	daos_csummer_destroy(&csummer);
+}
+
+/**
+ * Verify that a VOS_OF_FETCH_CSUM fetch fails with -DER_INVAL when the extent it lists has a gang
+ * address, which only a corrupted VOS gives to an array extent.
+ */
+static void
+io_csum_fetch_recx_gang(void **state)
+{
+	const enum DAOS_HASH_TYPE csum_type  = HASH_TYPE_CRC32;
+	const size_t              chunk_size = 1u << 6; /* 64 bytes, one csum chunk */
+
+	struct io_test_args      *arg = *state;
+	struct csum_copy_keys     keys;
+	struct daos_csummer      *csummer;
+	daos_handle_t             ioh = DAOS_HDL_INVAL;
+	daos_recx_t               recx;
+	daos_iod_t                iod;
+	char                     *w1;
+	int                       rc;
+
+	FAULT_INJECTION_REQUIRED();
+
+	io_csum_copy_keys_init(arg, &keys);
+	rc = daos_csummer_init_with_type(&csummer, csum_type, chunk_size, 0);
+	assert_success(rc);
+	w1 = io_csum_write(arg, csummer, &keys, 0, 1, 0, 0, chunk_size);
+
+	recx.rx_idx   = 0;
+	recx.rx_nr    = chunk_size;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_name  = keys.cck_akey[0];
+	iod.iod_recxs = &recx;
+	iod.iod_size  = keys.cck_rec_size;
+	iod.iod_nr    = 1;
+
+	daos_fail_loc_set(DAOS_VOS_GANG_RECX | DAOS_FAIL_ONCE);
+	rc = vos_fetch_begin(arg->ctx.tc_co_hdl, arg->oid, DAOS_EPOCH_MAX, &keys.cck_dkey, 1, &iod,
+			     VOS_OF_FETCH_CSUM, NULL, &ioh, NULL);
+	daos_fail_loc_reset();
+	assert_rc_equal(rc, -DER_INVAL);
+	assert_true(daos_handle_is_inval(ioh));
+
+	D_FREE(w1);
+	daos_csummer_destroy(&csummer);
+}
+
 static const struct CMUnitTest iterator_tests[] = {
     {"VOS220: 100K update/fetch/verify test", io_multiple_dkey, NULL, NULL},
     {"VOS240.0: KV Iter tests (for dkey)", io_iter_test, NULL, NULL},
@@ -3919,6 +4703,168 @@ static const struct CMUnitTest iterator_tests[] = {
     {"VOS240.6 KV reverse range iteration tests (for recx)", io_obj_reverse_recx_iter_test, NULL,
      NULL},
 };
+
+/** What the filter callback is given as id_agg_write, per level. */
+struct agg_write_info {
+	daos_epoch_t awi_obj;
+	daos_epoch_t awi_dkey;
+	daos_epoch_t awi_akey;
+};
+
+static int
+agg_write_filter_cb(daos_handle_t ih, vos_iter_desc_t *desc, void *cb_arg, unsigned int *acts)
+{
+	struct agg_write_info *info = cb_arg;
+
+	switch (desc->id_type) {
+	case VOS_ITER_OBJ:
+		info->awi_obj = desc->id_agg_write;
+		break;
+	case VOS_ITER_DKEY:
+		info->awi_dkey = desc->id_agg_write;
+		break;
+	case VOS_ITER_AKEY:
+		info->awi_akey = desc->id_agg_write;
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
+static int
+agg_write_pre_cb(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
+		 vos_iter_param_t *param, void *cb_arg, unsigned int *acts)
+{
+	return 0;
+}
+
+static void
+agg_write_iterate(struct io_test_args *arg, uint32_t flags, struct agg_write_info *info)
+{
+	vos_iter_param_t        param   = {0};
+	struct vos_iter_anchors anchors = {0};
+	int                     rc;
+
+	memset(info, 0, sizeof(*info));
+	param.ip_hdl        = arg->ctx.tc_co_hdl;
+	param.ip_flags      = VOS_IT_RECX_VISIBLE | flags;
+	param.ip_epc_expr   = VOS_IT_EPC_RR;
+	param.ip_ih         = DAOS_HDL_INVAL;
+	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
+	param.ip_filter_cb  = agg_write_filter_cb;
+	param.ip_filter_arg = info;
+	rc = vos_iterate(&param, VOS_ITER_OBJ, true, &anchors, agg_write_pre_cb, NULL, info, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/* With VOS_IT_AGG_LAST_WRITE the filter callback gets the epoch of the latest write of the object,
+ * and what the write timestamp cache has for a key, rather than the timestamp of the last write
+ * which needs aggregation: that one is not updated by every write.
+ */
+static void
+iter_agg_last_write_test(void **state)
+{
+	struct io_test_args  *arg = *state;
+	struct agg_write_info info;
+	struct vos_obj_df    *obj_df;
+	struct dtx_handle    *dth;
+	daos_epoch_t          tx_epoch;
+	daos_key_t            dkey;
+	daos_iod_t            iod = {0};
+	daos_recx_t           recx;
+	d_sg_list_t           sgl;
+	d_iov_t               val_iov;
+	char                  buf[16];
+	char                  dkey_buf[UPDATE_DKEY_SIZE];
+	char                  akey_buf[UPDATE_AKEY_SIZE];
+	unsigned long         old_flags = arg->ta_flags;
+	int                   rc;
+
+	arg->ta_flags = 0;
+	test_args_reset(arg, VPOOL_SIZE, 0, VPOOL_SIZE, 0);
+	/* have the timestamp of the writes which need aggregation recorded */
+	vos_hdl2pool(arg->ctx.tc_po_hdl)->vp_feats |= VOS_POOL_FEAT_AGG_OPT;
+
+	arg->oid = gen_oid(arg->otype);
+	vts_key_gen(&dkey_buf[0], arg->dkey_size, true, arg);
+	set_iov(&dkey, &dkey_buf[0], is_daos_obj_type_set(arg->otype, DAOS_OT_DKEY_UINT64));
+	vts_key_gen(&akey_buf[0], arg->akey_size, false, arg);
+	set_iov(&iod.iod_name, &akey_buf[0], is_daos_obj_type_set(arg->otype, DAOS_OT_AKEY_UINT64));
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_size  = 1;
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+	memset(buf, 'x', sizeof(buf));
+	d_iov_set(&val_iov, buf, sizeof(buf));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &val_iov;
+
+	/* an overwrite needs aggregation */
+	recx.rx_idx = 0;
+	recx.rx_nr  = sizeof(buf);
+	rc          = io_test_obj_update(arg, 10, 0, &dkey, &iod, &sgl, NULL, true);
+	assert_rc_equal(rc, 0);
+	rc = io_test_obj_update(arg, 20, 0, &dkey, &iod, &sgl, NULL, true);
+	assert_rc_equal(rc, 0);
+	/* an extent which is neither overlapped nor adjacent does not */
+	recx.rx_idx = 1000;
+	rc          = io_test_obj_update(arg, 30, 0, &dkey, &iod, &sgl, NULL, true);
+	assert_rc_equal(rc, 0);
+
+	agg_write_iterate(arg, 0, &info);
+	assert_int_equal(info.awi_obj, 20);
+	assert_int_equal(info.awi_dkey, 20);
+	assert_int_equal(info.awi_akey, 20);
+
+	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
+	assert_int_equal(info.awi_obj, 30);
+	assert_true(info.awi_dkey == DAOS_EPOCH_MAX);
+	assert_true(info.awi_akey == DAOS_EPOCH_MAX);
+
+	/* A write with DTX is seen by the write timestamp cache of the keys. Its epoch has to be
+	 * above the bound of the container, which is the HLC of the open.
+	 */
+	tx_epoch      = d_hlc_get();
+	arg->ta_flags = TF_ZERO_COPY;
+	recx.rx_idx   = 2000;
+	vts_dtx_begin(&arg->oid, arg->ctx.tc_co_hdl, tx_epoch, 0, &dth);
+	rc = io_test_obj_update(arg, tx_epoch, 0, &dkey, &iod, &sgl, dth, true);
+	assert_rc_equal(rc, 0);
+	vts_dtx_end(dth);
+	arg->ta_flags = 0;
+	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
+	assert_true(info.awi_obj == tx_epoch);
+	assert_true(info.awi_dkey == tx_epoch);
+	assert_true(info.awi_akey == tx_epoch);
+
+	/* A later one without DTX, as of migration, is not: the keys still report the write
+	 * before it, only the object tells. The caller has to know about such writes.
+	 */
+	recx.rx_idx = 3000;
+	rc          = io_test_obj_update(arg, tx_epoch + 1, 0, &dkey, &iod, &sgl, NULL, true);
+	assert_rc_equal(rc, 0);
+	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
+	assert_true(info.awi_obj == tx_epoch + 1);
+	assert_true(info.awi_dkey == tx_epoch);
+	assert_true(info.awi_akey == tx_epoch);
+
+	/* the stored timestamp is still what the iterator gives without the flag */
+	agg_write_iterate(arg, 0, &info);
+	assert_int_equal(info.awi_obj, 20);
+	assert_int_equal(info.awi_akey, 20);
+
+	/* the epoch of the latest write of the object is not known */
+	rc = vos_oi_find(vos_hdl2cont(arg->ctx.tc_co_hdl), arg->oid, &obj_df, NULL);
+	assert_rc_equal(rc, 0);
+	obj_df->vo_max_write = 0;
+	agg_write_iterate(arg, VOS_IT_AGG_LAST_WRITE, &info);
+	assert_true(info.awi_obj == DAOS_EPOCH_MAX);
+	obj_df->vo_max_write = tx_epoch + 1;
+
+	arg->ta_flags = old_flags;
+}
 
 static const struct CMUnitTest io_tests[] = {
     {"VOS203: Simple update/fetch/verify test", io_simple_one_key, NULL, NULL},
@@ -3933,6 +4879,7 @@ static const struct CMUnitTest io_tests[] = {
     {"VOS245.1: Object iter test with anchor (for oid)", oid_iter_test_with_anchor,
      oid_iter_test_setup, NULL},
     {"VOS250.0: vos_iterate tests - Check single callback", vos_iterate_test, NULL, NULL},
+    {"VOS250.1: vos_iterate with VOS_IT_AGG_LAST_WRITE", iter_agg_last_write_test, NULL, NULL},
     {"VOS280: Same Obj ID on two containers (obj_cache test)", io_simple_one_key_cross_container,
      NULL, NULL},
     {"VOS281.0: Fetch from non existent object", io_fetch_no_exist_object, NULL, NULL},
@@ -3953,6 +4900,24 @@ static const struct CMUnitTest io_tests[] = {
      io_csum_fetch_recx_invalid, NULL, NULL},
     {"VOS401.5: Refuse a checksum fetch of several iods, whatever their types",
      io_csum_fetch_iods_invalid, NULL, NULL},
+    {"VOS402.1: Copy the extents listed by a checksum fetch, distinct major epochs",
+     io_csum_copy_distinct_epochs, NULL, NULL},
+    {"VOS402.2: Copy the extents listed by a checksum fetch, same major epoch",
+     io_csum_copy_same_epoch, NULL, NULL},
+    {"VOS402.3: Copy the extents listed by a checksum fetch, extent of unaligned length on NVMe",
+     io_csum_copy_nvme, NULL, NULL},
+    {"VOS402.4: Copy the extents listed by a checksum fetch, many extents", io_csum_copy_many, NULL,
+     NULL},
+    {"VOS402.5: Copy the extents listed by a checksum fetch, 4 bytes records",
+     io_csum_copy_rec_size, NULL, NULL},
+    {"VOS402.6: Copy the extents listed by a checksum fetch, destination larger than the extent",
+     io_csum_copy_larger_dest, NULL, NULL},
+    {"VOS402.7: Copy the extents listed by a checksum fetch, one iod with several ranges",
+     io_csum_copy_multi_recx, NULL, NULL},
+    {"VOS402.8: Copy the extents listed by a checksum fetch, errors", io_csum_copy_errors, NULL,
+     NULL},
+    {"VOS402.9: Refuse a checksum fetch listing an array extent with a gang address",
+     io_csum_fetch_recx_gang, NULL, NULL},
 };
 
 static const struct CMUnitTest int_tests[] = {
