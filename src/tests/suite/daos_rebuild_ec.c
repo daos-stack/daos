@@ -2643,29 +2643,29 @@ rsb_stripe_empty(struct ioreq *req, const char *dkey, int s, char *buf)
 static void
 rsb_stale_copy(test_arg_t *arg)
 {
-	struct ioreq  req;
+	struct ioreq     req;
 	struct ioreq     req3;
-	daos_obj_id_t oid;
+	daos_obj_id_t    oid;
 	daos_obj_id_t    oid3;
-	daos_recx_t   recx;
-	d_rank_t      rank_p;
-	d_rank_t      rank_s;
+	daos_recx_t      recx;
+	d_rank_t         rank_p;
+	d_rank_t         rank_s;
 	d_rank_t         rank_s3;
 	struct rsb_held *held;
 	daos_pool_info_t pinfo = {0};
 	uint32_t         map_ver;
-	char          dkey[32];
+	char             dkey[32];
 	char             dkey2[32];
-	char         *buf;
-	uint32_t      dshard = 0;
-	uint32_t      pshard;
-	int           d, c, i, rc;
-	bool          done = false;
+	char            *buf;
+	uint32_t         dshard = 0;
+	uint32_t         pshard;
+	int              d, c, i, rc;
+	bool             done = false;
 	bool             in_time;
 	uint32_t         tgt_s;
 	uint32_t         tgt_s3;
-	bool          stale;
-	bool          stale3;
+	bool             stale;
+	bool             stale3;
 
 	/* two dkeys with the cells on the same shards, a data cell on shard 0 */
 	for (d = 0;; d++) {
