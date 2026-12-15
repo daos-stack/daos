@@ -23,5 +23,4 @@ server_config:
       storage: auto
 
 pool:
-  size: 55%
-  tier_ratio: 4
+  size: 45%
