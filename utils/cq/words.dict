@@ -320,6 +320,7 @@ msgs
 mst
 mtime
 multi
+multipath
 munge
 mux
 mv
@@ -411,6 +412,7 @@ refactor
 repo
 reproducibility
 rescan
+reseated
 returncode
 rf
 rmdir
@@ -552,6 +554,7 @@ xattrs
 xfer
 xfersize
 xml
+xstream
 xunit
 yaml
 yamllint
