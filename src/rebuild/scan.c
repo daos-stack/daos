@@ -1334,8 +1334,6 @@ rebuild_scanner(void *data)
 	rc = reclaim_eph_init(rpt, child, tls);
 	if (rc != 0)
 		D_GOTO(out, rc);
-	if (rpt->rt_abort || rpt->rt_finishing)
-		D_GOTO(out, rc = 0);
 
 	while (daos_fail_check(DAOS_REBUILD_TGT_SCAN_HANG)) {
 		/* Skip reclaim OP for HANG failure injection */

@@ -56,7 +56,7 @@ It supersedes the existing `src/rebuild/README.md`, which reflects only the earl
 | **Scan phase** | Each participating target iterates its local VOS to identify objects that must be migrated to restore redundancy. Found objects are enqueued for sending via migration RPCs. |
 | **Pull phase** | Historical name for destination-side migration work. In current flow, sources dispatch migration work descriptors/RPCs, while destination migrate ULTs fetch object data from sources and write it into local VOS. |
 | **Stable epoch** | The highest epoch at which all in-flight client I/O at the time rebuild started has been committed. Data above this epoch is not migrated. See §2.1 for derivation. |
-| **Reclaim epoch** | A saved epoch used by a subsequent `RB_OP_FAIL_RECLAIM` or `RB_OP_RECLAIM` job to discard or confirm migrated data. See §2.1 for derivation. |
+| **Reclaim epoch** | A saved epoch used by a subsequent `RB_OP_FAIL_RECLAIM` or `RB_OP_RECLAIM` job to discard or confirm migrated data. For `RB_OP_RECLAIM` after a successful rebuild (not a layout upgrade), each VOS target raises it to its own HLC when its scan starts. See §2.1 for derivation. |
 | **Generation** (`rebuild_gen`) | Counter used with `(pool_uuid, map_ver)` to identify a rebuild session. It is incremented when the incoming map version exceeds the currently running rebuild version (`ds_rebuild_running_query`). Because the running version resets to 0 after an RGT is torn down, most same-version retries (e.g., network-error retries) also receive a new generation. Additionally, same-leader same-version retries (where the leader rank and term match the running RPT) now explicitly bump generation (PR #18358), covering cases where the predecessor RGT has not yet torn down. The leader-switch path is the primary case where generation is reused for `RB_OP_REBUILD` (RPTs on the new leader keep the running version visible). |
 | **`pull_done`** | A per-rank flag on the leader indicating that a target has both finished its local scan and confirmed that all migration work has been received and durably written at its peers. |
 | **Rebuild fence** (`spc_rebuild_fence`) | A per-pool-child epoch boundary that prevents VOS aggregation from crossing the rebuild's data boundary. Set at scan start, cleared at rebuild teardown. |
@@ -78,12 +78,15 @@ essential for reasoning about rebuild correctness.
 |----------|---------|-----------------|-------------|--------------|--------------|----------------|
 | **Stable epoch** | Data-visibility cutoff: only data committed at or below this epoch is eligible for migration | During scan broadcast (§7.2) | Each participating target engine snapshots its local HLC in the scan handler (XS-0); the collective aggregator takes the **maximum** across all replies | Scan handler on each target engine; aggregated by collective framework | `rgt_stable_epoch` (leader), `rt_stable_epoch` (target engines, via IV) | Scanner: bounds VOS iteration; clients: writes above this epoch are invisible to rebuild |
 | **Rebuild fence** | Aggregation barrier: prevents VOS aggregation from crossing the rebuild's data boundary | During target engine prepare, *before* stable epoch is negotiated | `d_hlc_get()` in `rebuild_tgt_prepare()` on each target engine's XS-0 | Each target engine independently | `rpt->rt_rebuild_fence` (target engine), then copied to `spc_rebuild_fence` on each VOS target (pool child) | VOS aggregation: treats fence as snapshot boundary (§13) |
-| **Reclaim epoch** | Cleanup boundary: bounds what reclaim/fail-reclaim will discard or confirm | At scheduling time, before scan begins | `d_hlc_get()` in pool service on the leader engine | Leader engine (pool service) | `rgt_reclaim_epoch` (leader), propagated as `rsi_reclaim_epoch` in scan RPCs | `RB_OP_RECLAIM` / `RB_OP_FAIL_RECLAIM`: epoch below which stale data is discarded |
+| **Reclaim epoch** | Cleanup boundary: bounds what reclaim/fail-reclaim will discard or confirm | Seeded when the triggering pool map update schedules the rebuild. For `RB_OP_RECLAIM` after a successful rebuild (`rt_new_layout_ver == 0`), re-derived on each VOS target when its reclaim scan starts | Seed: `d_hlc_get()` in `pool_svc_update_map()` on the leader engine (`pool_check_upgrade_object_layout()` for a layout upgrade), passed to `ds_rebuild_schedule()`. `RB_OP_FAIL_RECLAIM`: the stable epoch of the failed rebuild (`rgt_stable_epoch`), passed by `rebuild_task_complete_schedule()`. `RB_OP_RECLAIM`: `max(rt_reclaim_epoch, d_hlc_get())` in `reclaim_eph_init()` | Seed: leader engine (pool service). `RB_OP_RECLAIM` bound: each VOS target independently | Seed: `rgt_reclaim_epoch` (leader), propagated as `rsi_reclaim_epoch` in scan RPCs to `rt_reclaim_epoch`. Effective bound: `rebuild_pool_reclaim_eph` (per-xstream `rebuild_pool_tls`) | `RB_OP_RECLAIM` / `RB_OP_FAIL_RECLAIM`: upper bound of `vos_discard()` in `obj_reclaim()` and of the object iteration in `rebuild_container_scan_cb()` |
 
 **Chronology of boundary establishment:**
 
-1. **Reclaim epoch** is seeded first — the leader engine calls `d_hlc_get()` when
-   scheduling the rebuild task (in `ds_rebuild_schedule`, pool service).
+1. **Reclaim epoch** is seeded first — the leader engine calls `d_hlc_get()` in
+   `pool_svc_update_map()` when the pool map update that triggers the rebuild is
+   committed, and passes it to `ds_rebuild_schedule()`. The `RB_OP_RECLAIM` that
+   follows a successful rebuild inherits it as `rt_reclaim_epoch`. (For a layout
+   upgrade the seed is taken in `pool_check_upgrade_object_layout()`.)
 2. **Rebuild fence** is established next — each target engine takes a local HLC
    snapshot during `rebuild_tgt_prepare()` (on XS-0) and propagates it to every VOS
    target (pool child) on that engine via `rebuild_prepare_one`.
@@ -91,10 +94,60 @@ essential for reasoning about rebuild correctness.
    engine's scan handler snapshots its local HLC and returns it in the collective
    reply. The leader aggregates the maximum and distributes it back to target engines
    via IV.
+4. **Effective reclaim bound** (`RB_OP_RECLAIM` after a successful rebuild that is not
+   a layout upgrade) is taken by the next task. The rebuild completes, and
+   `ds_pool_tgt_finish_rebuild()` commits the map version `obj_reclaim_ver` that the
+   reclaim runs at. The reclaim's scan then passes the global DTX resync barrier for
+   that version (§8). After that, each VOS target takes its local HLC in
+   `reclaim_eph_init()` and stores it in `rebuild_pool_reclaim_eph`.
 
 Because HLC advances monotonically: `reclaim_epoch < rebuild_fence < stable_epoch`
 (in practice; the ordering is guaranteed by the temporal sequence of `d_hlc_get()`
-calls across the workflow).
+calls across the workflow). The effective `RB_OP_RECLAIM` bound is taken after the
+preceding rebuild has completed, so it is also above that rebuild's stable epoch.
+
+> **Why `RB_OP_RECLAIM` does not stop at the seeded epoch (DAOS-20206):** during a
+> drain, reintegration or extension, the old (readable) location of a relocated
+> shard stays in the layout. It receives every update together with the new
+> location (`obj_layout_make_current()` adds the new location as a write peer).
+> Those updates are newer than the seeded reclaim epoch. Discarding only up to the
+> seed leaves them on the old location after it has left the layout. A later punch
+> does not reach them. If that target is later selected again for the same shard,
+> the stale records become live again: stale EC parity leads to `-DER_DATA_LOSS`
+> during rebuild, or to wrong data on a degraded read.
+>
+> Once a VOS target has `obj_reclaim_ver`, `obj_ioc_begin_lite()` rejects updates
+> from older maps with `-DER_STALE`. So every update of a shard that has left the
+> layout is older than the target's HLC. The global DTX resync barrier (§8)
+> guarantees the map version, because `ds_pool_tgt_map_update()` sets
+> `spc_map_version` on all targets before it starts DTX resync. If the version is
+> unexpectedly lower, `reclaim_eph_init()` fails the reclaim with `-DER_STALE` and
+> the reclaim is retried.
+>
+> A newer pool map can select the target again for a shard that is not in the
+> `obj_reclaim_ver` layout before the reclaim scan starts. In that case the
+> reclaim also discards that map's updates up to the bound. The newer map's
+> rebuild is queued after the reclaim (see the ordering rule in §7.1) and
+> migrates the whole shard up to its later stable epoch.
+>
+> An update can pass the map-version check before the target received
+> `obj_reclaim_ver` and be stored later (for example while it waits for a bulk
+> transfer), or be prepared but not yet committed when the reclaim scans. The
+> scan ignores uncommitted records (`DTX_IGNORE_UNCOMMITTED`) and does not see an
+> object whose first update it is. So for this reclaim
+> `rebuild_container_scan_cb()` waits, like the scan of a rebuild does for the
+> stable epoch, until the local stable epoch of the container
+> (`vos_cont_get_local_stable_epoch()`) reaches the bound: then everything below
+> the bound is committed or aborted on the target, and VOS does not accept a
+> modification with an older epoch any more. The wait is about the aggregation
+> gap, and shares the 600 seconds budget per target with the rebuild scan
+> (`spc_remaining_wait_time`); beyond it the reclaim fails with `-DER_TIMEDOUT`
+> and is retried.
+>
+> `RB_OP_FAIL_RECLAIM` and the reclaim after a layout upgrade
+> (`rt_new_layout_ver != 0`) keep the `rt_reclaim_epoch` sent by the leader, and
+> do not wait. For `RB_OP_FAIL_RECLAIM` that is the stable epoch of the failed
+> rebuild (§7.7), not the scheduling seed.
 
 > **Key distinction:** The rebuild fence is often confused with the stable epoch
 > because both appear in the aggregation path, but they are computed at different
@@ -427,6 +480,7 @@ Per-xstream per-pool scan-side state. Lives in `rebuild_tls.rebuild_pool_list`. 
 | `rebuild_tree_hdl` | In-memory btree handle of objects to-be-migrated (populated by `rebuild_scanner`, drained by `rebuild_objects_send_ult`). See §7.3. |
 | `rebuild_pool_obj_count` | Count of objects inserted into `rebuild_tree_hdl`. Contributes to the to-be-rebuilt denominator (§10.10). |
 | `rebuild_pool_reclaim_obj_count` | Count of objects processed during reclaim/fail_reclaim. |
+| `rebuild_pool_reclaim_eph` | Upper bound of the epochs discarded by reclaim/fail_reclaim on this xstream, and of the reclaim object iteration. Set by `reclaim_eph_init()` when the scan starts: the local HLC for `RB_OP_RECLAIM` after a successful non-upgrade rebuild, otherwise `rt_reclaim_epoch`. See §2.1. |
 | `rebuild_pool_ver` | Pool map version for this scan. |
 | `rebuild_pool_gen` | Generation for this scan. |
 | `rebuild_pool_leader_term` | Leader term for stale-detection. |
@@ -531,6 +585,8 @@ Each rebuild operation transitions through the following states, tracked in `rgt
 **Merge rule:** Before creating a new `rebuild_task`, the scheduler searches the existing queue for a task with matching `(pool_uuid, rebuild_op)` and compatible map version. A task may be merged into an existing one if no intermediate operation of a different type sits between them in the queue (see §7.2). Merging prevents O(n²) task proliferation during rapid successive engine/target failures.
 
 **Deferred scheduling:** A task with `dst_schedule_time == REBUILD_SCHEDULE_DELAY_INDEFINITE` (`UINT64_MAX`) is never dispatched directly. It is only eligible to be merged into a subsequent non-deferred task for the same pool. The primary use case for this is with pool property `self_heal:delay_rebuild`: engine/target failures that the administrator quickly fixes and follows with a direct reintegration to subsume the deferred original rebuild. This is also used when an `RB_OP_FAIL_RECLAIM` completes after a stopped rebuild: the original rebuild targets must not be lost, but should be subsumed by a subsequent fresh rebuild triggered by the admin (e.g., `pool rebuild start` or `pool reintegrate` command).
+
+**Ordering rule:** The tasks of a pool are queued in the order of their map version, so the one with the smaller version runs first. With the same version, a reclaim or fail-reclaim task goes before the other tasks.
 
 **Serialization rule:** Only one rebuild operation per pool may be in-flight at a time. If a task for pool P is already on `rg_running_list`, any new task for pool P waits on `rg_queue_list`.
 
@@ -1325,6 +1381,10 @@ Silent early-exit causes objects to be dropped without any error reaching `riv_s
 ### INV-7: Reclaim version correctness
 
 **`obj_reclaim_ver` must reflect the actual reclaim boundary. The return value of `ds_pool_tgt_finish_rebuild` must be checked.** **RB-04:** Return value unchecked in current implementation.
+
+### INV-8: Reclaim completeness for shards that left the layout
+
+**After the `RB_OP_RECLAIM` of a successful rebuild completes, a VOS target holds no record of an object shard that is not in the `obj_reclaim_ver` layout, including updates the target accepted while the rebuild was running.** This is enforced by the per-target bound from `reclaim_eph_init()` and by the wait for the local stable epoch to reach that bound before a container is scanned (DAOS-20206, §2.1).
 
 ---
 
