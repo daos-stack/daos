@@ -691,7 +691,8 @@ algorithms. At this time DAOS cannot configure the list of TLS 1.3 ciphersuites 
 [Go language's implementation of TLS 1.3](https://go.dev/blog/tls-cipher-suites#gos-cryptotls-and-cipher-suites).
 All ciphersuites are considered secure, but TLS 1.3 connections may automatically select ciphersuites
 not approved for some standards, such as CNSA 2.0. (Note: The Go team has 
-[a proposal to add a CNSA 2.0 compliance profile](https://github.com/golang/go/issues/81228).)
+[a proposal to add a CNSA 2.0 compliance profile](https://github.com/golang/go/issues/81228) as a
+feature for a later version of the language.)
 
 If a limited set of ciphersuites is needed for compliance, administrators have two options:
 - Use a reverse proxy or other external solution to force TLS 1.3 traffic to accepted ciphersuites.
@@ -703,9 +704,8 @@ If a limited set of ciphersuites is needed for compliance, administrators have t
 
 It is strongly recommended to allow DAOS components to use TLS 1.3.
 
-However, if the deployment requires backwards compatibility with older DAOS components or has
-compliance requirements that can only be satisfied by TLS 1.2, DAOS can be configured to force all
-connections to use TLS 1.2.
+However, if the deployment has compliance requirements that can only be satisfied by TLS 1.2, DAOS
+can be configured to force all connections to use TLS 1.2.
 
 In the `transport_config` block, set `force_tls_12` to `true` in all component configuration
 files.
