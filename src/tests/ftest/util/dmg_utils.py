@@ -461,6 +461,7 @@ class DmgCommand(DmgCommandBase):
         #                 "device_list": null,
         #                 "info": "",
         #                 "path": "/mnt/daos",
+        #                 "rank": 0,
         #                 "total_bytes": 17179869184,
         #                 "avail_bytes": 0
         #                 "usable_bytes": 0
