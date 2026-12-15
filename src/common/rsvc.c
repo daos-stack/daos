@@ -291,7 +291,7 @@ rsvc_client_process_hint(struct rsvc_client *client,
  * replicas have to fail again before the next report. Otherwise a caller whose refresh
  * fails, or gets the same replicas, would ask its source again for every RPC it retries,
  * instead of trying the replicas it has. It is a separate call for now, so that the other
- * users of rsvc_client_choose() keep their behaviour.
+ * users of rsvc_client_choose() keep their behavior.
  *
  * \param[in,out]	client	client state
  */
