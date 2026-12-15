@@ -182,12 +182,14 @@ alloc_prep_block(struct palloc_heap *heap, const struct memory_block *m,
  *
  * Returns 0 on success or an errno value on failure. ENOMEM indicates the
  * bucket has no suitable free space and the caller may retry from a different
- * bucket; any other value is a hard failure.
+ * bucket; any other value is a hard failure. With 'fastp' only space the class
+ * already has in the bucket is used.
  */
 static int
 palloc_reservation_try_mb(struct palloc_heap *heap, struct mbrt *mb, size_t size,
 			  palloc_constr constructor, void *arg, uint64_t extra_field,
-			  uint16_t object_flags, uint16_t class_id, struct dav_action_internal *out)
+			  uint16_t object_flags, uint16_t class_id, bool fastp,
+			  struct dav_action_internal *out)
 {
 	struct memory_block *new_block = &out->m;
 	struct alloc_class  *c;
@@ -225,7 +227,8 @@ palloc_reservation_try_mb(struct palloc_heap *heap, struct mbrt *mb, size_t size
 
 	b = mbrt_bucket_acquire(mb, c->id);
 
-	err = heap_get_bestfit_block(heap, b, new_block);
+	err = fastp ? heap_get_bestfit_block_fastp(heap, b, new_block)
+		    : heap_get_bestfit_block(heap, b, new_block);
 	if (err != 0)
 		goto out;
 
@@ -260,13 +263,80 @@ out:
 }
 
 /*
+ * palloc_reservation_try_alt_classes -- (internal) in the requested buckets,
+ *	allocate from the in-use class, other than 'class_id', that fits the
+ *	request with the least wastage.
+ *
+ * Returns 0 on success, ENOMEM if no alternate class could take the request,
+ * or another errno value on a hard failure.
+ */
+static int
+palloc_reservation_try_alt_classes(struct palloc_heap *heap, size_t size, palloc_constr constructor,
+				   void *arg, uint64_t extra_field, uint16_t object_flags,
+				   uint16_t class_id, struct umem_bucket_req *req,
+				   struct dav_action_internal *out)
+{
+	uint8_t        cand_ids[MAX_ALLOCATION_CLASSES];
+	const uint8_t *ids;
+	struct mbrt   *mb;
+	uint32_t       mb_id;
+	uint32_t       i;
+	int            ncand;
+	int            j;
+	int            err;
+
+	ncand = alloc_class_get_alt_list(heap_alloc_classes(heap, true), size, (uint8_t)class_id,
+					 cand_ids, &ids);
+
+	for (j = 0; j < ncand; j++) {
+		for (i = 0; i < req->ubr_bkt_cnt; i++) {
+			mb_id = req->ubr_bkt_ids[i];
+			if (mb_id == UMEM_DEFAULT_MBKT_ID)
+				break;
+
+			mb = heap_mbrt_get_mb(heap, mb_id);
+			if (!heap_mbrt_aclass_active(mb, ids[j]))
+				continue;
+
+			err =
+			    palloc_reservation_try_mb(heap, mb, size, constructor, arg, extra_field,
+						      object_flags, ids[j], true, out);
+			if (err != ENOMEM)
+				return err;
+		}
+	}
+
+	return ENOMEM;
+}
+
+/* NEMB utilization (percent) above which alt classes are tried before the NEMB */
+#define PALLOC_NEMB_ALT_CLASS_PCT 80
+
+/*
+ * palloc_nemb_usage_high -- (internal) true if the non-evictable bucket
+ *	utilization exceeds PALLOC_NEMB_ALT_CLASS_PCT.
+ */
+static bool
+palloc_nemb_usage_high(struct palloc_heap *heap)
+{
+	uint64_t allotted;
+	uint64_t maxsz;
+
+	if (heap_mbrt_getmb_usage(heap, UMEM_DEFAULT_MBKT_ID, &allotted, &maxsz) != 0 || maxsz == 0)
+		return false;
+
+	return allotted * 100 > maxsz * PALLOC_NEMB_ALT_CLASS_PCT;
+}
+
+/*
  * palloc_reservation_create -- creates a volatile reservation of a
  *	memory block.
  *
  * The requested evictable buckets are tried first in priority order, then the
  * spill-over evictable buckets (when the object may grow beyond the requested
  * set, or ubr_bkt_max == 0 as a temporary fix), and finally the non-evictable
- * bucket.
+ * bucket. A multi-bucket object that has used all its buckets first tries an
+ * alternate allocation class when the non-evictable bucket is under pressure.
  */
 static int
 palloc_reservation_create(struct palloc_heap *heap, size_t size, palloc_constr constructor,
@@ -303,7 +373,7 @@ palloc_reservation_create(struct palloc_heap *heap, size_t size, palloc_constr c
 		}
 
 		err = palloc_reservation_try_mb(heap, mb, size, constructor, arg, extra_field,
-						object_flags, class_id, out);
+						object_flags, class_id, false, out);
 		if (err == 0)
 			return 0;
 		if (err != ENOMEM) {
@@ -333,8 +403,9 @@ palloc_reservation_create(struct palloc_heap *heap, size_t size, palloc_constr c
 				return -1;
 			}
 
-			err = palloc_reservation_try_mb(heap, mb, size, constructor, arg,
-							extra_field, object_flags, class_id, out);
+			err =
+			    palloc_reservation_try_mb(heap, mb, size, constructor, arg, extra_field,
+						      object_flags, class_id, false, out);
 			if (err == 0)
 				return 0;
 			if (err != ENOMEM) {
@@ -342,6 +413,21 @@ palloc_reservation_create(struct palloc_heap *heap, size_t size, palloc_constr c
 				return -1;
 			}
 			heap_mbrt_log_alloc_failure(heap, mb_id);
+		}
+	}
+
+	/*
+	 * Multi-bucket object has used all its buckets and the NEMB is under
+	 * pressure: try an alternate allocation class before spilling to the NEMB.
+	 */
+	if (bkt_max != 0 && bkt_cnt > 1 && bkt_cnt >= bkt_max && palloc_nemb_usage_high(heap)) {
+		err = palloc_reservation_try_alt_classes(heap, size, constructor, arg, extra_field,
+							 object_flags, class_id, req, out);
+		if (err == 0)
+			return 0;
+		if (err != ENOMEM) {
+			errno = err;
+			return -1;
 		}
 	}
 
@@ -357,7 +443,7 @@ palloc_reservation_create(struct palloc_heap *heap, size_t size, palloc_constr c
 	}
 
 	err = palloc_reservation_try_mb(heap, mb, size, constructor, arg, extra_field, object_flags,
-					class_id, out);
+					class_id, false, out);
 	if (err == 0)
 		return 0;
 
