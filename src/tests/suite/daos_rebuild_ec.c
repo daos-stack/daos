@@ -2537,7 +2537,13 @@ rebuild_ec_fi_teardown(void **state)
  * the dkeys are written, DAOS_OBJ_UPDATE_HANG holds one update back on the spare until the
  * reclaim would be done, DAOS_FORCE_EC_AGG lets the aggregation drop the punched dkeys.
  */
-#define RSB_AGG_WAIT 60
+/*
+ * seconds for the aggregation to drop the punched dkeys: the EC aggregation, and then the
+ * VOS aggregation up to its boundary. Longer than the 30 s of the helper for the EC aggregation:
+ * with the punch still there the test does not fail, it passes without testing anything,
+ * as the punch is migrated to the spare and hides the stale parity.
+ */
+#define RSB_AGG_WAIT     60
 /* seconds for the scan of a rebuild to be done, with its migration held back */
 #define RSB_SCAN_WAIT    60
 /* seconds for a rebuild whose migration is released to be done (4 seconds seen) */
@@ -2813,9 +2819,8 @@ rsb_stale_copy(test_arg_t *arg)
 	if (!in_time)
 		fail_msg("the rebuild is not done %d seconds after its migration went on",
 			 RSB_REBUILD_WAIT);
+	/* pool query reports the rebuild in progress until its reclaim is done */
 	test_rebuild_wait(&arg, 1);
-	/* the reclaim after the rebuild */
-	sleep(30);
 
 	print_message("punch %s and %s, %d s for the aggregation to drop them\n", dkey2, held->dkey,
 		      RSB_AGG_WAIT);
