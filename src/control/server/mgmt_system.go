@@ -264,8 +264,12 @@ func (svc *mgmtSvc) join(ctx context.Context, req *mgmtpb.JoinReq, peerAddr *net
 			member.Rank, member.PrimaryFabricURI, member.SecondaryFabricURIs, joinResponse.PrevState, member.State)
 	}
 
+	checkMode, err := svc.checkerIsEnabled()
+	if err != nil {
+		return nil, err
+	}
 	joinState := mgmtpb.JoinResp_IN
-	if svc.checkerIsEnabled() {
+	if checkMode {
 		joinState = mgmtpb.JoinResp_CHECK
 	}
 	resp := &mgmtpb.JoinResp{
@@ -933,6 +937,16 @@ func newSystemStopFailedEvent(act, errs string) *events.RASEvent {
 		fmt.Sprintf("System shutdown failed during %q action, %s", act, errs), "")
 }
 
+func erroredRanks(results []*sharedpb.RankResult) *ranklist.RankSet {
+	failed := ranklist.NewRankSet()
+	for _, r := range results {
+		if r.Errored {
+			failed.Add(ranklist.Rank(r.Rank))
+		}
+	}
+	return failed
+}
+
 // processStopResp will raise failed event if the response results contain
 // errors, no event will be raised if user requested ranks or hosts that are
 // absent in the membership. Fanout response will then be converted to protouf.
@@ -968,14 +982,17 @@ func (svc *mgmtSvc) getFanout(req systemReq) (*fanoutRequest, *fanoutResponse, e
 	if forceReq, ok := req.(interface{ GetForce() bool }); ok {
 		force = forceReq.GetForce()
 	}
-	return &fanoutRequest{
-			Ranks:      hitRanks,
-			Force:      force,
-			FullSystem: len(ranklist.CheckRankMembership(hitRanks.Ranks(), allRanks)) == 0,
-		}, &fanoutResponse{
-			AbsentRanks: missRanks,
-			AbsentHosts: missHosts,
-		}, nil
+	fReq := &fanoutRequest{
+		Ranks:      hitRanks,
+		Force:      force,
+		FullSystem: len(ranklist.CheckRankMembership(hitRanks.Ranks(), allRanks)) == 0,
+	}
+	fResp := &fanoutResponse{
+		AbsentRanks: missRanks,
+		AbsentHosts: missHosts,
+	}
+
+	return fReq, fResp, nil
 }
 
 func (svc *mgmtSvc) getFanoutNoAdminExcluded(req systemReq, ignoreAdminExcluded bool) (*fanoutRequest, *fanoutResponse, error) {
@@ -1150,7 +1167,10 @@ func (svc *mgmtSvc) SystemStart(ctx context.Context, req *mgmtpb.SystemStartReq)
 		return nil, err
 	}
 
-	fReq.CheckMode = svc.checkerIsEnabled()
+	fReq.CheckMode, err = svc.checkerIsEnabled()
+	if err != nil {
+		return nil, err
+	}
 	fReq.Method = control.StartRanks
 	fResp, _, err = svc.rpcFanout(ctx, fReq, fResp, true)
 	if err != nil {
