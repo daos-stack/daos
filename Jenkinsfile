@@ -547,6 +547,10 @@ pipeline {
                      defaultValue: false,
                      description: 'Ignore any commit pragmas used to skip/run stages and rely ' +
                                   'solely on the build parameter settings')
+        booleanParam(name: 'CI_MD_ON_SSD_PHASE2_EXPERIMENT',
+                     defaultValue: true,
+                     description: 'Use a 25% default pool memory ratio in the Functional Hardware ' +
+                                  'Medium MD on SSD stage when supported by the test.')
         string(name: 'CI_SCONS_ARGS',
                defaultValue: '',
                description: 'Arguments for scons when building DAOS')

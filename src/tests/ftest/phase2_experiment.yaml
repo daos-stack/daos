@@ -1,0 +1,6 @@
+# Opt in with CI_MD_ON_SSD_PHASE2_EXPERIMENT for the hardware medium MD-on-SSD
+# stage, or pass this file to launch.py with --extra_yaml on MD-on-SSD storage.
+# The ratio is a default for compatible TestPool creates; explicit ratios,
+# legacy manual sizing, and pool creation outside TestPool are not overridden.
+phase2_experiment:
+  mem_ratio: 25
