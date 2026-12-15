@@ -82,9 +82,6 @@ class FaultCatalog:
         # add here if necessary
     ]
 
-    # template directory name for a run without any fault injected
-    NO_FAULT_NAME = "no_fault"
-
     # faults that are expected to return a non-zero exit code
     NON_ZERO_RC_FAULTS = [
         "DLCK_FAULT_CREATE_LOG_DIR",
@@ -376,12 +373,9 @@ class FaultInjectionTest:
         return None
 
     def run_fault(self, fault):
-        """Run one fault test; fault=None runs dlck without any fault injected."""
+        """Run one fault test."""
 
-        if fault is None:
-            fault_id, name = None, FaultCatalog.NO_FAULT_NAME
-        else:
-            fault_id, name = fault
+        fault_id, name = fault
         # skip faults that cannot run here
         skip_code = self._skip_code(name)
         if skip_code is not None:
