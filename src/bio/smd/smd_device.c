@@ -376,7 +376,8 @@ tgt_maps_device(uuid_t dev_id, uint32_t tgt_id, enum smd_dev_type st)
 }
 
 int
-smd_dev_prepare_missing(struct smd_dev_info *info, uint32_t tgt_id, unsigned int *roles)
+smd_dev_prepare_missing(struct smd_dev_info *info, uint32_t tgt_id, bool allow_fault,
+			unsigned int *roles)
 {
 	enum smd_dev_type st;
 	int               rc;
@@ -384,7 +385,8 @@ smd_dev_prepare_missing(struct smd_dev_info *info, uint32_t tgt_id, unsigned int
 	if (info->sdi_state != SMD_DEV_FAULTY) {
 		if (info->sdi_state != SMD_DEV_NORMAL)
 			return -DER_INVAL;
-		return -DER_NONEXIST;
+		if (!allow_fault)
+			return -DER_NONEXIST;
 	}
 
 	/* assign_roles() records every role of the SSD for each mapped target. */
@@ -402,6 +404,8 @@ smd_dev_prepare_missing(struct smd_dev_info *info, uint32_t tgt_id, unsigned int
 		return rc;
 	if (*roles == 0)
 		return -DER_NONEXIST;
+	if (info->sdi_state == SMD_DEV_NORMAL)
+		return smd_dev_set_state(info->sdi_id, SMD_DEV_FAULTY);
 	return 0;
 }
 

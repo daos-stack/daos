@@ -181,6 +181,7 @@ func TestRunnerNormalExit(t *testing.T) {
 	var gotArgs string
 	env := []string{
 		"FI_OFI_RXM_USE_SRX=1",
+		"DAOS_START_ON_MISSING_DEV=0",
 		"CRT_TIMEOUT=30",
 		"D_INTERFACE=qib0",
 		"D_LOG_MASK=DEBUG,MGMT=DEBUG,RPC=ERR,MEM=ERR",

@@ -519,19 +519,19 @@ ut_missing_device(void **state)
 	assert_rc_equal(smd_dev_add_tgt(wal, tgt, SMD_DEV_TYPE_WAL, NULL), 0);
 
 	assert_rc_equal(smd_dev_get_by_tgt(tgt, SMD_DEV_TYPE_DATA, &info), 0);
-	assert_rc_equal(smd_dev_prepare_missing(info, tgt, &roles), -DER_NONEXIST);
+	assert_rc_equal(smd_dev_prepare_missing(info, tgt, false, &roles), -DER_NONEXIST);
 	smd_dev_free_info(info);
 
 	assert_rc_equal(smd_dev_get_by_id(missing, &info), 0);
 	assert_int_equal(info->sdi_state, SMD_DEV_NORMAL);
+	assert_rc_equal(smd_dev_prepare_missing(info, tgt, true, &roles), 0);
+	assert_int_equal(roles, NVME_ROLE_DATA | NVME_ROLE_META);
 	smd_dev_free_info(info);
 
-	/* The administrator marked the SSD faulty before shutting the engine down. */
-	assert_rc_equal(smd_dev_set_state(missing, SMD_DEV_FAULTY), 0);
+	/* The next restart no longer needs the opt-in, and replace must preserve the WAL. */
 	assert_rc_equal(smd_dev_get_by_id(missing, &info), 0);
 	assert_int_equal(info->sdi_state, SMD_DEV_FAULTY);
-	assert_rc_equal(smd_dev_prepare_missing(info, tgt, &roles), 0);
-	assert_int_equal(roles, NVME_ROLE_DATA | NVME_ROLE_META);
+	assert_rc_equal(smd_dev_prepare_missing(info, tgt, false, &roles), 0);
 	smd_dev_free_info(info);
 	assert_rc_equal(smd_dev_replace(missing, replacement, roles, NULL), 0);
 	assert_rc_equal(smd_dev_get_by_tgt(tgt, SMD_DEV_TYPE_META, &info), 0);

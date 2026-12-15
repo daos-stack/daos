@@ -65,7 +65,7 @@ severity, message, description, and cause.
 | swim\_rank\_dead| STATE\_CHANGE| NOTICE| SWIM rank marked as dead.| The SWIM protocol has detected the specified rank is unresponsive.| A remote DAOS engine has become unresponsive.|
 | system\_start\_failed| INFO\_ONLY| ERROR| System startup failed, <errors\>| Indicates that a user initiated controlled startup failed. <errors\> shows which ranks failed.| Ranks failed to start.|
 | system\_stop\_failed| INFO\_ONLY| ERROR| System shutdown failed during <action\> action, <errors\>  | Indicates that a user initiated controlled shutdown failed. <action\> identifies the failing shutdown action and <errors\> shows which ranks failed.| Ranks failed to stop.|
-| device\_set\_faulty| INFO\_ONLY| NOTICE or ERROR| Device: <uuid\> set faulty / Device: <uuid\> set faulty failed: <rc\> / Device: <uuid\> auto faulty detect / Device: <uuid\> auto faulty detect failed: <rc\> | Indicates that a device has either been explicitly automatically set as faulty. Device UUID specified in event data. | Either DMG set nvme-faulty command was used to explicitly set device as faulty or an error threshold was reached on a device which has triggered an auto faulty reaction. |
+| device\_set\_faulty| INFO\_ONLY| NOTICE or ERROR| Device: <uuid\> set faulty / Device: <uuid\> set faulty failed: <rc\> / Device: <uuid\> auto faulty detect / Device: <uuid\> auto faulty detect failed: <rc\> / Device: <uuid\> missing at startup, marked FAULTY | Indicates that a device was explicitly or automatically marked faulty, or that the operation failed. | An administrator used `dmg storage set nvme-faulty`, an error threshold was reached, or a device was missing at startup with `start_on_missing_dev` enabled. |
 | device\_media\_error| INFO\_ONLY| ERROR| Device: <uuid\> <error-type\> error logged from tgt\_id:<idx\> | Indicates that a device media error has been detected for a specific target. The error type could be unmap, write, read or checksum (csum). Device UUID and target ID specified in event data. | Media error occurred on backing device. |
 | device\_unplugged| INFO\_ONLY| NOTICE or ERROR| Device: <uuid\> unplugged / Device: <uuid\> [model:<model\>, serial:<serial\>] for target:<idx\> type:<type\> is unplugged | The ERROR variant is raised at engine startup when the device assigned to a target is not found. If a device unknown to SMD is present, device\_smd\_stale is raised as well. See [Missing SSDs at startup](#missing-ssds-at-startup). | NVMe SSD removed, replaced or inaccessible. |
 | device\_plugged| INFO\_ONLY| NOTICE| Detected hot plugged device: <bdev-name\> | Indicates device was physically inserted into host. | NVMe SSD physically added to host. |
@@ -578,9 +578,22 @@ boro-11
 
 When a formatted engine restarts, it checks the SSD UUIDs recorded in its server
 metadata (SMD). If a missing SSD was already marked `FAULTY`, the engine can
-start without it. If it was `NORMAL`, startup fails without changing its state.
-This recovery path does not apply to initial formatting or
-[SysXS device failures](#sysxs-device-failure-recovery).
+start without it. If it was `NORMAL`, startup fails by default so you can
+correct a configuration or connection problem without rebuilding targets.
+
+To mark missing `NORMAL` SSDs `FAULTY` automatically on restart, set this
+top-level option in `daos_server.yml`:
+
+```yaml
+start_on_missing_dev: true
+```
+
+This setting applies to all engines on the server, not to initial formatting
+or [SysXS device failures](#sysxs-device-failure-recovery). It persists the
+fault in SMD and triggers exclusion and rebuild of the affected pool targets.
+A configuration error can therefore cause a rebuild. Disabling the option
+later does not clear the fault. Capacity and performance may be reduced until
+the SSD is replaced.
 
 Keep the superblock and SMD intact, even if the SSD was swapped while the
 engine was stopped. Use `dmg storage query list-devices` to identify the old

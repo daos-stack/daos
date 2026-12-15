@@ -66,6 +66,7 @@ type Server struct {
 	DisableVFIO        bool                      `yaml:"disable_vfio"`
 	DisableVMD         *bool                     `yaml:"disable_vmd"`
 	DisableHotplug     *bool                     `yaml:"disable_hotplug"`
+	StartOnMissingDev  bool                      `yaml:"start_on_missing_dev,omitempty"`
 	NrHugepages        int                       `yaml:"nr_hugepages"`        // total for all engines
 	SystemRamReserved  int                       `yaml:"system_ram_reserved"` // total for all engines
 	DisableHugepages   bool                      `yaml:"disable_hugepages"`
@@ -208,6 +209,7 @@ func (cfg *Server) updateServerConfig(cfgPtr **engine.Config) {
 	engineCfg.SystemName = cfg.SystemName
 	engineCfg.SocketDir = cfg.SocketDir
 	engineCfg.Modules = cfg.Modules
+	engineCfg.Storage.StartOnMissingDev = cfg.StartOnMissingDev
 	engineCfg.Storage.EnableHotplug = true
 	if cfg.DisableHotplug != nil && *cfg.DisableHotplug {
 		engineCfg.Storage.EnableHotplug = false

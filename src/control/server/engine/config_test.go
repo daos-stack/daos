@@ -747,6 +747,7 @@ func TestConfig_ToCmdVals(t *testing.T) {
 		"D_LOG_MASK=" + logMask,
 		"CRT_TIMEOUT=" + strconv.FormatUint(uint64(crtTimeout), 10),
 		"FI_OFI_RXM_USE_SRX=0",
+		"DAOS_START_ON_MISSING_DEV=0",
 	}
 
 	gotArgs, err := cfg.CmdLineArgs()
@@ -1078,6 +1079,7 @@ func TestConfig_EnvVarConflict(t *testing.T) {
 				"D_LOG_MASK=" + tc.expEnvMask,
 				"CRT_TIMEOUT=0",
 				"FI_OFI_RXM_USE_SRX=1",
+				"DAOS_START_ON_MISSING_DEV=0",
 			}
 
 			gotEnv, err := cfg.CmdLineEnv()

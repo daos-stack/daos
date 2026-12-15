@@ -1361,18 +1361,19 @@ func (si *SpdkIobuf) IsEmpty() bool {
 
 // Config defines engine storage.
 type Config struct {
-	ControlMetadata  ControlMetadata `yaml:"-"` // inherited from server
-	KernelConfigPath string          `yaml:"-"` // inherited from server
-	EngineIdx        uint            `yaml:"-"`
-	Tiers            TierConfigs     `yaml:"storage" cmdLongFlag:"--storage_tiers,nonzero" cmdShortFlag:"-T,nonzero"`
-	ConfigOutputPath string          `yaml:"-" cmdLongFlag:"--nvme" cmdShortFlag:"-n"`
-	VosEnv           string          `yaml:"-" cmdEnv:"VOS_BDEV_CLASS"`
-	EnableHotplug    bool            `yaml:"-"`
-	NumaNodeIndex    uint            `yaml:"-"`
-	AccelProps       AccelProps      `yaml:"acceleration,omitempty"`
-	SpdkRpcSrvProps  SpdkRpcServer   `yaml:"spdk_rpc_server,omitempty"`
-	AutoFaultyProps  BdevAutoFaulty  `yaml:"bdev_auto_faulty,omitempty"`
-	SpdkIobufProps   SpdkIobuf       `yaml:"spdk_iobuf,omitempty"`
+	ControlMetadata   ControlMetadata `yaml:"-"` // inherited from server
+	KernelConfigPath  string          `yaml:"-"` // inherited from server
+	EngineIdx         uint            `yaml:"-"`
+	Tiers             TierConfigs     `yaml:"storage" cmdLongFlag:"--storage_tiers,nonzero" cmdShortFlag:"-T,nonzero"`
+	ConfigOutputPath  string          `yaml:"-" cmdLongFlag:"--nvme" cmdShortFlag:"-n"`
+	VosEnv            string          `yaml:"-" cmdEnv:"VOS_BDEV_CLASS"`
+	EnableHotplug     bool            `yaml:"-"`
+	StartOnMissingDev bool            `yaml:"-" cmdEnv:"DAOS_START_ON_MISSING_DEV,intBool"`
+	NumaNodeIndex     uint            `yaml:"-"`
+	AccelProps        AccelProps      `yaml:"acceleration,omitempty"`
+	SpdkRpcSrvProps   SpdkRpcServer   `yaml:"spdk_rpc_server,omitempty"`
+	AutoFaultyProps   BdevAutoFaulty  `yaml:"bdev_auto_faulty,omitempty"`
+	SpdkIobufProps    SpdkIobuf       `yaml:"spdk_iobuf,omitempty"`
 }
 
 // SetNUMAAffinity enables the assignment of NUMA affinity to tier configs.

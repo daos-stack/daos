@@ -183,6 +183,17 @@
 #disable_hotplug: true
 #
 #
+## Start a formatted engine with missing NVMe SSDs
+#
+## Missing SSDs already marked FAULTY are tolerated. Set this to true to
+## also mark missing NORMAL SSDs FAULTY and exclude their targets. A
+## configuration error can therefore trigger rebuild. This does not apply
+## to SSDs used by the system xstream (SysXS).
+#
+## default: false
+#start_on_missing_dev: false
+#
+#
 ## Use Hyperthreads
 #
 ## When Hyperthreading is enabled and supported on the system, this parameter

@@ -1720,6 +1720,18 @@ func TestServerConfig_Parsing(t *testing.T) {
 			outTxt:      "access_points: [foo.com]",
 			expParseErr: errors.New(msgAPsMSReps),
 		},
+		"start_on_missing_dev applies to all engines": {
+			inTxt:  "start_on_missing_dev: false",
+			outTxt: "start_on_missing_dev: true",
+			expCheck: func(c *Server) error {
+				for i, e := range c.Engines {
+					if val, err := e.GetEnvVar("DAOS_START_ON_MISSING_DEV"); err != nil || val != "1" {
+						return errors.Errorf("engine %d: expected start_on_missing_dev enabled, got %q (%v)", i, val, err)
+					}
+				}
+				return nil
+			},
+		},
 		"enable_hotplug and disable_hotplug both set": {
 			inTxt:          "disable_hugepages: false",
 			outTxt:         "enable_hotplug: true",

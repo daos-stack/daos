@@ -88,6 +88,7 @@ struct bio_nvme_data {
 	/* When using SPDK primary mode, specifies memory allocation in MB */
 	int			 bd_mem_size;
 	unsigned int		 bd_nvme_roles;
+	bool                     bd_start_on_missing_dev;
 	bool			 bd_started;
 	bool			 bd_bypass_health_collect;
 	/* Setting to enable SPDK JSON-RPC server */
@@ -258,6 +259,7 @@ bio_nvme_init_ext(const char *nvme_conf, int numa_node, unsigned int mem_size,
 	int		 rc, fd;
 	unsigned int     size_mb = BIO_DMA_CHUNK_MB, io_timeout_secs = 0;
 	unsigned int     cluster_mb = DAOS_DEFAULT_CLUSTER_MB;
+	unsigned int     start_on_missing_dev = 0;
 
 	if (tgt_nr <= 0) {
 		D_ERROR("tgt_nr: %u should be > 0\n", tgt_nr);
@@ -275,6 +277,8 @@ bio_nvme_init_ext(const char *nvme_conf, int numa_node, unsigned int mem_size,
 	nvme_glb.bd_init_xs               = NULL;
 	nvme_glb.bd_nvme_conf = NULL;
 	nvme_glb.bd_bypass_health_collect = bypass_health_collect;
+	d_getenv_uint("DAOS_START_ON_MISSING_DEV", &start_on_missing_dev);
+	nvme_glb.bd_start_on_missing_dev = start_on_missing_dev == 1;
 	nvme_glb.bd_enable_rpc_srv = false;
 	nvme_glb.bd_rpc_srv_addr = NULL;
 	D_INIT_LIST_HEAD(&nvme_glb.bd_bdevs);
@@ -1495,13 +1499,19 @@ restore_missing_bdev(struct smd_dev_info *info, int tgt_id, struct bio_bdev **ou
 	if (dev == NULL)
 		return -DER_NOMEM;
 
-	rc = smd_dev_prepare_missing(info, tgt_id, &dev->bb_roles);
+	rc =
+	    smd_dev_prepare_missing(info, tgt_id, nvme_glb.bd_start_on_missing_dev, &dev->bb_roles);
 	if (rc) {
 		DL_ERROR(rc, "Cannot start with missing %s device " DF_UUID,
 			 smd_dev_stat2str(info->sdi_state), DP_UUID(info->sdi_id));
 		D_FREE(dev);
 		return rc;
 	}
+	if (info->sdi_state == SMD_DEV_NORMAL)
+		ras_notify_eventf(RAS_DEVICE_SET_FAULTY, RAS_TYPE_INFO, RAS_SEV_NOTICE, NULL, NULL,
+				  NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+				  "Device: " DF_UUID " missing at startup, marked FAULTY",
+				  DP_UUID(info->sdi_id));
 
 	if (!bio_nvme_configured(SMD_DEV_TYPE_META))
 		dev->bb_roles = 0;
@@ -1844,13 +1854,13 @@ bio_xsctxt_init_by_config(struct common_cp_arg *cp_arg, bool self_polling)
 	size_t                     json_data_size;
 	int                        count, rc;
 
-	/* Only relax attachment on a restart with known FAULTY devices. */
+	/* Keep initial format and standalone tools strict, even with the opt-in. */
 	if (!self_polling) {
 		rc = smd_dev_list(&devices, &count);
 		if (rc)
 			return rc;
 		d_list_for_each_entry_safe(info, tmp, &devices, sdi_link) {
-			if (info->sdi_state == SMD_DEV_FAULTY)
+			if (info->sdi_state == SMD_DEV_FAULTY || nvme_glb.bd_start_on_missing_dev)
 				allow_missing = true;
 			d_list_del(&info->sdi_link);
 			smd_dev_free_info(info);

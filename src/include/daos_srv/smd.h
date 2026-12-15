@@ -119,9 +119,13 @@ int smd_dev_del_tgt(uuid_t dev_id, uint32_t tgt_id, enum smd_dev_type smd_type);
  */
 int smd_dev_set_state(uuid_t dev_id, enum smd_dev_state state);
 
-/** Recover a missing FAULTY device's roles without modifying SMD. */
+/** Recover a missing device's roles from its target mapping at startup. A NORMAL
+ * device must be explicitly allowed to transition to FAULTY. The caller's
+ * snapshot retains the original state.
+ */
 int
-smd_dev_prepare_missing(struct smd_dev_info *info, uint32_t tgt_id, unsigned int *roles);
+smd_dev_prepare_missing(struct smd_dev_info *info, uint32_t tgt_id, bool allow_fault,
+			unsigned int *roles);
 
 /**
  * Get NVMe device info, caller is responsible to free @dev_info
