@@ -941,18 +941,157 @@ func TestControl_AutoConfig_remoteVMD(t *testing.T) {
 	}
 }
 
+func TestControl_AutoConfig_providerScopedSSDPlacement(t *testing.T) {
+	hs := &HostStorage{
+		ScmNamespaces: storage.ScmNamespaces{
+			storage.MockScmNamespace(0),
+			storage.MockScmNamespace(1),
+		},
+		NvmeDevices: storage.NvmeControllers{
+			{PciAddr: "850505:01:00.0", SocketID: 1},
+			{PciAddr: "d70505:05:00.0", SocketID: 1},
+		},
+		SysMemInfo: MockSysMemInfo(),
+	}
+	hf := &HostFabric{
+		NumaCount:    2,
+		CoresPerNuma: 26,
+		Interfaces: []*HostFabricInterface{
+			{
+				Provider: "ofi+tcp", Device: "eth0", NumaNode: 0,
+				Priority: 0, NetDevClass: hardware.Ether,
+			},
+			{
+				Provider: "ucx+tcp", Device: "eth1", NumaNode: 1,
+				Priority: 1, NetDevClass: hardware.Ether,
+			},
+		},
+	}
+
+	for name, tc := range map[string]struct {
+		netProvider  string
+		wantIface    string
+		wantProvider string
+		wantNuma     uint
+	}{
+		"explicit provider allows remote SSDs": {
+			netProvider:  "ofi+tcp",
+			wantIface:    "eth0",
+			wantProvider: "ofi+tcp",
+			wantNuma:     0,
+		},
+		"unspecified provider prefers local SSDs": {
+			wantIface:    "eth1",
+			wantProvider: "ucx+tcp",
+			wantNuma:     1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			req := ConfGenerateReq{
+				Log: log, NrEngines: 1, NetClass: hardware.Ether,
+				NetProvider: tc.netProvider, MgmtSvcReplicas: []string{"localhost"},
+				AllowNumaImbalance: true,
+			}
+			resp, err := ConfGenerate(req, DefaultEngineCfg, hf, hs)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			test.AssertEqual(t, 1, len(resp.Engines), "engine count")
+			ec := resp.Engines[0]
+			test.AssertEqual(t, tc.wantNuma, *ec.PinnedNumaNode, "engine NUMA node")
+			test.AssertEqual(t, tc.wantIface, ec.Fabric.Interface, "fabric interface")
+			test.AssertEqual(t, tc.wantProvider, ec.Fabric.Provider, "fabric provider")
+			test.AssertEqual(t, []string{fmt.Sprintf("/dev/pmem%d", tc.wantNuma)},
+				ec.Storage.Tiers[0].Scm.DeviceList, "SCM devices")
+			test.AssertEqual(t, []string{"0000:85:05.5", "0000:d7:05.5"},
+				ec.Storage.Tiers[1].Bdev.DeviceList.Devices(), "VMD domains")
+		})
+	}
+}
+
+func TestControl_AutoConfig_needsSSDRedistribution_providerScoped(t *testing.T) {
+	hs := &HostStorage{
+		ScmNamespaces: storage.ScmNamespaces{
+			storage.MockScmNamespace(0),
+			storage.MockScmNamespace(1),
+			storage.MockScmNamespace(2),
+		},
+		NvmeDevices: storage.NvmeControllers{
+			{PciAddr: test.MockPCIAddr(0), SocketID: 0},
+			{PciAddr: test.MockPCIAddr(2), SocketID: 2},
+		},
+		SysMemInfo: MockSysMemInfo(),
+	}
+	hf := &HostFabric{
+		NumaCount:    3,
+		CoresPerNuma: 26,
+		Interfaces: []*HostFabricInterface{
+			{
+				Provider: "ofi+tcp", Device: "eth0", NumaNode: 0,
+				Priority: 0, NetDevClass: hardware.Ether,
+			},
+			{
+				Provider: "ofi+tcp", Device: "eth1", NumaNode: 1,
+				Priority: 0, NetDevClass: hardware.Ether,
+			},
+			{
+				Provider: "ucx+tcp", Device: "eth2", NumaNode: 2,
+				Priority: 0, NetDevClass: hardware.Ether,
+			},
+		},
+	}
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+	req := ConfGenerateReq{
+		Log: log, NetClass: hardware.Ether, NrEngines: 2,
+		MgmtSvcReplicas: []string{"localhost"}, AllowNumaImbalance: true,
+	}
+
+	resp, err := ConfGenerate(req, DefaultEngineCfg, hf, hs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	test.AssertEqual(t, 2, len(resp.Engines), "engine count")
+	test.AssertEqual(t, []uint{0, 1}, []uint{
+		*resp.Engines[0].PinnedNumaNode,
+		*resp.Engines[1].PinnedNumaNode,
+	}, "engine NUMA nodes")
+	for i, ec := range resp.Engines {
+		test.AssertEqual(t, "ofi+tcp", ec.Fabric.Provider, "fabric provider")
+		test.AssertEqual(t, fmt.Sprintf("eth%d", i), ec.Fabric.Interface, "fabric interface")
+		test.AssertEqual(t, []string{test.MockPCIAddr(int32(i * 2))},
+			ec.Storage.Tiers[1].Bdev.DeviceList.Devices(), "local SSD assignment")
+	}
+}
+
+func TestControl_AutoConfig_lowestCommonNrSSDs(t *testing.T) {
+	got, err := lowestCommonNrSSDs([]int{0, 1}, numaSSDsMap{
+		1: hardware.MustNewPCIAddressSet(test.MockPCIAddr(1)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	test.AssertEqual(t, 0, got, "minimum includes node missing from SSD map")
+}
+
 func TestControl_AutoConfig_filterDevicesByAffinity(t *testing.T) {
 	singlePMemMap := numaSCMsMap{0: []string{"/dev/pmem0"}}
 
 	for name, tc := range map[string]struct {
-		nrEngines  int
-		scmOnly    bool
-		sd         storageDetails
-		nd         networkDetails
-		expErr     error
-		expNumaSet []int          // set of numa nodes (by-ID) to be used for engine configs
-		expSD      storageDetails // expected details after updates
-		expND      networkDetails
+		nrEngines          int
+		scmOnly            bool
+		allowNumaImbalance bool
+		sd                 storageDetails
+		nd                 networkDetails
+		expErr             error
+		expNumaSet         []int          // set of numa nodes (by-ID) to be used for engine configs
+		expSD              storageDetails // expected details after updates
+		expND              networkDetails
 	}{
 		"nr engines unset; zero numa count": {
 			expErr: errNoNuma,
@@ -998,8 +1137,9 @@ func TestControl_AutoConfig_filterDevicesByAffinity(t *testing.T) {
 			expErr: errors.New(errInsufNrProvGroups),
 		},
 		"missing ssds; nvme disabled; matching fabric": {
-			nrEngines: 1,
-			scmOnly:   true,
+			nrEngines:          1,
+			scmOnly:            true,
+			allowNumaImbalance: true,
 			sd: storageDetails{
 				NumaSCMs: numaSCMsMap{
 					0: []string{"/dev/pmem0"},
@@ -1322,9 +1462,10 @@ func TestControl_AutoConfig_filterDevicesByAffinity(t *testing.T) {
 			defer test.ShowBufferOnFailure(t, buf)
 
 			req := ConfGenerateReq{
-				Log:       log,
-				NrEngines: tc.nrEngines,
-				SCMOnly:   tc.scmOnly,
+				Log:                log,
+				NrEngines:          tc.nrEngines,
+				SCMOnly:            tc.scmOnly,
+				AllowNumaImbalance: tc.allowNumaImbalance,
 			}
 
 			gotNumaSet, gotErr := filterDevicesByAffinity(req, &tc.nd, &tc.sd)
