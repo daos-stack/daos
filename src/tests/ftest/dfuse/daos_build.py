@@ -119,9 +119,15 @@ def run_build_test(self, cache_mode, il_lib=None):
     repo_distro = re.sub(r"([A-Za-z])(?=\d)", r"\1-", distro, count=1).replace('leap', 'sl')
     disable_distro = f"daos-stack-deps-{repo_distro}-stable-local-artifactory"
 
+    revision = __get_daos_build_checkout(self)
+    checkout = f'git -C {build_dir} checkout {revision}'
+    if re.fullmatch(r'[0-9a-f]{40}', revision):
+        # Fork PR heads are reachable via refs/pull, but a normal clone does not fetch them.
+        checkout = f'git -C {build_dir} fetch origin {revision} && {checkout}'
+
     cmds = [f'{sys.executable} -m venv {mount_dir}/venv',
             f'git clone https://github.com/daos-stack/daos.git {build_dir}',
-            f'git -C {build_dir} checkout {__get_daos_build_checkout(self)}',
+            checkout,
             f'git -C {build_dir} submodule update --init --recursive',
             f'sudo dnf config-manager --set-disabled {disable_distro}',
             f'cp {build_dir}/utils/scripts/install-{distro}.sh /tmp/install.sh',
