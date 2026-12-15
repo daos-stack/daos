@@ -705,7 +705,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         iterations = self.params.get("iterations", '/run/ior_perf/*')
 
         # Disable the aggregation
-        # self.pool.set_property("reclaim", "disabled")
+        self.pool.set_property("reclaim", "disabled")
 
         # Write the IOR Baseline and get the Read BW for later comparison.
         self.log.info(self.pool.pool_percentage_used())
