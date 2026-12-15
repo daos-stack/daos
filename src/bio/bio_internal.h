@@ -720,6 +720,9 @@ bio_set_power_mgmt(struct bio_xs_context *ctxt, const char *bdev_name);
 
 /* bio_config.c */
 int
+bio_read_restart_config(const char *path, void **json, size_t *size,
+			struct d_string_buffer_t *attach);
+int
 bio_add_allowed_alloc(const char *nvme_conf, struct spdk_env_opts *opts, int *roles,
 		      bool *vmd_enabled);
 int

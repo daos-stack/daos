@@ -26,6 +26,7 @@ import (
 	sysprov "github.com/daos-stack/daos/src/control/provider/system"
 	"github.com/daos-stack/daos/src/control/server/engine"
 	"github.com/daos-stack/daos/src/control/server/storage"
+	"github.com/daos-stack/daos/src/control/server/storage/bdev"
 	"github.com/daos-stack/daos/src/control/server/storage/scm"
 )
 
@@ -370,9 +371,12 @@ func TestIOEngineInstance_awaitStorageReady(t *testing.T) {
 			WithScmMountPoint(mnt).
 			WithScmDeviceList(dev),
 	)
+	nvmeCfg := engine.MockConfig().WithStorage(dcpmCfg.Storage.Tiers[0],
+		storage.NewTierConfig().WithStorageClass("nvme").WithBdevDeviceList(test.MockPCIAddr(1)))
 
 	for name, tc := range map[string]struct {
 		engineStarted   bool
+		scanErr         error
 		storageCfg      *storage.Config
 		fsStr           string
 		fsErr           error
@@ -399,6 +403,22 @@ func TestIOEngineInstance_awaitStorageReady(t *testing.T) {
 			fsStr:     "ext4",
 			isMounted: true,
 			expNoWait: true,
+		},
+		"formatted engine defers missing NVMe device to SMD": {
+			storageCfg: &nvmeCfg.Storage,
+			sbSet:      true,
+			fsStr:      "ext4",
+			isMounted:  true,
+			scanErr:    storage.FaultBdevNotFound(false, test.MockPCIAddr(1)),
+			expNoWait:  true,
+		},
+		"formatted engine fails on other NVMe scan errors": {
+			storageCfg: &nvmeCfg.Storage,
+			sbSet:      true,
+			fsStr:      "ext4",
+			isMounted:  true,
+			scanErr:    errors.New("discovery failed"),
+			expErr:     errors.New("discovery failed"),
 		},
 		"no need to format and superblock set; mount fails": {
 			fsStr:      "ext4",
@@ -520,7 +540,7 @@ func TestIOEngineInstance_awaitStorageReady(t *testing.T) {
 			mp := storage.NewProvider(log, 0, tc.storageCfg,
 				sysprov.NewMockSysProvider(log, &msc),
 				scm.NewMockProvider(log, &smbc, &msc),
-				nil, mmp)
+				bdev.NewMockProvider(log, &bdev.MockBackendConfig{ScanErr: tc.scanErr}), mmp)
 			engine := NewEngineInstance(log, mp, nil, runner, nil)
 
 			engine.setIndex(tc.engineIndex)

@@ -73,7 +73,7 @@ struct ds_pool {
 	ABT_mutex		sp_mutex;
 	ABT_cond                 sp_fetch_hdls_cond;
 	struct ds_iv_ns		*sp_iv_ns;
-	uint32_t		*sp_states;	/* pool child state array */
+	ATOMIC uint32_t         *sp_states; /* pool child states read by the SSD owner */
 
 	/* Used for EC aggregation epoch reporting */
 	d_list_t		sp_ec_ephs_list;
@@ -190,7 +190,7 @@ struct ds_pool_child {
 	uint64_t                 spc_no_storage : 1; /* The pool shard has no storage. */
 
 	uint32_t	spc_reint_mode;
-	uint32_t	*spc_state;	/* Pointer to ds_pool->sp_states[i] */
+	ATOMIC uint32_t         *spc_state; /* Pointer to ds_pool->sp_states[i] */
 	/**
 	 * Per-pool per-module metrics, see ${modname}_pool_metrics for the
 	 * actual structure. Initialized only for modules that specified a

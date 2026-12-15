@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2016-2025 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -118,6 +118,10 @@ int smd_dev_del_tgt(uuid_t dev_id, uint32_t tgt_id, enum smd_dev_type smd_type);
  * \return		Zero on success, negative value on error
  */
 int smd_dev_set_state(uuid_t dev_id, enum smd_dev_state state);
+
+/** Recover a missing FAULTY device's roles without modifying SMD. */
+int
+smd_dev_prepare_missing(struct smd_dev_info *info, uint32_t tgt_id, unsigned int *roles);
 
 /**
  * Get NVMe device info, caller is responsible to free @dev_info

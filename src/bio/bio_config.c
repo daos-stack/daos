@@ -609,6 +609,81 @@ decode_subsystem_configs(struct spdk_json_val *json_val, struct json_config_ctx 
 	return 0;
 }
 
+/* SPDK's stop_on_error applies to a whole config, not individual RPCs. On restart,
+ * isolate device attachment so an absent SSD doesn't suppress errors from other
+ * methods (in particular bdev_nvme_set_hotplug). Only edit the in-memory copy.
+ */
+int
+bio_read_restart_config(const char *path, void **json, size_t *size,
+			struct d_string_buffer_t *attach)
+{
+	struct json_config_ctx ctx = {};
+	struct spdk_json_val  *ss, *entry, *method;
+	char                  *dst, *end;
+	bool                   first = true;
+	int                    rc;
+
+	rc = read_config(path, &ctx);
+	if (rc)
+		return rc;
+	rc = spdk_json_find_array(ctx.values, "subsystems", NULL, &ctx.subsystems);
+	if (rc)
+		D_GOTO(out, rc = -DER_INVAL);
+
+	for (ss = spdk_json_array_first(ctx.subsystems); ss; ss = spdk_json_next(ss)) {
+		rc = decode_subsystem_configs(ss, &ctx);
+		if (rc)
+			goto out;
+		if (spdk_json_strequal(ctx.subsystem_name, "bdev"))
+			break;
+	}
+	if (!ss || !ctx.config_it)
+		D_GOTO(out, rc = -DER_INVAL);
+
+	/* Compact the remaining bdev array in place, preserving all other subsystems. */
+	dst = ctx.config_it->start;
+	end = ctx.config[spdk_json_val_len(ctx.config) - 1].start;
+	for (entry = ctx.config_it; entry; entry = spdk_json_next(entry)) {
+		char *start = entry->start;
+		char *last  = entry[spdk_json_val_len(entry) - 1].start;
+		int   len   = last - start + 1;
+
+		if (spdk_json_find_string(entry, "method", NULL, &method))
+			D_GOTO(out, rc = -DER_INVAL);
+		if (spdk_json_strequal(method, NVME_CONF_ATTACH_CONTROLLER) ||
+		    spdk_json_strequal(method, NVME_CONF_AIO_CREATE)) {
+			const char *prefix =
+			    "{\"subsystems\":[{\"subsystem\":\"bdev\",\"config\":[";
+
+			rc = d_write_string_buffer(attach, "%s%.*s", attach->str ? "," : prefix,
+						   len, start);
+			if (rc)
+				goto out;
+			continue;
+		}
+		if (!first)
+			*dst++ = ',';
+		memmove(dst, start, len);
+		dst += len;
+		first = false;
+	}
+	memset(dst, ' ', end - dst);
+	if (attach->str) {
+		rc = d_write_string_buffer(attach, "]}]}");
+		if (rc)
+			goto out;
+	}
+	*json = ctx.json_data;
+	*size = ctx.json_data_size;
+out:
+	D_FREE(ctx.values);
+	if (rc) {
+		D_FREE(ctx.json_data);
+		d_free_string(attach);
+	}
+	return rc;
+}
+
 static int
 add_bdevs_to_opts(struct json_config_ctx *ctx, struct spdk_json_val *bdev_ss, bool vmd_enabled,
 		  struct spdk_env_opts *opts)

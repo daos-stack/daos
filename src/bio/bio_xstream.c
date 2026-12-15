@@ -568,6 +568,7 @@ struct subsystem_init_arg {
 	struct common_cp_arg *cp_arg;
 	void                 *json_data;
 	ssize_t               json_data_size;
+	struct d_string_buffer_t attach;
 };
 
 static void
@@ -575,6 +576,7 @@ subsys_init_cb(int rc, void *arg)
 {
 	struct subsystem_init_arg *init_arg = arg;
 
+	d_free_string(&init_arg->attach);
 	if (init_arg->json_data != NULL) {
 		free(init_arg->json_data);
 		init_arg->json_data = NULL;
@@ -778,7 +780,7 @@ lookup_dev_by_name(const char *bdev_name)
 	struct bio_bdev	*d_bdev;
 
 	d_list_for_each_entry(d_bdev, &nvme_glb.bd_bdevs, bb_link) {
-		if (strcmp(d_bdev->bb_name, bdev_name) == 0)
+		if (d_bdev->bb_name && strcmp(d_bdev->bb_name, bdev_name) == 0)
 			return d_bdev;
 	}
 	return NULL;
@@ -1052,9 +1054,12 @@ create_bio_bdev(struct bio_xs_context *ctxt, const char *bdev_name, unsigned int
 		/* Old device is plugged back */
 		D_INFO("Device "DF_UUID" is plugged back\n", DP_UUID(bs_uuid));
 
-		if (old_dev->bb_desc != NULL) {
-			D_INFO("Device "DF_UUID"(%s) isn't torndown\n",
-			       DP_UUID(old_dev->bb_uuid), old_dev->bb_name);
+		/* A device missing at startup has no descriptor even during exclusion. */
+		if (old_dev->bb_desc != NULL ||
+		    (old_dev->bb_blobstore &&
+		     old_dev->bb_blobstore->bb_state != BIO_BS_STATE_OUT)) {
+			D_INFO("Device " DF_UUID "(%s) isn't torndown\n", DP_UUID(old_dev->bb_uuid),
+			       bdev_name);
 			destroy_bio_bdev(d_bdev);
 		} else {
 			D_ASSERT(old_dev->bb_removed);
@@ -1089,11 +1094,6 @@ init_bio_bdevs(struct bio_xs_context *ctxt)
 	int rc = 0;
 
 	D_ASSERT(!is_server_started());
-	if (spdk_bdev_first() == NULL) {
-		D_ERROR("No SPDK bdevs found!\n");
-		return -DER_NONEXIST;
-	}
-
 	for (bdev = spdk_bdev_first(); bdev != NULL; bdev = spdk_bdev_next(bdev)) {
 		if (nvme_glb.bd_bdev_class != get_bdev_type(bdev))
 			continue;
@@ -1296,12 +1296,13 @@ choose_device(int tgt_id, enum smd_dev_type st)
 	int			 lowest_tgt_cnt = 1 << 30, rc;
 	struct smd_dev_info	*dev_info = NULL;
 
-	D_ASSERT(!d_list_empty(&nvme_glb.bd_bdevs));
 	/*
 	 * Traverse the list and return the device with the least amount of
 	 * mapped targets.
 	 */
 	d_list_for_each_entry(d_bdev, &nvme_glb.bd_bdevs, bb_link) {
+		if (d_bdev->bb_removed)
+			continue;
 		/* Find the initial target count per device */
 		if (!d_bdev->bb_tgt_cnt_init) {
 			rc = smd_dev_get_by_id(d_bdev->bb_uuid, &dev_info);
@@ -1472,8 +1473,49 @@ notify_smd_stale(struct smd_dev_info *dev_info, int tgt_id, enum smd_dev_type st
 			  DP_UUID(dev_info->sdi_id), tgt_id, st, DP_UUID(new_bdev->bb_uuid));
 }
 
-static struct bio_bdev *
-assign_xs_bdev(struct bio_xs_context *ctxt, int tgt_id, enum smd_dev_type st,
+/* Recreate the same in-memory device that would remain after an online removal. All
+ * xstreams assigned to this UUID must share its blobstore for subsequent replacement.
+ */
+static int
+restore_missing_bdev(struct smd_dev_info *info, int tgt_id, struct bio_bdev **out)
+{
+	struct bio_bdev *dev;
+	int              i, rc;
+
+	/* The system xstream cannot run without its RDB storage. */
+	for (i = 0; i < info->sdi_tgt_cnt; i++) {
+		if (info->sdi_tgts[i] == BIO_SYS_TGT_ID) {
+			D_ERROR("Missing device " DF_UUID " hosts the system target\n",
+				DP_UUID(info->sdi_id));
+			return -DER_NONEXIST;
+		}
+	}
+
+	D_ALLOC_PTR(dev);
+	if (dev == NULL)
+		return -DER_NOMEM;
+
+	rc = smd_dev_prepare_missing(info, tgt_id, &dev->bb_roles);
+	if (rc) {
+		DL_ERROR(rc, "Cannot start with missing %s device " DF_UUID,
+			 smd_dev_stat2str(info->sdi_state), DP_UUID(info->sdi_id));
+		D_FREE(dev);
+		return rc;
+	}
+
+	if (!bio_nvme_configured(SMD_DEV_TYPE_META))
+		dev->bb_roles = 0;
+	uuid_copy(dev->bb_uuid, info->sdi_id);
+	dev->bb_removed      = 1;
+	dev->bb_tgt_cnt      = info->sdi_tgt_cnt;
+	dev->bb_tgt_cnt_init = 1;
+	d_list_add_tail(&dev->bb_link, &nvme_glb.bd_bdevs);
+	*out = dev;
+	return 0;
+}
+
+static int
+assign_xs_bdev(struct bio_xs_context *ctxt, int tgt_id, enum smd_dev_type st, struct bio_bdev **out,
 	       unsigned int *dev_state)
 {
 	struct bio_bdev		*d_bdev;
@@ -1486,35 +1528,27 @@ assign_xs_bdev(struct bio_xs_context *ctxt, int tgt_id, enum smd_dev_type st,
 		d_bdev = choose_device(tgt_id, st);
 		if (d_bdev == NULL) {
 			D_ERROR("Failed to choose bdev for tgt:%u type:%u\n", tgt_id, st);
-			return NULL;
+			return -DER_NONEXIST;
 		}
 
 		rc = assign_roles(d_bdev, tgt_id);
 		if (rc) {
 			D_ERROR("Failed to assign roles. "DF_RC"\n", DP_RC(rc));
-			return NULL;
+			return rc;
 		}
 
-		return d_bdev;
+		*out = d_bdev;
+		return 0;
 	} else if (rc) {
 		D_ERROR("Failed to get device info for tgt:%u type:%u, "DF_RC"\n",
 			tgt_id, st, DP_RC(rc));
-		return NULL;
+		return rc;
 	}
 
 	D_ASSERT(dev_info != NULL);
 	*dev_state = dev_info->sdi_state;
-	/*
-	 * Two cases leading to the inconsistency between SMD information and
-	 * in-memory bio_bdev list:
-	 * 1. The SMD data is stale (server started with new SSD/Target
-	 *    configuration but old SMD data are not erased) or corrupted.
-	 * 2. The device is not plugged.
-	 *
-	 * We can't reliably differentiate these two cases, so let's report the device as unplugged,
-	 * plus a stale SMD if a replacement device is present (see notify_smd_stale()), and abort
-	 * starting, which makes the engine exit. Then ask admin to plug the device or fix the SMD
-	 * manually.
+	/* A replacement and an unplugged SSD are indistinguishable. Never assign a new
+	 * device over an existing mapping without an explicit replacement request.
 	 */
 	d_bdev = lookup_dev_by_id(dev_info->sdi_id);
 	if (d_bdev == NULL) {
@@ -1525,10 +1559,17 @@ assign_xs_bdev(struct bio_xs_context *ctxt, int tgt_id, enum smd_dev_type st,
 				  DP_UUID(dev_info->sdi_id), dev_info->sdi_model,
 				  dev_info->sdi_serial, tgt_id, st);
 		notify_smd_stale(dev_info, tgt_id, st);
+		if (ctxt->bxc_self_polling)
+			rc = -DER_NONEXIST;
+		else
+			rc = restore_missing_bdev(dev_info, tgt_id, &d_bdev);
+		if (rc == 0)
+			*dev_state = SMD_DEV_FAULTY;
 	}
 	smd_dev_free_info(dev_info);
 
-	return d_bdev;
+	*out = d_bdev;
+	return rc;
 }
 
 static int
@@ -1543,23 +1584,17 @@ init_xs_blobstore_ctxt(struct bio_xs_context *ctxt, int tgt_id, enum smd_dev_typ
 
 	D_ASSERT(ctxt->bxc_xs_blobstores[st] == NULL);
 
-	if (d_list_empty(&nvme_glb.bd_bdevs)) {
-		D_ERROR("No available SPDK bdevs, please check whether "
-			"VOS_BDEV_CLASS is set properly.\n");
-		return -DER_UNINIT;
-	}
-
 	ctxt->bxc_xs_blobstores[st] = alloc_xs_blobstore();
 	if (ctxt->bxc_xs_blobstores[st] == NULL) {
 		D_ERROR("Failed to allocate memory for xs blobstore\n");
 		return -DER_NOMEM;
 	}
 
-	d_bdev = assign_xs_bdev(ctxt, tgt_id, st, &dev_state);
-	if (d_bdev == NULL)
-		return -DER_NONEXIST;
+	rc = assign_xs_bdev(ctxt, tgt_id, st, &d_bdev, &dev_state);
+	if (rc)
+		return rc;
 
-	D_ASSERT(d_bdev->bb_name != NULL);
+	D_ASSERT(d_bdev->bb_name != NULL || d_bdev->bb_removed);
 	/*
 	 * If no bbs (BIO blobstore) is attached to the device, attach one and
 	 * set current xstream as bbs owner.
@@ -1601,8 +1636,12 @@ init_xs_blobstore_ctxt(struct bio_xs_context *ctxt, int tgt_id, enum smd_dev_typ
 			return rc;
 		}
 
-		if (bbs->bb_state == BIO_BS_STATE_OUT)
+		if (bbs->bb_state == BIO_BS_STATE_OUT) {
+			/* Run the usual exclusion reaction once all xstreams have started. */
+			if (d_bdev->bb_removed)
+				bbs->bb_state = BIO_BS_STATE_FAULTY;
 			return 0;
+		}
 
 		/* Load blobstore with bstype specified for sanity check */
 		bs = load_blobstore(ctxt, d_bdev->bb_name, &d_bdev->bb_uuid,
@@ -1615,7 +1654,7 @@ init_xs_blobstore_ctxt(struct bio_xs_context *ctxt, int tgt_id, enum smd_dev_typ
 			tgt_id, ctxt, d_bdev->bb_name);
 	}
 
-	if (bbs->bb_state == BIO_BS_STATE_OUT)
+	if (bbs->bb_state != BIO_BS_STATE_NORMAL)
 		return 0;
 
 	/* Open IO channel for current xstream */
@@ -1750,21 +1789,37 @@ bio_xsctxt_free(struct bio_xs_context *ctxt)
 }
 
 static void
-subsystem_init_cb(int rc, void *arg)
+load_runtime_config_cb(int rc, void *arg)
 {
-	struct subsystem_init_arg *init_arg;
+	struct subsystem_init_arg *init_arg = arg;
 
 	if (rc) {
 		subsys_init_cb(rc, arg);
 		return;
 	}
 
-	init_arg = arg;
-
-	/* Set RUNTIME state and load config again for RUNTIME methods */
-	spdk_rpc_set_state(SPDK_RPC_RUNTIME);
 	spdk_subsystem_load_config(init_arg->json_data, init_arg->json_data_size, subsys_init_cb,
 				   init_arg, true);
+}
+
+static void
+subsystem_init_cb(int rc, void *arg)
+{
+	struct subsystem_init_arg *init_arg = arg;
+
+	if (rc) {
+		subsys_init_cb(rc, arg);
+		return;
+	}
+
+	spdk_rpc_set_state(SPDK_RPC_RUNTIME);
+	if (init_arg->attach.str) {
+		/* Try every device before enabling hotplug. SMD checks the resulting UUIDs. */
+		spdk_subsystem_load_config(init_arg->attach.str, init_arg->attach.str_size,
+					   load_runtime_config_cb, init_arg, false);
+		return;
+	}
+	load_runtime_config_cb(0, arg);
 }
 
 static void
@@ -1780,16 +1835,45 @@ load_config_cb(int rc, void *arg)
 }
 
 static int
-bio_xsctxt_init_by_config(struct common_cp_arg *cp_arg)
+bio_xsctxt_init_by_config(struct common_cp_arg *cp_arg, bool self_polling)
 {
 	struct subsystem_init_arg *init_arg;
-	void                      *json_data;
+	struct smd_dev_info       *info, *tmp;
+	D_LIST_HEAD(devices);
+	bool                       allow_missing = false;
 	size_t                     json_data_size;
+	int                        count, rc;
 
-	json_data = spdk_posix_file_load_from_name(nvme_glb.bd_nvme_conf, &json_data_size);
-	if (json_data == NULL) {
-		D_ERROR("failed to load nvme conf %s\n", nvme_glb.bd_nvme_conf);
+	/* Only relax attachment on a restart with known FAULTY devices. */
+	if (!self_polling) {
+		rc = smd_dev_list(&devices, &count);
+		if (rc)
+			return rc;
+		d_list_for_each_entry_safe(info, tmp, &devices, sdi_link) {
+			if (info->sdi_state == SMD_DEV_FAULTY)
+				allow_missing = true;
+			d_list_del(&info->sdi_link);
+			smd_dev_free_info(info);
+		}
+	}
+
+	D_ALLOC_PTR(init_arg);
+	if (init_arg == NULL)
 		return -DER_NOMEM;
+	if (allow_missing) {
+		rc = bio_read_restart_config(nvme_glb.bd_nvme_conf, &init_arg->json_data,
+					     &json_data_size, &init_arg->attach);
+		if (rc) {
+			D_FREE(init_arg);
+			return rc;
+		}
+	} else {
+		init_arg->json_data =
+		    spdk_posix_file_load_from_name(nvme_glb.bd_nvme_conf, &json_data_size);
+		if (!init_arg->json_data) {
+			D_FREE(init_arg);
+			return -DER_NOMEM;
+		}
 	}
 
 	/**
@@ -1805,17 +1889,10 @@ bio_xsctxt_init_by_config(struct common_cp_arg *cp_arg)
 	 */
 	spdk_rpc_set_state(SPDK_RPC_STARTUP);
 
-	D_ALLOC_PTR(init_arg);
-	if (init_arg == NULL) {
-		free(json_data);
-		return -DER_NOMEM;
-	}
-
 	init_arg->cp_arg         = cp_arg;
-	init_arg->json_data      = json_data;
 	init_arg->json_data_size = (ssize_t)json_data_size;
-	spdk_subsystem_load_config(json_data, (ssize_t)json_data_size, load_config_cb, init_arg,
-				   true);
+	spdk_subsystem_load_config(init_arg->json_data, init_arg->json_data_size, load_config_cb,
+				   init_arg, true);
 	return 0;
 }
 
@@ -1882,7 +1959,7 @@ bio_xsctxt_alloc(struct bio_xs_context **pctxt, int tgt_id, bool self_polling)
 
 		/* Initialize all registered subsystems: bdev, vmd, copy. */
 		common_prep_arg(&cp_arg);
-		rc = bio_xsctxt_init_by_config(&cp_arg);
+		rc = bio_xsctxt_init_by_config(&cp_arg, self_polling);
 		if (rc != 0) {
 			D_ERROR("failed to load nvme conf %s\n", nvme_glb.bd_nvme_conf);
 			goto out;

@@ -1835,6 +1835,8 @@ manage_targets(int *tgt_ids, int tgt_cnt, d_list_t *pool_list, bool start)
 	return ret;
 }
 
+ATOMIC bool ds_pool_setup_done;
+
 static int
 nvme_reaction(int *tgt_ids, int tgt_cnt, bool reint)
 {
@@ -1845,6 +1847,12 @@ nvme_reaction(int *tgt_ids, int tgt_cnt, bool reint)
 
 	D_ASSERT(tgt_cnt > 0);
 	D_ASSERT(tgt_ids != NULL);
+
+	/* BIO can detect a missing SSD before pool children exist. Retry after setup,
+	 * otherwise check_pool_targets() would mistake those pools for stale SMD entries.
+	 */
+	if (!atomic_load(&ds_pool_setup_done))
+		return 1;
 
 	for (i = 0; i < tgt_cnt; i++) {
 		if (tgt_ids[i] == BIO_SYS_TGT_ID) {

@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2018-2023 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -359,13 +359,10 @@ smd_dev_list(d_list_t *dev_list, int *devs)
 }
 
 static int
-tgt_need_replace(uuid_t old_id, uint32_t tgt_id, unsigned int old_roles, enum smd_dev_type st)
+tgt_maps_device(uuid_t dev_id, uint32_t tgt_id, enum smd_dev_type st)
 {
 	struct d_uuid assigned;
 	int           rc;
-
-	if (old_roles)
-		return (old_roles & smd_dev_type2role(st));
 
 	rc = smd_db_fetch(TABLE_TGTS[st], &tgt_id, sizeof(tgt_id), &assigned, sizeof(assigned));
 	if (rc == -DER_NONEXIST) {
@@ -375,7 +372,37 @@ tgt_need_replace(uuid_t old_id, uint32_t tgt_id, unsigned int old_roles, enum sm
 		return rc;
 	}
 
-	return uuid_compare(old_id, assigned.uuid) == 0 ? 1 : 0;
+	return uuid_compare(dev_id, assigned.uuid) == 0 ? 1 : 0;
+}
+
+int
+smd_dev_prepare_missing(struct smd_dev_info *info, uint32_t tgt_id, unsigned int *roles)
+{
+	enum smd_dev_type st;
+	int               rc;
+
+	if (info->sdi_state != SMD_DEV_FAULTY) {
+		if (info->sdi_state != SMD_DEV_NORMAL)
+			return -DER_INVAL;
+		return -DER_NONEXIST;
+	}
+
+	/* assign_roles() records every role of the SSD for each mapped target. */
+	*roles = 0;
+	smd_db_lock();
+	for (st = SMD_DEV_TYPE_DATA; st < SMD_DEV_TYPE_MAX; st++) {
+		rc = tgt_maps_device(info->sdi_id, tgt_id, st);
+		if (rc < 0)
+			break;
+		if (rc)
+			*roles |= smd_dev_type2role(st);
+	}
+	smd_db_unlock();
+	if (rc < 0)
+		return rc;
+	if (*roles == 0)
+		return -DER_NONEXIST;
+	return 0;
 }
 
 /*
@@ -479,7 +506,8 @@ smd_dev_replace(uuid_t old_id, uuid_t new_id, unsigned int old_roles, struct nvm
 		uint32_t tgt_id = dev.sd_tgts[i];
 
 		for (st = SMD_DEV_TYPE_DATA; st < SMD_DEV_TYPE_MAX; st++) {
-			rc = tgt_need_replace(old_id, tgt_id, old_roles, st);
+			rc = old_roles ? (old_roles & smd_dev_type2role(st))
+				       : tgt_maps_device(old_id, tgt_id, st);
 			if (rc < 0)
 				goto tx_end;
 			else if (rc == 0)

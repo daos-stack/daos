@@ -216,6 +216,13 @@ func (ei *EngineInstance) awaitStorageReady(ctx context.Context) error {
 				ei.log.Debugf("%s: checking bdev config", msgIdx)
 
 				ctrlrs, err := getEngineBdevCtrlrs(ctx, ei)
+				if fault.IsFaultCode(err, code.BdevNotFound) {
+					// Only the engine can tell whether a missing SSD is already
+					// FAULTY in SMD. Never regenerate the config from a partial scan.
+					ei.log.Noticef("%s: %s; deferring to engine SMD checks", msgIdx, err)
+					_, err = ei.storage.ReadNvmeConfig(ctx)
+					return err
+				}
 				if err != nil {
 					return err
 				}

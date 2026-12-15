@@ -270,6 +270,7 @@ int
 ds_pool_transfer_map_buf(struct ds_pool_map_bc *map_bc, crt_rpc_t *rpc, crt_bulk_t remote_bulk,
 			 uint32_t *required_buf_size);
 extern struct bio_reaction_ops nvme_reaction_ops;
+extern ATOMIC bool             ds_pool_setup_done;
 
 /*
  * srv_iv.c

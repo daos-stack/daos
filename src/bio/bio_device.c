@@ -1043,7 +1043,7 @@ dev_uuid2pci_addr(struct spdk_pci_addr *pci_addr, uuid_t dev_uuid)
 		return -DER_INVAL;
 
 	d_bdev = lookup_dev_by_id(dev_uuid);
-	if (d_bdev == NULL) {
+	if (d_bdev == NULL || d_bdev->bb_removed) {
 		D_ERROR("Failed to find dev "DF_UUID"\n", DP_UUID(dev_uuid));
 		return -DER_NONEXIST;
 	}

@@ -964,7 +964,7 @@ bio_init_health_monitoring(struct bio_blobstore *bb, char *bdev_name)
 	int				 rc;
 
 	D_ASSERT(bb != NULL);
-	D_ASSERT(bdev_name != NULL);
+	D_ASSERT(bdev_name != NULL || bb->bb_state == BIO_BS_STATE_OUT);
 
 	if (bypass_health_collect())
 		return 0;

@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2018-2025 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -503,10 +503,50 @@ ut_dev_replace(void **state)
 	}
 }
 
+static void
+ut_missing_device(void **state)
+{
+	struct smd_dev_info *info;
+	uuid_t               missing, wal, replacement;
+	unsigned int         roles;
+	uint32_t             tgt = 6;
+
+	uuid_generate(missing);
+	uuid_generate(wal);
+	uuid_generate(replacement);
+	assert_rc_equal(smd_dev_add_tgt(missing, tgt, SMD_DEV_TYPE_DATA, NULL), 0);
+	assert_rc_equal(smd_dev_add_tgt(missing, tgt, SMD_DEV_TYPE_META, NULL), 0);
+	assert_rc_equal(smd_dev_add_tgt(wal, tgt, SMD_DEV_TYPE_WAL, NULL), 0);
+
+	assert_rc_equal(smd_dev_get_by_tgt(tgt, SMD_DEV_TYPE_DATA, &info), 0);
+	assert_rc_equal(smd_dev_prepare_missing(info, tgt, &roles), -DER_NONEXIST);
+	smd_dev_free_info(info);
+
+	assert_rc_equal(smd_dev_get_by_id(missing, &info), 0);
+	assert_int_equal(info->sdi_state, SMD_DEV_NORMAL);
+	smd_dev_free_info(info);
+
+	/* The administrator marked the SSD faulty before shutting the engine down. */
+	assert_rc_equal(smd_dev_set_state(missing, SMD_DEV_FAULTY), 0);
+	assert_rc_equal(smd_dev_get_by_id(missing, &info), 0);
+	assert_int_equal(info->sdi_state, SMD_DEV_FAULTY);
+	assert_rc_equal(smd_dev_prepare_missing(info, tgt, &roles), 0);
+	assert_int_equal(roles, NVME_ROLE_DATA | NVME_ROLE_META);
+	smd_dev_free_info(info);
+	assert_rc_equal(smd_dev_replace(missing, replacement, roles, NULL), 0);
+	assert_rc_equal(smd_dev_get_by_tgt(tgt, SMD_DEV_TYPE_META, &info), 0);
+	assert_true(uuid_compare(info->sdi_id, replacement) == 0);
+	smd_dev_free_info(info);
+	assert_rc_equal(smd_dev_get_by_tgt(tgt, SMD_DEV_TYPE_WAL, &info), 0);
+	assert_true(uuid_compare(info->sdi_id, wal) == 0);
+	smd_dev_free_info(info);
+}
+
 static const struct CMUnitTest smd_uts[] = {
-	{ "smd_ut_device", ut_device, NULL, NULL},
-	{ "smd_ut_pool", ut_pool, NULL, NULL},
-	{ "smd_ut_dev_replace", ut_dev_replace, NULL, NULL},
+    {"smd_ut_device", ut_device, NULL, NULL},
+    {"smd_ut_pool", ut_pool, NULL, NULL},
+    {"smd_ut_dev_replace", ut_dev_replace, NULL, NULL},
+    {"smd_ut_missing_device", ut_missing_device, NULL, NULL},
 };
 
 static void

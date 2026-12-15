@@ -132,10 +132,14 @@ setup(void)
 
 	if (!engine_in_check()) {
 		d_getenv_bool("DAOS_START_POOLS", &start);
-		if (start)
-			return ds_pool_start_all();
+		if (start) {
+			rc = ds_pool_start_all();
+			if (rc)
+				return rc;
+		}
 	}
 
+	atomic_store(&ds_pool_setup_done, true);
 	return 0;
 }
 
@@ -144,6 +148,7 @@ cleanup(void)
 {
 	int rc;
 
+	atomic_store(&ds_pool_setup_done, false);
 	rc = ds_pool_stop_all();
 	if (rc)
 		D_ERROR("Stop pools failed. "DF_RC"\n", DP_RC(rc));

@@ -286,10 +286,9 @@ start_flush_ult(struct ds_pool_child *child)
 uint32_t
 ds_pool_child_state(uuid_t pool_uuid, uint32_t tgt_id)
 {
-	struct dss_module_info	*info = dss_get_module_info();
 	struct ds_pool_child	*child;
 
-	D_ASSERT(info->dmi_tgt_id < dss_tgt_nr);
+	D_ASSERT(tgt_id < dss_tgt_nr);
 	child = pool_child_lookup_noref(pool_uuid);
 	if (child == NULL) {
 		D_ERROR(DF_UUID": Pool child isn't found.\n", DP_UUID(pool_uuid));
@@ -297,7 +296,7 @@ ds_pool_child_state(uuid_t pool_uuid, uint32_t tgt_id)
 	}
 
 	D_ASSERT(child->spc_pool != NULL);
-	return child->spc_pool->sp_states[info->dmi_tgt_id];
+	return atomic_load(&child->spc_pool->sp_states[tgt_id]);
 }
 
 static void
@@ -772,8 +771,11 @@ pool_child_add_one(void *varg)
 	if (rc) {
 		DL_CDEBUG(rc == -DER_NVME_IO, DLOG_WARN, DLOG_ERR, rc,
 			  DF_UUID": Pool start failed.", DP_UUID(child->spc_uuid));
+		/* Keep the stopped child for target exclusion and recreation after SSD
+		 * replacement, just as if the SSD had failed while the pool was open.
+		 */
 		if (rc == -DER_NVME_IO)
-			rc = 0;
+			return 0;
 		pool_child_free(child);
 	}
 

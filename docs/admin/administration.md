@@ -67,13 +67,13 @@ severity, message, description, and cause.
 | system\_stop\_failed| INFO\_ONLY| ERROR| System shutdown failed during <action\> action, <errors\>  | Indicates that a user initiated controlled shutdown failed. <action\> identifies the failing shutdown action and <errors\> shows which ranks failed.| Ranks failed to stop.|
 | device\_set\_faulty| INFO\_ONLY| NOTICE or ERROR| Device: <uuid\> set faulty / Device: <uuid\> set faulty failed: <rc\> / Device: <uuid\> auto faulty detect / Device: <uuid\> auto faulty detect failed: <rc\> | Indicates that a device has either been explicitly automatically set as faulty. Device UUID specified in event data. | Either DMG set nvme-faulty command was used to explicitly set device as faulty or an error threshold was reached on a device which has triggered an auto faulty reaction. |
 | device\_media\_error| INFO\_ONLY| ERROR| Device: <uuid\> <error-type\> error logged from tgt\_id:<idx\> | Indicates that a device media error has been detected for a specific target. The error type could be unmap, write, read or checksum (csum). Device UUID and target ID specified in event data. | Media error occurred on backing device. |
-| device\_unplugged| INFO\_ONLY| NOTICE or ERROR| Device: <uuid\> unplugged / Device: <uuid\> [model:<model\>, serial:<serial\>] for target:<idx\> type:<type\> is unplugged | Indicates device was physically removed from host. The ERROR variant is raised at engine start-up when the device assigned to a target is not found, after which the engine aborts its start-up and exits. If a device unknown to SMD is present, device\_smd\_stale is raised as well. | NVMe SSD physically removed from host. |
+| device\_unplugged| INFO\_ONLY| NOTICE or ERROR| Device: <uuid\> unplugged / Device: <uuid\> [model:<model\>, serial:<serial\>] for target:<idx\> type:<type\> is unplugged | The ERROR variant is raised at engine startup when the device assigned to a target is not found. If a device unknown to SMD is present, device\_smd\_stale is raised as well. See [Missing SSDs at startup](#missing-ssds-at-startup). | NVMe SSD removed, replaced or inaccessible. |
 | device\_plugged| INFO\_ONLY| NOTICE| Detected hot plugged device: <bdev-name\> | Indicates device was physically inserted into host. | NVMe SSD physically added to host. |
 | device\_replace| INFO\_ONLY| NOTICE or ERROR| Replaced device: <uuid\> with device: <uuid\> [failed: <rc\>] | Indicates that a faulty device was replaced with a new device and if the operation failed. The old and new device IDs as well as any non-zero return code are specified in the event data. | Device was replaced using DMG nvme replace command. |
 | system\_fabric\_provider\_changed| INFO\_ONLY| NOTICE| System fabric provider has changed: <old-provider\> -> <new-provider\>| Indicates that the system-wide fabric provider has been updated. No other specific information is included in event data.| A system-wide fabric provider change has been intentionally applied to all joined ranks.|
 | device\_link\_speed\_changed| INFO\_ONLY| NOTICE or WARNING| NVMe PCIe device at <pci-address\> port-<idx\>: link speed changed to <transfer-rate\> (max <transfer-rate\>)| Indicates that an NVMe device link speed has changed. The negotiated and maximum device link speeds are indicated in the event message field and the severity is set to warning if the negotiated speed is not at maximum capability (and notice level severity if at maximum). No other specific information is included in the event data.| Either device link speed was previously downgraded and has returned to maximum or link speed has downgraded to a value that is less than its maximum capability.|
 | device\_link\_width\_changed| INFO\_ONLY| NOTICE or WARNING| NVMe PCIe device at <pci-address\> port-<idx\>: link width changed to <pcie-link-lanes\> (max <pcie-link-lanes\>)| Indicates that an NVMe device link width has changed. The negotiated and maximum device link widths are indicated in the event message field and the severity is set to warning if the negotiated width is not at maximum capability (and notice level severity if at maximum). No other specific information is included in the event data.| Either device link width was previously downgraded and has returned to maximum or link width has downgraded to a value that is less than its maximum capability.|
-| device\_smd\_stale| INFO\_ONLY| ERROR| SMD stale: dev <uuid\> (tgt:<idx\> type:<type\>) replaced by <uuid\> / SMD stale: dev <uuid\> (tgt:<idx\> type:<type\>), <count\> unassigned devices present | Indicates that at engine start-up the device assigned to target <idx\> in SMD (first UUID) is missing while devices unknown to SMD are present, so the SMD entry is likely stale. The unknown device (second UUID) is named only when there is one; otherwise their <count\> is given. <type\> is 0 (data), 1 (meta) or 2 (WAL). Raised together with device\_unplugged, before the engine exits. | NVMe SSD was replaced (or the engine's configured SSDs were changed) while the engine was not running, without updating the engine's SMD. |
+| device\_smd\_stale| INFO\_ONLY| ERROR| SMD stale: dev <uuid\> (tgt:<idx\> type:<type\>) replaced by <uuid\> / SMD stale: dev <uuid\> (tgt:<idx\> type:<type\>), <count\> unassigned devices present | Indicates that at engine start-up the device assigned to target <idx\> in SMD (first UUID) is missing while devices unknown to SMD are present, so the SMD entry is likely stale. The unknown device (second UUID) is named only when there is one; otherwise their <count\> is given. <type\> is 0 (data), 1 (meta) or 2 (WAL). Raised together with device\_unplugged. | NVMe SSD was replaced (or the engine's configured SSDs were changed) while the engine was not running, without updating the engine's SMD. |
 | device\_led\_set| INFO\_ONLY| NOTICE| LED on device <device\> set to state <state\>| Indicates that the LED state has been changed on a device. Device identifier and LED state are specified in the event message.| LED control command was issued to change device LED state for visual identification or fault indication.|
 
 ## System Logging
@@ -573,6 +573,20 @@ boro-11
         NAND Bytes Written:244081
         Host Bytes Written:52114
 ```
+
+#### Missing SSDs at startup
+
+When a formatted engine restarts, it checks the SSD UUIDs recorded in its server
+metadata (SMD). If a missing SSD was already marked `FAULTY`, the engine can
+start without it. If it was `NORMAL`, startup fails without changing its state.
+This recovery path does not apply to initial formatting or
+[SysXS device failures](#sysxs-device-failure-recovery).
+
+Keep the superblock and SMD intact, even if the SSD was swapped while the
+engine was stopped. Use `dmg storage query list-devices` to identify the old
+`UNPLUGGED` UUID and the `NEW` replacement. After exclusion completes, use
+`dmg storage replace nvme` as described below. The engine does not
+automatically assign a spare to the missing device's targets.
 
 #### Exclusion and Hotplug
 
@@ -1238,15 +1252,13 @@ SSD, shared storage device, or any mounted filesystem), and it stores critical e
 including superblocks separately from the data/meta/wal SSDs used for pool storage.
 
 !!! warning
-    This workflow is intended for offline device replacement scenarios where the storage server must
-    be powered down to replace the failed SSD. For SSD failures that support online replacement, use
-    the online device replacement procedures documented in the [SSD Management](#ssd-management)
-    section (see `dmg storage set nvme-faulty` and `dmg storage replace nvme`). Only use the
-    `dmg storage format --replace` workflow when hot-plug or online replacement is not available or
-    not suitable for the failure scenario.
+    The following workflow reformats an entire engine. Powering down to replace an SSD does
+    not by itself require a reformat. If the engine's metadata is intact and the failed SSD
+    does not host SysXS, first follow [Missing SSDs at startup](#missing-ssds-at-startup).
+    For failures while the engine is running, see [SSD Management](#ssd-management).
 
 `dmg storage format` (with or without `--replace`) safely handles control metadata formatting in
-MD-on-SSD mode. When an engine's data/meta/wal SSD fails and is replaced offline, the administrator
+MD-on-SSD mode. When replacing the entire engine after an offline SSD failure, the administrator
 must manually remove the engine's superblock before restarting the server to trigger a format
 request. The command then selectively reformats only the affected engine's control_metadata
 subdirectory, preserving healthy engines' metadata on the same host; `--replace` is only required if
@@ -1255,7 +1267,7 @@ previous rank is the common case (e.g. after swapping a failed SSD on the same h
 is appropriate when the replacement should not inherit the old rank's identity, for example when
 permanently decommissioning that engine slot in favor of different hardware.
 
-An example workflow for SSD failure in MD-on-SSD mode would be:
+An example workflow for whole-engine recovery in MD-on-SSD mode would be:
 
 1. `daos_server` is running and an SSD (data/meta/wal role) fails, causing one or more engines to become excluded.
 2. `daos_server` is stopped on the affected storage server.
@@ -1329,8 +1341,8 @@ An example workflow for SSD failure in MD-on-SSD mode would be:
 !!! note
     In MD-on-SSD mode, the control_metadata path stores critical rank metadata including superblocks.
     This path can be on any persistent local storage (dedicated SSD, shared device, or any mounted
-    filesystem) and is separate from the data/meta/wal SSDs used for pool storage. When an engine's
-    data/meta/wal SSD fails and is replaced offline, the administrator must manually remove the
+    filesystem) and is separate from the data/meta/wal SSDs used for pool storage. To reformat
+    the entire engine after an offline SSD failure, the administrator must manually remove the
     failed engine's superblock **before restarting the server** to trigger a format request. Any
     engine whose `control_metadata` subdirectory or superblock is found missing has its
     subdirectory (re)created automatically, whether or not `--replace` is supplied; `--replace`
