@@ -33,8 +33,8 @@ def main():
     This allows the junit results to show at least a stack trace and assertion message for
     any failure, regardless of if it's from a test case or not.
 
-    Test names can either be 'pure' or include suffices that encode a particular caching
-    regimen (e.g., read_caching_off).
+    Test names can either be 'pure' or include suffixes that encode particular variants
+    (e.g., read_caching_off_pil4dfs).
     """
     parser = argparse.ArgumentParser(description='Run DAOS client on local node')
     parser.add_argument('--server-debug', default=None)
@@ -103,8 +103,8 @@ def main():
         tests = printable_test_list(PosixTests.generate_test_list())
         manual = [x[len('manual_'):] for x in PosixTests.generate_manual_test_list()]
         print('''
-* Tests denoted with a '*' have are run separately with caching on and caching off,
-and these may be separately excluded, e.g., --excluded_test read_caching_off
+* Tests denoted with a '*' have multiple parameter variants (such as caching and IL variants)
+and these may be separately excluded, e.g., --exclude-test read_caching_off_pil4dfs
 
 Tests are:
 ''' + '\n'.join(sorted(tests))

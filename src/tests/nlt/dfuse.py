@@ -16,6 +16,7 @@ import subprocess  # nosec
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from os.path import join
 
 from .base import NLTestFail, NLTestIlZeroCall, get_inc_id, set_active_test, umount
@@ -319,7 +320,9 @@ class DFuse():
 
         if ino is not None:
             cmd.extend(['--inode', str(ino)])
-        rc = run_daos_cmd(self.conf, cmd, use_json=True)
+        # Never run with with interception enabled
+        with strip_il_env():
+            rc = run_daos_cmd(self.conf, cmd, use_json=True)
         print(rc)
         assert rc.returncode == 0, rc
 
@@ -336,7 +339,9 @@ class DFuse():
     def _evict_path(self, path):
         """Evict a path from dfuse"""
         cmd = ['filesystem', 'evict', path]
-        rc = run_daos_cmd(self.conf, cmd, use_json=True)
+        # Never run with with interception enabled
+        with strip_il_env():
+            rc = run_daos_cmd(self.conf, cmd, use_json=True)
         print(rc)
         assert rc.returncode == 0
 
@@ -400,9 +405,9 @@ def needs_dfuse(method):
 class needs_dfuse_with_opt():
     """Decorator class for starting dfuse under posix_tests class
 
-    By default runs the method twice, once with caching and once without, however can be
-    configured to behave differently.  Interacts with the run_posix_tests._run_test() method
-    to achieve this.
+    By default runs the method twice, once with caching and once without.
+    By default runs natively without interception but can be configured to run with pil4dfs.
+    Interacts with the run_posix_tests._run_test() method to achieve this.
     """
 
     # dict of names that have been decorated either by needs_dfuse_with_opt or needs_dfuse
@@ -417,8 +422,10 @@ class needs_dfuse_with_opt():
     wrapping_lock = threading.Lock()
 
     # pylint: disable=too-few-public-methods
-    def __init__(self, caching_variants=None, wbcache=True, dfuse_inval=True, ro=False):
-        self.caching_variants = caching_variants if caching_variants else [False, True]
+    def __init__(self, caching_variants=None, wbcache=True, dfuse_inval=True, ro=False,
+                 il_variants=None):
+        self.caching_variants = caching_variants if caching_variants is not None else [False, True]
+        self.il_variants = il_variants if il_variants is not None else ['native']
         self.wbcache = wbcache
         self.dfuse_inval = dfuse_inval
         self.ro = ro
@@ -431,13 +438,21 @@ class needs_dfuse_with_opt():
             args = {"container": obj.container}
 
             # filter out anything we were told not to run
-            filtered_caching_variants = \
-                [x for x in self.caching_variants if x not in
+            variants = [(caching, il_variant) for caching in self.caching_variants
+                        for il_variant in self.il_variants]
+            filtered_variants = \
+                [variant for variant in variants if variant not in
                  needs_dfuse_with_opt.get_excluded_versions(method.__name__)]
-            caching = filtered_caching_variants[obj.call_index]
-            obj.needs_more = len(filtered_caching_variants) > obj.call_index + 1
+            caching, il_variant = filtered_variants[obj.call_index]
+            obj.needs_more = len(filtered_variants) > obj.call_index + 1
+            # Only include native in the variant name if we are running with other variants too
+            if any(variant != 'native' for variant in self.il_variants):
+                name_il_variant = il_variant
+            else:
+                name_il_variant = None
             obj.test_name = \
-                needs_dfuse_with_opt.parameterized_test_to_name(method.__name__, caching)
+                needs_dfuse_with_opt.parameterized_test_to_name(
+                    method.__name__, caching, name_il_variant)
             # Attribute findings to the reported (parameterized) test name, not the base method.
             set_active_test(obj.test_name)
 
@@ -464,14 +479,19 @@ class needs_dfuse_with_opt():
                               wbcache=self.wbcache,
                               **args)
             obj.dfuse.start(v_hint=method.__name__)
+
             try:
-                rc = method(obj)
+                with il_env(obj.conf, il_variant):
+                    rc = method(obj)
             finally:
                 if obj.dfuse.stop():
                     obj.fatal_errors = True
             return rc
 
-        needs_dfuse_with_opt.record_wrap(method.__name__, self.caching_variants)
+        needs_dfuse_with_opt.record_wrap(
+            method.__name__,
+            [(caching, il_variant) for caching in self.caching_variants
+             for il_variant in self.il_variants])
         return _helper
 
     @staticmethod
@@ -482,9 +502,9 @@ class needs_dfuse_with_opt():
                 if name in needs_dfuse_with_opt.excluded_name_dict else []
 
     @staticmethod
-    def record_wrap(name, caching_variants):
-        """Record that a test is being wrapped and which variants of the test are wrapped"""
-        needs_dfuse_with_opt.wrapped_names[name] = list(caching_variants)
+    def record_wrap(name, variants):
+        """Record which parameter variants are available for a wrapped test"""
+        needs_dfuse_with_opt.wrapped_names[name] = list(variants)
 
     @staticmethod
     def record_exclusions(excluded_name_dict):
@@ -492,9 +512,11 @@ class needs_dfuse_with_opt():
         needs_dfuse_with_opt.excluded_name_dict = excluded_name_dict
 
     @staticmethod
-    def parameterized_test_to_name(name, caching):
+    def parameterized_test_to_name(name, caching, il_variant=None):
         """Convert a parametrization to a string name for a test"""
         suffix = 'caching_on' if caching else 'caching_off'
+        if il_variant is not None:
+            suffix += f'_{il_variant}'
         return name + '_' + suffix
 
     @staticmethod
@@ -508,7 +530,58 @@ class needs_dfuse_with_opt():
     @staticmethod
     def parse_test_name(name):
         """Convert a string name for a parameterized test to a parameterized tuple"""
+        # Try to match caching and il variants
+        match = re.match(r'(.+)_(caching_on|caching_off)_(.+)$', name)
+        if match:
+            short_name, caching, il = match.group(1), match.group(2), match.group(3)
+            return (short_name, (caching == 'caching_on', il))
+
+        # Try to match just caching variants
         match = re.match(r'(.+)_(caching_on|caching_off)$', name)
-        if not match:
-            return (name, None)
-        return (match.group(1), match.group(2) == 'caching_on')
+        if match:
+            short_name, caching = match.group(1), match.group(2)
+            return (short_name, caching == 'caching_on')
+
+        # No variants matched
+        return (name, None)
+
+
+@contextmanager
+def il_env(conf, il_variant):
+    """Context for running with interception enabled"""
+    assert il_variant in ('native', 'pil4dfs')
+
+    # Save original values
+    original_vals = {}
+    for name in ('LD_PRELOAD', 'D_IL_REPORT', 'D_IL_NO_BYPASS'):
+        original_vals[name] = os.environ.get(name, None)
+
+    # Set interception env
+    if il_variant == 'pil4dfs':
+        os.environ['LD_PRELOAD'] = join(conf['PREFIX'], 'lib64', 'libpil4dfs.so')
+        os.environ['D_IL_REPORT'] = original_vals['D_IL_REPORT'] or '2'
+        os.environ['D_IL_NO_BYPASS'] = original_vals['D_IL_NO_BYPASS'] or '1'
+
+    try:
+        yield
+    finally:
+        # Restore the original env
+        if il_variant == 'pil4dfs':
+            for name, val in original_vals.items():
+                if val is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = val
+
+
+@contextmanager
+def strip_il_env():
+    """Context for running with interception disabled"""
+    original_ld_preload = os.environ.pop('LD_PRELOAD', None)
+    try:
+        yield
+    finally:
+        if original_ld_preload is None:
+            os.environ.pop('LD_PRELOAD', None)
+        else:
+            os.environ['LD_PRELOAD'] = original_ld_preload
