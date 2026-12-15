@@ -82,6 +82,9 @@ class FaultCatalog:
         # add here if necessary
     ]
 
+    # template directory name for a run without any fault injected
+    NO_FAULT_NAME = "no_fault"
+
     # faults that are expected to return a non-zero exit code
     NON_ZERO_RC_FAULTS = [
         "DLCK_FAULT_CREATE_LOG_DIR",
@@ -90,9 +93,6 @@ class FaultCatalog:
         "DLCK_FAULT_ENGINE_EXEC",
         "DLCK_FAULT_ENGINE_JOIN"
     ]
-
-    # template directory name for a run without any fault injected
-    NO_FAULT_NAME = "no_fault"
 
     # '  # - id: 131333 # DLCK_FAULT_CREATE_LOG_DIR'
     _FAULT_RE = re.compile(r"^\s*#?\s*-\s*id:\s*(\d+)\s*#\s*(\w+)")
