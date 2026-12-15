@@ -59,65 +59,49 @@ class PoolReintMultiRanks(TestWithServers):
             return ["Failed to disable fault injection on the engines"]
         return []
 
-    def wait_for_target_state(self, ranks, state, timeout=300):
-        """Wait for all the pool targets of the ranks to reach a state.
-
-        Unlike the rebuild status, which may still be the one of an earlier rebuild, the state
-        of the targets tells that the rebuild of the last pool map change completed.
+    def get_pool_state(self, pool):
+        """Get the pool map version and the disabled ranks of the pool.
 
         Args:
-            ranks (list): the ranks to check
-            state (str): the expected dmg pool query-targets target state, e.g. "up_in"
-            timeout (int, optional): number of seconds to wait. Defaults to 300.
-        """
-        self.log.info("Waiting for the targets of ranks %s to be %s", ranks, state)
-        states = None
-        start = time.time()
-        while time.time() - start < timeout:
-            states = {
-                rank: {info["target_state"]
-                       for info in self.pool.query_targets(rank=rank)["response"]["Infos"]}
-                for rank in ranks}
-            if all(rank_states == {state} for rank_states in states.values()):
-                return
-            time.sleep(5)
-        self.fail(f"Targets of ranks {ranks} not {state} after {timeout}s: {states}")
-
-    def get_pool_state(self):
-        """Get the pool map version and the disabled ranks of the pool.
+            pool (TestPool): the pool to query
 
         Returns:
             tuple: the pool map version (int) and the sorted disabled ranks (list)
         """
-        response = self.pool.query()["response"]
+        response = pool.query()["response"]
         return int(response["version"]), sorted(response["disabled_ranks"] or [])
 
-    def exclude_two_ranks(self):
-        """Create a pool and exclude two ranks not hosting its service leader.
+    def exclude_two_ranks(self, pool):
+        """Exclude two random ranks not hosting the pool service leader.
+
+        Args:
+            pool (TestPool): the pool to exclude ranks from
 
         Returns:
             list: the two excluded ranks
         """
-        self.log_step("Creating a pool with a single service replica")
-        self.pool = self.get_pool(connect=False)
-        leader = int(self.pool.query()["response"]["svc_ldr"])
-        ranks = [rank for rank in sorted(self.server_managers[0].ranks) if rank != leader][:2]
-        if len(ranks) < 2:
+        leader = int(pool.query()["response"]["svc_ldr"])
+        candidates = [rank for rank in self.server_managers[0].ranks if rank != leader]
+        try:
+            # Sorted, as the ranks are compared with the sorted disabled ranks of the pool
+            ranks = sorted(self.random.sample(candidates, k=2))
+        except ValueError:
             self.fail("At least 2 engines besides the pool service leader's one are needed")
 
         self.log_step(f"Excluding ranks {ranks} (pool service leader: rank {leader})")
         for rank in ranks:
-            self.pool.exclude(str(rank))
-            self.wait_for_target_state([rank], "down_out")
-        _, disabled = self.get_pool_state()
+            pool.exclude(str(rank))
+            pool.wait_for_target_state([rank], "down_out")
+        _, disabled = self.get_pool_state(pool)
         if disabled != ranks:
             self.fail(f"Disabled ranks after exclude: {disabled}, expected {ranks}")
         return ranks
 
-    def reintegrate_ranks(self, ranks, expect_error=None, expect_ranks=None):
+    def reintegrate_ranks(self, pool, ranks, expect_error=None, expect_ranks=None):
         """Reintegrate the ranks with a single dmg pool reintegrate command.
 
         Args:
+            pool (TestPool): the pool to reintegrate ranks into
             ranks (list): the ranks to reintegrate
             expect_error (str, optional): the error the command shall fail with. Defaults to
                 None, i.e. the command shall succeed.
@@ -126,8 +110,8 @@ class PoolReintMultiRanks(TestWithServers):
         """
         start = time.time()
         while True:
-            with self.pool.temp_exit_status_exception(False):
-                result = self.pool.reintegrate(",".join(map(str, ranks)))
+            with pool.no_exception():
+                result = pool.reintegrate(",".join(map(str, ranks)))
             output = f"{result.stdout_text}\n{result.stderr_text}"
             # The reclaim that follows the rebuild of an exclude may still be running on the
             # ranks, which then cannot be reintegrated yet: try again, as an administrator
@@ -171,17 +155,19 @@ class PoolReintMultiRanks(TestWithServers):
         :avocado: tags=pool,rebuild,reintegrate
         :avocado: tags=PoolReintMultiRanks,test_reint_multi_ranks
         """
-        ranks = self.exclude_two_ranks()
+        self.log_step("Creating a pool with a single service replica")
+        pool = self.get_pool(connect=False)
+        ranks = self.exclude_two_ranks(pool)
 
         self.log_step(f"Reintegrating ranks {ranks} with one command")
-        self.reintegrate_ranks(ranks)
-        self.wait_for_target_state(ranks, "up_in")
-        _, disabled = self.get_pool_state()
+        self.reintegrate_ranks(pool, ranks)
+        pool.wait_for_target_state(ranks, "up_in")
+        _, disabled = self.get_pool_state(pool)
         if disabled:
             self.fail(f"Disabled ranks after reintegrate: {disabled}")
 
         self.log_step(f"Reintegrating ranks {ranks} again")
-        self.reintegrate_ranks(ranks)
+        self.reintegrate_ranks(pool, ranks)
 
     def test_reint_multi_ranks_fail(self):
         """Reintegrate two ranks with one command while they cannot be prepared.
@@ -195,8 +181,10 @@ class PoolReintMultiRanks(TestWithServers):
         :avocado: tags=pool,rebuild,reintegrate,fault_injection,faults
         :avocado: tags=PoolReintMultiRanks,test_reint_multi_ranks_fail
         """
-        ranks = self.exclude_two_ranks()
-        version, _ = self.get_pool_state()
+        self.log_step("Creating a pool with a single service replica")
+        pool = self.get_pool(connect=False)
+        ranks = self.exclude_two_ranks(pool)
+        version, _ = self.get_pool_state(pool)
 
         self.log_step(f"Arming a container recovery failure on ranks {ranks}")
         self.register_cleanup(self.disarm_faults)
@@ -205,7 +193,7 @@ class PoolReintMultiRanks(TestWithServers):
 
         self.log_step(f"Reintegrating ranks {ranks} with one command, which shall fail")
         # The error names both ranks
-        self.reintegrate_ranks(ranks, expect_error="DER_IO", expect_ranks=ranks)
+        self.reintegrate_ranks(pool, ranks, expect_error="DER_IO", expect_ranks=ranks)
 
         self.log_step(f"Disarming the fault on rank {ranks[0]}")
         if not self.set_fail_loc([ranks[0]], 0):
@@ -213,23 +201,23 @@ class PoolReintMultiRanks(TestWithServers):
 
         self.log_step(f"Reintegrating ranks {ranks} with one command, which shall fail")
         # The error names the rank that could not be prepared, not the other one
-        self.reintegrate_ranks(ranks, expect_error="DER_IO", expect_ranks=[ranks[1]])
+        self.reintegrate_ranks(pool, ranks, expect_error="DER_IO", expect_ranks=[ranks[1]])
 
         self.log_step("Disarming the fault")
         if not self.set_fail_loc([ranks[1]], 0):
             self.fail("Failed to disarm the DAOS_POOL_RECOV_CONT_FAIL fault")
 
         self.log_step("Verifying that no rank was reintegrated")
-        new_version, disabled = self.get_pool_state()
+        new_version, disabled = self.get_pool_state(pool)
         if (new_version, disabled) != (version, ranks):
             self.fail(
                 f"Pool map version {new_version} and disabled ranks {disabled} after the failed "
                 f"reintegrate, expected {version} and {ranks}")
 
         self.log_step(f"Reintegrating ranks {ranks} with one command")
-        self.reintegrate_ranks(ranks)
-        self.wait_for_target_state(ranks, "up_in")
-        _, disabled = self.get_pool_state()
+        self.reintegrate_ranks(pool, ranks)
+        pool.wait_for_target_state(ranks, "up_in")
+        _, disabled = self.get_pool_state(pool)
         if disabled:
             self.fail(f"Disabled ranks after reintegrate: {disabled}")
 
@@ -246,8 +234,10 @@ class PoolReintMultiRanks(TestWithServers):
         :avocado: tags=pool,rebuild,reintegrate,fault_injection,faults
         :avocado: tags=PoolReintMultiRanks,test_reint_multi_ranks_create_fail
         """
-        ranks = self.exclude_two_ranks()
-        version, _ = self.get_pool_state()
+        self.log_step("Creating a pool with a single service replica")
+        pool = self.get_pool(connect=False)
+        ranks = self.exclude_two_ranks(pool)
+        version, _ = self.get_pool_state(pool)
 
         self.register_cleanup(self.disarm_faults)
         for name, frequency in (("once", DAOS_FAIL_ONCE), ("always", DAOS_FAIL_ALWAYS)):
@@ -258,9 +248,9 @@ class PoolReintMultiRanks(TestWithServers):
                 self.fail("Failed to arm the DAOS_MGMT_TGT_CREATE_FAIL fault")
 
             self.log_step(f"Reintegrating ranks {ranks} with one command, which shall fail")
-            self.reintegrate_ranks(ranks, expect_error="DER_IO", expect_ranks=[ranks[1]])
+            self.reintegrate_ranks(pool, ranks, expect_error="DER_IO", expect_ranks=[ranks[1]])
 
-            new_version, disabled = self.get_pool_state()
+            new_version, disabled = self.get_pool_state(pool)
             if (new_version, disabled) != (version, ranks):
                 self.fail(
                     f"Pool map version {new_version} and disabled ranks {disabled} after the "
@@ -271,15 +261,15 @@ class PoolReintMultiRanks(TestWithServers):
             self.fail("Failed to disarm the DAOS_MGMT_TGT_CREATE_FAIL fault")
 
         self.log_step("Verifying that no rank was reintegrated")
-        new_version, disabled = self.get_pool_state()
+        new_version, disabled = self.get_pool_state(pool)
         if (new_version, disabled) != (version, ranks):
             self.fail(
                 f"Pool map version {new_version} and disabled ranks {disabled} after the failed "
                 f"reintegrate, expected {version} and {ranks}")
 
         self.log_step(f"Reintegrating ranks {ranks} with one command")
-        self.reintegrate_ranks(ranks)
-        self.wait_for_target_state(ranks, "up_in")
-        _, disabled = self.get_pool_state()
+        self.reintegrate_ranks(pool, ranks)
+        pool.wait_for_target_state(ranks, "up_in")
+        _, disabled = self.get_pool_state(pool)
         if disabled:
             self.fail(f"Disabled ranks after reintegrate: {disabled}")

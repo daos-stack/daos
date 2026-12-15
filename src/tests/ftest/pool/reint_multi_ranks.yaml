@@ -20,5 +20,7 @@ server_config:
   system_ram_reserved: 1
 pool:
   size: 4GB
-  # A single service replica, so that the ranks to reintegrate do not host one.
+  # A single service replica: the leader stays where it is while two of the four ranks are
+  # excluded, and the ranks to reintegrate are remote to it. Reintegrating a rank that hosted
+  # a service replica is not covered by this test.
   svcn: 1
