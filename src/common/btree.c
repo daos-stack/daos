@@ -4828,6 +4828,8 @@ btr_recs_check(struct btr_context *tcx, struct checker *ck)
 	int                rc;
 	struct btr_record *rec;
 
+	D_ASSERT(ck != NULL);
+
 	btr_context_set_depth(tcx, tcx->tc_tins.ti_root->tr_depth);
 
 	if (btr_root_empty(tcx)) {
