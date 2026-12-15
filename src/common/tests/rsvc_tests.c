@@ -223,7 +223,6 @@ rsvc_test_stale(void **state)
 {
 	struct rsvc_client client;
 	RANK_LIST(ranks, 4, 7);
-	RANK_LIST(new_ranks, 1, 2, 3);
 	int i;
 	int rc;
 
@@ -254,11 +253,44 @@ rsvc_test_stale(void **state)
 	assert_int_equal(client.sc_ranks->rl_nr, 0);
 	assert_false(rsvc_client_stale(&client));
 
-	/* what the caller does with the new replicas */
 	rsvc_client_fini(&client);
-	rc = rsvc_client_init(&client, &new_ranks);
+}
+
+/* What the caller does when the replicas are stale: a new list, no leader, a new round. */
+static void
+rsvc_test_refresh(void **state)
+{
+	struct rsvc_client client;
+	RANK_LIST(ranks, 4, 7);
+	RANK_LIST(new_ranks, 3, 1, 2, 3);
+	crt_endpoint_t ep = {.ep_grp = NULL};
+	int            rc;
+
+	prepare(&client, &ranks, 0 /* leader_index */);
+	rc = complete(&client, 4, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	rc = complete(&client, 7, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+
+	rc = rsvc_client_refresh(&client, &new_ranks);
 	assert_rc_equal(rc, 0);
+	/* sorted, without the duplicate */
+	assert_int_equal(client.sc_ranks->rl_nr, 3);
+	assert_int_equal(at(client.sc_ranks, 0), 1);
+	assert_int_equal(at(client.sc_ranks, 2), 3);
+	assert_leader_unknown(&client);
 	assert_false(rsvc_client_stale(&client));
+	rc = rsvc_client_choose(&client, &ep);
+	assert_rc_equal(rc, 0);
+	assert_true(ep.ep_rank >= 1 && ep.ep_rank <= 3);
+
+	/* the failures before do not count for the new replicas */
+	rc = complete(&client, 1, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	rc = complete(&client, 2, 0, -DER_NOTLEADER, NULL);
+	assert_int_equal(rc, RSVC_CLIENT_RECHOOSE);
+	assert_false(rsvc_client_stale(&client));
+
 	rsvc_client_fini(&client);
 }
 
@@ -357,6 +389,7 @@ main(void)
 		cmocka_unit_test(rsvc_test_subtract_next_end_up_empty),
 		cmocka_unit_test(rsvc_test_subtract_above_next),
 		cmocka_unit_test(rsvc_test_stale),
+		cmocka_unit_test(rsvc_test_refresh),
 		cmocka_unit_test(rsvc_test_stale_all_replicas),
 		cmocka_unit_test(rsvc_test_stale_not_on_failover)
 	};
