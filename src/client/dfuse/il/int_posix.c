@@ -741,7 +741,7 @@ ioil_open_cont_handles(int fd, struct dfuse_il_reply *il_reply, struct ioil_cont
 
 	uuid_unparse(il_reply->fir_cont, uuid_str);
 	if (il_reply->fir_snap_epoch != 0) {
-		/* dfuse mounted a snapshot: open the container read-only and mount the same epoch */
+		/* Reopen snapshot containers read-only at the same epoch as dfuse. */
 		dfs_flags = O_RDONLY;
 		rc = daos_cont_open(pool->iop_poh, uuid_str, DAOS_COO_RO, &cont->ioc_coh, NULL,
 				    NULL);
@@ -758,8 +758,8 @@ ioil_open_cont_handles(int fd, struct dfuse_il_reply *il_reply, struct ioil_cont
 		return false;
 
 	if (il_reply->fir_snap_epoch != 0)
-		rc = dfs_mount_snap(pool->iop_poh, cont->ioc_coh, O_RDONLY, il_reply->fir_snap_epoch,
-				    NULL, &cont->ioc_dfs);
+		rc = dfs_mount_snap(pool->iop_poh, cont->ioc_coh, O_RDONLY,
+				    il_reply->fir_snap_epoch, NULL, &cont->ioc_dfs);
 	else
 		rc = dfs_mount(pool->iop_poh, cont->ioc_coh, dfs_flags, &cont->ioc_dfs);
 	if (rc)

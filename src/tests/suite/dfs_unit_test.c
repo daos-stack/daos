@@ -1415,12 +1415,12 @@ dfs_test_handles(void **state)
 static void
 dfs_test_check_file(dfs_t *dfs, const char *name, const char *expected)
 {
-	dfs_obj_t   *obj;
-	d_sg_list_t  sgl;
-	d_iov_t      iov;
-	char         buf[16] = {0};
-	daos_size_t  got     = 0;
-	int          rc;
+	dfs_obj_t  *obj;
+	d_sg_list_t sgl;
+	d_iov_t     iov;
+	char        buf[16] = {0};
+	daos_size_t got     = 0;
+	int         rc;
 
 	rc = dfs_open(dfs, NULL, name, S_IFREG | S_IRUSR, O_RDONLY, 0, 0, NULL, &obj);
 	assert_int_equal(rc, 0);
@@ -3953,8 +3953,7 @@ static const struct CMUnitTest dfs_unit_tests[] = {
     {"DFS_UNIT_TEST28: dfs open/lookup flags", dfs_test_oflags, async_disable, test_case_teardown},
     {"DFS_UNIT_TEST29: Symlinks with an absolute value", dfs_test_syml_abs, async_disable,
      test_case_teardown},
-    {"DFS_UNIT_TEST30: dfs snapshot mount", dfs_test_snap_mount, async_disable,
-     test_case_teardown},
+    {"DFS_UNIT_TEST30: dfs snapshot mount", dfs_test_snap_mount, async_disable, test_case_teardown},
 };
 
 static int

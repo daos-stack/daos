@@ -779,8 +779,8 @@ $ dfuse -m /mnt/snap --pool=tank --container=mycont --snap-epoch=262508437483290
 ```
 
 The epoch can also be given in hexadecimal with a `0x` prefix. A snapshot is selected with either
-`--snap` or `--snap-epoch`, not both, and both a pool and a container must be given. DFuse refuses
-to mount a snapshot that does not exist.
+`--snap` or `--snap-epoch`, not both, and both a pool and a container must be given. Use an epoch
+returned by `daos cont list-snaps`; DFuse validates the numeric epoch syntax before mounting.
 
 `--snap=<name>` mounts a snapshot by name, but DAOS does not support named snapshots yet, so the
 epoch has to be used for now.
