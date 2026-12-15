@@ -36,6 +36,7 @@
 #define KEY_ENGINE_TARGETS              't'
 #define KEY_ENGINE_STORAGE              's'
 #define KEY_ENGINE_NVME                 'n'
+#define KEY_ENGINE_NO_NVME              'N'
 
 /** defaults */
 #define DLCK_DEFAULT_MAX_DMA_BUF_SIZE   5120
@@ -77,6 +78,7 @@ struct dlck_args_engine {
 	unsigned targets;
 	char    *storage_path;
 	char    *nvme_conf;
+	bool     no_nvme;
 };
 
 /**

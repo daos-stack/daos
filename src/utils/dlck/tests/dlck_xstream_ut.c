@@ -65,12 +65,6 @@ struct ut_ctx {
 		will_return(__wrap_ABT_xstream_free, RC);                                          \
 	} while (0)
 
-#define EXPECT_GETENV(NAME, VALUE)                                                                 \
-	do {                                                                                       \
-		will_return(__wrap_getenv, NAME);                                                  \
-		will_return(__wrap_getenv, VALUE);                                                 \
-	} while (0)
-
 /**
  * Custom dlck_ult_create() mock and EXPECT_* which ignores \p func.
  * On DER_SUCCESS the thread handle is stored and ult_rc is set in \p arg.
@@ -226,7 +220,6 @@ test__dlck_xstream_init_ult__sys_without_nvme(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	EXPECT_DSS_TLS_INIT(SYS_TAG, 0, -1, &Mock_dtls);
-	EXPECT_GETENV("DLCK_NO_NVME", NULL);
 	EXPECT_BIO_NVME_CONFIGURED(false);
 
 	dlck_xstream_init_ult(CTX_XSS_0);
@@ -253,7 +246,6 @@ test__dlck_xstream_init_ult__nvme_context_failure(void **state)
 			    DSS_MAIN_XS_ID_WITH_HELPER_POOL(0, DSS_SYS_XS_NR_DEFAULT), 0,
 			    &Mock_dtls);
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
-	EXPECT_GETENV("DLCK_NO_NVME", NULL);
 	EXPECT_BIO_XSCTXT_ALLOC(0, -DER_NOMEM, NULL);
 	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
 
@@ -270,7 +262,6 @@ test__dlck_xstream_init_ult__eventual_failure(void **state)
 	EXPECT_BIO_NVME_CONFIGURED(true);
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
 	EXPECT_BIO_XSCTXT_ALLOC(-1, DER_SUCCESS, Mock_xs_ctxt);
-	EXPECT_GETENV("DLCK_NO_NVME", NULL);
 	EXPECT_ABT_EVENTUAL_CREATE(ABT_ERR_MEM, NULL);
 	expect_value(__wrap_bio_xsctxt_free, ctxt, Mock_xs_ctxt);
 	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
@@ -288,7 +279,6 @@ test__dlck_xstream_init_ult__poll_ult_failure(void **state)
 	EXPECT_BIO_NVME_CONFIGURED(true);
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
 	EXPECT_BIO_XSCTXT_ALLOC(-1, DER_SUCCESS, Mock_xs_ctxt);
-	EXPECT_GETENV("DLCK_NO_NVME", NULL);
 	EXPECT_ABT_EVENTUAL_CREATE(ABT_SUCCESS, MOCK_EVENTUAL(0));
 	EXPECT_DLCK_ULT_CREATE(MOCK_POOL_0, -DER_NOMEM, NULL, DER_SUCCESS);
 	EXPECT_ABT_EVENTUAL_FREE(MOCK_EVENTUAL(0), ABT_SUCCESS);
@@ -361,7 +351,6 @@ test__dlck_xstream_fini_ult__io_success(void **state)
 	will_return(__wrap_dss_tls_get, &Mock_dtls);
 	EXPECT_ABT_EVENTUAL_SET(MOCK_EVENTUAL(0), ABT_SUCCESS);
 	EXPECT_ABT_THREAD_JOIN(MOCK_THREAD(0), ABT_SUCCESS);
-	EXPECT_GETENV("DLCK_NO_NVME", NULL);
 	EXPECT_ABT_THREAD_FREE(MOCK_THREAD(0), ABT_SUCCESS);
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
 	expect_value(__wrap_bio_xsctxt_free, ctxt, Mock_xs_ctxt);
@@ -378,26 +367,10 @@ test__dlck_xstream_fini_ult__eventual_set_failure(void **state)
 	struct ut_ctx *ctx        = *state;
 	CTX_XSS_0->nvme_poll_done = MOCK_EVENTUAL(0);
 	will_return(__wrap_dss_tls_get, &Mock_dtls);
-	EXPECT_GETENV("DLCK_NO_NVME", NULL);
 	EXPECT_ABT_EVENTUAL_SET(MOCK_EVENTUAL(0), ABT_ERR_INV_EVENTUAL);
 
 	dlck_xstream_fini_ult(CTX_XSS_0);
 	assert_int_equal(CTX_XSS_0->ult_rc, -DER_INVAL);
-}
-
-/** verify the fini body skips NVMe teardown when DLCK_NO_NVME is set */
-static void
-test__dlck_xstream_fini_ult__no_nvme_env(void **state)
-{
-	struct ut_ctx *ctx        = *state;
-	CTX_XSS_0->nvme_poll      = MOCK_THREAD(0);
-	CTX_XSS_0->nvme_poll_done = MOCK_EVENTUAL(0);
-	EXPECT_GETENV("DLCK_NO_NVME", "1");
-	will_return(__wrap_dss_tls_get, &Mock_dtls);
-	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
-
-	dlck_xstream_fini_ult(CTX_XSS_0);
-	assert_int_equal(CTX_XSS_0->ult_rc, DER_SUCCESS);
 }
 
 /** verify the fini body is a no-op when the xstream has no TLS */
@@ -417,7 +390,6 @@ test__dlck_xstream_fini_ult__sys_without_nvme(void **state)
 {
 	struct ut_ctx *ctx = *state;
 	will_return(__wrap_dss_tls_get, &Mock_dtls);
-	EXPECT_GETENV("DLCK_NO_NVME", NULL);
 	EXPECT_BIO_NVME_CONFIGURED(false);
 	expect_value(__wrap_dss_tls_fini, dtls, &Mock_dtls);
 
@@ -434,7 +406,6 @@ test__dlck_xstream_fini_ult__thread_join_failure(void **state)
 	CTX_XSS_0->nvme_poll_done = MOCK_EVENTUAL(0);
 	will_return(__wrap_dss_tls_get, &Mock_dtls);
 	EXPECT_ABT_EVENTUAL_SET(MOCK_EVENTUAL(0), ABT_SUCCESS);
-	EXPECT_GETENV("DLCK_NO_NVME", NULL);
 	EXPECT_ABT_THREAD_JOIN(MOCK_THREAD(0), ABT_ERR_MEM);
 
 	dlck_xstream_fini_ult(CTX_XSS_0);
@@ -452,7 +423,6 @@ test__dlck_xstream_fini_ult__thread_free_failure(void **state)
 	will_return(__wrap_dss_tls_get, &Mock_dtls);
 	EXPECT_ABT_EVENTUAL_SET(MOCK_EVENTUAL(0), ABT_SUCCESS);
 	EXPECT_ABT_THREAD_JOIN(MOCK_THREAD(0), ABT_SUCCESS);
-	EXPECT_GETENV("DLCK_NO_NVME", NULL);
 	EXPECT_ABT_THREAD_FREE(MOCK_THREAD(0), ABT_ERR_MEM);
 	EXPECT_DLCK_ENGINE_GET_MODULE_INFO();
 	expect_value(__wrap_bio_xsctxt_free, ctxt, Mock_xs_ctxt);
@@ -727,24 +697,23 @@ static const struct CMUnitTest dlck_xstream_tests[] = {
     TEST_TARGETS(113, test__nvme_polling_ult__not_ready_then_ready, 0),
     TEST_TARGETS(114, test__dlck_xstream_fini_ult__io_success, 1),
     TEST_TARGETS(115, test__dlck_xstream_fini_ult__eventual_set_failure, 1),
-    TEST_TARGETS(116, test__dlck_xstream_fini_ult__no_nvme_env, 0),
-    TEST_TARGETS(117, test__dlck_xstream_fini_ult__no_tls, 0),
-    TEST_TARGETS(118, test__dlck_xstream_fini_ult__sys_without_nvme, 0),
-    TEST_TARGETS(119, test__dlck_xstream_fini_ult__thread_join_failure, 1),
-    TEST_TARGETS(120, test__dlck_xstream_fini_ult__thread_free_failure, 1),
-    TEST_TARGETS(121, test__dlck_xstream_init__success, 0),
-    TEST_TARGETS(122, test__dlck_xstream_init__body_failure, 0),
-    TEST_TARGETS(123, test__dlck_xstream_init__ult_create_failure, 0),
-    TEST_TARGETS(124, test__dlck_xstream_stop__success, 0),
-    TEST_TARGETS(125, test__dlck_xstream_stop__fini_failure, 1),
-    TEST_TARGETS(126, test__dlck_xstream_stop__pool_not_empty, 0),
-    TEST_TARGETS(127, test__dlck_xstream_stop__free_failure, 0),
-    TEST_TARGETS(128, test__dlck_xstream_stop_all_no_error__mixed_states, 3),
-    TEST_TARGETS(129, test__dlck_xstream_stop_all_no_error__skips_failed_stop, 0),
-    TEST_TARGETS(130, test__dlck_xstream_arg_alloc__success, 1),
-    TEST_TARGETS(131, test__dlck_xstream_arg_alloc__failure, 1),
-    TEST_TARGETS(132, test__dlck_xstream_arg_free__null, 0),
-    TEST_TARGETS(133, test__dlck_xstream_arg_free__collects_status, 1),
+    TEST_TARGETS(116, test__dlck_xstream_fini_ult__no_tls, 0),
+    TEST_TARGETS(117, test__dlck_xstream_fini_ult__sys_without_nvme, 0),
+    TEST_TARGETS(118, test__dlck_xstream_fini_ult__thread_join_failure, 1),
+    TEST_TARGETS(119, test__dlck_xstream_fini_ult__thread_free_failure, 1),
+    TEST_TARGETS(120, test__dlck_xstream_init__success, 0),
+    TEST_TARGETS(121, test__dlck_xstream_init__body_failure, 0),
+    TEST_TARGETS(122, test__dlck_xstream_init__ult_create_failure, 0),
+    TEST_TARGETS(123, test__dlck_xstream_stop__success, 0),
+    TEST_TARGETS(124, test__dlck_xstream_stop__fini_failure, 1),
+    TEST_TARGETS(125, test__dlck_xstream_stop__pool_not_empty, 0),
+    TEST_TARGETS(126, test__dlck_xstream_stop__free_failure, 0),
+    TEST_TARGETS(127, test__dlck_xstream_stop_all_no_error__mixed_states, 3),
+    TEST_TARGETS(128, test__dlck_xstream_stop_all_no_error__skips_failed_stop, 0),
+    TEST_TARGETS(129, test__dlck_xstream_arg_alloc__success, 1),
+    TEST_TARGETS(130, test__dlck_xstream_arg_alloc__failure, 1),
+    TEST_TARGETS(131, test__dlck_xstream_arg_free__null, 0),
+    TEST_TARGETS(132, test__dlck_xstream_arg_free__collects_status, 1),
 };
 
 int

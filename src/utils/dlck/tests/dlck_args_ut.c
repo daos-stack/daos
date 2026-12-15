@@ -118,7 +118,7 @@ test_parser_children_connection(void **unused)
 }
 
 static void
-test_engine_parser_END_no_storage_path_fail(void **state_ptr)
+test__engine_parser_END__no_storage_path_fail(void **state_ptr)
 {
 	struct argp_state *state = *state_ptr;
 	error_t            ret;
@@ -129,10 +129,62 @@ test_engine_parser_END_no_storage_path_fail(void **state_ptr)
 	assert_int_equal(ret, PARSER_FAILURE);
 }
 
+static void
+test__engine_parser_END__no_nvme_option_fail(void **state_ptr)
+{
+	struct argp_state       *state = *state_ptr;
+	struct dlck_args_engine *args  = state->input;
+	error_t                  ret;
+
+	args->storage_path = "/mnt/daos";
+
+	expect_uint_value(__wrap_argp_failure, __state, (uintptr_t)state);
+
+	ret = Argp_engine_parser_real(ARGP_KEY_END, NULL, state);
+	assert_int_equal(ret, PARSER_FAILURE);
+}
+
+static void
+test__engine_parser_END__nvme_and_no_nvme_fail(void **state_ptr)
+{
+	struct argp_state       *state = *state_ptr;
+	struct dlck_args_engine *args  = state->input;
+	error_t                  ret;
+
+	args->storage_path = "/mnt/daos";
+	args->nvme_conf    = "nvme.yaml";
+	args->no_nvme      = true;
+
+	expect_uint_value(__wrap_argp_failure, __state, (uintptr_t)state);
+
+	ret = Argp_engine_parser_real(ARGP_KEY_END, NULL, state);
+	assert_int_equal(ret, PARSER_FAILURE);
+}
+
+static void
+test__engine_parser_END__no_nvme_success(void **state_ptr)
+{
+	struct argp_state       *state = *state_ptr;
+	struct dlck_args_engine *args  = state->input;
+	error_t                  ret;
+
+	args->storage_path = "/mnt/daos";
+	args->no_nvme      = true;
+
+	ret = Argp_engine_parser_real(ARGP_KEY_END, NULL, state);
+	assert_int_equal(ret, 0);
+}
+
 static const struct CMUnitTest dlck_args_tests[] = {
     {"DLCK_ARGS100: parser - children connection", test_parser_children_connection, NULL, NULL},
     {"DLCK_ARGS200: engine parser + ARGP_KEY_END + no storage path",
-     test_engine_parser_END_no_storage_path_fail, setup_engine_args_default, NULL},
+     test__engine_parser_END__no_storage_path_fail, setup_engine_args_default, NULL},
+    {"DLCK_ARGS201: engine parser + ARGP_KEY_END + neither --nvme nor --no-nvme",
+     test__engine_parser_END__no_nvme_option_fail, setup_engine_args_default, NULL},
+    {"DLCK_ARGS202: engine parser + ARGP_KEY_END + both --nvme and --no-nvme",
+     test__engine_parser_END__nvme_and_no_nvme_fail, setup_engine_args_default, NULL},
+    {"DLCK_ARGS203: engine parser + ARGP_KEY_END + --no-nvme",
+     test__engine_parser_END__no_nvme_success, setup_engine_args_default, NULL},
 };
 
 int

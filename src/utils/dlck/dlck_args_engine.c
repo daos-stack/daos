@@ -22,6 +22,7 @@ static struct argp_option args_engine_options[] = {
      "Number of targets to use. Default: " STRINGIFY(DLCK_DEFAULT_TARGETS) "."},
     {"storage", KEY_ENGINE_STORAGE, "PATH", 0, "Storage path."},
     {"nvme", KEY_ENGINE_NVME, "PATH", 0, "NVMe config file."},
+    {"no-nvme", KEY_ENGINE_NO_NVME, 0, 0, "Run without an NVMe config file."},
     {0}};
 
 static void
@@ -39,6 +40,14 @@ args_engine_check(struct argp_state *state, struct dlck_args_engine *args)
 {
 	if (args->storage_path == NULL) {
 		RETURN_FAIL(state, EINVAL, "Storage path not provided");
+	}
+
+	if (args->nvme_conf == NULL && !args->no_nvme) {
+		RETURN_FAIL(state, EINVAL, "Either --nvme or --no-nvme must be provided");
+	}
+
+	if (args->nvme_conf != NULL && args->no_nvme) {
+		RETURN_FAIL(state, EINVAL, "--nvme and --no-nvme are mutually exclusive");
 	}
 
 	if (d_fault_inject_is_enabled()) {
@@ -89,6 +98,9 @@ args_engine_parser(int key, char *arg, struct argp_state *state)
 		break;
 	case KEY_ENGINE_NVME:
 		args->nvme_conf = arg;
+		break;
+	case KEY_ENGINE_NO_NVME:
+		args->no_nvme = true;
 		break;
 	default:
 		return ARGP_ERR_UNKNOWN;

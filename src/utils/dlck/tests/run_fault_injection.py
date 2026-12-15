@@ -143,9 +143,9 @@ class DlckTestHelperRunner:
                        check=True)
         self._mounted = True
         cmd = ["sudo", "-E", str(self.DLCK_TEST_HELPER), "--file", self._pool_uuid,
-               "--storage", self._storage, "--create_pools", "--verbose", "--targets", "1"]
-        env = dict(os.environ, DLCK_NO_NVME="1")
-        proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+               "--storage", self._storage, "--create_pools", "--verbose", "--targets", "1",
+               "--no-nvme", "--mem_size", "0"]  # no DMA buffer required
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, check=False)
         if proc.returncode != 0:
             raise SystemExit(f"dlck_test_helper failed with exit code {proc.returncode}\n\n"
@@ -188,7 +188,7 @@ class DlckRunner:
         if self._nvme is not None:
             cmd += ["--nvme", self._nvme]
         else:
-            env["DLCK_NO_NVME"] = "1"
+            cmd += ["--no-nvme", "--mem_size", "0"]  # no DMA buffer required
         proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, check=False)
         return proc.returncode, proc.stdout, proc.stderr
