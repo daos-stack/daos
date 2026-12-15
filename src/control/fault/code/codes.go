@@ -244,4 +244,5 @@ const (
 	SystemCheckerInvalidMemberStates
 	SystemCheckerNotEnabled
 	SystemCheckerEnabled
+	SystemCheckerModeChangeFailed
 )
