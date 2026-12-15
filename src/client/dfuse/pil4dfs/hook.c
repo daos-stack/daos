@@ -1143,8 +1143,8 @@ install_hook(void)
 				goto err;
 			}
 
-			/* one aligned 32-bit store: a thread executing the entry sees either the old
-			 * or the new instruction.
+			/* one aligned 32-bit store: a thread executing the entry sees either the
+			 * old or the new instruction.
 			 */
 			__atomic_store_n(patch_insn,
 					 a64_b((uint64_t)patch_insn, (uint64_t)tramp->bounce),

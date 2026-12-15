@@ -129,7 +129,7 @@ a64_relocate(uint32_t insn, uint64_t pc, uint32_t *out, int max_words, uint64_t 
 		/* B.cond / BC.cond, CBZ / CBNZ (imm19), TBZ / TBNZ (imm14).
 		 * These reach only +-1 MiB / +-32 KiB, so keep the conditional branch local:
 		 *   0: <insn> with offset +8  (taken: goes to 2)
-		 *   1: b resume               (not taken: next instruction of the original function)
+		 *   1: b resume               (not taken)
 		 *   2: b target               (taken)
 		 */
 		uint32_t newinsn;
