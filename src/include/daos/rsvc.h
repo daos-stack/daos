@@ -46,6 +46,8 @@ enum rsvc_client_complete_rpc_rc {
 
 int rsvc_client_init(struct rsvc_client *client, const d_rank_list_t *ranks);
 void rsvc_client_fini(struct rsvc_client *client);
+int
+    rsvc_client_refresh(struct rsvc_client *client, const d_rank_list_t *ranks);
 int rsvc_client_choose(struct rsvc_client *client, crt_endpoint_t *ep);
 bool
     rsvc_client_stale(struct rsvc_client *client);

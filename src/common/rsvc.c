@@ -25,6 +25,7 @@
 
 /* Number of replicas rsvc_client.sc_failed can track */
 #define RSVC_FAILED_BITS     64
+D_CASSERT(RSVC_FAILED_BITS <= sizeof(((struct rsvc_client *)0)->sc_failed) * 8);
 
 static inline void
 rsvc_client_reset_leader(struct rsvc_client *client)
@@ -58,6 +59,31 @@ rsvc_client_init(struct rsvc_client *client, const d_rank_list_t *ranks)
 	}
 	rsvc_client_reset_leader(client);
 	client->sc_next = -1;
+	client->sc_failed = 0;
+	return 0;
+}
+
+/**
+ * Replace the replicas of \a client with \a ranks, and start the search for the leader
+ * from scratch. If this fails, \a client is not changed.
+ *
+ * \param[in,out]	client	client state
+ * \param[in]		ranks	ranks of (potential) service replicas
+ */
+int
+rsvc_client_refresh(struct rsvc_client *client, const d_rank_list_t *ranks)
+{
+	d_rank_list_t *new_ranks;
+	int            rc;
+
+	rc = daos_rank_list_dup_sort_uniq(&new_ranks, ranks);
+	if (rc != 0)
+		return rc;
+
+	d_rank_list_free(client->sc_ranks);
+	client->sc_ranks = new_ranks;
+	rsvc_client_reset_leader(client);
+	client->sc_next   = -1;
 	client->sc_failed = 0;
 	return 0;
 }
@@ -258,8 +284,14 @@ rsvc_client_process_hint(struct rsvc_client *client,
  * normal while a leader is being elected, but it is also what a client sees forever when the
  * service has moved to other ranks and the ones it knows only reply NOTLEADER without a hint
  * (a removed replica whose database is still there) or do not reply. A caller with another
- * source of the replicas (e.g., the MS) shall refresh the list then. Returns true only once
- * for each such round.
+ * source of the replicas (e.g., the MS) shall refresh the list then, see
+ * rsvc_client_refresh().
+ *
+ * This is reported only once for each such round: a new round starts with it, and all the
+ * replicas have to fail again before the next report. Otherwise a caller whose refresh
+ * fails, or gets the same replicas, would ask its source again for every RPC it retries,
+ * instead of trying the replicas it has. It is a separate call for now, so that the other
+ * users of rsvc_client_choose() keep their behavior.
  *
  * \param[in,out]	client	client state
  */

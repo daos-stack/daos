@@ -479,7 +479,6 @@ dc_pool_choose_svc_rank(const char *label, uuid_t puuid,
 			struct rsvc_client *cli, pthread_mutex_t *cli_lock,
 			struct dc_mgmt_sys *sys, crt_endpoint_t *ep)
 {
-	struct rsvc_client      new_cli;
 	bool                    stale;
 	int			rc;
 	int			i;
@@ -493,8 +492,8 @@ choose:
 		d_rank_list_t *ranklist = NULL;
 
 		if (stale)
-			D_INFO(DF_UUID ":%s: no leader among %u replicas, refresh them",
-			       DP_UUID(puuid), label ? label : "", cli->sc_ranks->rl_nr);
+			D_INFO(DF_UUID ":%s: no leader among the replicas, refresh them",
+			       DP_UUID(puuid), label ? label : "");
 
 		/* Query MS for replica ranks. Not under client lock. */
 		if (cli_lock)
@@ -514,21 +513,13 @@ choose:
 		if (cli_lock)
 			D_MUTEX_LOCK(cli_lock);
 
-		if (stale && cli->sc_leader_known && cli->sc_leader_aliveness > 0) {
-			/* A leader was found while the lock was released: keep it. */
-			d_rank_list_free(ranklist);
-			goto choose;
-		}
-
-		/* Replace the rsvc client with one of the new rank list, rechoose.
-		 * If that fails, the one we have stays as it is.
+		/* Replace the replicas of the rsvc client with the new rank list, rechoose.
+		 * If that fails, it stays as it is.
 		 */
-		rc = rsvc_client_init(&new_cli, ranklist);
+		rc = rsvc_client_refresh(cli, ranklist);
 		d_rank_list_free(ranklist);
 		ranklist = NULL;
 		if (rc == 0) {
-			rsvc_client_fini(cli);
-			*cli = new_cli;
 			for (i = 0; i < cli->sc_ranks->rl_nr; i++) {
 				D_DEBUG(DB_MD, DF_UUID":%s: "
 					"sc_ranks[%d]=%u\n", DP_UUID(puuid),
