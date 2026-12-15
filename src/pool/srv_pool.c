@@ -8200,7 +8200,8 @@ out:
  *   those are the ones about to be reintegrated and whose stale data needs discarding.
  * - For EXTEND, only targets currently in PO_COMP_ST_NEW are kept (or targets that are
  *   not part of the pool map yet at all, i.e. brand new ranks/targets being added, which
- *   can't hold any pool data yet and are therefore always safe to discard).
+ *   can't hold any pool data yet and are therefore always safe to discard). If some
+ *   ranks are new but others are already in the pool, -DER_EXIST is returned.
  *
  * \a valid_list is allocated by this function and must be freed by the caller with
  * pool_target_addr_list_free(), regardless of the return value.
@@ -8211,7 +8212,8 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 {
 	struct pool_map *map;
 	uint32_t         wanted_status, disallow_status;
-	const char      *op_str = reint ? "reintegrate" : "extend";
+	const char      *op_str       = reint ? "reintegrate" : "extend";
+	d_rank_t         in_pool_rank = CRT_NO_RANK;
 	int              i;
 	int              rc = 0;
 
@@ -8268,6 +8270,7 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 				       DP_UUID(svc->ps_pool->sp_uuid), op_str, addr->pta_rank,
 				       tgts[j].ta_comp.co_id, tgts[j].ta_comp.co_status,
 				       pool_map_get_version(map));
+				in_pool_rank = addr->pta_rank;
 				continue;
 			}
 
@@ -8278,6 +8281,17 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 			if (rc != 0)
 				goto out;
 		}
+	}
+
+	/*
+	 * Extending with only ranks already in the pool is a no-op, but mixing them with new
+	 * ranks is not supported.
+	 */
+	if (!reint && in_pool_rank != CRT_NO_RANK && valid_list->pta_number > 0) {
+		rc = -DER_EXIST;
+		DL_ERROR(rc, DF_UUID ": %s: rank %u (and maybe others) already in pool map %u",
+			 DP_UUID(svc->ps_pool->sp_uuid), op_str, in_pool_rank,
+			 pool_map_get_version(map));
 	}
 out:
 	ABT_rwlock_unlock(svc->ps_pool->sp_lock);
@@ -8378,7 +8392,7 @@ pool_join_pre(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
 
 	rc = pool_discard_filter_tgts(svc, list, reint, &valid_list);
 	if (rc != 0)
-		goto out;
+		goto out_valid_list;
 
 	if (valid_list.pta_number == 0) {
 		D_INFO(DF_UUID ": no valid target to join\n", DP_UUID(svc->ps_uuid));
@@ -8401,7 +8415,6 @@ pool_join_pre(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
 
 out_valid_list:
 	pool_target_addr_list_free(&valid_list);
-out:
 	return rc;
 }
 
@@ -9599,7 +9612,7 @@ out:
 
 /* Update pool map version for current xstream. */
 int
-ds_pool_child_map_refresh_sync(struct ds_pool_child *dpc)
+ds_pool_map_refresh_sync(struct ds_pool *pool)
 {
 	struct pool_map_refresh_ult_arg	arg;
 	ABT_eventual			eventual;
@@ -9610,8 +9623,8 @@ ds_pool_child_map_refresh_sync(struct ds_pool_child *dpc)
 	if (rc != ABT_SUCCESS)
 		return dss_abterr2der(rc);
 
-	arg.iua_pool_version = dpc->spc_map_version;
-	uuid_copy(arg.iua_pool_uuid, dpc->spc_uuid);
+	arg.iua_pool_version = pool->sp_map_version;
+	uuid_copy(arg.iua_pool_uuid, pool->sp_uuid);
 	arg.iua_eventual = eventual;
 
 	rc = dss_ult_create(ds_pool_map_refresh_ult, &arg, DSS_XS_SYS,
