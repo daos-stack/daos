@@ -108,7 +108,7 @@ def record_nvme_devices(logger, hosts, bdev_list=None):
         if not selected:
             logger.debug('Skipping NVMe device detection - no PCI storage selected for the test')
             return devices
-        # Sysfs paths identify both NVMe devices and their parent VMD controllers.
+        # PCI device paths identify both NVMe devices and their parent VMD controllers.
         command = (
             'devices=$(lspci -Dnn) || exit $?; '
             'for device in $(printf "%s\\n" "$devices" | '

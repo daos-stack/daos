@@ -15,8 +15,8 @@ from run_utils import ResultData, run_local, run_remote
 from util import storage_utils
 
 
-class HarnessUnitTest(TestWithoutServers):
-    """Harness unit tests for utilities.
+class HarnessNvmeUnitTest(TestWithoutServers):
+    """Harness unit tests for NVMe utilities.
 
     :avocado: recursive
     """
@@ -25,7 +25,7 @@ class HarnessUnitTest(TestWithoutServers):
         """Verify direct NVMe and VMD selection excludes unrelated devices.
 
         :avocado: tags=all,vm,harness,nvme_utils
-        :avocado: tags=HarnessUnitTest,test_harness_unit_nvme_selection
+        :avocado: tags=HarnessNvmeUnitTest,test_harness_unit_nvme_selection
         """
         hosts = NodeSet('server[1-2]')
         paths = [
@@ -45,7 +45,7 @@ class HarnessUnitTest(TestWithoutServers):
         """Verify tests without PCI storage or server hosts do not record NVMe devices.
 
         :avocado: tags=all,vm,harness,nvme_utils
-        :avocado: tags=HarnessUnitTest,test_harness_unit_nvme_no_selection
+        :avocado: tags=HarnessNvmeUnitTest,test_harness_unit_nvme_no_selection
         """
         with patch.object(storage_utils, 'run_remote') as remote:
             self.assertEqual(
@@ -58,7 +58,7 @@ class HarnessUnitTest(TestWithoutServers):
         """Verify only disappearance of selected NVMe devices triggers diagnostics.
 
         :avocado: tags=all,vm,harness,nvme_utils
-        :avocado: tags=HarnessUnitTest,test_harness_unit_nvme_missing_selected
+        :avocado: tags=HarnessNvmeUnitTest,test_harness_unit_nvme_missing_selected
         """
         hosts = NodeSet('server1')
         paths = [
@@ -92,7 +92,7 @@ class HarnessUnitTest(TestWithoutServers):
         """Verify detection failures are not recorded as missing devices.
 
         :avocado: tags=all,vm,harness,nvme_utils
-        :avocado: tags=HarnessUnitTest,test_harness_unit_nvme_detection_failure
+        :avocado: tags=HarnessNvmeUnitTest,test_harness_unit_nvme_detection_failure
         """
         logger = Mock()
         result = Mock(passed=False)
@@ -101,6 +101,13 @@ class HarnessUnitTest(TestWithoutServers):
             storage_utils.record_nvme_devices(logger, NodeSet('server1'), ['0000:01:00.0'])
         logger.error.assert_called_once()
         result.log_output.assert_called_once_with(logger)
+
+
+class HarnessUnitTest(TestWithoutServers):
+    """Harness unit tests for utilities.
+
+    :avocado: recursive
+    """
 
     def _verify_command_result(self, result, passed, expected, timeout, homogeneous, passed_hosts,
                                failed_hosts, all_stdout, all_stderr, join_stdout, join_stderr):
