@@ -315,9 +315,15 @@ func (svc *mgmtSvc) startSystemRanks(ctx context.Context, sys string) error {
 		return errors.New("no ranks to start")
 	}
 
+	checkMode, err := svc.checkerIsEnabled()
+	if err != nil {
+		return err
+	}
+
 	startReq := &mgmtpb.SystemStartReq{
-		Sys:   sys,
-		Ranks: ranklist.RankSetFromRanks(ranks).String(),
+		Sys:       sys,
+		CheckMode: checkMode,
+		Ranks:     ranklist.RankSetFromRanks(ranks).String(),
 	}
 	startResp, err := svc.SystemStart(ctx, startReq)
 	if err != nil {
