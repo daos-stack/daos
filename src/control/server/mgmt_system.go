@@ -968,14 +968,17 @@ func (svc *mgmtSvc) getFanout(req systemReq) (*fanoutRequest, *fanoutResponse, e
 	if forceReq, ok := req.(interface{ GetForce() bool }); ok {
 		force = forceReq.GetForce()
 	}
-	return &fanoutRequest{
-			Ranks:      hitRanks,
-			Force:      force,
-			FullSystem: len(ranklist.CheckRankMembership(hitRanks.Ranks(), allRanks)) == 0,
-		}, &fanoutResponse{
-			AbsentRanks: missRanks,
-			AbsentHosts: missHosts,
-		}, nil
+	fReq := &fanoutRequest{
+		Ranks:      hitRanks,
+		Force:      force,
+		FullSystem: len(ranklist.CheckRankMembership(hitRanks.Ranks(), allRanks)) == 0,
+	}
+	fResp := &fanoutResponse{
+		AbsentRanks: missRanks,
+		AbsentHosts: missHosts,
+	}
+
+	return fReq, fResp, nil
 }
 
 func (svc *mgmtSvc) getFanoutNoAdminExcluded(req systemReq, ignoreAdminExcluded bool) (*fanoutRequest, *fanoutResponse, error) {
