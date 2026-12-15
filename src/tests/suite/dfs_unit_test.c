@@ -3744,7 +3744,7 @@ entry_inode_set(daos_handle_t coh, daos_obj_id_t dir_oid, const char *name, uint
 	assert_rc_equal(rc, 0);
 }
 
-/** add an xattr to entry @name in directory @dir_oid, as left over by an interrupted link */
+/** add an xattr to entry @name in directory @dir_oid, as left by an interrupted link */
 static void
 entry_xattr_add(daos_handle_t coh, daos_obj_id_t dir_oid, const char *name)
 {
@@ -3808,12 +3808,13 @@ chk_run(test_arg_t *arg, const char *cname, uint64_t flags, int expected)
 
 /*
  * The checker compares every name of a hardlinked file with its GIT inode: entries with the
- * hardlink bit but no GIT inode, names without the hardlink bit, leftover xattrs, a different
- * chunk size, a wrong link count and GIT inodes without any name are reported, and the check
- * returns EIO. With fix-hl, the link count, the hardlink bit, the xattrs and the chunk size of the
- * names are fixed, and the check returns 0. Names inside orphaned directories are counted,
- * unless "remove" punches those directories. Each fault is checked alone: it is applied, the check
- * returns EIO, then the file is dropped and the check returns 0 again.
+ * hardlink bit but no GIT inode, names without the hardlink bit, a different chunk size, a wrong
+ * link count and GIT inodes without any name are reported, and the check returns EIO. With fix-hl,
+ * the link count, the hardlink bit and the chunk size of the names are fixed, and the check returns
+ * 0. Xattrs left on a hardlinked name are ignored: the check returns 0. Names inside orphaned
+ * directories are counted, unless "remove" punches those directories. Each fault is checked
+ * alone: it is applied, the check returns EIO, then the file is dropped and the check returns 0
+ * again.
  */
 static void
 dfs_test_checker_hardlink_names(void **state)
@@ -3929,8 +3930,14 @@ dfs_test_checker_hardlink_names(void **state)
 	    "a name with a different chunk size", &hls[2], true,
 	    entry_inode_set(coh, root_oid, hls[2].name2, TEST_ENTRY_CSIZE_IDX, &val, sizeof(val)));
 
-	CHK_FAULT("a hardlinked name with leftover xattrs", &hls[3], true,
-		  entry_xattr_add(coh, root_oid, hls[3].name2));
+	print_message("checker on a hardlinked name with leftover xattrs (ignored)\n");
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	entry_xattr_add(coh, root_oid, hls[3].name2);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+	chk_run(arg, cname, DFS_CHECK_PRINT, 0);
+	chk_run(arg, cname, DFS_CHECK_PRINT | DFS_CHECK_FIX_HL, 0);
 
 	hls[4].git = false;
 	CHK_FAULT("hardlinked names without a GIT inode", &hls[4], false,
@@ -4033,11 +4040,11 @@ chk_hl_name(dfs_t *dfs, const char *path, int nlink, const char *data, daos_size
 #define CHK_MISS_NR 7
 
 /*
- * With fix-hl, hardlinked files whose GIT inode is missing are repaired: without a GIT key, a file
- * with one name becomes a plain file; otherwise the GIT inode is rebuilt, and a GIT key without an
- * inode keeps its xattrs, even if the only name lost its hardlink bit. A GIT key without an inode
- * nor name is punched, as is a GIT key that is not an OID. A file whose names have different chunk
- * sizes is not repaired.
+ * With fix-hl, hardlinked files whose GIT inode is missing are repaired: the GIT inode is rebuilt
+ * with link_cnt = number of names, also for a file with one name, which stays a hardlink. A GIT
+ * key without an inode keeps its xattrs, even if the only name lost its hardlink bit. A GIT key
+ * without an inode nor name is punched, as is a GIT key that is not an OID. A file whose names have
+ * different chunk sizes is not repaired.
  */
 static void
 dfs_test_checker_hardlink_repair(void **state)
@@ -4138,7 +4145,7 @@ dfs_test_checker_hardlink_repair(void **state)
 	assert_int_equal(rc, 0);
 	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_RDWR, NULL, &dfs);
 	assert_int_equal(rc, 0);
-	/** a plain file keeps the xattrs of its entry, which were moved to the lost GIT key */
+	/** one name: rebuilt with link_cnt 1; its xattrs were moved to the lost GIT key */
 	sprintf(path, "/%s", hls[0].name);
 	chk_hl_name(dfs, path, 1, data, sizeof(data), NULL);
 	for (i = 1; i < 4; i++) {
@@ -4326,8 +4333,8 @@ dfs_test_checker_hardlink_noname(void **state)
 
 /*
  * With fix-hl, a GIT inode rebuilt from a name in the namespace also fixes the names of the file
- * inside orphaned directories: they get the hardlink bit back and lose their leftover xattrs, so
- * that they are consistent once "relink" makes them reachable.
+ * inside orphaned directories: they get the hardlink bit back, so that they are consistent once
+ * "relink" makes them reachable. Xattrs left on those names are kept and ignored.
  */
 static void
 dfs_test_checker_hardlink_orphan_fix(void **state)
@@ -4405,7 +4412,7 @@ dfs_test_checker_hardlink_orphan_fix(void **state)
 	rc = dfs_cont_check(arg->pool.poh, cname,
 			    DFS_CHECK_PRINT | DFS_CHECK_FIX_HL | DFS_CHECK_RELINK, "tlf");
 	assert_int_equal(rc, 0);
-	/** the relinked name has the hardlink bit and no leftover xattrs */
+	/** the relinked name has the hardlink bit */
 	chk_run(arg, cname, DFS_CHECK_PRINT, 0);
 
 	rc = dfs_init();

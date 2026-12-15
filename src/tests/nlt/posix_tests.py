@@ -3576,7 +3576,6 @@ class PosixTests():
                          'GIT inodes without any name',
                          'Hardlinked entries without a GIT inode',
                          'Entries of a hardlinked file without the hardlink bit',
-                         'Hardlinked entries with leftover xattrs',
                          'Hardlinked entries with a different chunk size')
 
     @staticmethod

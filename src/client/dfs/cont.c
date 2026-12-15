@@ -553,7 +553,6 @@ struct dfs_oit_args {
 	/** entries inconsistent with the GIT, see git_report() */
 	uint64_t         hl_no_git;
 	uint64_t         hl_no_bit;
-	uint64_t         hl_xattrs;
 	uint64_t         hl_csize;
 	/** inconsistencies fixed with DFS_CHECK_FIX_HL */
 	uint64_t         hl_fixed;
@@ -887,7 +886,7 @@ git_errors(struct dfs_oit_args *args)
 {
 	return args->git_bad_key + args->git_bad_mode + args->git_bad_oid + args->git_bad_cnt +
 	       args->git_no_inode + args->git_bad_nlink + args->git_no_name + args->hl_no_git +
-	       args->hl_no_bit + args->hl_xattrs + args->hl_csize;
+	       args->hl_no_bit + args->hl_csize;
 }
 
 static void
@@ -910,8 +909,6 @@ git_report(dfs_t *dfs, struct dfs_oit_args *args)
 		args->hl_no_git);
 	D_PRINT("DFS checker: Entries of a hardlinked file without the hardlink bit = " DF_U64 "\n",
 		args->hl_no_bit);
-	D_PRINT("DFS checker: Hardlinked entries with leftover xattrs = " DF_U64 "\n",
-		args->hl_xattrs);
 	D_PRINT("DFS checker: Hardlinked entries with a different chunk size = " DF_U64 "\n",
 		args->hl_csize);
 	if (args->flags & DFS_CHECK_FIX_HL)
@@ -953,63 +950,10 @@ verify_once(struct dfs_oit_args *args, dfs_obj_t *obj)
 }
 
 /*
- * Set @has if the entry @name in directory @oh has xattrs (x: akeys). With @punch, also punch them.
- * The listing restarts after each punch so that it does not depend on keys that were removed.
- */
-static int
-entry_xattrs(daos_handle_t oh, const char *name, bool punch, bool *has)
-{
-	daos_key_desc_t kds[ENUM_DESC_NR];
-	daos_key_t      akeys[ENUM_DESC_NR];
-	char            enum_buf[ENUM_XDESC_BUF];
-	daos_anchor_t   anchor = {0};
-	daos_key_t      dkey;
-	d_sg_list_t     sgl;
-	d_iov_t         iov;
-	int             rc;
-
-	*has = false;
-	d_iov_set(&dkey, (void *)name, strlen(name));
-	sgl.sg_nr   = 1;
-	sgl.sg_iovs = &iov;
-
-	while (!daos_anchor_is_eof(&anchor)) {
-		uint32_t nr   = ENUM_DESC_NR;
-		uint32_t nr_x = 0;
-		uint32_t i;
-		char    *ptr;
-
-		sgl.sg_nr_out = 0;
-		d_iov_set(&iov, enum_buf, ENUM_XDESC_BUF);
-		rc = daos_obj_list_akey(oh, DAOS_TX_NONE, &dkey, &nr, kds, &sgl, &anchor, NULL);
-		if (rc) {
-			D_ERROR("daos_obj_list_akey() of %s failed " DF_RC "\n", name, DP_RC(rc));
-			return daos_der2errno(rc);
-		}
-
-		for (ptr = enum_buf, i = 0; i < nr; ptr += kds[i].kd_key_len, i++) {
-			if (kds[i].kd_key_len >= 2 && strncmp(ptr, "x:", 2) == 0)
-				d_iov_set(&akeys[nr_x++], ptr, kds[i].kd_key_len);
-		}
-		if (nr_x == 0)
-			continue;
-
-		*has = true;
-		if (!punch)
-			return 0;
-		rc = daos_obj_punch_akeys(oh, DAOS_TX_NONE, 0, &dkey, nr_x, akeys, NULL);
-		if (rc) {
-			D_ERROR("Failed to punch xattrs of %s " DF_RC "\n", name, DP_RC(rc));
-			return daos_der2errno(rc);
-		}
-		memset(&anchor, 0, sizeof(anchor));
-	}
-	return 0;
-}
-
-/*
  * Check the entry @name in @parent, opened in @obj, against the GIT. With DFS_CHECK_FIX_HL, the
- * entry is fixed from its GIT inode, which is authoritative.
+ * entry is fixed from its GIT inode, which is authoritative. Xattrs left on the entry of a
+ * hardlinked file are not checked: they are ignored, since the xattrs are read from the GIT, and
+ * they may be the only copy left if the GIT entry or the hardlink bit is damaged.
  */
 static int
 hl_check_entry(dfs_t *dfs, dfs_obj_t *parent, const char *name, dfs_obj_t *obj,
@@ -1020,9 +964,7 @@ hl_check_entry(dfs_t *dfs, dfs_obj_t *parent, const char *name, dfs_obj_t *obj,
 	daos_size_t      csize, git_csize;
 	bool             print = args->flags & DFS_CHECK_PRINT;
 	bool             fix   = args->flags & DFS_CHECK_FIX_HL;
-	bool             linked;
-	bool             has_xattrs;
-	size_t           len = strlen(name);
+	size_t           len   = strlen(name);
 	mode_t           mode;
 	int              rc;
 
@@ -1058,8 +1000,7 @@ hl_check_entry(dfs_t *dfs, dfs_obj_t *parent, const char *name, dfs_obj_t *obj,
 		fix = false;
 	}
 
-	linked = DFS_IS_HARDLINK(obj->mode);
-	if (!linked) {
+	if (!DFS_IS_HARDLINK(obj->mode)) {
 		args->hl_no_bit++;
 		if (print)
 			D_PRINT("Entry %s in " DF_OID " is a name of hardlinked file " DF_OID
@@ -1075,24 +1016,6 @@ hl_check_entry(dfs_t *dfs, dfs_obj_t *parent, const char *name, dfs_obj_t *obj,
 			if (rc)
 				return rc;
 			args->hl_fixed++;
-			linked = true;
-		}
-	}
-
-	/** the xattrs of a hardlinked file are in its GIT inode */
-	if (linked) {
-		rc = entry_xattrs(parent->oh, name, fix, &has_xattrs);
-		if (rc)
-			return rc;
-		if (has_xattrs) {
-			args->hl_xattrs++;
-			if (print)
-				D_PRINT("Hardlinked entry %s in " DF_OID " has leftover xattrs\n",
-					name, DP_OID(parent->oid));
-			if (miss)
-				miss->nissues++;
-			if (fix)
-				args->hl_fixed++;
 		}
 	}
 
@@ -1110,8 +1033,9 @@ hl_check_entry(dfs_t *dfs, dfs_obj_t *parent, const char *name, dfs_obj_t *obj,
 				", its GIT inode has " DF_U64 "\n",
 				name, DP_OID(parent->oid), csize, git_csize);
 		if (fix) {
-			rc = inode_update(parent->oh, (void *)name, len, CSIZE_IDX,
-					  &node->chunk_size, sizeof(node->chunk_size));
+			/** git_csize, never 0: open_file() asserts on a chunk size of 0 */
+			rc = inode_update(parent->oh, (void *)name, len, CSIZE_IDX, &git_csize,
+					  sizeof(git_csize));
 			if (rc)
 				return rc;
 			args->hl_fixed++;
@@ -1121,8 +1045,8 @@ hl_check_entry(dfs_t *dfs, dfs_obj_t *parent, const char *name, dfs_obj_t *obj,
 }
 /*
  * Count the names of hardlinked files in the orphaned directory @oid. With @fix, instead fix the
- * names of the files whose GIT inode was rebuilt by hl_repair(): set the hardlink bit and punch
- * leftover xattrs, as hl_walk() does in the namespace.
+ * names of the files whose GIT inode was rebuilt by hl_repair(): set the hardlink bit, as hl_walk()
+ * does in the namespace.
  */
 static int
 orphan_dir_count(daos_handle_t coh, daos_obj_id_t oid, daos_key_desc_t *kds, char *enum_buf,
@@ -1192,9 +1116,6 @@ orphan_dir_count(daos_handle_t coh, daos_obj_id_t oid, daos_key_desc_t *kds, cha
 				continue;
 
 			if (fix) {
-				char name[DFS_MAX_NAME + 1];
-				bool has_xattrs;
-
 				miss = miss_find(args, entry_oid);
 				if (miss == NULL || !miss->rebuild)
 					continue;
@@ -1205,12 +1126,6 @@ orphan_dir_count(daos_handle_t coh, daos_obj_id_t oid, daos_key_desc_t *kds, cha
 					if (rc)
 						D_GOTO(out_obj, rc);
 				}
-				memcpy(name, ptr, kds[i].kd_key_len);
-				name[kds[i].kd_key_len] = '\0';
-
-				rc = entry_xattrs(oh, name, true, &has_xattrs);
-				if (rc)
-					D_GOTO(out_obj, rc);
 				continue;
 			}
 
@@ -1417,7 +1332,6 @@ hl_walk_cb(dfs_t *dfs, dfs_obj_t *parent, const char name[], void *arg)
 	daos_size_t      csize;
 	size_t           len = strlen(name);
 	bool             exists;
-	bool             has_xattrs;
 	mode_t           mode;
 	int              rc, rc2;
 
@@ -1476,17 +1390,12 @@ hl_walk_cb(dfs_t *dfs, dfs_obj_t *parent, const char name[], void *arg)
 		return 0;
 	}
 
-	/** every name of a file whose GIT inode was rebuilt is a hardlink without xattrs */
-	if (!miss->rebuild)
+	/** every name of a file whose GIT inode was rebuilt is a hardlink */
+	if (!miss->rebuild || DFS_IS_HARDLINK(entry.mode))
 		return 0;
-	if (!DFS_IS_HARDLINK(entry.mode)) {
-		mode = entry.mode;
-		dfs_set_hardlink(&mode);
-		rc = inode_update(parent->oh, (void *)name, len, MODE_IDX, &mode, sizeof(mode));
-		if (rc)
-			return rc;
-	}
-	return entry_xattrs(parent->oh, name, true, &has_xattrs);
+	mode = entry.mode;
+	dfs_set_hardlink(&mode);
+	return inode_update(parent->oh, (void *)name, len, MODE_IDX, &mode, sizeof(mode));
 }
 
 static int
@@ -1510,30 +1419,8 @@ hl_walk(dfs_t *dfs, struct dfs_oit_args *args, bool apply)
 }
 
 /*
- * The only name of a file without a GIT key becomes a plain file: its own metadata and xattrs are
- * the only ones left.
- */
-static int
-hl_repair_single(dfs_t *dfs, struct git_miss *miss)
-{
-	daos_handle_t oh;
-	mode_t        mode;
-	int           rc, rc2;
-
-	rc = daos_obj_open(dfs->coh, miss->parent_oid, DAOS_OO_RW, &oh, NULL);
-	if (rc)
-		return daos_der2errno(rc);
-
-	mode = miss->newest.mode & ~DFS_MODE_HARDLINK;
-	rc   = inode_update(oh, miss->name, strlen(miss->name), MODE_IDX, &mode, sizeof(mode));
-
-	rc2 = daos_obj_close(oh, NULL);
-	if (rc == 0)
-		rc = daos_der2errno(rc2);
-	return rc;
-}
-/*
- * Rebuild the GIT inode of a file from the name with the newest ctime. Without a GIT key, the
+ * Rebuild the GIT inode of a file from the name with the newest ctime, with link_cnt = @nref. A
+ * file with one name stays a hardlink, as after "ln a b; rm b". Without a GIT key, the
  * xattrs of that name are copied first: a repair stopped in between leaves a GIT key
  * with xattrs but no inode, which the next run repairs. The names are fixed by the next hl_walk().
  */
@@ -1574,11 +1461,10 @@ hl_repair_rebuild(dfs_t *dfs, struct git_miss *miss, uint64_t nref)
  * rebuilt from a name in the namespace, but once rebuilt, its names in orphaned directories are
  * fixed as well, so that they are consistent when "relink" makes them reachable.
  *  - no name (only for a GIT key without an inode): the GIT key is punched.
- *  - one name and no GIT key: it becomes a plain file, see hl_repair_single().
- *  - one name and a GIT key with xattrs, or several names with the same chunk size: the GIT inode
- *    is rebuilt from the name with the newest ctime, then every name gets the hardlink bit and
- *    loses its leftover xattrs. The xattrs of a GIT key are kept, they are those of the file. A
- *    file with one name stays a hardlink, as after unlinking all its other names.
+ *  - one or more names with the same chunk size: the GIT inode is rebuilt from the name with the
+ *    newest ctime, with link_cnt = number of names, then every name gets the hardlink bit. The
+ *    xattrs of a GIT key are kept, they are those of the file. Xattrs left on the names are
+ *    ignored, not punched.
  * Other files are only reported.
  */
 static int
@@ -1609,18 +1495,7 @@ hl_repair(dfs_t *dfs, struct dfs_oit_args *args)
 			if (print)
 				D_PRINT("GIT entry " DF_OID " without any name punched\n",
 					DP_OID(miss->oid));
-		} else if (nref == 1 && miss->nref == 1 && (miss->flags & GM_NO_KEY)) {
-			rc = hl_repair_single(dfs, miss);
-			if (rc)
-				return rc;
-			/** best-effort repairs are always reported */
-			D_PRINT("Hardlink inode information for the file %s in directory with "
-				"OID " DF_OID
-				" is missing. The new inode is created based on the last known "
-				"value. Extended attributes, if any, are lost.\n",
-				miss->name, DP_OID(miss->parent_oid));
-		} else if ((nref > 1 || (miss->flags & GM_NO_INODE)) && miss->nref > 0 &&
-			   !miss->csize_conflict) {
+		} else if (miss->nref > 0 && !miss->csize_conflict) {
 			rc = hl_repair_rebuild(dfs, miss, nref);
 			if (rc)
 				return rc;
