@@ -144,7 +144,7 @@ class DlckTestHelperRunner:
         self._mounted = True
         cmd = ["sudo", "-E", str(self.DLCK_TEST_HELPER), "--file", self._pool_uuid,
                "--storage", self._storage, "--create_pools", "--verbose", "--targets", "1",
-               "--no-nvme", "--mem_size", "0"]  # no DMA buffer required
+               "--no_nvme", "--mem_size", "0"]  # no DMA buffer required
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, check=False)
         if proc.returncode != 0:
@@ -188,7 +188,7 @@ class DlckRunner:
         if self._nvme is not None:
             cmd += ["--nvme", self._nvme]
         else:
-            cmd += ["--no-nvme", "--mem_size", "0"]  # no DMA buffer required
+            cmd += ["--no_nvme", "--mem_size", "0"]  # no DMA buffer required
         proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, check=False)
         return proc.returncode, proc.stdout, proc.stderr
