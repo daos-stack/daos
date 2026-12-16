@@ -1,6 +1,6 @@
 VOS file allocation: ok.
-Check pool(s): skipped.
-Check container(s): skipped.
+Check pool: skipped.
+Check container: skipped.
 Check oid: 1185667690.2136093645.0.0...
 - Dkey tree...
 -- Tree class... error: Invalid class id: 10

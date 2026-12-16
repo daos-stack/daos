@@ -1,6 +1,6 @@
 VOS file allocation: ok.
-Check pool(s): skipped.
-Check container(s): skipped.
+Check pool: skipped.
+Check container: skipped.
 Check oid: 1185667690.2136093645.0.0...
 - error: Fetch failed: DER_INVAL(-1003): 'Invalid parameters'
 error: Check oid: 1185667690.2136093645.0.0: DER_INVAL(-1003): 'Invalid parameters'

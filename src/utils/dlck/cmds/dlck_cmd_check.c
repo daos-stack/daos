@@ -65,6 +65,9 @@ dkey_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 		CK_PRINTFL_RC(ck, rc, DLCK_DKEY_FMT, bndl->dkey_idx);
 		dlck_status_set(&bndl->xa->status, &ck->ck_status);
 		checker_fi_exit(fi_reenable);
+	} else {
+		CK_PRINTF(bndl->ck, "Check dkey: skipped.\n");
+		/** Continue with calling the iterator to go down the VOS tree. */
 	}
 
 	++bndl->dkey_idx;
@@ -79,11 +82,6 @@ dkeys_process(daos_handle_t coh, daos_unit_oid_t oid, struct bundle *bndl)
 	vos_iter_param_t        param   = {0};
 	struct vos_iter_anchors anchors = {0};
 	int                     rc;
-
-	if (!bndl->xa->ctrl->scope.dkeys) {
-		CK_PRINTF(bndl->ck, "Check dkey(s): skipped.\n");
-		/** Continue with calling the iterator to go down the VOS tree. */
-	}
 
 	param.ip_hdl        = coh;
 	param.ip_oid        = oid;
@@ -136,6 +134,9 @@ obj_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 		 * accounted for in the checker's status. */
 		dlck_status_set(&bndl->xa->status, &ck->ck_status);
 		checker_fi_exit(fi_reenable);
+	} else {
+		CK_PRINTF(bndl->ck, "Check oid: skipped.\n");
+		/** Continue with calling the iterator to go down the VOS tree. */
 	}
 	if (rc == DER_SUCCESS) {
 		dkeys_process(param->ip_hdl, entry->ie_oid, bndl);
@@ -157,11 +158,6 @@ objs_process(daos_handle_t coh, struct bundle *bndl)
 	vos_iter_param_t        param   = {0};
 	struct vos_iter_anchors anchors = {0};
 	int                     rc;
-
-	if (!bndl->xa->ctrl->scope.objects) {
-		CK_PRINTF(bndl->ck, "Check oid(s): skipped.\n");
-		/** Continue with calling the iterator to go down the VOS tree. */
-	}
 
 	param.ip_hdl        = coh;
 	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
@@ -202,6 +198,11 @@ cont_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 	daos_handle_t       coh;
 	int                 rc;
 
+	if (!xa->ctrl->scope.containers) {
+		CK_PRINTF(ck, "Check container: skipped.\n");
+		/** Continue with calling the iterator to go down the VOS tree. */
+	}
+
 	checker_fi_entry(exp_fail_locs, &fi_reenable);
 	rc = vos_cont_open_ex(param->ip_hdl, entry->ie_couuid, eff_ck, &coh);
 	CONT_REPORT_RESULT(main_ck, xa->xs->tgt_id, entry->ie_couuid, rc,
@@ -236,11 +237,6 @@ conts_process(struct xstream_arg *xa, daos_handle_t poh, struct checker *ck)
 	struct vos_iter_anchors anchors = {0};
 	struct bundle           cb_arg  = {.xa = xa, .ck = ck};
 	int                     rc;
-
-	if (!xa->ctrl->scope.containers) {
-		CK_PRINTF(ck, "Check container(s): skipped.\n");
-		/** Continue with calling the iterator to go down the VOS tree. */
-	}
 
 	param.ip_hdl        = poh;
 	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
@@ -304,7 +300,7 @@ pool_process(struct xstream_arg *xa, struct dlck_file *file, struct checker *ck)
 	}
 
 	if (!xa->ctrl->scope.pools) {
-		CK_PRINTF(ck, "Check pool(s): skipped.\n");
+		CK_PRINTF(ck, "Check pool: skipped.\n");
 		/** Continue with going down the VOS tree. */
 	}
 

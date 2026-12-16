@@ -1,5 +1,5 @@
 VOS file allocation: ok.
-Check pool(s): skipped.
+Check pool: skipped.
 Check container:
 	uuid: {{UUID}}
 - uuid... ok.
