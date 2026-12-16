@@ -880,6 +880,11 @@ enum {
 /* bio_copy_prep() yields with both buffers held, fail value: for how long, in microseconds */
 #define DAOS_NVME_COPY_YIELD              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x55)
 
+/** Fail the pool map update which completes a rebuild (PS leader) */
+#define DAOS_REBUILD_FINISH_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x56)
+/** Fail the pool map update which reverts a failed rebuild (PS leader) */
+#define DAOS_REBUILD_REVERT_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x57)
+
 #define DAOS_POOL_CREATE_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x60)
 #define DAOS_POOL_DESTROY_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x61)
 #define DAOS_POOL_CONNECT_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x62)
