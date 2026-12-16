@@ -43,7 +43,8 @@ class ConfigGenerateOutput(TestWithServers):
         """Set up the test environment."""
         super().setUp()
 
-        data = self.server_managers[0].information.storage["response"]["HostStorage"]
+        # Run a fresh dmg storage scan in case servers are continually running
+        data = self.get_dmg_command().storage_scan()["response"]["HostStorage"]
         struct_hash = list(data.keys())[0]
         self.storage_info = data[struct_hash]["storage"]
         if self.storage_info["scm_namespaces"] is None:
