@@ -29,35 +29,6 @@
 #define DTX_UMOFF_TYPES		(DTX_UMOFF_ILOG | DTX_UMOFF_SVT | DTX_UMOFF_EVT)
 #define DTX_INDEX_INVAL		(int32_t)(-1)
 
-/* Number of entries of the active DTX list to check before yielding */
-#define DTX_SCAN_YIELD_CNT      4096
-
-static inline struct vos_dtx_act_ent *
-dtx_act_ent_next(struct vos_container *cont, struct vos_dtx_act_ent *dae)
-{
-	if (dae->dae_link.next == &cont->vc_dtx_act_list)
-		return NULL;
-
-	return d_list_entry(dae->dae_link.next, struct vos_dtx_act_ent, dae_link);
-}
-
-/* Remove the entry from the active DTX list, and move the scans which are to visit it next. */
-static inline void
-dtx_act_ent_unlink(struct vos_container *cont, struct vos_dtx_act_ent *dae)
-{
-	struct vos_dtx_scan *scan;
-
-	if (unlikely(cont != NULL && !d_list_empty(&cont->vc_dtx_scan_list)) &&
-	    !d_list_empty(&dae->dae_link)) {
-		d_list_for_each_entry(scan, &cont->vc_dtx_scan_list, vds_link) {
-			if (scan->vds_next == dae)
-				scan->vds_next = dtx_act_ent_next(cont, dae);
-		}
-	}
-
-	d_list_del_init(&dae->dae_link);
-}
-
 #define dtx_evict_lid(cont, dae)                                                                   \
 	do {                                                                                       \
 		if (dae->dae_dth != NULL && dae->dae_dth->dth_ent != NULL) {                       \
@@ -67,7 +38,7 @@ dtx_act_ent_unlink(struct vos_container *cont, struct vos_dtx_act_ent *dae)
 		}                                                                                  \
 		D_DEBUG(DB_IO, "Evicting DTX " DF_DTI ": lid = %x\n", DP_DTI(&DAE_XID(dae)),       \
 			DAE_LID(dae));                                                             \
-		dtx_act_ent_unlink(cont, dae);                                                     \
+		d_list_del_init(&dae->dae_link);                                                   \
 		lrua_evictx(cont->vc_dtx_array,                                                    \
 			    (DAE_LID(dae) & DTX_LID_SOLO_MASK) - DTX_LID_RESERVED,                 \
 			    DAE_EPOCH(dae));                                                       \
@@ -268,7 +239,7 @@ dtx_act_ent_free(struct btr_instance *tins, struct btr_record *rec,
 
 	if (dae != NULL) {
 		d_list_del_init(&dae->dae_order_link);
-		dtx_act_ent_unlink(tins->ti_priv, dae);
+		d_list_del_init(&dae->dae_link);
 	}
 
 	if (args != NULL) {
@@ -1207,6 +1178,8 @@ vos_dtx_alloc(struct umem_instance *umm, struct dtx_handle *dth)
 			   DAOS_INTENT_UPDATE, &kiov, &riov, NULL);
 	if (rc == 0) {
 		dae->dae_start_time = daos_wallclock_secs();
+		/* In the order of vc_dtx_act_list, see vos_dtx_fence_busy(). */
+		dae->dae_seq = ++cont->vc_pool->vp_dtx_seq;
 		d_list_add_tail(&dae->dae_link, &cont->vc_dtx_act_list);
 		if (dth->dth_epoch_owner)
 			d_list_add_tail(&dae->dae_order_link, &cont->vc_dtx_sorted_list);
@@ -3858,6 +3831,8 @@ vos_dtx_act_reindex(struct vos_container *cont)
 			}
 
 			dae->dae_start_time = start_time;
+			/* Ahead of any modification fence, see vos_dtx_fence_busy(). */
+			dae->dae_seq = 0;
 			d_list_add_tail(&dae->dae_link, &cont->vc_dtx_act_list);
 			if (DAE_FLAGS(dae) & DTE_EPOCH_SORTED) {
 				d_list_add_tail(&dae->dae_order_link, &cont->vc_dtx_sorted_list);
@@ -4392,66 +4367,58 @@ vos_pool_mod_fence_set(daos_handle_t poh, uint32_t ver)
 			"Increase modification fence from %u to %u for pool " DF_UUID "\n",
 			pool->vp_mod_fence_ver, ver, DP_UUID(pool->vp_id));
 		pool->vp_mod_fence_ver = ver;
+		/* The entries which are in the active DTX tables now are ahead of the fence. */
+		pool->vp_mod_fence_seq = pool->vp_dtx_seq;
 	}
 }
 
 bool
-vos_dtx_has_epoch_le(daos_handle_t coh, daos_epoch_t bound, struct vos_dtx_blocker *blocker)
+vos_dtx_fence_busy(daos_handle_t coh, struct vos_dtx_blocker *blocker)
 {
 	struct vos_container   *cont = vos_hdl2cont(coh);
 	struct vos_dtx_act_ent *dae;
-	struct vos_dtx_scan     scan;
-	uint32_t                cnt   = 0;
-	bool                    found = false;
 
 	D_ASSERT(cont != NULL);
 
-	if (d_list_empty(&cont->vc_dtx_act_list))
+	if (cont->vc_pool->vp_mod_fence_ver == 0)
 		return false;
 
 	/*
-	 * The list is not sorted by epoch, and includes the re-indexed entries. It can be long,
-	 * so yield now and then: the position is kept in the container, and is moved when its
-	 * entry is removed in the meantime.
+	 * The list is in the order the entries were added: the re-indexed ones first, then by
+	 * dae_seq. So only its head needs to be checked, after skipping the entries ahead of
+	 * the fence which are resolved but could not be removed from the table, see
+	 * vos_dtx_post_handle(). There is normally none of those.
 	 */
-	scan.vds_next = d_list_entry(cont->vc_dtx_act_list.next, struct vos_dtx_act_ent, dae_link);
-	d_list_add_tail(&scan.vds_link, &cont->vc_dtx_scan_list);
-
-	while ((dae = scan.vds_next) != NULL) {
-		scan.vds_next = dtx_act_ent_next(cont, dae);
-
-		/* Resolved, but could not be removed from the table: vos_dtx_post_handle(). */
-		if (DAE_EPOCH(dae) <= bound && !dae->dae_committed && !dae->dae_aborted) {
-			found = true;
+	d_list_for_each_entry(dae, &cont->vc_dtx_act_list, dae_link) {
+		if (dae->dae_seq > cont->vc_pool->vp_mod_fence_seq)
 			break;
+
+		if (dae->dae_committed || dae->dae_aborted)
+			continue;
+
+		if (blocker != NULL) {
+			blocker->vdb_xid        = DAE_XID(dae);
+			blocker->vdb_epoch      = DAE_EPOCH(dae);
+			blocker->vdb_ver        = DAE_VER(dae);
+			blocker->vdb_flags      = DAE_FLAGS(dae);
+			blocker->vdb_start_time = dae->dae_start_time;
+			blocker->vdb_state      = 0;
+			if (dae->dae_preparing)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARING;
+			if (dae->dae_prepared)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARED;
+			if (dae->dae_committable)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTABLE;
+			if (dae->dae_committing)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTING;
+			if (dae->dae_aborting)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_ABORTING;
 		}
 
-		if (++cnt % DTX_SCAN_YIELD_CNT == 0 && scan.vds_next != NULL)
-			ABT_thread_yield();
+		return true;
 	}
 
-	d_list_del(&scan.vds_link);
-
-	if (found && blocker != NULL) {
-		blocker->vdb_xid        = DAE_XID(dae);
-		blocker->vdb_epoch      = DAE_EPOCH(dae);
-		blocker->vdb_ver        = DAE_VER(dae);
-		blocker->vdb_flags      = DAE_FLAGS(dae);
-		blocker->vdb_start_time = dae->dae_start_time;
-		blocker->vdb_state      = 0;
-		if (dae->dae_preparing)
-			blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARING;
-		if (dae->dae_prepared)
-			blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARED;
-		if (dae->dae_committable)
-			blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTABLE;
-		if (dae->dae_committing)
-			blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTING;
-		if (dae->dae_aborting)
-			blocker->vdb_state |= VOS_DTX_BLOCKER_ABORTING;
-	}
-
-	return found;
+	return false;
 }
 
 void
@@ -4464,8 +4431,8 @@ vos_dtx_renew_epoch(struct dtx_handle *dth)
 
 		/*
 		 * A DTX with a pool map older than the fence must not move to a new epoch: who
-		 * set the fence no longer waits for it then, see vos_dtx_has_epoch_le(). Mark
-		 * the handle now, so that the rejection does not depend on a later fence.
+		 * set the fence expects none of them after the epoch it took then. Mark the
+		 * handle now, so that the rejection does not depend on a later fence.
 		 */
 		if (unlikely(dth->dth_ver < cont->vc_pool->vp_mod_fence_ver)) {
 			if (!dth->dth_fence_rejected)

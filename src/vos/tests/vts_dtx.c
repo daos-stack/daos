@@ -11,7 +11,6 @@
  */
 #define D_LOGFAC	DD_FAC(tests)
 
-#include <abt.h>
 #include <daos/common.h>
 #include <daos_srv/dtx_srv.h>
 #include <daos_srv/vos_types.h>
@@ -102,6 +101,12 @@ vts_dtx_begin(const daos_unit_oid_t *oid, daos_handle_t coh, daos_epoch_t epoch,
 
 	rc = vts_dtx_begin_ver(oid, coh, epoch, dkey_hash, VTS_DTX_VER, false, dthp);
 	assert_rc_equal(rc, 0);
+}
+
+bool
+vts_dtx_act_empty(daos_handle_t coh)
+{
+	return d_list_empty(&vos_hdl2cont(coh)->vc_dtx_act_list);
 }
 
 void
@@ -1112,7 +1117,7 @@ dtx_21(void **state)
 	rc = vts_dtx_begin_ver(&args->oid, coh, 1, dkey_hash, 9, false, &dth);
 	assert_rc_equal(rc, -DER_STALE);
 	/* The rejected DTXs left nothing in the table. */
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
+	assert_true(vts_dtx_act_empty(coh));
 
 	/* The fence version itself is accepted. */
 	rc = vts_dtx_begin_ver(&args->oid, coh, epoch, dkey_hash, 10, false, &dth);
@@ -1144,120 +1149,86 @@ dtx_21(void **state)
 	vts_fence_scope(args);
 }
 
-/* More active DTX entries than vos_dtx_has_epoch_le() checks without yielding (4096) */
-#define VTS_SCAN_DTX_NR 10000
-
-struct vts_scan_arg {
-	struct dtx_handle **sa_dths;
-	/* how many of them to end, from the first one */
-	int                 sa_nr;
-	bool                sa_done;
-};
-
-static void
-vts_scan_end_ult(void *data)
-{
-	struct vts_scan_arg *arg = data;
-	int                  i;
-
-	for (i = 0; i < arg->sa_nr; i++) {
-		vts_dtx_end(arg->sa_dths[i]);
-		arg->sa_dths[i] = NULL;
-	}
-	arg->sa_done = true;
-}
-
-/* Scan while another ULT ends the first \a nr entries at the first yield of the scan. */
-static bool
-vts_scan_with_ult(daos_handle_t coh, struct vts_scan_arg *arg, int nr, uint64_t bound,
-		  struct vos_dtx_blocker *blocker)
-{
-	ABT_xstream xstream;
-	ABT_pool    pool;
-	ABT_thread  ult;
-	bool        found;
-	int         rc;
-
-	arg->sa_nr   = nr;
-	arg->sa_done = false;
-	rc           = ABT_xstream_self(&xstream);
-	assert_int_equal(rc, ABT_SUCCESS);
-	rc = ABT_xstream_get_main_pools(xstream, 1, &pool);
-	assert_int_equal(rc, ABT_SUCCESS);
-	rc = ABT_thread_create(pool, vts_scan_end_ult, arg, ABT_THREAD_ATTR_NULL, &ult);
-	assert_int_equal(rc, ABT_SUCCESS);
-
-	assert_false(arg->sa_done);
-	found = vos_dtx_has_epoch_le(coh, bound, blocker);
-	assert_true(arg->sa_done);
-
-	rc = ABT_thread_free(&ult);
-	assert_int_equal(rc, ABT_SUCCESS);
-	return found;
-}
-
 /*
- * vos_dtx_has_epoch_le() yields while it scans a long list. Entries, including the one it is
- * to visit next, are removed by another ULT then: it must go on with those which are left.
+ * A DTX which is prepared, then re-indexed when its VOS pool is opened again, is ahead of the
+ * fence, also if the fence is set before any new entry is added. A new entry is not.
  */
 static void
-vts_fence_scan_yield(struct io_test_args *args)
+vts_fence_reindex(struct io_test_args *args)
 {
-	struct vts_scan_arg    arg     = {0};
+	struct vos_test_ctx   *ctx     = &args->ctx;
+	struct dtx_handle     *dth     = NULL;
 	struct vos_dtx_blocker blocker = {0};
-	struct dtx_handle     *dth;
-	daos_handle_t          coh = args->ctx.tc_co_hdl;
-	uint64_t               bound;
-	int                    i;
+	struct dtx_id          xid;
+	daos_iod_t             iod = {0};
+	d_sg_list_t            sgl = {0};
+	daos_recx_t            rex = {0};
+	daos_key_t             dkey;
+	daos_key_t             akey;
+	d_iov_t                val_iov;
+	d_iov_t                dkey_iov;
+	uint64_t               epoch;
+	uint64_t               dkey_hash;
+	char                   dkey_buf[UPDATE_DKEY_SIZE];
+	char                   akey_buf[UPDATE_AKEY_SIZE];
+	char                   update_buf[UPDATE_BUF_SIZE];
 	int                    rc;
 
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
-	D_ALLOC_ARRAY(arg.sa_dths, VTS_SCAN_DTX_NR);
-	assert_non_null(arg.sa_dths);
+	vts_dtx_prep_update(args, &val_iov, &dkey_iov, &dkey, dkey_buf, &akey, akey_buf, &iod, &sgl,
+			    &rex, update_buf, UPDATE_BUF_SIZE, UPDATE_REC_SIZE, &dkey_hash, &epoch,
+			    false);
 
-	/* the fence is at version 10; the last entry of the list is the only one in the bound */
-	bound = d_hlc_get();
-	for (i = 0; i < VTS_SCAN_DTX_NR; i++) {
-		rc = vts_dtx_begin_ver(&args->oid, coh, d_hlc_get(), 0, 10, false, &arg.sa_dths[i]);
-		assert_rc_equal(rc, 0);
-	}
-	rc = vts_dtx_begin_ver(&args->oid, coh, bound, 0, 10, false, &dth);
+	/* the fence of the pool is at version 11 */
+	rc = vts_dtx_begin_ver(&args->oid, ctx->tc_co_hdl, epoch, dkey_hash, 11, false, &dth);
 	assert_rc_equal(rc, 0);
-
-	/* a whole scan, nothing else runs when it yields */
-	assert_false(vos_dtx_has_epoch_le(coh, bound - 1, NULL));
-	assert_true(vos_dtx_has_epoch_le(coh, bound, &blocker));
-	assert_memory_equal(&blocker.vdb_xid, &dth->dth_xid, sizeof(blocker.vdb_xid));
-
-	/* the first half is removed, with the entry to visit next: the last one is still found */
-	memset(&blocker, 0, sizeof(blocker));
-	assert_true(vts_scan_with_ult(coh, &arg, VTS_SCAN_DTX_NR / 2, bound, &blocker));
-	assert_memory_equal(&blocker.vdb_xid, &dth->dth_xid, sizeof(blocker.vdb_xid));
+	xid = dth->dth_xid;
+	rc  = io_test_obj_update(args, epoch, 0, &dkey, &iod, &sgl, dth, true);
+	assert_rc_equal(rc, 0);
+	/* The update DTX is 'prepared'. */
 	vts_dtx_end(dth);
 
-	/* refill the first half, at the end of the list, then all are removed */
-	for (i = 0; i < VTS_SCAN_DTX_NR / 2; i++) {
-		rc = vts_dtx_begin_ver(&args->oid, coh, d_hlc_get(), 0, 10, false, &arg.sa_dths[i]);
-		assert_rc_equal(rc, 0);
-	}
-	assert_false(vts_scan_with_ult(coh, &arg, VTS_SCAN_DTX_NR, bound, NULL));
+	/* Open the pool again: its fence and sequence are gone, the DTX is re-indexed. */
+	rc = vts_ctx_reopen(ctx);
+	assert_rc_equal(rc, 0);
 
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
-	D_FREE(arg.sa_dths);
+	assert_false(vts_dtx_act_empty(ctx->tc_co_hdl));
+	assert_false(vos_dtx_fence_busy(ctx->tc_co_hdl, NULL));
+
+	/* The fence is set before any entry is added in this pool. */
+	vos_pool_mod_fence_set(ctx->tc_po_hdl, 12);
+	assert_true(vos_dtx_fence_busy(ctx->tc_co_hdl, &blocker));
+	assert_memory_equal(&blocker.vdb_xid, &xid, sizeof(xid));
+
+	rc = vts_dtx_begin_ver(&args->oid, ctx->tc_co_hdl, d_hlc_get(), dkey_hash, 12, false, &dth);
+	assert_rc_equal(rc, 0);
+	memset(&blocker, 0, sizeof(blocker));
+	assert_true(vos_dtx_fence_busy(ctx->tc_co_hdl, &blocker));
+	assert_memory_equal(&blocker.vdb_xid, &xid, sizeof(xid));
+
+	/* The re-indexed DTX is committed: the new entry is not waited for. */
+	rc = vos_dtx_commit(ctx->tc_co_hdl, &xid, 1, false, NULL);
+	assert_rc_equal(rc, 1);
+	assert_false(vos_dtx_fence_busy(ctx->tc_co_hdl, NULL));
+	vts_dtx_end(dth);
+	assert_true(vts_dtx_act_empty(ctx->tc_co_hdl));
+	vts_fence_check_data(args, &dkey, &iod, &sgl, &val_iov, update_buf, true);
 }
 
 /*
- * Modification fence: a DTX already in the active table continues, and is reported by
- * vos_dtx_has_epoch_le() until it is committed.
+ * Modification fence: the DTXs which are in the active table when the fence is moved go on,
+ * and vos_dtx_fence_busy() reports them until they are resolved.
  */
 static void
 dtx_22(void **state)
 {
 	struct io_test_args    *args = *state;
 	struct dtx_handle      *dth  = NULL;
+	struct dtx_handle      *dth2 = NULL;
 	struct vos_dtx_act_ent *dae;
 	struct vos_dtx_blocker  blocker = {0};
 	struct dtx_id           xid;
+	struct dtx_id           xid2;
+	uint64_t                seq;
 	uint32_t                flags;
 	daos_iod_t              iod = {0};
 	d_sg_list_t             sgl = {0};
@@ -1267,87 +1238,113 @@ dtx_22(void **state)
 	d_iov_t                 val_iov;
 	d_iov_t                 dkey_iov;
 	uint64_t                epoch;
-	uint64_t                epoch2;
-	uint64_t                bound;
 	uint64_t                dkey_hash;
 	char                    dkey_buf[UPDATE_DKEY_SIZE];
 	char                    akey_buf[UPDATE_AKEY_SIZE];
 	char                    update_buf[UPDATE_BUF_SIZE];
 	daos_handle_t           coh = args->ctx.tc_co_hdl;
+	daos_handle_t           poh = args->ctx.tc_po_hdl;
 	int                     rc;
 
 	vts_dtx_prep_update(args, &val_iov, &dkey_iov, &dkey, dkey_buf, &akey, akey_buf, &iod, &sgl,
 			    &rex, update_buf, UPDATE_BUF_SIZE, UPDATE_REC_SIZE, &dkey_hash, &epoch,
 			    false);
 
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
+	assert_true(vts_dtx_act_empty(coh));
 	rc = vts_dtx_begin_ver(&args->oid, coh, epoch, dkey_hash, 9, false, &dth);
 	assert_rc_equal(rc, 0);
 	xid = dth->dth_xid;
+	dae = dth->dth_ent;
 
-	/* The bound is inclusive. */
-	assert_false(vos_dtx_has_epoch_le(coh, epoch - 1, &blocker));
-	assert_true(vos_dtx_has_epoch_le(coh, epoch, &blocker));
+	/* No fence: nothing is waited for, not even a re-indexed entry (sequence zero). */
+	assert_false(vos_dtx_fence_busy(coh, NULL));
+	seq          = dae->dae_seq;
+	dae->dae_seq = 0;
+	assert_false(vos_dtx_fence_busy(coh, NULL));
+	dae->dae_seq = seq;
+
+	vos_pool_mod_fence_set(poh, 10);
+	assert_true(vos_dtx_fence_busy(coh, &blocker));
 	assert_memory_equal(&blocker.vdb_xid, &xid, sizeof(xid));
 	assert_int_equal(blocker.vdb_epoch, epoch);
 	assert_int_equal(blocker.vdb_ver, 9);
 
-	/* Renewing the epoch before the fence is set is fine. */
-	epoch2         = d_hlc_get();
-	dth->dth_epoch = epoch2;
-	vos_dtx_renew_epoch(dth);
-	assert_int_equal(dth->dth_fence_rejected, 0);
-	assert_false(vos_dtx_has_epoch_le(coh, epoch, NULL));
-
-	bound = d_hlc_get();
-	vos_pool_mod_fence_set(args->ctx.tc_po_hdl, 10);
-	assert_true(epoch < epoch2 && epoch2 < bound);
-	assert_true(vos_dtx_has_epoch_le(coh, bound, NULL));
-
-	rc = io_test_obj_update(args, epoch2, 0, &dkey, &iod, &sgl, dth, true);
+	/* An entry added behind the fence is not waited for, the one ahead of it still is. */
+	rc = vts_dtx_begin_ver(&args->oid, coh, d_hlc_get(), dkey_hash, 10, false, &dth2);
 	assert_rc_equal(rc, 0);
-	/* The update DTX is 'prepared'. */
-	dae = dth->dth_ent;
+	xid2 = dth2->dth_xid;
+	memset(&blocker, 0, sizeof(blocker));
+	assert_true(vos_dtx_fence_busy(coh, &blocker));
+	assert_memory_equal(&blocker.vdb_xid, &xid, sizeof(xid));
+
+	/* The DTX ahead of the fence goes on, and is 'prepared'. */
+	rc = io_test_obj_update(args, epoch, 0, &dkey, &iod, &sgl, dth, true);
+	assert_rc_equal(rc, 0);
 	vts_dtx_end(dth);
-	assert_true(vos_dtx_has_epoch_le(coh, bound, &blocker));
+	assert_true(vos_dtx_fence_busy(coh, &blocker));
 	assert_int_equal(blocker.vdb_state, VOS_DTX_BLOCKER_PREPARED);
 
 	/*
 	 * Every unresolved entry is reported, whatever its flags and state. An entry left in
-	 * the table as committed or aborted, as vos_dtx_post_handle() may do, is not.
+	 * the table as committed or aborted, as vos_dtx_post_handle() may do, is skipped.
 	 */
 	flags = DAE_FLAGS(dae);
 	DAE_FLAGS(dae) |= DTE_CORRUPTED;
-	assert_true(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 	DAE_FLAGS(dae) = flags | DTE_ORPHAN;
-	assert_true(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 	DAE_FLAGS(dae) = flags | DTE_PARTIAL_COMMITTED;
-	assert_true(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 	DAE_FLAGS(dae)       = flags;
 	dae->dae_committable = 1;
-	assert_true(vos_dtx_has_epoch_le(coh, bound, &blocker));
+	assert_true(vos_dtx_fence_busy(coh, &blocker));
 	assert_int_equal(blocker.vdb_state, VOS_DTX_BLOCKER_PREPARED | VOS_DTX_BLOCKER_COMMITTABLE);
 	dae->dae_committable = 0;
 	dae->dae_committing  = 1;
-	assert_true(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 	dae->dae_committing = 0;
 	dae->dae_aborting   = 1;
-	assert_true(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 	dae->dae_aborting  = 0;
 	dae->dae_committed = 1;
-	assert_false(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_false(vos_dtx_fence_busy(coh, NULL));
 	dae->dae_committed = 0;
 	dae->dae_aborted   = 1;
-	assert_false(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_false(vos_dtx_fence_busy(coh, NULL));
 	dae->dae_aborted = 0;
-	assert_true(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 
 	rc = vos_dtx_commit(coh, &xid, 1, false, NULL);
 	assert_rc_equal(rc, 1);
-	assert_false(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_false(vos_dtx_fence_busy(coh, NULL));
 	vts_fence_check_data(args, &dkey, &iod, &sgl, &val_iov, update_buf, true);
 
-	vts_fence_scan_yield(args);
+	/* The same or an older version does not move the fence: the 2nd DTX stays behind it. */
+	vos_pool_mod_fence_set(poh, 10);
+	assert_false(vos_dtx_fence_busy(coh, NULL));
+	vos_pool_mod_fence_set(poh, 9);
+	assert_false(vos_dtx_fence_busy(coh, NULL));
+
+	/* A newer version does, then the 2nd DTX is ahead of it. */
+	vos_pool_mod_fence_set(poh, 11);
+	assert_true(vos_dtx_fence_busy(coh, &blocker));
+	assert_memory_equal(&blocker.vdb_xid, &xid2, sizeof(xid2));
+	vts_dtx_end(dth2);
+	assert_false(vos_dtx_fence_busy(coh, NULL));
+	assert_true(vts_dtx_act_empty(coh));
+
+	/* A re-indexed entry (sequence zero) is ahead of any fence. */
+	rc = vts_dtx_begin_ver(&args->oid, coh, d_hlc_get(), dkey_hash, 11, false, &dth);
+	assert_rc_equal(rc, 0);
+	assert_false(vos_dtx_fence_busy(coh, NULL));
+	dae          = dth->dth_ent;
+	dae->dae_seq = 0;
+	assert_true(vos_dtx_fence_busy(coh, NULL));
+	vts_dtx_end(dth);
+	assert_false(vos_dtx_fence_busy(coh, NULL));
+	assert_true(vts_dtx_act_empty(coh));
+
+	vts_fence_reindex(args);
 }
 
 /*
@@ -1387,20 +1384,20 @@ vts_fence_renew(struct io_test_args *args, uint32_t ver)
 
 	bound = d_hlc_get();
 	vos_pool_mod_fence_set(args->ctx.tc_po_hdl, ver + 1);
-	assert_true(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 
 	epoch2         = d_hlc_get();
 	dth->dth_epoch = epoch2;
 	vos_dtx_renew_epoch(dth);
 	assert_int_equal(dth->dth_fence_rejected, 1);
-	/* It is no longer reported. */
-	assert_false(vos_dtx_has_epoch_le(coh, bound, NULL));
+	/* It is waited for until it is gone. */
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 
-	/* A later fence, with the new epoch within its bound, does not let it through. */
+	/* A later fence, set after the new epoch, does not let it through. */
 	bound2 = d_hlc_get();
 	vos_pool_mod_fence_set(args->ctx.tc_po_hdl, ver + 3);
 	assert_true(epoch < bound && bound < epoch2 && epoch2 < bound2);
-	assert_true(vos_dtx_has_epoch_le(coh, bound2, NULL));
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 	assert_int_equal(dth->dth_fence_rejected, 1);
 
 	rc = io_test_obj_update(args, epoch2, 0, &dkey, &iod, &sgl, dth, false);
@@ -1413,7 +1410,7 @@ vts_fence_renew(struct io_test_args *args, uint32_t ver)
 
 	rc = vos_dtx_check(coh, &xid, NULL, NULL, NULL, DCI_DEFAULT);
 	assert_rc_equal(rc, -DER_NONEXIST);
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
+	assert_true(vts_dtx_act_empty(coh));
 	vts_fence_check_data(args, &dkey, &iod, &sgl, &val_iov, update_buf, false);
 
 	/* The same update with the new pool map version succeeds. */
@@ -1493,7 +1490,7 @@ vts_fence_commit(struct io_test_args *args, uint32_t ver)
 
 	rc = vos_dtx_check(coh, &xid, NULL, NULL, NULL, DCI_DEFAULT);
 	assert_rc_equal(rc, -DER_NONEXIST);
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
+	assert_true(vts_dtx_act_empty(coh));
 	vts_fence_check_data(args, &dkey, &iod, &sgl, &val_iov, update_buf, false);
 	vts_fence_check_data(args, &dkey2, &iod, &sgl, &val_iov, update_buf, false);
 }
@@ -1534,13 +1531,14 @@ vts_fence_renew_solo(struct io_test_args *args, uint32_t ver)
 
 	bound = d_hlc_get();
 	vos_pool_mod_fence_set(args->ctx.tc_po_hdl, ver + 1);
-	assert_true(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 
 	epoch2         = d_hlc_get();
 	dth->dth_epoch = epoch2;
 	vos_dtx_renew_epoch(dth);
 	assert_int_equal(dth->dth_fence_rejected, 1);
-	assert_false(vos_dtx_has_epoch_le(coh, bound, NULL));
+	assert_true(epoch < bound && bound < epoch2);
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 
 	rc = io_test_obj_update(args, epoch2, 0, &dkey, &iod, &sgl, dth, false);
 	assert_rc_equal(rc, -DER_STALE);
@@ -1552,7 +1550,7 @@ vts_fence_renew_solo(struct io_test_args *args, uint32_t ver)
 
 	rc = vos_dtx_check(coh, &xid, NULL, NULL, NULL, DCI_DEFAULT);
 	assert_rc_equal(rc, -DER_NONEXIST);
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
+	assert_true(vts_dtx_act_empty(coh));
 	vts_fence_check_data(args, &dkey, &iod, &sgl, &val_iov, update_buf, false);
 
 	/* The same update with the new pool map version is stored and committed at once. */
@@ -1564,7 +1562,7 @@ vts_fence_renew_solo(struct io_test_args *args, uint32_t ver)
 	assert_rc_equal(rc, 0);
 	assert_int_equal(dth->dth_active, 0);
 	vts_dtx_end(dth);
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
+	assert_true(vts_dtx_act_empty(coh));
 	vts_fence_check_data(args, &dkey, &iod, &sgl, &val_iov, update_buf, true);
 }
 

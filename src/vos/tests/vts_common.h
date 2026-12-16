@@ -101,6 +101,13 @@ void
 vts_ctx_fini(struct vos_test_ctx *tcx);
 
 /**
+ * Close the container and the pool of the context, and open them again. The context is left
+ * in a state which vts_ctx_fini() can clean up, also on failure.
+ */
+int
+		  vts_ctx_reopen(struct vos_test_ctx *tcx);
+
+/**
  * Initialize I/O test context:
  * - create and connect to pool based on the input pool uuid and size
  * - create and open container based on the input container uuid
@@ -179,5 +186,9 @@ vts_dtx_begin_ex(const daos_unit_oid_t *oid, daos_handle_t coh,
 
 void
 vts_dtx_end(struct dtx_handle *dth);
+
+/** Whether the active DTX table of the container is empty. */
+bool
+vts_dtx_act_empty(daos_handle_t coh);
 
 #endif

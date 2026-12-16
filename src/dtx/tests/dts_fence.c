@@ -66,17 +66,17 @@ ut_fence_begin(void **state)
 				      0, 0, NULL, NULL, &dlh);
 		assert_rc_equal(rc, -DER_STALE);
 
-		assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
+		assert_true(vts_dtx_act_empty(coh));
 	}
 
 	daos_dti_gen_unique(&dti);
 	fence_epoch(&epoch);
 	rc = dtx_begin(coh, &dti, &epoch, 2, FENCE_VER, &la->oid, NULL, 0, 0, NULL, &dth);
 	assert_rc_equal(rc, 0);
-	assert_true(vos_dtx_has_epoch_le(coh, epoch.oe_value, NULL));
+	assert_false(vts_dtx_act_empty(coh));
 	rc = dtx_end(dth, NULL, -DER_CANCELED);
 	assert_rc_equal(rc, -DER_CANCELED);
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
+	assert_true(vts_dtx_act_empty(coh));
 }
 
 /*
@@ -126,7 +126,7 @@ fence_renew(void **state, bool solo, uint32_t ver, unsigned int dkey_id)
 	assert_rc_equal(rc, -DER_STALE);
 	rc = dtx_end(dth, NULL, rc);
 	assert_rc_equal(rc, -DER_STALE);
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
+	assert_true(vts_dtx_act_empty(coh));
 	/* read at an epoch after the rejected update */
 	la->epoch = d_hlc_get();
 	DTS_FETCH_NON_EXISTING(coh, la, dkey_id);
@@ -150,7 +150,7 @@ fence_renew(void **state, bool solo, uint32_t ver, unsigned int dkey_id)
 	/* the DTX is prepared */
 	rc = vos_dtx_commit(coh, &dti, 1, false, NULL);
 	assert_rc_equal(rc, 1);
-	assert_false(vos_dtx_has_epoch_le(coh, DAOS_EPOCH_MAX, NULL));
+	assert_true(vts_dtx_act_empty(coh));
 	la->epoch = d_hlc_get();
 	DTS_FETCH_EXISTING(coh, la, dkey_id, buf);
 }
