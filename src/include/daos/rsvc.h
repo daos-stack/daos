@@ -1,5 +1,6 @@
 /*
  * (C) Copyright 2017-2022 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -34,6 +35,7 @@ struct rsvc_client {
 	uint64_t	sc_leader_term;
 	int		sc_leader_index;	/* in sc_ranks */
 	int		sc_next;		/* in sc_ranks */
+	uint64_t        sc_failed;              /* bitmap of sc_ranks, see rsvc_client_stale() */
 };
 
 /** Return code of rsvc_client_complete_rpc() */
@@ -44,7 +46,11 @@ enum rsvc_client_complete_rpc_rc {
 
 int rsvc_client_init(struct rsvc_client *client, const d_rank_list_t *ranks);
 void rsvc_client_fini(struct rsvc_client *client);
+int
+    rsvc_client_refresh(struct rsvc_client *client, const d_rank_list_t *ranks);
 int rsvc_client_choose(struct rsvc_client *client, crt_endpoint_t *ep);
+bool
+    rsvc_client_stale(struct rsvc_client *client);
 int rsvc_client_complete_rpc(struct rsvc_client *client,
 			     const crt_endpoint_t *ep, int rc_crt, int rc_svc,
 			     const struct rsvc_hint *hint);
