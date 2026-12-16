@@ -30,6 +30,7 @@ class ConfigGenerateOutput(TestWithServers):
         self.allow_numa_imbalance = not has_numa_balance(
             os.path.join(self.test_env.common_dir, "storage.yaml"), self.log)
         self.use_tmpfs_scm = False
+        self.storage_info = None
 
         # Data structure that store expected values.
         self.numa_node_to_pci_addrs = defaultdict(set)
@@ -37,6 +38,18 @@ class ConfigGenerateOutput(TestWithServers):
         self.numa_node_to_interfaces = defaultdict(set)
         self.interface_to_providers = defaultdict(set)
         self.interface_set = set()
+
+    def setUp(self):
+        """Set up the test environment."""
+        super().setUp()
+
+        data = self.server_managers[0].information.storage["response"]["HostStorage"]
+        struct_hash = list(data.keys())[0]
+        self.storage_info = data[struct_hash]["storage"]
+        if self.storage_info["scm_namespaces"] is None:
+            self.log.info("SCM namespaces are not configured, forcing tmpfs with --use-tmpfs-scm.")
+            self.storage_info["scm_namespaces"] = []
+            self.use_tmpfs_scm = True
 
     def prepare_expected_data(self):
         """Prepare expected values.
@@ -59,22 +72,9 @@ class ConfigGenerateOutput(TestWithServers):
         """
         dmg = self.get_dmg_command()
 
-        # Call dmg storage scan.
-        storage_out = dmg.storage_scan()
-
-        # Get nvme_devices and scm_namespaces list that are buried. There's a uint64 hash
-        # of the struct under HostStorage.
-        temp_dict = storage_out["response"]["HostStorage"]
-        struct_hash = list(temp_dict.keys())[0]
-        nvme_devices = temp_dict[struct_hash]["storage"]["nvme_devices"]
-        scm_namespaces = temp_dict[struct_hash]["storage"]["scm_namespaces"]
-        if scm_namespaces is None:
-            scm_namespaces = []
-            self.use_tmpfs_scm = True
-
         # 1. Create numa_node_to_pci_addrs. Key is socket_id from the output and value is
         # a set of pci_addr(s) from the output.
-        for nvme_device in nvme_devices:
+        for nvme_device in self.storage_info["nvme_devices"]:
             socket_id = nvme_device["socket_id"]
             pci_addr = nvme_device["pci_addr"]
             bus_dev_fn = pci_addr.split(":", 1)[0]
@@ -87,7 +87,7 @@ class ConfigGenerateOutput(TestWithServers):
 
         # 2. Create numa_node_to_blockdev. Key is numa_node from the output and value is a
         # set of blockdev(s) from the output.
-        for scm_namespace in scm_namespaces:
+        for scm_namespace in self.storage_info["scm_namespaces"]:
             numa_node = scm_namespace["numa_node"]
             blockdev = scm_namespace["blockdev"]
             self.numa_node_to_blockdev[numa_node].add(blockdev)
@@ -257,6 +257,15 @@ class ConfigGenerateOutput(TestWithServers):
 
             for storage in engine["storage"]:
                 self.log_step(f"Verifying storage configuration for engine {index}")
+                if storage["class"] == "ram":
+                    scm_found = True
+                    # Verify scm_list value is not set:
+                    if "scm_list" in storage:
+                        errors.append("unexpected scm_list field exists in ram tier")
+                    # Verify scm_size value is not set:
+                    if "scm_size" in storage:
+                        errors.append("unexpected scm_size field exists in ram tier")
+
                 if storage["class"] == "dcpm":
                     # 2. Verify the scm_list value is in the SCM Namespace set of the
                     # correct pinned numa node. e.g., If the value is /dev/pmem0 with

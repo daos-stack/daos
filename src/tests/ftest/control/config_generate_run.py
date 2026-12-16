@@ -58,6 +58,13 @@ class ConfigGenerateRun(TestWithServers):
         control_metadata = None
         if use_tmpfs_scm:
             control_metadata = os.path.join(self.test_env.log_dir, 'control_metadata')
+        else:
+            # Force using --use-tmpfs-scm if the system has no SCM namespaces configured.
+            host_storage = self.server_managers[0].information.storage["response"]["HostStorage"]
+            struct_hash = list(host_storage.keys())[0]
+            if host_storage[struct_hash]["storage"]["scm_namespaces"] is None:
+                self.log.info("Forcing use of --use-tmpfs-scm as no SCM namespaces are configured.")
+                use_tmpfs_scm = True
 
         # Call dmg config generate. AP is always the first server host.
         self.log_step("Generating server configuration")
