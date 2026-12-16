@@ -1741,6 +1741,14 @@ class TestWithServers(TestWithoutServers):
         missing = object()
         config = self.config if hasattr(self, "config") and self.config is not None else self.params
         ratio = config.get("mem_ratio", "/run/phase2_experiment/*", missing)
+        if os.environ.get("STAGE_NAME") == "Functional Hardware Medium MD on SSD":
+            if ratio is missing or ratio != 25:
+                self.fail(
+                    "The MD on SSD Phase 2 experiment requires "
+                    "phase2_experiment/mem_ratio: 25"
+                )
+            self.log.info("MD on SSD Phase 2 experiment resolved mem_ratio=%s", ratio)
+
         if ratio is not missing:
             pool.phase2_mem_ratio = validate_phase2_mem_ratio(ratio)
         if create:
