@@ -400,6 +400,22 @@ func (ctx *DdbContext) CsumDump(path string, dst string, epoch uint64) error {
 	return daosError(ddb_run_csum_dump(&ctx.ctx, &options))
 }
 
+// CsumCheck recomputes the checksum(s) of the value at the VOS tree path and compares them with
+// the stored ones. It returns daos.ChecksumError if a mismatch is detected.
+//   - path: complete VOS path of the value, including the akey and, for an array value, the extent.
+//   - epoch: version to check, as for CsumDump; math.MaxUint64 (EPOCH_MAX) selects the latest.
+//   - verbose: print every entry; by default only the corrupted ones are printed.
+func (ctx *DdbContext) CsumCheck(path string, epoch uint64, verbose bool) error {
+	/* Set up the options */
+	options := C.struct_csum_check_options{}
+	options.path = C.CString(path)
+	defer freeString(options.path)
+	options.epoch = C.uint64_t(epoch)
+	options.verbose = C.bool(verbose)
+	/* Run the c code command */
+	return daosError(ddb_run_csum_check(&ctx.ctx, &options))
+}
+
 // WalIsOpen reports whether a WAL session is currently open in the context.
 func (ctx *DdbContext) WalIsOpen() bool {
 	return bool(ddb_wal_is_open(&ctx.ctx))

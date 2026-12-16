@@ -136,6 +136,10 @@ func ddb_run_csum_dump(ctx *C.struct_ddb_ctx, opts *C.struct_csum_dump_options) 
 	return C.ddb_run_csum_dump(ctx, opts)
 }
 
+func ddb_run_csum_check(ctx *C.struct_ddb_ctx, opts *C.struct_csum_check_options) C.int {
+	return C.ddb_run_csum_check(ctx, opts)
+}
+
 func ddb_wal_is_open(ctx *C.struct_ddb_ctx) C.bool {
 	return C.ddb_wal_is_open(ctx)
 }
