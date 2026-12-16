@@ -47,6 +47,7 @@ class DlckCommand(RunCommand):
         super().__init__(namespace, "dlck", path)
         self.pool_uuid = FormattedParameter("--file={}", None)
         self.nvme = FormattedParameter("--nvme={}", None)
+        self.no_nvme = FormattedParameter("--no_nvme", False)
         self.storage = FormattedParameter("--storage={}", None)
         self.log_dir = FormattedParameter("--log_dir={}", None)
         self.targets = FormattedParameter("--targets={}", "1")
