@@ -153,15 +153,25 @@ preceding rebuild has completed, so it is also above that rebuild's stable epoch
 >   transaction, as for the map-version check. The fence is generic VOS state:
 >   per pool and target, in DRAM only, moving forward only. This reclaim is its
 >   only user.
-> - **Drain.** `rebuild_container_scan_cb()` waits until the container has no
->   unresolved DTX with an epoch up to the bound (`vos_dtx_has_epoch_le()`). The
->   epoch is checked rather than the pool map version of the DTX entry, because
->   a resend with a newer pool map changes that version. Normally there is no
->   such DTX and the reclaim does not wait. The wait shares the 600 seconds
->   budget per target with the rebuild scan (`spc_remaining_wait_time`). When it
->   is used up, the reclaim logs the blocking DTX, fails with `-DER_TIMEDOUT` and
->   is retried, so a DTX that is never resolved (corrupted, orphan) keeps the
->   reclaim from completing.
+> - **Drain.** `rebuild_container_scan_cb()` waits until the DTXs which were in
+>   the active DTX table of the container when the fence was set are committed
+>   or aborted (`vos_dtx_fence_busy()`). Those with an older pool map are among
+>   them, as none is added behind the fence. The table is strictly in the order
+>   the entries were added, and each entry has a sequence number
+>   (`dae_seq`, zero for one re-indexed from disk) which the fence records
+>   (`vp_mod_fence_seq`), so only the head of the table is checked (after the
+>   rare resolved entries ahead of the fence which could not be removed): O(1)
+>   normally, and independent of the epochs and of the pool map version of the
+>   DTX entry, which a resend with a newer pool map changes. Before it waits, the reclaim
+>   calls `dtx_obj_sync()` once for the container, as the DTX resync does, so
+>   that the committable DTXs this target leads are committed without waiting
+>   for the batched commit. Normally there is no such DTX and the reclaim does
+>   not wait. The wait shares the 600 seconds budget per target with the rebuild
+>   scan (`spc_remaining_wait_time`). When it is used up, the reclaim logs the
+>   blocking DTX, fails with `-DER_TIMEDOUT` and is retried, so a DTX that is
+>   never resolved (corrupted, orphan) keeps the reclaim, and the rebuild tasks
+>   of the pool queued behind it, from completing: a warning is logged for such
+>   a DTX, and it has to be handled by the administrator.
 >
 > `RB_OP_FAIL_RECLAIM` and the reclaim after a layout upgrade
 > (`rt_new_layout_ver != 0`) keep the `rt_reclaim_epoch` sent by the leader, and
@@ -1403,7 +1413,7 @@ Silent early-exit causes objects to be dropped without any error reaching `riv_s
 
 ### INV-8: Reclaim completeness for shards that left the layout
 
-**After the `RB_OP_RECLAIM` of a successful rebuild (not a layout upgrade) completes, a VOS target holds no modification made with a pool map older than `obj_reclaim_ver` to an object shard that is not in the `obj_reclaim_ver` layout.** This includes updates the target accepted while the rebuild was running. It is enforced by the fixed per-target bound from `reclaim_eph_init()`, the VOS modification fence set together with it, and the drain of unresolved DTXs up to the bound before each container is scanned (DAOS-20206, §2.1). Modifications made with `obj_reclaim_ver` or a newer pool map are not covered: a later map that selects the target for the shard again rebuilds it.
+**After the `RB_OP_RECLAIM` of a successful rebuild (not a layout upgrade) completes, a VOS target holds no modification made with a pool map older than `obj_reclaim_ver` to an object shard that is not in the `obj_reclaim_ver` layout.** This includes updates the target accepted while the rebuild was running. It is enforced by the fixed per-target bound from `reclaim_eph_init()`, the VOS modification fence set together with it, and the wait, before each container is scanned, for the DTXs which were active when the fence was set (DAOS-20206, §2.1). Modifications made with `obj_reclaim_ver` or a newer pool map are not covered: a later map that selects the target for the shard again rebuilds it.
 
 ---
 

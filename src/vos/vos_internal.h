@@ -305,6 +305,10 @@ struct vos_pool {
 	ABT_cond		vp_cond;
 	/** Modification fence (pool map version), see vos_pool_mod_fence_set(). */
 	uint32_t                 vp_mod_fence_ver;
+	/** Sequence number of the last active DTX entry added in this pool, on this target. */
+	uint64_t                 vp_dtx_seq;
+	/** vp_dtx_seq when the modification fence was moved the last time. */
+	uint64_t                 vp_mod_fence_seq;
 	/* this pool is for sysdb */
 	bool			vp_sysdb;
 	/** this pool is for rdb */
@@ -386,9 +390,7 @@ struct vos_container {
 	/** The root of the B+ tree for committed DTXs. */
 	struct btr_root		vc_dtx_committed_btr;
 	/* The list for active DTXs, roughly ordered in time. */
-	d_list_t		vc_dtx_act_list;
-	/* The scans of vc_dtx_act_list which may yield, see struct vos_dtx_scan. */
-	d_list_t                 vc_dtx_scan_list;
+	d_list_t                 vc_dtx_act_list;
 	/* The list for the active DTX entries with epoch sorted. */
 	d_list_t		vc_dtx_sorted_list;
 	/* The list for the active DTX entries (but not re-indexed) with epoch unsorted. */
@@ -485,6 +487,8 @@ struct vos_dtx_act_ent {
 	daos_unit_oid_t			*dae_oids;
 	/* The time (hlc) when the DTX entry is created. */
 	uint64_t			 dae_start_time;
+	/* vos_pool::vp_dtx_seq when the entry was added, zero for a re-indexed one. */
+	uint64_t                         dae_seq;
 	/* Link into container::vc_dtx_{sorted,unsorted,reindex}_list. */
 	d_list_t			 dae_order_link;
 	/* Link into container::vc_dtx_act_list. */
@@ -1710,17 +1714,6 @@ struct csum_recalc_args {
 };
 
 int vos_csum_recalc_fn(void *recalc_args);
-
-/**
- * Position of a scan of vos_container::vc_dtx_act_list which yields. An entry which is removed
- * from the list while the scan is waiting is skipped, see dtx_act_ent_unlink().
- */
-struct vos_dtx_scan {
-	/** Link into vos_container::vc_dtx_scan_list */
-	d_list_t                vds_link;
-	/** The next entry to visit, NULL at the end of the list */
-	struct vos_dtx_act_ent *vds_next;
-};
 
 /** Error for a DTX rejected by the modification fence, as for a stale pool map in object RPC. */
 static inline int
