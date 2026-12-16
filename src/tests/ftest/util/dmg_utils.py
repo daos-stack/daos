@@ -270,7 +270,7 @@ class DmgCommand(DmgCommandBase):
             ("storage", "set", "nvme-faulty"), host=host, uuid=uuid,
             force=force)
 
-    def storage_query_list_devices(self, rank=None, health=False, uuid=None):
+    def storage_query_list_devices(self, rank=None, health=False, uuid=None, host=None):
         """Get the result of the 'dmg storage query list-devices' command.
 
         Args:
@@ -279,6 +279,7 @@ class DmgCommand(DmgCommandBase):
             health (bool, optional): Include device health in response.
                 Defaults to false.
             uuid (str, optional): device UUID. Defaults to None.
+            host (str, optional): Limit the query to this host. Defaults to the configured hosts.
 
         Raises:
             CommandFailure: if the dmg storage query list-devices command fails.
@@ -289,7 +290,7 @@ class DmgCommand(DmgCommandBase):
         """
         return self._get_json_result(
             ("storage", "query", "list-devices"), rank=rank, health=health,
-            uuid=uuid)
+            uuid=uuid, host_list=host)
 
     def storage_query_list_pools(self, uuid=None, rank=None, verbose=False):
         """Get the result of the 'dmg storage query list-pools' command.
@@ -310,13 +311,14 @@ class DmgCommand(DmgCommandBase):
         return self._get_json_result(
             ("storage", "query", "list-pools"), uuid=uuid, rank=rank, verbose=verbose)
 
-    def storage_led_identify(self, timeout=None, reset=False, ids=None):
+    def storage_led_identify(self, timeout=None, reset=False, ids=None, host=None):
         """Get the result of the 'dmg storage led identify".
 
         Args:
             timeout (str, optional): Length of time for LED to blink. Defaults to None.
             reset (bool, optional): Reset the LED status to previous state. Defaults to False.
             ids (str, optional): Comma separated device id. Defaults to None.
+            host (str, optional): Limit LED control to this host. Defaults to the configured hosts.
 
         Returns:
             dict: JSON formatted dmg command result.
@@ -327,7 +329,7 @@ class DmgCommand(DmgCommandBase):
         """
         return self._get_json_result(
             ("storage", "led", "identify"), timeout=timeout,
-            reset=reset, ids=ids)
+            reset=reset, ids=ids, host_list=host)
 
     def storage_led_check(self, ids=None):
         """Get the result of the 'dmg storage led check".

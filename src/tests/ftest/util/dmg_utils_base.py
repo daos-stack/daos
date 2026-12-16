@@ -779,6 +779,7 @@ class DmgCommandBase(YamlCommand):
                 def __init__(self):
                     """Create a dmg storage led identify command object."""
                     super().__init__("/run/dmg/storage/led/identify/*", "identify")
+                    self.host_list = FormattedParameter("--host-list={}", None)
                     self.timeout = FormattedParameter("--timeout {}", None)
                     self.reset = FormattedParameter("--reset", False)
                     self.ids = BasicParameter(None)
@@ -825,6 +826,7 @@ class DmgCommandBase(YamlCommand):
                 def __init__(self):
                     """Create a dmg storage query list-devices object."""
                     super().__init__("/run/dmg/storage/query/list-devices/*", "list-devices")
+                    self.host_list = FormattedParameter("--host-list={}", None)
                     self.rank = FormattedParameter("-r {}", None)
                     self.uuid = FormattedParameter("-u {}", None)
                     self.health = FormattedParameter("-b", False)

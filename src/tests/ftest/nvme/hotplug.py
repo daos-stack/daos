@@ -5,11 +5,12 @@
 """
 import threading
 import time
-from multiprocessing import Queue
+from queue import Empty, Queue
 
 from apricot import TestWithServers
 from ClusterShell.NodeSet import NodeSet
 from dmg_utils import get_storage_query_device_info
+from general_utils import nodeset_append_suffix
 from ior_utils import thread_run_ior
 from job_manager_utils import get_job_manager
 from run_utils import command_as_user, run_remote
@@ -28,8 +29,10 @@ class NvmeHotplug(TestWithServers):
     def setUp(self):
         """Set up for test case."""
         super().setUp()
-        self.dmg = self.get_dmg_command()
-        self.dmg.hostlist = NodeSet(self.hostlist_servers[0])
+        self.dmg = self.get_dmg_command().copy()
+        self.dmg_host = self.hostlist_servers[0]
+        if self.dmg.hostlist_suffix:
+            self.dmg_host = nodeset_append_suffix([self.dmg_host], self.dmg.hostlist_suffix)[0]
         self.skip_if_vmd_enabled()
 
     def skip_if_vmd_enabled(self):
@@ -38,12 +41,17 @@ class NvmeHotplug(TestWithServers):
         The sysfs-based unplug/rescan/rebind sequence used by these tests targets a device's
         own direct PCI address. A VMD-backed device uses a composite address and is serviced
         through its VMD controller instead, so the same sequence is not applicable.
+
+        Hot-removal of a VMD-backed device could be emulated with the SPDK vmd_remove_device and
+        vmd_rescan RPC methods, issued through the engine's optional spdk_rpc_server. That is not
+        yet implemented, so VMD configurations are skipped.
         """
-        for device in get_storage_query_device_info(self.dmg):
+        for device in get_storage_query_device_info(self.dmg, host=self.dmg_host):
             pci_addr = device['ctrlr']['pci_addr']
             if len(pci_addr.split(':')[0]) > 4:
                 self.cancel(
-                    f"Skipping test: device {pci_addr} is behind a VMD controller")
+                    f"Skipping test: device {pci_addr} is behind a VMD controller "
+                    "(VMD hotplug emulation is not yet supported)")
 
     def select_device(self):
         """Select a device on the first server that can be hot-removed while its engine runs.
@@ -56,9 +64,9 @@ class NvmeHotplug(TestWithServers):
             dict: device information for the selected device.
 
         """
-        devices = get_storage_query_device_info(self.dmg)
+        devices = get_storage_query_device_info(self.dmg, host=self.dmg_host)
         sys_ctrlrs = set()
-        self.log.info("Devices on %s:", self.dmg.hostlist)
+        self.log.info("Devices on %s:", self.dmg_host)
         for device in devices:
             self.log.info(
                 "  %s: pci_addr=%s, rank=%s, roles=%s, has_sys_xs=%s, dev_state=%s, tgt_ids=%s",
@@ -73,7 +81,7 @@ class NvmeHotplug(TestWithServers):
         if not candidates:
             self.fail(
                 f"No NVMe device without sys target (has_sys_xs) usage found on "
-                f"{self.dmg.hostlist}; each engine needs multiple SSDs in an all-role tier")
+                f"{self.dmg_host}; each engine needs multiple SSDs in an all-role tier")
         device = self.random.choice(candidates)
         self.log.info(
             "Selected device %s (%s) on rank %s",
@@ -96,7 +104,7 @@ class NvmeHotplug(TestWithServers):
         self.log.info("Waiting up to %ss for %s", timeout, description)
         start = time.time()
         while True:
-            for device in get_storage_query_device_info(self.dmg):
+            for device in get_storage_query_device_info(self.dmg, host=self.dmg_host):
                 if check(device):
                     return device
             if time.time() - start >= timeout:
@@ -112,7 +120,7 @@ class NvmeHotplug(TestWithServers):
 
         """
         self.log.error("Storage device inventory %s:", reason)
-        for device in get_storage_query_device_info(self.dmg):
+        for device in get_storage_query_device_info(self.dmg, host=self.dmg_host):
             self.log.error(
                 "  %s: pci_addr=%s, rank=%s, roles=%s, has_sys_xs=%s, dev_state=%s, tgt_ids=%s",
                 device['uuid'], device['ctrlr']['pci_addr'], device['rank'], device['roles'],
@@ -258,38 +266,38 @@ class NvmeHotplug(TestWithServers):
         for hosts, output in result.all_stdout.items():
             self.log.info("Device %s on %s is bound to %s", pci_addr, hosts, output.strip())
 
-    def wait_for_ior_started(self, ior_thread, thread_queue, timeout=120):
-        """Wait until at least one IOR client process is running.
+    def check_ior_result(self, ior_thread, thread_queue):
+        """Wait for the single IOR job and require a successful result."""
+        ior_thread.join()
+        try:
+            result = thread_queue.get_nowait()
+        except Empty:
+            self.fail("IOR thread exited without reporting a result")
+        if result["result"].exit_status != 0:
+            self.fail(f"IOR job {result['job_id']} failed: {result['result']}")
+
+    def wait_for_ior_writes(self, ior_thread, thread_queue, initial_free, timeout=120):
+        """Wait for IOR to consume NVMe space in the test pool before faulting the device.
 
         Args:
             ior_thread (threading.Thread): thread running the IOR command.
             thread_queue (Queue): queue receiving the IOR result.
-            timeout (int, optional): maximum time to wait for IOR to start. Defaults to 120.
+            initial_free (int): free NVMe bytes before starting IOR.
+            timeout (int, optional): maximum seconds to wait for writes. Defaults to 120.
 
         """
-        self.log.info("Waiting up to %ss for IOR client processes to start", timeout)
-        start = time.time()
-        while True:
+        self.log.info("Waiting up to %ss for IOR writes to consume NVMe space", timeout)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            free = self.pool.get_pool_free_space("nvme")
             if not ior_thread.is_alive():
-                ior_thread.join()
-                result = thread_queue.get()
-                self.fail(
-                    "IOR completed before client I/O was detected: "
-                    f"{result['result']}")
-
-            result = run_remote(
-                self.log, self.hostlist_clients,
-                "pgrep -x ior >/dev/null && echo running || true",
-                verbose=False, timeout=10)
-            if not result.passed:
-                self.fail(f"Failed to check for IOR client processes on {result.failed_hosts}")
-            if any(output.strip() == "running" for output in result.all_stdout.values()):
-                self.log.info("IOR client process detected on %s", self.hostlist_clients)
+                self.check_ior_result(ior_thread, thread_queue)
+                self.fail("IOR finished before the device could be marked faulty")
+            if free < initial_free:
+                self.log.info("Free NVMe space dropped from %s to %s bytes", initial_free, free)
                 return
-
-            if time.time() - start >= timeout:
-                self.fail(f"No IOR client process started within {timeout}s")
-            time.sleep(2)
+            ior_thread.join(timeout=0.5)
+        self.fail(f"No decrease in free NVMe space detected within {timeout}s")
 
     def test_nvme_online_disk_replug(self):
         """Verify a basic, live NVMe hotplug: with the owning engine kept running throughout,
@@ -350,8 +358,8 @@ class NvmeHotplug(TestWithServers):
         Test steps:
             1. Select a device not used by its engine's sys target.
             2. Create a pool and container, and start an IOR write workload in the background.
-            3. While I/O is in progress, mark the device faulty with 'dmg storage set nvme-faulty'
-               and wait for rebuild to complete.
+            3. Once IOR starts consuming NVMe space, mark the device faulty with
+               'dmg storage set nvme-faulty' and wait for rebuild to complete.
             4. Verify the device state becomes 'EVICTED'.
             5. Wait for IOR to complete and verify it reported no errors.
             6. Simulate a hot-swap of the faulty device via sysfs, verifying it becomes
@@ -397,15 +405,16 @@ class NvmeHotplug(TestWithServers):
             "intercept": None,
             "plugin_path": None,
             "dfuse": None,
-            "display_space": True,
+            "display_space": False,
             "fail_on_warning": False,
             "namespace": "/run/ior/*",
         }
         ior_thread = threading.Thread(target=thread_run_ior, kwargs=ior_kwargs)
+        initial_free = self.pool.get_pool_free_space("nvme")
         ior_thread.start()
-        self.wait_for_ior_started(ior_thread, thread_queue)
+        self.wait_for_ior_writes(ior_thread, thread_queue, initial_free)
 
-        self.log_step(f"Marking device {old_uuid} ({pci_addr}) faulty while I/O is in progress")
+        self.log_step(f"Marking device {old_uuid} ({pci_addr}) faulty after detecting IOR writes")
         self.dmg.storage_set_faulty(host=host, uuid=old_uuid)
         self.pool.wait_for_rebuild_to_start()
         self.pool.wait_for_rebuild_to_end()
@@ -415,14 +424,7 @@ class NvmeHotplug(TestWithServers):
             self.fail(f"Device {old_uuid} not in expected EVICTED state")
 
         self.log_step("Waiting for IOR to complete and checking for errors")
-        ior_thread.join()
-        errors = []
-        while not thread_queue.empty():
-            result = thread_queue.get()
-            if result["result"].exit_status != 0:
-                errors.append(f"IOR job {result['job_id']} failed: {result['result']}")
-        if errors:
-            self.fail("Errors running IOR: {}".format("; ".join(errors)))
+        self.check_ior_result(ior_thread, thread_queue)
         free_nvme_degraded = self.pool.get_pool_free_space("nvme")
         self.log.info(
             "Free NVMe space with device %s evicted: %s", old_uuid, free_nvme_degraded)
@@ -456,5 +458,5 @@ class NvmeHotplug(TestWithServers):
             self.fail("Pool usable NVMe space did not increase after device replacement")
 
         self.log_step(f"Resetting the LED state of device {new_uuid}")
-        self.dmg.storage_led_identify(reset=True, ids=new_uuid)
+        self.dmg.storage_led_identify(host=self.dmg_host, reset=True, ids=new_uuid)
         self.log.info("Test passed")
