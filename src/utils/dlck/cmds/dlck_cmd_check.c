@@ -90,6 +90,9 @@ dkeys_process(daos_handle_t coh, daos_unit_oid_t oid, struct bundle *bndl)
 	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
 	param.ip_flags      = VOS_IT_FOR_CHECK;
 
+	/** reset DKEY index for the next object */
+	bndl->dkey_idx = 0;
+
 	rc = vos_iterate(&param, VOS_ITER_DKEY, false, &anchors, dkey_process, NULL, bndl, NULL);
 
 	/** Just in case there is a problem with the iterator. Most of the issues are accounted for
