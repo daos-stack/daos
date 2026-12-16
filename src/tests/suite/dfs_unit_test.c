@@ -250,6 +250,7 @@ dfs_test_modes(void **state)
 	daos_handle_t		coh;
 	dfs_attr_t		attr = {0};
 	dfs_t			*dfs;
+	daos_epoch_t             epoch;
 	int			rc;
 
 	if (arg->myrank != 0)
@@ -293,16 +294,31 @@ dfs_test_modes(void **state)
 	uuid_unparse(cuuid, str);
 	rc = daos_cont_open(arg->pool.poh, str, DAOS_COO_RW, &coh, &co_info, NULL);
 	assert_success(rc);
-	/** mount in Relaxed mode should fail with EPERM */
-	rc = dfs_mount(arg->pool.poh, coh, O_RDWR | DFS_RELAXED, &dfs);
-	assert_int_equal(rc, EPERM);
-	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY | DFS_RELAXED, &dfs);
-	assert_int_equal(rc, EPERM);
-	/** mount in default mode should fail with EPERM */
+	/** mount without the balanced flag should succeed and use balanced mode */
 	rc = dfs_mount(arg->pool.poh, coh, O_RDWR, &dfs);
-	assert_int_equal(rc, EPERM);
+	assert_int_equal(rc, 0);
+	rc = dfs_mkdir(dfs, NULL, "d", S_IFDIR | 0755, 0);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs, NULL, "d", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
 	/** mount in Balanced mode should succeed */
+	rc = dfs_mount(arg->pool.poh, coh, O_RDWR | DFS_BALANCED, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
 	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY | DFS_BALANCED, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
+	rc = daos_cont_create_snap(coh, &epoch, NULL, NULL);
+	assert_success(rc);
+	rc = dfs_mount_snap(arg->pool.poh, coh, O_RDONLY, epoch, NULL, &dfs);
 	assert_int_equal(rc, 0);
 	rc = dfs_umount(dfs);
 	assert_int_equal(rc, 0);
@@ -311,6 +327,39 @@ dfs_test_modes(void **state)
 	assert_success(rc);
 	rc = daos_cont_destroy(arg->pool.poh, str, 0, NULL);
 	assert_success(rc);
+
+	/** dfs_connect on a balanced container, with and without the balanced flag */
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	attr.da_mode = DFS_BALANCED;
+	rc = dfs_cont_create_with_label(arg->pool.poh, "bal_cont", &attr, NULL, NULL, NULL);
+	assert_int_equal(rc, 0);
+	/** first connect has no cached container handle and mounts through the retry loop */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** the container handle is now cached */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR | DFS_BALANCED, NULL,
+			 &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, "bal_cont", 0, NULL);
+	assert_int_equal(rc, 0);
+	/** dfs_connect creating a balanced container */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_CREAT | O_RDWR, &attr, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, "bal_cont", 0, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
 
 	/** create a DFS container with no mode specified */
 	rc = dfs_cont_create(arg->pool.poh, &cuuid, NULL, NULL, NULL);
@@ -2456,7 +2505,7 @@ dfs_test_readdir(void **state)
 
 	print_message("Running readdir test with OC_SX dir..\n");
 	dfs_test_readdir_internal(state, OC_SX);
-	if (test_runable(arg, 3)) {
+	if (test_runnable(arg, 3)) {
 		print_message("Running readdir test with OC_RP_3GX dir..\n");
 		dfs_test_readdir_internal(state, OC_RP_3GX);
 	}
@@ -2862,12 +2911,12 @@ dfs_test_multiple_pools(void **state)
 	char			str1[37], str2[37];
 	int			rc;
 
-	rc = dmg_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
+	rc = ctl_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
 			     128 * 1024 * 1024, 0, NULL, arg->pool.svc, uuid1);
 	assert_rc_equal(rc, 0);
 	uuid_unparse_lower(uuid1, str1);
 
-	rc = dmg_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
+	rc = ctl_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
 			     128 * 1024 * 1024, 0, NULL, arg->pool.svc, uuid2);
 	assert_rc_equal(rc, 0);
 	uuid_unparse_lower(uuid2, str2);
@@ -2909,9 +2958,9 @@ dfs_test_multiple_pools(void **state)
 	rc = dfs_fini();
 	assert_int_equal(rc, 0);
 
-	rc = dmg_pool_destroy(dmg_config_file, uuid1, arg->group, 1);
+	rc = ctl_pool_destroy(dmg_config_file, uuid1, arg->group, 1);
 	assert_rc_equal(rc, 0);
-	rc = dmg_pool_destroy(dmg_config_file, uuid2, arg->group, 1);
+	rc = ctl_pool_destroy(dmg_config_file, uuid2, arg->group, 1);
 	assert_rc_equal(rc, 0);
 }
 

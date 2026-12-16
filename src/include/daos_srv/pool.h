@@ -79,8 +79,7 @@ struct ds_pool {
 	d_list_t		sp_ec_ephs_list;
 	struct sched_request	*sp_ec_ephs_req;
 
-	uint32_t		sp_dtx_resync_version;
-	uint32_t                 sp_gl_dtx_resync_version; /* global DTX resync version */
+	uint32_t                 sp_dtx_resync_version;
 	/* Special pool/container handle uuid, which are
 	 * created on the pool leader step up, and propagated
 	 * to all servers by IV. Then they will be used by server
@@ -287,10 +286,13 @@ int
      ds_pool_tgt_exclude_out(uuid_t pool_uuid, struct pool_target_id_list *list);
 int ds_pool_tgt_add_in(uuid_t pool_uuid, struct pool_target_id_list *list);
 
-int ds_pool_tgt_revert_rebuild(uuid_t pool_uuid, struct pool_target_id_list *list);
 int
-     ds_pool_tgt_finish_rebuild(uuid_t pool_uuid, struct pool_target_id_list *list,
-				uint32_t *reclaim_ver);
+ds_pool_rebuild_revert(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
+		       struct pool_target_id_list *tgts, struct pool_target_id_list *retry_tgts,
+		       uint32_t *down_ver);
+int
+     ds_pool_rebuild_finish(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
+			    struct pool_target_id_list *tgts, uint32_t *reclaim_ver);
 int ds_pool_tgt_map_update(struct ds_pool *pool, struct pool_buf *buf,
 			   unsigned int map_version);
 
@@ -381,7 +383,7 @@ int ds_pool_svc_term_get(uuid_t uuid, uint64_t *term);
 int ds_pool_svc_query_map_dist(uuid_t uuid, uint32_t *version, bool *idle);
 
 int
-ds_pool_child_map_refresh_sync(struct ds_pool_child *dpc);
+ds_pool_map_refresh_sync(struct ds_pool *pool);
 int
 ds_pool_child_map_refresh_async(struct ds_pool_child *dpc);
 

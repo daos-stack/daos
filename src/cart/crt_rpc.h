@@ -131,8 +131,8 @@ union crt_dst_rank_tag {
  *     20     4  opcode
  *     24     4  request flags
  *     28     4  source rank
- *     32     4  absolute deadline, Unix seconds (uint32_t)
- *     36     4  destination rank:tag
+ *     32     4  destination rank:tag
+ *     36     4  absolute deadline, Unix seconds (uint32_t)
  *     --    --
  *     40
  */

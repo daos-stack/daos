@@ -98,6 +98,10 @@ enum daos_rebuild_state_t {
 enum daos_rebuild_status_flag {
 	/** Data redundancy degraded (the pool has one or more DOWN targets) */
 	DAOS_RSF_DEGRADED = (1 << 0),
+	/** Migration succeeded but the pool map update failed. Set during and
+	 * between retry attempts, except while retries are paused.
+	 */
+	DAOS_RSF_FINISH_RETRY = (1 << 1),
 };
 
 /** Pool rebuild status */

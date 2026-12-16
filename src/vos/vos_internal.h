@@ -831,6 +831,9 @@ vos_dtx_commit_internal(struct vos_container *cont, struct dtx_id dtis[], int co
 int
 vos_dtx_abort_internal(struct vos_container *cont, struct vos_dtx_act_ent *dae, bool force);
 
+bool
+vos_dtx_delay_abort(struct vos_container *cont, struct dtx_handle *dth, int rc);
+
 void
 vos_dtx_post_handle(struct vos_container *cont, struct vos_dtx_act_ent **daes, bool cmts[],
 		    int count, bool abort, bool rollback, bool keep_act);
@@ -1129,8 +1132,9 @@ struct vos_iterator {
 	vos_iter_type_t		 it_type;
 	enum vos_iter_state	 it_state;
 	uint32_t		 it_ref_cnt;
-	/** Note: it_for_agg is only set at object level as it's only used for
-	 * mutual exclusion between aggregation and object discard.
+	/** Note: it_for_agg and it_for_discard are used by DKEY iterators (direct or nested)
+	 * to hold the object with VOS_OBJ_AGGREGATE or VOS_OBJ_DISCARD for per-object
+	 * mutual exclusion between aggregation and discard.
 	 */
 	uint32_t it_from_parent : 1, it_for_purge : 1, it_for_discard : 1, it_for_migration : 1,
 	    it_show_uncommitted : 1, it_ignore_uncommitted : 1, it_for_sysdb : 1, it_for_agg : 1,

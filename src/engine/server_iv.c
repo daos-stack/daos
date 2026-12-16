@@ -178,6 +178,11 @@ void
 ds_iv_ns_put(struct ds_iv_ns *ns)
 {
 	D_ASSERT(ns->iv_refcount > 0);
+
+	/* For async ns stop. */
+	if (ns->iv_stop && ns->iv_refcount == 1)
+		ds_iv_ns_cleanup(ns);
+
 	ns->iv_refcount--;
 	D_DEBUG(DB_TRACE, DF_UUID" ns ref %u\n",
 		DP_UUID(ns->iv_pool_uuid), ns->iv_refcount);
@@ -651,13 +656,14 @@ ivc_on_put(crt_iv_namespace_t ivns, d_sg_list_t *iv_value, void *priv)
 	int			 rc;
 
 	rc = iv_ns_lookup_by_ivns(ivns, &ns);
-	if (rc != 0) {
-		if (ns != NULL)
-			ds_iv_ns_put(ns); /* balance ivc_on_get */
+	if (ns == NULL)
 		return;
-	}
-	D_ASSERT(ns != NULL);
 
+	/*
+	 * If the ns is stopping (-DER_SHUTDOWN), the lookup does not take reference, but the
+	 * one taken by ivc_on_get() keeps the ns and the entry valid. Release the resources
+	 * held since ivc_on_get() in such case too, otherwise they will be leaked.
+	 */
 	D_ASSERT(priv_entry != NULL);
 
 	entry = priv_entry->entry;
@@ -679,7 +685,8 @@ ivc_on_put(crt_iv_namespace_t ivns, d_sg_list_t *iv_value, void *priv)
 
 put:
 	/* one for lookup, the other one for balanced the get */
-	ds_iv_ns_put(ns);
+	if (rc == 0)
+		ds_iv_ns_put(ns);
 	ds_iv_ns_put(ns);
 
 	return;
@@ -935,10 +942,16 @@ ds_iv_ns_reint_prep(struct ds_iv_ns *ns)
 }
 
 void
-ds_iv_ns_stop(struct ds_iv_ns *ns)
+ds_iv_ns_stop(struct ds_iv_ns *ns, bool async)
 {
+	D_ASSERT(ns->iv_refcount > 1);
+
 	ns->iv_stop = 1;
 	ds_iv_ns_put(ns);
+
+	if (async && ns->iv_refcount > 1)
+		return;
+
 	ABT_mutex_lock(ns->iv_mutex); /* only for ABT_cond_wait; unnecessary otherwise */
 	while (ns->iv_refcount > 1) {
 		int rc;
