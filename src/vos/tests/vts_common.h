@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2016-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP.
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -151,6 +151,10 @@ run_vos_command(const char *arg0, const char *cmd);
 void
 vts_dtx_begin(const daos_unit_oid_t *oid, daos_handle_t coh, daos_epoch_t epoch,
 	      uint64_t dkey_hash, struct dtx_handle **dthp);
+/** Same as vts_dtx_begin(), for a pool map version. On failure there is no handle. */
+int
+vts_dtx_begin_ver(const daos_unit_oid_t *oid, daos_handle_t coh, daos_epoch_t epoch,
+		  uint64_t dkey_hash, uint32_t ver, bool dist, struct dtx_handle **dthp);
 static inline void
 vts_dtx_begin_ex(const daos_unit_oid_t *oid, daos_handle_t coh,
 		 daos_epoch_t epoch, daos_epoch_t epoch_bound,

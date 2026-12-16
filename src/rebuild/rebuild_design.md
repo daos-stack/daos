@@ -134,15 +134,34 @@ preceding rebuild has completed, so it is also above that rebuild's stable epoch
 > `obj_reclaim_ver` and be stored later (for example while it waits for a bulk
 > transfer), or be prepared but not yet committed when the reclaim scans. The
 > scan ignores uncommitted records (`DTX_IGNORE_UNCOMMITTED`) and does not see an
-> object whose first update it is. So for this reclaim
-> `rebuild_container_scan_cb()` waits, like the scan of a rebuild does for the
-> stable epoch, until the local stable epoch of the container
-> (`vos_cont_get_local_stable_epoch()`) reaches the bound: then everything below
-> the bound is committed or aborted on the target, and VOS does not accept a
-> modification with an older epoch any more. The wait is about the aggregation
-> gap, and shares the 600 seconds budget per target with the rebuild scan
-> (`spc_remaining_wait_time`); beyond it the reclaim fails with `-DER_TIMEDOUT`
-> and is retried.
+> object whose first update it is. Two mechanisms close this window. Neither
+> waits for the local stable epoch, which would add at least the aggregation gap
+> (20 seconds) to every reclaim:
+>
+> - **Modification fence.** `reclaim_eph_init()` sets the modification fence of
+>   the VOS pool to `obj_reclaim_ver` (`vos_pool_mod_fence_set()`) in the same
+>   step as it takes the bound. VOS then rejects a DTX with an older pool map:
+>   - when it is added to the active DTX table (`vos_dtx_alloc()`). This covers
+>     an update that passed the map-version check but has not started its DTX,
+>     and a DTX leader retrying with a new epoch;
+>   - when it is in the table and renews its epoch (solo DTX), which would put it
+>     above the bound. It is marked at that point (`vos_dtx_renew_epoch()`,
+>     `dth_fence_rejected`) and fails before its local transaction starts
+>     (`vos_tx_begin()`), or at the local commit (`vos_dtx_prepared()`).
+>
+>   The error is `-DER_STALE`, or `-DER_TX_RESTART` for a distributed
+>   transaction, as for the map-version check. The fence is generic VOS state:
+>   per pool and target, in DRAM only, moving forward only. This reclaim is its
+>   only user.
+> - **Drain.** `rebuild_container_scan_cb()` waits until the container has no
+>   unresolved DTX with an epoch up to the bound (`vos_dtx_has_epoch_le()`). The
+>   epoch is checked rather than the pool map version of the DTX entry, because
+>   a resend with a newer pool map changes that version. Normally there is no
+>   such DTX and the reclaim does not wait. The wait shares the 600 seconds
+>   budget per target with the rebuild scan (`spc_remaining_wait_time`). When it
+>   is used up, the reclaim logs the blocking DTX, fails with `-DER_TIMEDOUT` and
+>   is retried, so a DTX that is never resolved (corrupted, orphan) keeps the
+>   reclaim from completing.
 >
 > `RB_OP_FAIL_RECLAIM` and the reclaim after a layout upgrade
 > (`rt_new_layout_ver != 0`) keep the `rt_reclaim_epoch` sent by the leader, and
@@ -1384,7 +1403,7 @@ Silent early-exit causes objects to be dropped without any error reaching `riv_s
 
 ### INV-8: Reclaim completeness for shards that left the layout
 
-**After the `RB_OP_RECLAIM` of a successful rebuild completes, a VOS target holds no record of an object shard that is not in the `obj_reclaim_ver` layout, including updates the target accepted while the rebuild was running.** This is enforced by the per-target bound from `reclaim_eph_init()` and by the wait for the local stable epoch to reach that bound before a container is scanned (DAOS-20206, §2.1).
+**After the `RB_OP_RECLAIM` of a successful rebuild (not a layout upgrade) completes, a VOS target holds no modification made with a pool map older than `obj_reclaim_ver` to an object shard that is not in the `obj_reclaim_ver` layout.** This includes updates the target accepted while the rebuild was running. It is enforced by the fixed per-target bound from `reclaim_eph_init()`, the VOS modification fence set together with it, and the drain of unresolved DTXs up to the bound before each container is scanned (DAOS-20206, §2.1). Modifications made with `obj_reclaim_ver` or a newer pool map are not covered: a later map that selects the target for the shard again rebuilds it.
 
 ---
 

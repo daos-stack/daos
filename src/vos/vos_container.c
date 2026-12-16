@@ -210,6 +210,7 @@ cont_free_internal(struct vos_container *cont)
 		lrua_array_free(cont->vc_dtx_array);
 
 	D_ASSERT(d_list_empty(&cont->vc_dtx_act_list));
+	D_ASSERT(d_list_empty(&cont->vc_dtx_scan_list));
 	D_ASSERT(d_list_empty(&cont->vc_dtx_sorted_list));
 	D_ASSERT(d_list_empty(&cont->vc_dtx_unsorted_list));
 	D_ASSERT(d_list_empty(&cont->vc_dtx_reindex_list));
@@ -486,6 +487,7 @@ vos_cont_open_ex(daos_handle_t poh, uuid_t co_uuid, struct checker *ck, daos_han
 		cont->vc_cmt_dtx_indexed = 0;
 	cont->vc_cmt_dtx_reindex_pos = cont->vc_cont_df->cd_dtx_committed_head;
 	D_INIT_LIST_HEAD(&cont->vc_dtx_act_list);
+	D_INIT_LIST_HEAD(&cont->vc_dtx_scan_list);
 	D_INIT_LIST_HEAD(&cont->vc_dtx_sorted_list);
 	D_INIT_LIST_HEAD(&cont->vc_dtx_unsorted_list);
 	D_INIT_LIST_HEAD(&cont->vc_dtx_reindex_list);

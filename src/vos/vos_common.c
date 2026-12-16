@@ -243,6 +243,14 @@ vos_tx_begin(struct dtx_handle *dth, struct umem_instance *umm, bool is_sysdb,
 		return 0;
 	}
 
+	/*
+	 * Rejected by the modification fence, see vos_dtx_renew_epoch(). Fail before anything
+	 * is modified: the timestamp cache and the max write epoch are not restored by aborting
+	 * the local TX. If the local TX has started already, vos_dtx_prepared() fails it.
+	 */
+	if (unlikely(dth->dth_fence_rejected))
+		return vos_dtx_fence_err(dth);
+
 	rc = umem_tx_begin(umm, vos_txd_get(is_sysdb));
 	if (rc == 0) {
 		/* CPU may yield when umem_tx_begin, related object maybe evicted during that. */
