@@ -247,7 +247,8 @@ def get_interface_device_name(logger, hosts, interface, verbose=True):
     return device_names
 
 
-def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose=True):
+def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose=True,
+                hg_info_args=None):
     """Get the HG provider information from the specified hosts.
 
     Args:
@@ -256,6 +257,8 @@ def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose
         filter_provider (list, optional): list of providers to be included. Defaults to None.
         filter_device (list, optional): list of devices to be included. Defaults to None.
         verbose (bool, optional): display command details. Defaults to True.
+        hg_info_args (str, optional): additional arguments to pass to the hg_info command.
+            Defaults to None.
 
     Returns:
         dict: a dictionary of interface keys with a dictionary value of a comma-separated string of
@@ -263,6 +266,8 @@ def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose
     """
     # pylint: disable=too-many-nested-blocks
     command = "hg_info"
+    if hg_info_args:
+        command += f" {hg_info_args}"
     result = run_remote(logger, hosts, command, verbose=verbose, stderr=True)
     providers = {}
     if result.passed:
@@ -473,7 +478,7 @@ def get_common_provider(logger, hosts, interface, supported=None, verbose=True):
     return list(common_providers)
 
 
-def get_network_information(logger, hosts, supported=None, verbose=True):
+def get_network_information(logger, hosts, supported=None, verbose=True, hg_info_args=None):
     """Get the network device information on the hosts specified.
 
     Args:
@@ -482,13 +487,16 @@ def get_network_information(logger, hosts, supported=None, verbose=True):
         supported (list, optional): list of supported providers when if provided will limit the
             inclusion to only those providers specified. Defaults to None.
         verbose (bool, optional): display command details. Defaults to True.
+        hg_info_args (str, optional): additional arguments to pass to the hg_info command.
+            Defaults to None.
 
     Returns:
         list: a list of NetworkDevice objects identifying the network devices on each host
     """
     network_devices = []
 
-    ofi_info = get_hg_info(logger, hosts, filter_provider=supported, verbose=verbose)
+    ofi_info = get_hg_info(
+        logger, hosts, filter_provider=supported, verbose=verbose, hg_info_args=hg_info_args)
     ucx_info = get_ucx_info(logger, hosts, supported, verbose)
 
     interfaces = get_active_network_interfaces(logger, hosts, verbose)
