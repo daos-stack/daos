@@ -462,7 +462,7 @@ class DMGCheckStartCornerCaseTest(TestWithServers):
 
         :avocado: tags=all,full_regression
         :avocado: tags=hw,medium
-        :avocado: tags=recovery,cat_recov
+        :avocado: tags=recovery,cat_recov,faults
         :avocado: tags=DMGCheckStartCornerCaseTest,test_stale_entry
         """
         self.log_step("Enable checker while system is Joined and verify the error message.")
