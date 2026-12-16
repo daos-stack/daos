@@ -478,7 +478,8 @@ func (nsm numaSSDsMap) keys() (keys []int) {
 	return
 }
 
-// distribute assigns an equal share of the SSDs to each engine node, keeping local devices first.
+// distribute assigns an equal share of the SSDs to each engine node, preferring local devices and
+// VMD domains with more backing SSDs.
 func (nsm numaSSDsMap) distribute(log logging.Logger, nodes []int) (numaSSDsMap, error) {
 	if len(nodes) == 0 {
 		return nil, errors.New("no numa nodes detected")
@@ -489,6 +490,7 @@ func (nsm numaSSDsMap) distribute(log logging.Logger, nodes []int) (numaSSDsMap,
 
 	var totalSSDs int
 	numaToAddrs := make(map[int][]string)
+	backingCounts := make(map[string]int)
 	for node, ssds := range nsm {
 		// A VMD domain, not an individual backing device, is the unit of allocation.
 		addrs, err := ssds.BackingToVMDAddresses()
@@ -497,6 +499,17 @@ func (nsm numaSSDsMap) distribute(log logging.Logger, nodes []int) (numaSSDsMap,
 		}
 		numaToAddrs[node] = addrs.Strings()
 		totalSSDs += addrs.Len()
+
+		for _, addr := range ssds.Addresses() {
+			groupAddr := addr
+			if addr.IsVMDBackingAddress() {
+				groupAddr, err = addr.BackingToVMDAddress()
+				if err != nil {
+					return nil, errors.Wrap(err, "converting backing address to vmd")
+				}
+			}
+			backingCounts[groupAddr.String()]++
+		}
 	}
 
 	perEngine := totalSSDs / len(nodes)
@@ -508,10 +521,19 @@ func (nsm numaSSDsMap) distribute(log logging.Logger, nodes []int) (numaSSDsMap,
 			"using %d SSDs (%d per engine), %d SSDs will not be used",
 			totalSSDs, len(nodes), perEngine*len(nodes), perEngine, remainder)
 	}
+	sortByBackingCount := func(addrs []string) {
+		sort.Slice(addrs, func(i, j int) bool {
+			if backingCounts[addrs[i]] != backingCounts[addrs[j]] {
+				return backingCounts[addrs[i]] > backingCounts[addrs[j]]
+			}
+			return addrs[i] < addrs[j]
+		})
+	}
 
 	selected := nodeSetToMap(nodes)
 	var spare []string
 	for node, addrs := range numaToAddrs {
+		sortByBackingCount(addrs)
 		keep := 0
 		if selected[node] {
 			keep = min(len(addrs), perEngine)
@@ -519,7 +541,7 @@ func (nsm numaSSDsMap) distribute(log logging.Logger, nodes []int) (numaSSDsMap,
 		spare = append(spare, addrs[keep:]...)
 		numaToAddrs[node] = addrs[:keep]
 	}
-	sort.Strings(spare)
+	sortByBackingCount(spare)
 
 	result := make(numaSSDsMap, len(nodes))
 	for _, node := range nodes {

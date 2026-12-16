@@ -787,6 +787,26 @@ func TestControl_AutoConfig_ssdPlacement(t *testing.T) {
 				1: hardware.MustNewPCIAddressSet("0000:5d:05.5"),
 			},
 		},
+		"prefer larger local VMD domain when discarding extras": {
+			ssds: storage.NvmeControllers{
+				{PciAddr: "5d0505:01:00.0", SocketID: 0},
+				{PciAddr: "5d0505:02:00.0", SocketID: 0},
+				{PciAddr: "5d0505:03:00.0", SocketID: 0},
+				{PciAddr: "5d0505:04:00.0", SocketID: 0},
+				{PciAddr: "850505:01:00.0", SocketID: 1},
+				{PciAddr: "850505:02:00.0", SocketID: 1},
+				{PciAddr: "d70505:01:00.0", SocketID: 1},
+				{PciAddr: "d70505:02:00.0", SocketID: 1},
+				{PciAddr: "d70505:03:00.0", SocketID: 1},
+				{PciAddr: "d70505:04:00.0", SocketID: 1},
+			},
+			numaCount:      2,
+			allowImbalance: true,
+			expNumaSSDs: numaSSDsMap{
+				0: hardware.MustNewPCIAddressSet("0000:5d:05.5"),
+				1: hardware.MustNewPCIAddressSet("0000:d7:05.5"),
+			},
+		},
 		"balance across two fabric nodes, not all four sockets": {
 			ssds: storage.NvmeControllers{
 				{PciAddr: test.MockPCIAddr(0), SocketID: 0},
