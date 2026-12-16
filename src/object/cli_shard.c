@@ -220,6 +220,60 @@ iom_recx_merge(daos_iom_t *dst, daos_recx_t *recx, bool iom_realloc)
 	return -DER_REC2BIG;
 }
 
+/* All the shards replied: sort the extents of the merged iom, and merge the adjacent ones. */
+static void
+obj_ec_iom_done(daos_iom_t *dst, struct obj_iom_merge_state *state)
+{
+	daos_recx_t *r1, *r2;
+	daos_size_t  move_len;
+	uint32_t     i;
+
+	D_ASSERTF(dst->iom_nr_out <= dst->iom_nr, "iom_nr_out %d, iom_nr %d\n", dst->iom_nr_out,
+		  dst->iom_nr);
+	daos_iom_sort(dst);
+	for (i = 1; i < dst->iom_nr_out; i++) {
+		r1 = &dst->iom_recxs[i - 1];
+		r2 = &dst->iom_recxs[i];
+		if (DAOS_RECX_PTR_OVERLAP(r1, r2) || DAOS_RECX_PTR_ADJACENT(r1, r2)) {
+			daos_recx_merge(r2, r1);
+			if (i < dst->iom_nr_out - 1) {
+				move_len = (dst->iom_nr_out - i - 1) * sizeof(*r1);
+				memmove(r2, r2 + 1, move_len);
+			}
+			dst->iom_nr_out--;
+			i--;
+		}
+	}
+	/* Report the number of extents needed to hold the whole iom,
+	 * so that the caller can re-allocate iom_recxs and fetch
+	 * again. iom_nr_out > iom_nr means the iom is truncated.
+	 */
+	dst->iom_nr_out += state->oims_extra_nr;
+}
+
+/*
+ * The reply of a shard which has no extent of the akey: the server skips the akey for this
+ * shard, and replies with an empty iom without a type for it, see obj_fetch_create_maps().
+ * There is nothing to merge, but the reply is counted. It must not be copied to the iom of
+ * the caller, which would drop the extents merged from the shards that replied before.
+ */
+static void
+obj_ec_iom_skip(struct obj_reasb_req *reasb_req, daos_iom_t *dst, struct obj_iom_merge_state *state)
+{
+	D_MUTEX_LOCK(&reasb_req->orr_mutex);
+	state->oims_tgt_nr++;
+	D_ASSERTF(state->oims_tgt_nr <= reasb_req->orr_tgt_nr, "oims_tgt_nr %d, orr_tgt_nr %d.\n",
+		  state->oims_tgt_nr, reasb_req->orr_tgt_nr);
+	if (state->oims_tgt_nr == 1) {
+		memset(&dst->iom_recx_hi, 0, sizeof(dst->iom_recx_hi));
+		memset(&dst->iom_recx_lo, 0, sizeof(dst->iom_recx_lo));
+		dst->iom_nr_out = 0;
+	}
+	if (state->oims_tgt_nr == reasb_req->orr_tgt_nr && (dst->iom_flags & DAOS_IOMF_DETAIL))
+		obj_ec_iom_done(dst, state);
+	D_MUTEX_UNLOCK(&reasb_req->orr_mutex);
+}
+
 static int
 obj_ec_iom_merge(struct dc_object *obj, struct obj_reasb_req *reasb_req, uint64_t dkey_hash,
 		 uint32_t shard, uint32_t tgt_idx, const daos_iom_t *src, daos_iom_t *dst,
@@ -252,10 +306,12 @@ obj_ec_iom_merge(struct dc_object *obj, struct obj_reasb_req *reasb_req, uint64_
 		  state->oims_tgt_nr, reasb_req->orr_tgt_nr);
 	first = (state->oims_tgt_nr == 1);
 	done  = (state->oims_tgt_nr == reasb_req->orr_tgt_nr);
-	if (first) {
-		dst->iom_type   = src->iom_type;
+	/* not only for the first reply: a shard which skipped the akey can have replied
+	 * before, see obj_ec_iom_skip()
+	 */
+	dst->iom_type = src->iom_type;
+	if (first)
 		dst->iom_nr_out = 0;
-	}
 	if (dst->iom_size == 0)
 		dst->iom_size = src->iom_size;
 
@@ -379,34 +435,8 @@ obj_ec_iom_merge(struct dc_object *obj, struct obj_reasb_req *reasb_req, uint64_
 		}
 	}
 
-	if (rc == 0 && done) {
-		daos_recx_t	*r1, *r2;
-		daos_size_t	 move_len;
-
-		D_ASSERTF(dst->iom_nr_out <= dst->iom_nr, "iom_nr_out %d, iom_nr %d\n",
-			  dst->iom_nr_out, dst->iom_nr);
-		daos_iom_sort(dst);
-		for (i = 1; i < dst->iom_nr_out; i++) {
-			r1 = &dst->iom_recxs[i - 1];
-			r2 = &dst->iom_recxs[i];
-			if (DAOS_RECX_PTR_OVERLAP(r1, r2) ||
-			    DAOS_RECX_PTR_ADJACENT(r1, r2)) {
-				daos_recx_merge(r2, r1);
-				if (i < dst->iom_nr_out - 1) {
-					move_len = (dst->iom_nr_out - i - 1) *
-						   sizeof(*r1);
-					memmove(r2, r2 + 1, move_len);
-				}
-				dst->iom_nr_out--;
-				i--;
-			}
-		}
-		/* Report the number of extents needed to hold the whole iom,
-		 * so that the caller can re-allocate iom_recxs and fetch
-		 * again. iom_nr_out > iom_nr means the iom is truncated.
-		 */
-		dst->iom_nr_out += state->oims_extra_nr;
-	}
+	if (rc == 0 && done)
+		obj_ec_iom_done(dst, state);
 
 	D_MUTEX_UNLOCK(&reasb_req->orr_mutex);
 	return rc;
@@ -1243,7 +1273,13 @@ dc_rw_cb(tse_task_t *task, void *arg)
 					if (recov_list->re_nr == 0)
 						recov_list = NULL;
 				}
-				if (is_ec_obj && reply_maps->iom_type == DAOS_IOD_ARRAY) {
+				if (is_ec_obj && reply_maps->iom_type == DAOS_IOD_NONE) {
+					D_ASSERT(obj_auxi->iom_state != NULL);
+					D_ASSERTF(i < obj_auxi->iod_nr, "iod_idx %d, iod_nr %d.\n",
+						  i, obj_auxi->iod_nr);
+					obj_ec_iom_skip(reasb_req, &rw_args->maps[i],
+							&obj_auxi->iom_state[i]);
+				} else if (is_ec_obj && reply_maps->iom_type == DAOS_IOD_ARRAY) {
 					D_ASSERT(obj_auxi->iom_state != NULL);
 					D_ASSERTF(i < obj_auxi->iod_nr, "iod_idx %d, iod_nr %d.\n",
 						  i, obj_auxi->iod_nr);
