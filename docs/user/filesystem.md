@@ -193,6 +193,22 @@ parameters `max_user_bgreq` and `max_user_congthresh`. The applied values are in
 `/sys/fs/fuse/connections/<dev>/`, where `<dev>` is the minor number printed by
 `mountpoint -d <mountpoint>`.
 
+### Read-ahead
+
+With caching enabled the kernel reads through the page cache in 128 KiB requests, which is small
+for DAOS. DFuse fetches a whole 1 MiB bucket for an aligned 128 KiB read, and detects sequential
+streams on each open file: once a stream is confirmed it fetches buckets ahead of the reader, doubling
+the number of buckets ahead for every bucket the reader advances through, up to a limit. A read
+that is not near the reader's bucket resets the detection, so random access does not read ahead.
+
+* `DFUSE_READAHEAD_BUCKETS` (default 16) is the most buckets read ahead for one stream; 0 disables
+  read-ahead beyond the current bucket.
+* `DFUSE_READAHEAD_TOTAL_BUCKETS` (default 256) is the most buckets held ahead of readers across
+  all open files in one DFuse process.
+
+Each bucket uses a 1 MiB buffer. The `prefetch` and `prefetch_used` DFuse statistics count buckets
+read ahead and those a reader went on to use, the difference being wasted reads.
+
 ### Restrictions
 
 DFuse by default is limited to a single user. Access to the filesystem from other users,
