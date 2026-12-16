@@ -796,7 +796,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         self.log_step('Running IOR baseline write')
         self._get_ior_metrics(
             container,
-            processes=64,
+            processes=self.processes,
             ior_flags=self.ior_default_flags,
             transfer_size=self.ior_scm_xfersize,
             block_size=self.calculate_ior_block_size(5, 'SCM'),
@@ -806,7 +806,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         self.log_step('Running IOR baseline read')
         ior_matrix = self._get_ior_metrics(
             container,
-            processes=64,
+            processes=self.processes,
             ior_flags=self.ior_read_flags,
             transfer_size=self.ior_scm_xfersize,
             block_size=self.calculate_ior_block_size(5, 'SCM'),
@@ -824,7 +824,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         self.log_step('Running IOR read to compare to baseline')
         ior_matrix = self._get_ior_metrics(
             container,
-            processes=64,
+            processes=self.processes,
             ior_flags=self.ior_read_flags,
             transfer_size=self.ior_scm_xfersize,
             block_size=self.calculate_ior_block_size(5, 'SCM'),
@@ -849,7 +849,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         self.log.info("Filling container %s to SCM %d%%", container, percentage)
         ior_metrics = self._get_ior_metrics(
             container,
-            processes=64,
+            processes=self.processes,
             ior_flags=self.ior_default_flags,
             transfer_size=self.ior_scm_xfersize,
             block_size=self.calculate_ior_block_size(percentage, 'SCM'),
