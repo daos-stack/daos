@@ -97,17 +97,6 @@ dlck_ult_create(ABT_pool pool, dlck_ult_func func, void *arg, ABT_thread *thread
 	return rc;
 }
 
-/** return the queued value, or the real getenv() when the queued name is empty */
-char *
-__wrap_getenv(const char *name)
-{
-	const char *expected_name = mock_ptr_type(const char *);
-	char       *value         = mock_ptr_type(char *);
-
-	assert_string_equal(name, expected_name);
-	return value;
-}
-
 static struct ut_ctx *
 ctx_reset(void **state)
 {
