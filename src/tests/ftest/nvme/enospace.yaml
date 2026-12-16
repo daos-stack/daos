@@ -68,7 +68,7 @@ ior_perf:
   write_flags: "-w -W -F -k -G 1"
   read_flags: "-r -R -F -k -G 1"
   test_file: /testFile
-  transfer_size: 1024000  # 10K->1M
+  transfer_size: 102400  # 10K->1M->100K
   block_size: 122880000 #245760000  # 240M 49152
   iterations: 10
 
