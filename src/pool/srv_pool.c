@@ -2203,7 +2203,6 @@ add_conn_cb(daos_handle_t ih, d_iov_t *key, d_iov_t *val, void *varg)
 	conn->pic_obj_ver    = arg->obj_ver;
 	iv_conns->pic_size += pool_iv_conn_size(hdl->ph_cred_len);
 
-	D_INFO("load handle " DF_UUID "\n", DP_UUID(conn->pic_hdl));
 	return 0;
 }
 
