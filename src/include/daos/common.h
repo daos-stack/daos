@@ -935,6 +935,16 @@ enum {
  * is stored, as long as this is set.
  */
 #define DAOS_OBJ_UPDATE_HANG               (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x87)
+/**
+ * Hold an update of the object whose low OID is the fail value on a non-leader target, after
+ * the pool map version check and before its DTX starts, until a reclaim has scanned its
+ * container there. Then the update fails with:
+ * - -DER_NOTAPPLICABLE: no such scan in time;
+ * - -DER_NOTREPLICA: its DTX was rejected for its pool map version.
+ * Otherwise it goes on as usual. Success of the update does not prove that the held DTX was
+ * accepted, it may have failed for its epoch and been retried: see the engine log.
+ */
+#define DAOS_OBJ_ATTACH_HANG               (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x88)
 
 #define DAOS_VOS_AGG_RANDOM_YIELD	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x90)
 #define DAOS_VOS_AGG_MW_THRESH		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x91)

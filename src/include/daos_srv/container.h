@@ -87,6 +87,12 @@ struct ds_cont_child {
 	    sc_rw_disabled : 1, sc_scrubbing : 1, sc_rebuilding : 1,
 	    sc_ec_agg_eph_valid : 1 /* flag of sc_ec_agg_eph_boundary valid */, sc_dtx_indexed : 1,
 	    sc_resync_pending : 1;
+	/*
+	 * Pool map version of the last completed RB_OP_RECLAIM scan of this container on this
+	 * target, and the count of such scans. Only used by DAOS_OBJ_ATTACH_HANG.
+	 */
+	uint32_t                 sc_reclaim_scan_ver;
+	uint32_t                 sc_reclaim_scan_cnt;
 	/* Tracks the schedule request for aggregation ULT */
 	struct sched_request	*sc_agg_req;
 

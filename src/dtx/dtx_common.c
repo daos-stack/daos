@@ -893,6 +893,7 @@ dtx_handle_reinit(struct dtx_handle *dth)
 		D_ASSERT(dth->dth_pinned != 0);
 	}
 
+	/* dth_fence_rejected is kept: it is still the same DTX, see vos_dtx_renew_epoch(). */
 	dth->dth_modify_shared      = 0;
 	dth->dth_active             = 0;
 	dth->dth_local_tx_started   = 0;
@@ -952,6 +953,7 @@ dtx_handle_init(struct dtx_id *dti, daos_handle_t xoh, struct dtx_epoch *epoch, 
 	dth->dth_delay_aborted      = 0;
 	dth->dth_already            = 0;
 	dth->dth_need_validation    = 0;
+	dth->dth_fence_rejected     = 0;
 	dth->dth_local              = (flags & DTX_LOCAL) ? 1 : 0;
 	dth->dth_dti_cos            = dti_cos;
 	dth->dth_dti_cos_count      = dti_cos_cnt;
@@ -1125,8 +1127,12 @@ dtx_leader_begin(daos_handle_t coh, struct dtx_id *dti, struct dtx_epoch *epoch,
 	dth = &dlh->dlh_handle;
 	rc = dtx_handle_init(dti, coh, epoch, dlh->dlh_relay ? false : true, sub_modification_cnt,
 			     pm_ver, leader_oid, dti_cos, dti_cos_cnt, flags, mbs, dth);
-	if (rc == 0 && sub_modification_cnt > 0)
+	if (rc == 0 && sub_modification_cnt > 0) {
 		rc = vos_dtx_attach(dth, false, (flags & DTX_PREPARED) ? true : false);
+		/* Release what dtx_handle_init() allocated. */
+		if (rc != 0)
+			vos_dtx_rsrvd_fini(dth);
+	}
 
 out:
 	DL_CDEBUG(rc != 0, DLOG_ERR, DB_IO, rc,
@@ -1447,8 +1453,12 @@ dtx_begin(daos_handle_t xoh, struct dtx_id *dti, struct dtx_epoch *epoch,
 
 	rc = dtx_handle_init(dti, xoh, epoch, false, sub_modification_cnt, pm_ver, leader_oid,
 			     dti_cos, dti_cos_cnt, flags, mbs, dth);
-	if (rc == 0 && sub_modification_cnt > 0 && !(flags & DTX_LOCAL))
+	if (rc == 0 && sub_modification_cnt > 0 && !(flags & DTX_LOCAL)) {
 		rc = vos_dtx_attach(dth, false, false);
+		/* Release what dtx_handle_init() allocated. */
+		if (rc != 0)
+			vos_dtx_rsrvd_fini(dth);
+	}
 
 	if (flags & DTX_LOCAL) {
 		D_DEBUG(DB_IO, "Start local DTX sub modification %d, ver %u, flags %x: " DF_RC "\n",
