@@ -3102,6 +3102,12 @@ wal_cond_insert_async_abort(void **state)
 	struct bio_desc         *biod;
 	int                      rc;
 
+	if (sizeof(data) > bio_max_async_sz) {
+		print_message("Skipping: %zu-byte write exceeds async limit of %u bytes\n",
+			      sizeof(data), bio_max_async_sz);
+		skip();
+	}
+
 	d_iov_set(&dkey, "dkey", 4);
 	d_iov_set(&iod.iod_name, "akey", 4);
 	d_iov_set(&value, data, sizeof(data));

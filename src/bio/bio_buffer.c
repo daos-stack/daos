@@ -334,7 +334,8 @@ bio_iod_free(struct bio_desc *biod)
 {
 	int i;
 
-	bio_iod_wait(biod);
+	if (biod->bd_inflights != 0)
+		bio_iod_wait(biod);
 
 	D_ASSERT(!biod->bd_buffer_prep);
 
