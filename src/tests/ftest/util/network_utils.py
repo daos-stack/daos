@@ -499,6 +499,13 @@ def get_network_information(logger, hosts, supported=None, verbose=True, hg_info
         logger, hosts, filter_provider=supported, verbose=verbose, hg_info_args=hg_info_args)
     ucx_info = get_ucx_info(logger, hosts, supported, verbose)
 
+    logger.debug("OFI Info:")
+    for host, info in ofi_info.items():
+        logger.debug("  %s: %s", host, info)
+    logger.debug("UCX Info:")
+    for host, info in ucx_info.items():
+        logger.debug("  %s: %s", host, info)
+
     interfaces = get_active_network_interfaces(logger, hosts, verbose)
     for host in hosts:
         for interface, node_set in interfaces.items():
@@ -510,11 +517,13 @@ def get_network_information(logger, hosts, supported=None, verbose=True, hg_info
                 "provider": get_interface_providers(interface, ofi_info),
                 "numa": get_interface_numa_node(logger, node_set, interface, verbose),
             }
+            logger.debug("Data gather for host %s, interface %s: %s", host, interface, data_gather)
             for dev_name in data_gather["device"]:
                 for add_on in ([], ["1"]):
                     device = ":".join([dev_name] + add_on)
                     data_gather["provider"].update(get_interface_providers(device, ofi_info))
                     data_gather["provider"].update(get_interface_providers(device, ucx_info))
+            logger.debug("Data gather for host %s, interface %s: %s", host, interface, data_gather)
             for key, data in data_gather.items():
                 kwargs[key] = []
                 for item, item_node_set in data.items():
