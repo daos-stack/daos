@@ -958,7 +958,7 @@ class PosixTests():
             os.unlink(fname)
             print(os.fstat(ofd.fileno()))
 
-    @needs_dfuse_with_opt(caching_variants=[False])
+    @needs_dfuse_with_opt(caching_variants=[False], il_variants=['native', 'pil4dfs'])
     def test_hardlink_basic(self):
         """Create a hardlink and check both names share one inode.
 
@@ -1003,7 +1003,7 @@ class PosixTests():
         assert os.stat(fname).st_nlink == 2, 'failed link changed the link count'
         assert os.stat(fname).st_ino == os.stat(lname).st_ino
 
-    @needs_dfuse_with_opt(caching_variants=[False])
+    @needs_dfuse_with_opt(caching_variants=[False], il_variants=['native'])
     def test_hardlink_unlink(self):
         """Remove hardlinks one at a time and check the file survives until the last is gone.
 
@@ -1049,7 +1049,7 @@ class PosixTests():
         except FileNotFoundError:
             pass
 
-    @needs_dfuse_with_opt(caching_variants=[False])
+    @needs_dfuse_with_opt(caching_variants=[False], il_variants=['native'])
     def test_hardlink_rename(self):
         """Check rename behavior for hardlinked files across several scenarios.
 

@@ -43,8 +43,7 @@ def is_special_testname(testname):
 
 def printable_test_list(raw_test_list):
     """Return a printable list of tests, without the 'test_' prefix,
-    and with a * after the name if it can be runw with both caching and
-    caching off."""
+    and with a * after the name if it has multiple parameter variants."""
     test_variants = \
         [(x, needs_dfuse_with_opt.get_test_variants(x)) for x in raw_test_list]
     test_list = [x[5:] if len(y) < 2 else x[5:] + '*' for x, y in test_variants]
@@ -61,8 +60,16 @@ def expand_input_list(input_list):
         if name not in name_dict:
             name_dict[name] = []
         param_list = name_dict[name]
-        if parameterization is not None and parameterization not in param_list:
-            param_list.append(parameterization)
+        if parameterization is not None:
+            variants = needs_dfuse_with_opt.get_test_variants(name)
+            if isinstance(parameterization, bool) and variants and isinstance(variants[0], tuple):
+                requested_variants = [variant for variant in variants
+                                      if variant[0] == parameterization]
+            else:
+                requested_variants = [parameterization]
+            for variant in requested_variants:
+                if variant not in param_list:
+                    param_list.append(variant)
 
     # Check if user specified an non-parameterized test name (e.g., 'read') and we need to include
     # all of its variants.
