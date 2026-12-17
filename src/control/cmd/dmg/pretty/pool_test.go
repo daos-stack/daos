@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2020-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -679,6 +679,145 @@ Pool                                 Ranks Result Reason
 
 			if diff := cmp.Diff(strings.TrimLeft(tc.expOut, "\n"), out.String()); diff != "" {
 				t.Fatalf("unexpected stdout (-want, +got):\n%s\n", diff)
+			}
+		})
+	}
+}
+
+func TestPretty_PrintPoolDiscardResp(t *testing.T) {
+	hint := "Submission results describe this attempt, not completion; " +
+		"use 'dmg pool query-discard' to inspect history and progress\n"
+	writeErr := errors.New("write failed")
+	for name, tc := range map[string]struct {
+		resp     *control.PoolDiscardResp
+		writeErr error
+		expErr   error
+		expOut   string
+	}{
+		"nil response": {
+			expErr: errors.New("nil *control.PoolDiscardResp"),
+		},
+		"empty results": {
+			resp:   &control.PoolDiscardResp{},
+			expOut: hint,
+		},
+		"mixed outcomes": {
+			resp: &control.PoolDiscardResp{Results: []*control.PoolDiscardRankResult{
+				{Rank: 2, Outcome: control.PoolDiscardOutcomeAccepted},
+				{Rank: 1, Outcome: control.PoolDiscardOutcomeReused},
+				{Rank: 3, Outcome: control.PoolDiscardOutcomeRejected, Status: int32(daos.NoPermission)},
+				{Rank: 4, Outcome: control.PoolDiscardOutcomeNotSent},
+				{Rank: 5, Outcome: control.PoolDiscardOutcomeUnknown, Status: int32(daos.ProtocolError)},
+				{Rank: 6, Outcome: 99},
+			}},
+			expOut: fmt.Sprintf("rank 2: accepted\n"+
+				"rank 1: reused active manual discard\n"+
+				"rank 3: rejected: %s\n"+
+				"rank 4: not sent\n"+
+				"rank 5: acceptance unknown: %s\n"+
+				"rank 6: unknown outcome 99\n", daos.NoPermission, daos.ProtocolError) + hint,
+		},
+		"nil result preserves preceding output": {
+			resp: &control.PoolDiscardResp{Results: []*control.PoolDiscardRankResult{
+				{Rank: 1, Outcome: control.PoolDiscardOutcomeAccepted}, nil,
+			}},
+			expErr: errors.New("nil pool discard submission result"),
+			expOut: "rank 1: accepted\n",
+		},
+		"rank write error": {
+			resp: &control.PoolDiscardResp{Results: []*control.PoolDiscardRankResult{
+				{Rank: 1, Outcome: control.PoolDiscardOutcomeAccepted},
+			}},
+			writeErr: writeErr,
+			expErr:   writeErr,
+		},
+		"hint write error": {
+			resp:     &control.PoolDiscardResp{},
+			writeErr: writeErr,
+			expErr:   writeErr,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := &test.MockWriter{WriteErr: tc.writeErr}
+			test.CmpErr(t, tc.expErr, PrintPoolDiscardResp(out, tc.resp))
+			if diff := cmp.Diff(tc.expOut, out.GetWritten()); diff != "" {
+				t.Fatalf("unexpected stdout (-want, +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestPretty_PrintPoolDiscardQueryResp(t *testing.T) {
+	writeErr := errors.New("write failed")
+	for name, tc := range map[string]struct {
+		resp     *control.PoolDiscardQueryResp
+		writeErr error
+		expErr   error
+		expOut   string
+	}{
+		"nil response": {
+			expErr: errors.New("nil *control.PoolDiscardQueryResp"),
+		},
+		"empty states": {
+			resp: &control.PoolDiscardQueryResp{},
+		},
+		"phases and sources": {
+			resp: &control.PoolDiscardQueryResp{States: []*control.PoolDiscardRankState{
+				{Rank: 1, Phase: control.PoolDiscardNever},
+				{Rank: 2, Phase: control.PoolDiscardDiscarding,
+					Source: control.PoolDiscardSourceAutomatic, MapVersion: 8},
+				{Rank: 3, Phase: control.PoolDiscardQuiescing, Source: control.PoolDiscardSourceManual},
+				{Rank: 4, Phase: control.PoolDiscardDone, DoneAgeSec: 42,
+					Source: control.PoolDiscardSourceManual, MapVersion: 7, Status: int32(daos.MiscError)},
+				{Rank: 5, Phase: control.PoolDiscardFailed, Status: int32(daos.MiscError), DoneAgeSec: 999},
+				{Rank: 6, Phase: 99, Source: 99},
+			}},
+			expOut: fmt.Sprintf("rank 1: no discard since engine start; "+
+				"source unknown, map version unknown\n"+
+				"rank 2: discarding; source automatic, local map version 8\n"+
+				"rank 3: quiescing (waiting for NVMe GC); source manual, leader map version unknown\n"+
+				"rank 4: done (42 sec ago); source manual, leader map version 7\n"+
+				"rank 5: discard failed: %s; source unknown, map version unknown\n"+
+				"rank 6: unknown phase 99; source unknown (99), map version unknown\n", daos.MiscError),
+		},
+		"query failure ignores discard metadata": {
+			resp: &control.PoolDiscardQueryResp{States: []*control.PoolDiscardRankState{
+				{Rank: 1, QueryStatus: int32(daos.ProtocolError), Phase: control.PoolDiscardDone,
+					DoneAgeSec: 999, Status: int32(daos.MiscError),
+					Source: control.PoolDiscardSourceManual, MapVersion: 99},
+				{Rank: 2, Phase: control.PoolDiscardFailed, Status: int32(daos.MiscError)},
+			}},
+			expOut: fmt.Sprintf("rank 1: query failed: %s; discard state unknown\n"+
+				"rank 2: discard failed: %s; source unknown, map version unknown\n",
+				daos.ProtocolError, daos.MiscError),
+		},
+		"nil state preserves preceding output": {
+			resp: &control.PoolDiscardQueryResp{States: []*control.PoolDiscardRankState{
+				{Rank: 1, Phase: control.PoolDiscardNever}, nil,
+			}},
+			expErr: errors.New("nil pool discard query state"),
+			expOut: "rank 1: no discard since engine start; source unknown, map version unknown\n",
+		},
+		"state write error": {
+			resp: &control.PoolDiscardQueryResp{States: []*control.PoolDiscardRankState{
+				{Rank: 1, Phase: control.PoolDiscardNever},
+			}},
+			writeErr: writeErr,
+			expErr:   writeErr,
+		},
+		"query failure write error": {
+			resp: &control.PoolDiscardQueryResp{States: []*control.PoolDiscardRankState{
+				{Rank: 1, QueryStatus: int32(daos.ProtocolError)},
+			}},
+			writeErr: writeErr,
+			expErr:   writeErr,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := &test.MockWriter{WriteErr: tc.writeErr}
+			test.CmpErr(t, tc.expErr, PrintPoolDiscardQueryResp(out, tc.resp))
+			if diff := cmp.Diff(tc.expOut, out.GetWritten()); diff != "" {
+				t.Fatalf("unexpected stdout (-want, +got):\n%s", diff)
 			}
 		})
 	}

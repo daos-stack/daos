@@ -530,7 +530,7 @@ Returned by `daos_pool_query()` and `dmg pool query`. Defined in `daos_pool.h`. 
 | `rs_state` | One of `DRS_NOT_STARTED`, `DRS_IN_PROGRESS`, `DRS_COMPLETED`. See §6 for the state machine. |
 | `rs_done` | Union alias of `rs_state` (deprecated field; provided for backward compatibility). |
 | `rs_max_supported_layout_ver` | Maximum object layout version supported by all engines (used by `RB_OP_UPGRADE`). |
-| `rs_flags` | Bitmask: `DRF_SELF_HEAL_BUSY` indicates a self-heal pass is running. |
+| `rs_flags` | `DAOS_RSF_DEGRADED` indicates DOWN targets. `DAOS_RSF_FINISH_RETRY` indicates the leader is retrying pool map completion after migration, including between attempts but not while paused. Only `daos_pool_query()` exposes the retry bit, not `dmg pool query`. |
 | `rs_fail_rank` | Rank that failed during rebuild (if applicable). |
 | `rs_toberb_obj_nr` | Total objects needing rebuild (progress denominator). Accumulated from source-side scan counters. See §10.10. |
 | `rs_obj_nr` | Objects migrated so far (progress numerator). Accumulated from destination-side counters. See §10.10. |
@@ -982,7 +982,9 @@ This contrasts with leader-switch retries (§9.2), where the RPT on the new lead
 
 `ds_rebuild_admin_stop()` may be called by a `dmg pool rebuild stop` command:
 
-- Permitted for `RB_OP_REBUILD` and `RB_OP_UPGRADE`.
+- Permitted for `RB_OP_REBUILD` before migration succeeds and for `RB_OP_UPGRADE`.
+- Between failed pool map completion attempts, `--force` pauses the retry without aborting
+  migration or scheduling cleanup. The task retains its place ahead of queued work.
 - Accepted during `RB_OP_FAIL_RECLAIM` without `force` **and** when the stop is not rejected (`rc == 0`): sets `rgt_stop_admin=1`, but does **not** abort the running fail-reclaim. Final state after fail-reclaim is finished: `DRS_NOT_STARTED`. A **rejected** stop (e.g., `rc = -DER_NO_PERM` because another rebuild is queued) does NOT latch `rgt_stop_admin` (PR #18750). See "Effect of `rgt_stop_admin` on fail-reclaim completion" for further effects of this latching.
 - Permitted for `RB_OP_FAIL_RECLAIM` with `force=1` only if previous fail-reclaim invocations have failed. Aborts the running fail-reclaim immediately.
 - **Not permitted for `RB_OP_RECLAIM`** — returns `-DER_BUSY`. **RB-13:** No log message explains why.
@@ -1051,7 +1053,8 @@ ds_rebuild_admin_stop() called
 
 #### 9.4.2 Admin Start (`ds_rebuild_admin_start`)
 
-`ds_rebuild_admin_start()` (`srv.c:2781`) is called by `dmg pool rebuild start`:
+`dmg pool rebuild start` calls `ds_rebuild_admin_start()` with `resume=true`. If completion
+is paused, it resumes the same task and returns. Otherwise, as for self-heal evaluation:
 
 1. Fetches current pool properties via IV.
 2. Calls `ds_rebuild_regenerate_task()` with `auto_recovery=false` and `delay_sec=0`.
@@ -1603,7 +1606,7 @@ void ds_rebuild_abort(uuid_t pool_uuid, unsigned int ver,
 int  ds_rebuild_admin_stop(struct ds_pool *pool, uint32_t force);
 
 /* Administrator-initiated start/resume. */
-int  ds_rebuild_admin_start(struct ds_pool *pool);
+int  ds_rebuild_admin_start(struct ds_pool *pool, bool resume);
 
 /* Regenerate rebuild tasks after leader change or manual start. */
 int  ds_rebuild_regenerate_task(struct ds_pool *pool, daos_prop_t *prop,
