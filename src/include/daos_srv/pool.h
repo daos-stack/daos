@@ -79,8 +79,7 @@ struct ds_pool {
 	d_list_t		sp_ec_ephs_list;
 	struct sched_request	*sp_ec_ephs_req;
 
-	uint32_t		sp_dtx_resync_version;
-	uint32_t                 sp_gl_dtx_resync_version; /* global DTX resync version */
+	uint32_t                 sp_dtx_resync_version;
 	/* Special pool/container handle uuid, which are
 	 * created on the pool leader step up, and propagated
 	 * to all servers by IV. Then they will be used by server
@@ -89,7 +88,8 @@ struct ds_pool {
 	uuid_t			sp_srv_cont_hdl;
 	uuid_t			sp_srv_pool_hdl;
 	uint32_t sp_stopping : 1, sp_cr_checked : 1, sp_immutable : 1, sp_disable_rebuild : 1,
-	    sp_disable_dtx_resync : 1, sp_incr_reint : 1, sp_hdl_fetched : 1;
+	    sp_disable_dtx_resync : 1, sp_incr_reint : 1, sp_hdl_fetched : 1,
+	    sp_retry_dtx_resync : 1;
 	/* pool_uuid + map version + leader term + rebuild generation define a
 	 * rebuild job.
 	 */
@@ -121,6 +121,10 @@ struct ds_pool {
 	uint32_t		 sp_reint_mode;
 	/* Hold wlock when recover container, rlock when handle container create/destroy RPC. */
 	ABT_rwlock               sp_recov_lock;
+	/* Highest stable epoch of the rebuilds seen by this engine, set by the rebuild IV and never
+	 * reset. Updates at or below it are rejected, see check_update_rebuild_race(), and EC
+	 * aggregation rounds below it check for newer updates, see agg_stripe_has_newer().
+	 */
 	daos_epoch_t             sp_rebuild_epoch;
 };
 
@@ -282,10 +286,13 @@ int
      ds_pool_tgt_exclude_out(uuid_t pool_uuid, struct pool_target_id_list *list);
 int ds_pool_tgt_add_in(uuid_t pool_uuid, struct pool_target_id_list *list);
 
-int ds_pool_tgt_revert_rebuild(uuid_t pool_uuid, struct pool_target_id_list *list);
 int
-     ds_pool_tgt_finish_rebuild(uuid_t pool_uuid, struct pool_target_id_list *list,
-				uint32_t *reclaim_ver);
+ds_pool_rebuild_revert(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
+		       struct pool_target_id_list *tgts, struct pool_target_id_list *retry_tgts,
+		       uint32_t *down_ver);
+int
+     ds_pool_rebuild_finish(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
+			    struct pool_target_id_list *tgts, uint32_t *reclaim_ver);
 int ds_pool_tgt_map_update(struct ds_pool *pool, struct pool_buf *buf,
 			   unsigned int map_version);
 
@@ -376,7 +383,7 @@ int ds_pool_svc_term_get(uuid_t uuid, uint64_t *term);
 int ds_pool_svc_query_map_dist(uuid_t uuid, uint32_t *version, bool *idle);
 
 int
-ds_pool_child_map_refresh_sync(struct ds_pool_child *dpc);
+ds_pool_map_refresh_sync(struct ds_pool *pool);
 int
 ds_pool_child_map_refresh_async(struct ds_pool_child *dpc);
 
@@ -402,6 +409,11 @@ int dsc_pool_svc_check_evict(uuid_t pool_uuid, d_rank_list_t *ranks, uint64_t de
 			     char *machine, uint32_t *count);
 
 int ds_pool_target_status(struct ds_pool *pool, uint32_t id);
+
+/** Check if the target (all targets of \a rank if \a tgt_idx is -1) is DOWN/DOWNOUT */
+bool
+		 ds_pool_tgt_excluded(struct ds_pool *pool, d_rank_t rank, int tgt_idx);
+
 int ds_pool_target_status_check(struct ds_pool *pool, uint32_t id,
 				uint8_t matched_status, struct pool_target **p_tgt);
 int ds_pool_mark_connectable(struct ds_pool_svc *ds_svc);
@@ -427,6 +439,9 @@ int dsc_pool_open(uuid_t pool_uuid, uuid_t pool_hdl_uuid,
 		       daos_handle_t *ph);
 int dsc_pool_close(daos_handle_t ph);
 int ds_pool_tgt_discard(uuid_t pool_uuid, uint64_t epoch);
+int
+ds_pool_wait_discard(struct ds_pool *pool, uint32_t timeout_secs, bool fail_on_error,
+		     bool (*should_stop)(void *arg), void *stop_arg, uint32_t *waited_secs);
 
 int
 ds_pool_mark_upgrade_completed(uuid_t pool_uuid, int ret);

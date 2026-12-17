@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2020-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -42,6 +42,13 @@ func (ei *EngineInstance) getDrpcSocket() string {
 	return ei._drpcSocket
 }
 
+// lastErr returns the error recorded when the engine process last exited.
+func (ei *EngineInstance) lastErr() error {
+	ei.RLock()
+	defer ei.RUnlock()
+	return ei._lastErr
+}
+
 func (ei *EngineInstance) getDrpcClient() drpc.DomainSocketClient {
 	ei.Lock()
 	defer ei.Unlock()
@@ -57,6 +64,7 @@ func (ei *EngineInstance) NotifyDrpcReady(msg *srvpb.NotifyReadyReq) {
 	ei.log.Debugf("%s instance %d drpc ready: %v", build.DataPlaneName, ei.Index(), msg)
 
 	ei.setDrpcSocket(msg.DrpcListenerSock)
+	ei.setMemPageSize(msg.MemPageSize)
 
 	go func() {
 		ei.drpcReady <- msg
@@ -143,8 +151,8 @@ func (ei *EngineInstance) tryDrpc(ctx context.Context, method drpc.Method) *syst
 	if localState != system.MemberStateReady {
 		// member not ready for dRPC comms, annotate result with last error if stopped
 		var err error
-		if localState == system.MemberStateStopped && ei._lastErr != nil {
-			err = ei._lastErr
+		if localState == system.MemberStateStopped {
+			err = ei.lastErr()
 		}
 		return system.NewMemberResult(rank, err, localState)
 	}

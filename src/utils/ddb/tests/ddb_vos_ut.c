@@ -164,7 +164,7 @@ test_dv_pool_open_001(void **state)
 }
 
 /*
- * When dwa_can_proceed() returns false, dv_pool_open() returns -DER_NO_SERVICE.
+ * When dwa_can_proceed() returns false, dv_pool_open() returns -DER_ALREADY.
  */
 static void
 test_dv_pool_open_002(void **state)
@@ -181,7 +181,7 @@ test_dv_pool_open_002(void **state)
 	will_return(dwa_can_proceed_mock, false);
 
 	rc = dv_pool_open(MOCK_VOS_PATH, NULL, &ctx, &poh, 0, false);
-	assert_int_equal(rc, -DER_NO_SERVICE);
+	assert_int_equal(rc, -DER_ALREADY);
 }
 
 /*
@@ -204,7 +204,7 @@ test_dv_pool_open_003(void **state)
 	will_return(dwa_can_proceed_mock, false);
 
 	rc = dv_pool_open(MOCK_VOS_PATH, NULL, &ctx, &poh, VOS_POF_FOR_FEATURE_FLAG, false);
-	assert_int_equal(rc, -DER_NO_SERVICE);
+	assert_int_equal(rc, -DER_ALREADY);
 }
 
 /*
@@ -228,7 +228,7 @@ test_dv_pool_destroy_001(void **state)
 }
 
 /*
- * When dwa_can_proceed() returns false, dv_pool_destroy() returns -DER_NO_SERVICE.
+ * When dwa_can_proceed() returns false, dv_pool_destroy() returns -DER_ALREADY.
  */
 static void
 test_dv_pool_destroy_002(void **state)
@@ -244,7 +244,7 @@ test_dv_pool_destroy_002(void **state)
 	will_return(dwa_can_proceed_mock, false);
 
 	rc = dv_pool_destroy(MOCK_VOS_PATH, NULL, &ctx);
-	assert_int_equal(rc, -DER_NO_SERVICE);
+	assert_int_equal(rc, -DER_ALREADY);
 }
 
 /*
@@ -270,7 +270,7 @@ test_dv_dev_list_001(void **state)
 }
 
 /*
- * When dwa_can_proceed() returns false, dv_dev_list() returns -DER_NO_SERVICE.
+ * When dwa_can_proceed() returns false, dv_dev_list() returns -DER_ALREADY.
  */
 static void
 test_dv_dev_list_002(void **state)
@@ -288,7 +288,7 @@ test_dv_dev_list_002(void **state)
 	will_return(dwa_can_proceed_mock, false);
 
 	rc = dv_dev_list(MOCK_DB_PATH, &ctx, &dev_list, &dev_cnt);
-	assert_int_equal(rc, -DER_NO_SERVICE);
+	assert_int_equal(rc, -DER_ALREADY);
 }
 
 /*
@@ -314,7 +314,7 @@ test_dv_dev_replace_001(void **state)
 }
 
 /*
- * When dwa_can_proceed() returns false, dv_dev_replace() returns -DER_NO_SERVICE.
+ * When dwa_can_proceed() returns false, dv_dev_replace() returns -DER_ALREADY.
  */
 static void
 test_dv_dev_replace_002(void **state)
@@ -332,7 +332,7 @@ test_dv_dev_replace_002(void **state)
 	will_return(dwa_can_proceed_mock, false);
 
 	rc = dv_dev_replace(MOCK_DB_PATH, &ctx, old_devid, new_devid);
-	assert_int_equal(rc, -DER_NO_SERVICE);
+	assert_int_equal(rc, -DER_ALREADY);
 }
 
 /*
@@ -354,7 +354,7 @@ test_dv_run_prov_mem_001(void **state)
 }
 
 /*
- * When dwa_can_proceed() returns false, dv_run_prov_mem() returns -DER_NO_SERVICE.
+ * When dwa_can_proceed() returns false, dv_run_prov_mem() returns -DER_ALREADY.
  */
 static void
 test_dv_run_prov_mem_002(void **state)
@@ -368,7 +368,7 @@ test_dv_run_prov_mem_002(void **state)
 	will_return(dwa_can_proceed_mock, false);
 
 	rc = dv_run_prov_mem(MOCK_DB_PATH, &ctx, "/mnt/tmpfs", 0);
-	assert_int_equal(rc, -DER_NO_SERVICE);
+	assert_int_equal(rc, -DER_ALREADY);
 }
 
 /*
@@ -391,7 +391,7 @@ test_dv_sync_smd_001(void **state)
 }
 
 /*
- * When dwa_can_proceed() returns false, dv_sync_smd() returns -DER_NO_SERVICE.
+ * When dwa_can_proceed() returns false, dv_sync_smd() returns -DER_ALREADY.
  */
 static void
 test_dv_sync_smd_002(void **state)
@@ -406,7 +406,7 @@ test_dv_sync_smd_002(void **state)
 
 	rc = dv_sync_smd("/configs/engine.json", "/mnt/daos_without_a_daos_nvme_conf", &ctx, NULL,
 			 NULL);
-	assert_int_equal(rc, -DER_NO_SERVICE);
+	assert_int_equal(rc, -DER_ALREADY);
 }
 
 #define TEST(x) {#x, test_##x, NULL, NULL}

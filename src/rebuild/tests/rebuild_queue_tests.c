@@ -1,0 +1,361 @@
+/**
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ *
+ * SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+/**
+ * Unit tests of the order of the queued rebuild tasks, see rebuild_queue.h
+ */
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <setjmp.h>
+#include <cmocka.h>
+#include <daos/tests_lib.h>
+#include "../rebuild_queue.h"
+
+#define PARKED REBUILD_SCHED_PARKED
+
+static d_list_t queue;
+static uuid_t   pool_a;
+static uuid_t   pool_b;
+
+static int
+rq_setup(void **state)
+{
+	D_INIT_LIST_HEAD(&queue);
+	uuid_generate(pool_a);
+	uuid_generate(pool_b);
+	return 0;
+}
+
+static int
+rq_teardown(void **state)
+{
+	struct rebuild_task *task;
+	struct rebuild_task *tmp;
+
+	d_list_for_each_entry_safe(task, tmp, &queue, dst_list) {
+		d_list_del(&task->dst_list);
+		D_FREE(task);
+	}
+	return 0;
+}
+
+/* queue a task the way ds_rebuild_schedule() does, without merging */
+static struct rebuild_task *
+rq_add(uuid_t pool, uint32_t ver, daos_rebuild_opc_t op, uint64_t sched)
+{
+	struct rebuild_task *task;
+
+	D_ALLOC_PTR(task);
+	assert_non_null(task);
+	uuid_copy(task->dst_pool_uuid, pool);
+	task->dst_map_ver       = ver;
+	task->dst_rebuild_op    = op;
+	task->dst_schedule_time = sched;
+	D_INIT_LIST_HEAD(&task->dst_list);
+	d_list_add_tail(&task->dst_list, rebuild_queue_pos(&queue, pool, ver, op, NULL, NULL));
+
+	return task;
+}
+
+/* the target of a rebuild request with @ver, if it was to be queued now */
+static struct rebuild_task *
+rq_target(uuid_t pool, uint32_t ver, bool *in_front)
+{
+	struct rebuild_task *prev;
+	struct rebuild_task *next;
+	struct rebuild_task *task;
+
+	rebuild_queue_pos(&queue, pool, ver, RB_OP_REBUILD, &prev, &next);
+	task = rebuild_queue_merge_target(prev, next, RB_OP_REBUILD);
+	if (in_front != NULL)
+		*in_front = (task != NULL && task == prev);
+
+	return task;
+}
+
+/* the queue is made of the tasks given as (pool, version, operation), in this order */
+static void
+rq_expect(int nr, ...)
+{
+	struct rebuild_task *task;
+	va_list              ap;
+	int                  i = 0;
+
+	va_start(ap, nr);
+	d_list_for_each_entry(task, &queue, dst_list) {
+		unsigned char *pool;
+		uint32_t       ver;
+		int            op;
+
+		assert_true(i < nr);
+		pool = va_arg(ap, unsigned char *);
+		ver  = va_arg(ap, uint32_t);
+		op   = va_arg(ap, int);
+		assert_int_equal(uuid_compare(task->dst_pool_uuid, pool), 0);
+		assert_int_equal(task->dst_map_ver, ver);
+		assert_int_equal(task->dst_rebuild_op, op);
+		i++;
+	}
+	va_end(ap);
+	assert_int_equal(i, nr);
+}
+
+/* tasks are ordered by version, a reclaim in front of the tasks of its version */
+static void
+rq_order(void **state)
+{
+	rq_add(pool_a, 20, RB_OP_REBUILD, 0);
+	rq_add(pool_a, 10, RB_OP_REBUILD, 0);
+	rq_add(pool_a, 15, RB_OP_RECLAIM, 0);
+	rq_expect(3, pool_a, 10, RB_OP_REBUILD, pool_a, 15, RB_OP_RECLAIM, pool_a, 20,
+		  RB_OP_REBUILD);
+
+	/* same version: reclaim first, anything else last */
+	rq_add(pool_a, 20, RB_OP_FAIL_RECLAIM, 0);
+	rq_add(pool_a, 15, RB_OP_UPGRADE, 0);
+	rq_add(pool_a, 15, RB_OP_RECLAIM, 0);
+	rq_expect(6, pool_a, 10, RB_OP_REBUILD, pool_a, 15, RB_OP_RECLAIM, pool_a, 15,
+		  RB_OP_RECLAIM, pool_a, 15, RB_OP_UPGRADE, pool_a, 20, RB_OP_FAIL_RECLAIM, pool_a,
+		  20, RB_OP_REBUILD);
+}
+
+/* the tasks of a pool stay together whatever the order they are queued in */
+static void
+rq_pools_together(void **state)
+{
+	struct rebuild_task *prev;
+	struct rebuild_task *next;
+
+	rq_add(pool_a, 10, RB_OP_RECLAIM, 0);
+	rq_add(pool_b, 5, RB_OP_REBUILD, 0);
+	/* higher than every task of pool A: behind them, not at the end of the queue */
+	rq_add(pool_a, 20, RB_OP_REBUILD, 0);
+	rq_expect(3, pool_a, 10, RB_OP_RECLAIM, pool_a, 20, RB_OP_REBUILD, pool_b, 5,
+		  RB_OP_REBUILD);
+
+	rq_add(pool_b, 3, RB_OP_REBUILD, 0);
+	rq_add(pool_a, 30, RB_OP_RECLAIM, 0);
+	rq_add(pool_b, 9, RB_OP_RECLAIM, 0);
+	rq_expect(6, pool_a, 10, RB_OP_RECLAIM, pool_a, 20, RB_OP_REBUILD, pool_a, 30,
+		  RB_OP_RECLAIM, pool_b, 3, RB_OP_REBUILD, pool_b, 5, RB_OP_REBUILD, pool_b, 9,
+		  RB_OP_RECLAIM);
+
+	/* the neighbors are tasks of the same pool only */
+	rebuild_queue_pos(&queue, pool_b, 1, RB_OP_REBUILD, &prev, &next);
+	assert_null(prev);
+	assert_non_null(next);
+	assert_int_equal(uuid_compare(next->dst_pool_uuid, pool_b), 0);
+	assert_int_equal(next->dst_map_ver, 3);
+
+	rebuild_queue_pos(&queue, pool_a, 40, RB_OP_REBUILD, &prev, &next);
+	assert_non_null(prev);
+	assert_int_equal(prev->dst_map_ver, 30);
+	assert_null(next);
+}
+
+/* a rebuild request is merged into a neighbor of the same operation only */
+static void
+rq_merge_target(void **state)
+{
+	struct rebuild_task *rb12;
+	struct rebuild_task *rb20;
+	bool                 in_front;
+
+	assert_null(rq_target(pool_a, 10, NULL));
+
+	rb12 = rq_add(pool_a, 12, RB_OP_REBUILD, 100);
+	/* into the task in front, of a lower or of the same version */
+	assert_ptr_equal(rq_target(pool_a, 14, &in_front), rb12);
+	assert_true(in_front);
+	assert_ptr_equal(rq_target(pool_a, 12, &in_front), rb12);
+	assert_true(in_front);
+	/* into the task behind */
+	assert_ptr_equal(rq_target(pool_a, 11, &in_front), rb12);
+	assert_false(in_front);
+	/* not into a task of another pool */
+	assert_null(rq_target(pool_b, 14, NULL));
+
+	/* a reclaim behind the rebuild task: a newer request does not pass it */
+	rq_add(pool_a, 15, RB_OP_RECLAIM, 100);
+	assert_null(rq_target(pool_a, 20, NULL));
+	assert_ptr_equal(rq_target(pool_a, 14, NULL), rb12);
+
+	rb20 = rq_add(pool_a, 20, RB_OP_REBUILD, 100);
+	/* between the reclaim and the rebuild task behind it */
+	assert_ptr_equal(rq_target(pool_a, 17, &in_front), rb20);
+	assert_false(in_front);
+	assert_ptr_equal(rq_target(pool_a, 25, &in_front), rb20);
+	assert_true(in_front);
+}
+
+/*
+ * The first task of the pool has a higher version than the request: it is the task behind,
+ * and takes the request by the rule of the task behind.
+ */
+static void
+rq_merge_first_task_is_behind(void **state)
+{
+	struct rebuild_task *rb20;
+	bool                 in_front;
+
+	rb20 = rq_add(pool_a, 20, RB_OP_REBUILD, PARKED);
+	assert_ptr_equal(rq_target(pool_a, 12, &in_front), rb20);
+	assert_false(in_front);
+	/* a request to be run takes the parked task along, and does not run in front of it */
+	assert_int_equal(rebuild_queue_merge_time(rb20, in_front, 50, 5), 55);
+	assert_true(rebuild_queue_merge_time(rb20, in_front, 50, PARKED) == PARKED);
+
+	rb20->dst_schedule_time = 100;
+	assert_ptr_equal(rq_target(pool_a, 12, &in_front), rb20);
+	assert_false(in_front);
+	/* The stopped rebuild comes back parked while a newer one is queued: it joins that
+	 * one, which is still to be run at its time, and does not park the pool in front of it.
+	 */
+	assert_int_equal(rebuild_queue_merge_time(rb20, in_front, 50, PARKED), 100);
+}
+
+/*
+ * A reclaim and a rebuild task of the same version, and a newer request: the task in front of
+ * the request is the rebuild task, the last one of that version, not the reclaim.
+ */
+static void
+rq_merge_same_version(void **state)
+{
+	struct rebuild_task *rb15;
+	bool                 in_front;
+
+	rq_add(pool_a, 15, RB_OP_RECLAIM, 100);
+	rb15 = rq_add(pool_a, 15, RB_OP_REBUILD, 100);
+	rq_expect(2, pool_a, 15, RB_OP_RECLAIM, pool_a, 15, RB_OP_REBUILD);
+
+	assert_ptr_equal(rq_target(pool_a, 16, &in_front), rb15);
+	assert_true(in_front);
+}
+
+/* a task takes the request, in front of it or behind, whichever of the two is parked */
+static void
+rq_merge_parked(void **state)
+{
+	struct rebuild_task *rb;
+	bool                 in_front;
+
+	rb = rq_add(pool_a, 12, RB_OP_REBUILD, PARKED);
+	assert_ptr_equal(rq_target(pool_a, 14, &in_front), rb);
+	assert_true(in_front);
+	assert_ptr_equal(rq_target(pool_a, 11, &in_front), rb);
+	assert_false(in_front);
+
+	rb->dst_schedule_time = 100;
+	assert_ptr_equal(rq_target(pool_a, 14, &in_front), rb);
+	assert_true(in_front);
+	assert_ptr_equal(rq_target(pool_a, 11, &in_front), rb);
+	assert_false(in_front);
+}
+
+static void
+rq_merge_time(void **state)
+{
+	struct rebuild_task task = {0};
+	const uint64_t      now  = 1000;
+
+	/* the task in front is scheduled by the request, earlier or later than it was */
+	task.dst_schedule_time = now + 5;
+	assert_int_equal(rebuild_queue_merge_time(&task, true, now, 0), now);
+	assert_int_equal(rebuild_queue_merge_time(&task, true, now, 9), now + 9);
+	task.dst_schedule_time = PARKED;
+	assert_int_equal(rebuild_queue_merge_time(&task, true, now, 2), now + 2);
+
+	/* the task behind is only pushed back */
+	task.dst_schedule_time = now + 5;
+	assert_int_equal(rebuild_queue_merge_time(&task, false, now, 0), now + 5);
+	assert_int_equal(rebuild_queue_merge_time(&task, false, now, 9), now + 9);
+
+	/* a parked request changes nothing */
+	task.dst_schedule_time = now + 5;
+	assert_int_equal(rebuild_queue_merge_time(&task, true, now, PARKED), now + 5);
+	assert_int_equal(rebuild_queue_merge_time(&task, false, now, PARKED), now + 5);
+	task.dst_schedule_time = PARKED;
+	assert_true(rebuild_queue_merge_time(&task, true, now, PARKED) == PARKED);
+	assert_true(rebuild_queue_merge_time(&task, false, now, PARKED) == PARKED);
+}
+
+/* a rebuild request the way ds_rebuild_schedule() handles it: merged, or queued */
+static struct rebuild_task *
+rq_request(uuid_t pool, uint32_t ver, uint64_t now, uint64_t delay)
+{
+	struct rebuild_task *task;
+	bool                 in_front;
+
+	task = rq_target(pool, ver, &in_front);
+	if (task == NULL)
+		return rq_add(pool, ver, RB_OP_REBUILD, delay == PARKED ? PARKED : now + delay);
+
+	task->dst_schedule_time = rebuild_queue_merge_time(task, in_front, now, delay);
+	task->dst_map_ver       = max(task->dst_map_ver, ver);
+	return task;
+}
+
+/*
+ * The targets of a rank are excluded one after the other, versions 34 to 41, and the rank with
+ * version 42. The rebuild of version 42 is stopped, and comes back parked once its fail
+ * reclaim is done. The start which follows sends a request for each of the versions of the
+ * targets, all lower than the one of the parked task: they are merged into it and it is run.
+ * In a task of their own they would run in front of the parked task, which would stay and keep
+ * the reclaim of that rebuild, queued behind it, from being run.
+ */
+static void
+rq_stop_and_start(void **state)
+{
+	struct rebuild_task *parked;
+	struct rebuild_task *task;
+	uint32_t             ver;
+
+	parked = rq_request(pool_a, 42, 100, PARKED);
+	assert_true(parked->dst_schedule_time == PARKED);
+
+	for (ver = 34; ver <= 41; ver++)
+		assert_ptr_equal(rq_request(pool_a, ver, 200, 0), parked);
+	assert_int_equal(parked->dst_schedule_time, 200);
+	assert_int_equal(parked->dst_map_ver, 42);
+	rq_expect(1, pool_a, 42, RB_OP_REBUILD);
+
+	/* the rebuild runs, and queues its reclaim: nothing parked is left in front of it */
+	d_list_del(&parked->dst_list);
+	D_FREE(parked);
+	rq_add(pool_a, 51, RB_OP_RECLAIM, 300);
+	rq_expect(1, pool_a, 51, RB_OP_RECLAIM);
+	d_list_for_each_entry(task, &queue, dst_list)
+		assert_true(task->dst_schedule_time != PARKED);
+}
+
+#define RQ_TEST(name, func) {name, func, rq_setup, rq_teardown}
+
+static const struct CMUnitTest rq_tests[] = {
+    RQ_TEST("order by version, reclaim first", rq_order),
+    RQ_TEST("tasks of a pool stay together", rq_pools_together),
+    RQ_TEST("merge into a neighbor of the same operation", rq_merge_target),
+    RQ_TEST("first task of the pool is behind the request", rq_merge_first_task_is_behind),
+    RQ_TEST("reclaim and rebuild of the same version", rq_merge_same_version),
+    RQ_TEST("parked tasks and requests", rq_merge_parked),
+    RQ_TEST("stop and start of a rebuild", rq_stop_and_start),
+    RQ_TEST("schedule time after a merge", rq_merge_time),
+};
+
+int
+main(void)
+{
+	int rc;
+
+	rc = daos_debug_init(DAOS_LOG_DEFAULT);
+	if (rc != 0)
+		return rc;
+
+	rc = cmocka_run_group_tests_name("rebuild_queue", rq_tests, NULL, NULL);
+	daos_debug_fini();
+
+	return rc;
+}

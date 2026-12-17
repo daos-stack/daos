@@ -70,6 +70,28 @@ struct dtx_req_args {
 	d_list_t			*dra_act_list;
 };
 
+struct dtx_common_args {
+	struct dss_chore      dca_chore;
+	ABT_eventual          dca_chore_eventual;
+	struct dtx_req_args   dca_dra;
+	d_list_t              dca_head;
+	struct btr_root       dca_tree_root;
+	daos_handle_t         dca_tree_hdl;
+	daos_epoch_t          dca_epoch;
+	int                   dca_count;
+	int                   dca_steps;
+	d_rank_t              dca_rank;
+	uint32_t              dca_tag;
+	struct ds_cont_child *dca_cont;
+	struct dtx_id         dca_dti_inline;
+	struct dtx_id        *dca_dtis;
+	struct dtx_entry    **dca_dtes;
+
+	/* Chore-internal state variables */
+	struct dtx_req_rec   *dca_drr;
+	int                   dca_i;
+};
+
 /* The record for the DTX classify-tree in DRAM.
  * Each dtx_req_rec contains one RPC (to related rank/tag) args.
  */
@@ -264,11 +286,15 @@ dtx_req_send(struct dtx_req_rec *drr, daos_epoch_t epoch)
 
 	rc = crt_req_create(dss_get_module_info()->dmi_ctx, &tgt_ep, opc, &req);
 	if (rc == 0) {
+		struct dtx_common_args *dca = container_of(dra, struct dtx_common_args, dca_dra);
+
 		din = crt_req_get(req);
 		uuid_copy(din->di_po_uuid, dra->dra_po_uuid);
 		uuid_copy(din->di_co_uuid, dra->dra_co_uuid);
 		din->di_epoch               = epoch;
 		din->di_version             = dra->dra_version;
+		din->di_led_rank            = dca->dca_rank;
+		din->di_led_tag             = dca->dca_tag;
 		din->di_dtx_array.ca_count  = drr->drr_count;
 		din->di_dtx_array.ca_arrays = drr->drr_dti;
 		if (drr->drr_flags != NULL) {
@@ -366,28 +392,6 @@ dtx_req_wait(struct dtx_req_args *dra)
 
 	return dra->dra_result;
 }
-
-struct dtx_common_args {
-	struct dss_chore	  dca_chore;
-	ABT_eventual		  dca_chore_eventual;
-	struct dtx_req_args	  dca_dra;
-	d_list_t		  dca_head;
-	struct btr_root		  dca_tree_root;
-	daos_handle_t		  dca_tree_hdl;
-	daos_epoch_t		  dca_epoch;
-	int			  dca_count;
-	int			  dca_steps;
-	d_rank_t		  dca_rank;
-	uint32_t		  dca_tgtid;
-	struct ds_cont_child	 *dca_cont;
-	struct dtx_id		  dca_dti_inline;
-	struct dtx_id		 *dca_dtis;
-	struct dtx_entry	**dca_dtes;
-
-	/* Chore-internal state variables */
-	struct dtx_req_rec	 *dca_drr;
-	int			  dca_i;
-};
 
 static int
 dtx_req_list_send(struct dtx_common_args *dca, bool is_reentrance)
@@ -569,7 +573,8 @@ dtx_classify_one(struct ds_pool *pool, daos_handle_t tree, d_list_t *head, int *
 		}
 
 		/* Skip the target that (re-)joined the system after the DTX. */
-		if (target->ta_comp.co_ver > dte->dte_ver)
+		if (target->ta_comp.co_status == PO_COMP_ST_UP &&
+		    target->ta_comp.co_in_ver > dte->dte_ver)
 			continue;
 
 		/* Skip non-healthy one. */
@@ -648,9 +653,9 @@ dtx_rpc_helper(struct dss_chore *chore, bool is_reentrance)
 }
 
 static int
-dtx_rpc(struct ds_cont_child *cont,d_list_t *dti_list,  struct dtx_entry **dtes, uint32_t count,
-	int opc, daos_epoch_t epoch, d_list_t *cmt_list, d_list_t *abt_list, d_list_t *act_list,
-	bool keep_head, struct dtx_common_args *dca)
+dtx_rpc(struct ds_cont_child *cont, d_list_t *dti_list, struct dtx_entry **dtes, uint32_t count,
+	int opc, daos_epoch_t epoch, uint32_t version, d_list_t *cmt_list, d_list_t *abt_list,
+	d_list_t *act_list, bool keep_head, struct dtx_common_args *dca)
 {
 	struct ds_pool		*pool = cont->sc_pool->spc_pool;
 	struct dtx_req_rec	*drr;
@@ -668,16 +673,17 @@ dtx_rpc(struct ds_cont_child *cont,d_list_t *dti_list,  struct dtx_entry **dtes,
 	dca->dca_epoch = epoch;
 	dca->dca_count = count;
 	crt_group_rank(NULL, &dca->dca_rank);
-	dca->dca_tgtid = dss_get_module_info()->dmi_tgt_id;
+	dca->dca_tag  = dss_get_module_info()->dmi_tgt_id;
 	dca->dca_cont = cont;
 	dca->dca_dtes = dtes;
 
 	dra = &dca->dca_dra;
-	dra->dra_future = ABT_FUTURE_NULL;
+
+	dra->dra_future   = ABT_FUTURE_NULL;
 	dra->dra_cmt_list = cmt_list;
 	dra->dra_abt_list = abt_list;
 	dra->dra_act_list = act_list;
-	dra->dra_version  = pool->sp_map_version;
+	dra->dra_version  = version;
 	dra->dra_opc      = opc;
 	uuid_copy(dra->dra_po_uuid, pool->sp_uuid);
 	uuid_copy(dra->dra_co_uuid, cont->sc_uuid);
@@ -709,8 +715,8 @@ dtx_rpc(struct ds_cont_child *cont,d_list_t *dti_list,  struct dtx_entry **dtes,
 		ABT_rwlock_rdlock(pool->sp_lock);
 		for (i = 0; i < dca->dca_count; i++) {
 			rc = dtx_classify_one(pool, dca->dca_tree_hdl, &dca->dca_head, &length,
-					      dca->dca_dtes[i], dca->dca_count,
-					      dca->dca_rank, dca->dca_tgtid, dca->dca_dra.dra_opc);
+					      dca->dca_dtes[i], dca->dca_count, dca->dca_rank,
+					      dca->dca_tag, dca->dca_dra.dra_opc);
 			if (rc != 0) {
 				ABT_rwlock_unlock(pool->sp_lock);
 				goto out;
@@ -862,7 +868,8 @@ dtx_commit(struct ds_cont_child *cont, struct dtx_entry **dtes,
 	 *	 failed. So here, we let remote participants to commit firstly, if failed, we
 	 *	 will ask the leader to retry the commit until all participants got committed.
 	 */
-	rc = dtx_rpc(cont, NULL, dtes, count, DTX_COMMIT, 0, NULL, NULL, NULL, false, &dca);
+	rc = dtx_rpc(cont, NULL, dtes, count, DTX_COMMIT, 0, cont->sc_pool->spc_map_version, NULL,
+		     NULL, NULL, false, &dca);
 	if (rc > 0 || rc == -DER_NONEXIST || rc == -DER_EXCLUDED || rc == -DER_OOG)
 		rc = 0;
 
@@ -941,15 +948,14 @@ out:
 	return rc != 0 ? rc : rc1;
 }
 
-
 int
-dtx_abort(struct ds_cont_child *cont, struct dtx_entry *dte, daos_epoch_t epoch)
+dtx_abort(struct ds_cont_child *cont, struct dtx_entry *dte, daos_epoch_t epoch, uint32_t version)
 {
 	struct dtx_common_args	dca;
 	int			rc;
 	int			rc1;
 
-	rc = dtx_rpc(cont, NULL, &dte, 1, DTX_ABORT, epoch, NULL, NULL, NULL, false, &dca);
+	rc = dtx_rpc(cont, NULL, &dte, 1, DTX_ABORT, epoch, version, NULL, NULL, NULL, false, &dca);
 	if (rc > 0 || rc == -DER_NONEXIST)
 		rc = 0;
 
@@ -963,7 +969,7 @@ dtx_abort(struct ds_cont_child *cont, struct dtx_entry *dte, daos_epoch_t epoch)
 	 *	 to resend sometime later.
 	 */
 	if (epoch != 0)
-		rc1 = vos_dtx_abort(cont->sc_hdl, &dte->dte_xid, epoch, dte->dte_ver);
+		rc1 = vos_dtx_abort(cont->sc_hdl, &dte->dte_xid, epoch, version);
 	else
 		rc1 = vos_dtx_set_flags(cont->sc_hdl, &dte->dte_xid, 1, DTE_CORRUPTED);
 	if (rc1 > 0 || rc1 == -DER_NONEXIST)
@@ -976,7 +982,7 @@ dtx_abort(struct ds_cont_child *cont, struct dtx_entry *dte, daos_epoch_t epoch)
 }
 
 int
-dtx_check(struct ds_cont_child *cont, struct dtx_entry *dte, daos_epoch_t epoch)
+dtx_check(struct ds_cont_child *cont, struct dtx_entry *dte, daos_epoch_t epoch, uint32_t version)
 {
 	struct dtx_common_args	dca;
 	int			rc;
@@ -987,7 +993,7 @@ dtx_check(struct ds_cont_child *cont, struct dtx_entry *dte, daos_epoch_t epoch)
 	if (dte->dte_mbs->dm_tgt_cnt == 1)
 		return DTX_ST_PREPARED;
 
-	rc = dtx_rpc(cont, NULL, &dte, 1, DTX_CHECK, epoch, NULL, NULL, NULL, false, &dca);
+	rc = dtx_rpc(cont, NULL, &dte, 1, DTX_CHECK, epoch, version, NULL, NULL, NULL, false, &dca);
 
 	D_CDEBUG(rc < 0 && rc != -DER_NONEXIST, DLOG_ERR, DB_TRACE,
 		 "Check DTX "DF_DTI": rc %d\n", DP_DTI(&dte->dte_xid), rc);
@@ -1005,8 +1011,7 @@ dtx_refresh_internal(struct ds_cont_child *cont, int *check_count, d_list_t *che
 	struct dtx_share_peer	*tmp;
 	struct dtx_req_rec	*drr;
 	struct dtx_common_args	 dca;
-	d_list_t		 head;
-	d_list_t		 self;
+	d_list_t                 head;
 	d_rank_t		 myrank;
 	uint32_t		 flags;
 	int			 len = 0;
@@ -1015,10 +1020,10 @@ dtx_refresh_internal(struct ds_cont_child *cont, int *check_count, d_list_t *che
 	int			 count;
 	int			 i;
 	bool			 drop;
-	bool                     for_io = (intent == DRI_IO);
+	bool                     for_io  = (intent == DRI_IO);
+	uint32_t                 version = cont->sc_pool->spc_map_version;
 
 	D_INIT_LIST_HEAD(&head);
-	D_INIT_LIST_HEAD(&self);
 	crt_group_rank(NULL, &myrank);
 
 	d_list_for_each_entry_safe(dsp, tmp, check_list, dsp_link) {
@@ -1041,7 +1046,7 @@ dtx_refresh_internal(struct ds_cont_child *cont, int *check_count, d_list_t *che
 		}
 
 again:
-		rc = dtx_leader_get(pool, dsp->dsp_mbs, &dsp->dsp_oid, dsp->dsp_version, &target);
+		rc = dtx_leader_get(pool, dsp->dsp_mbs, &dsp->dsp_oid, &target);
 		if (rc < 0) {
 			/**
 			 * Currently, for EC object, if parity node is
@@ -1058,20 +1063,24 @@ again:
 			goto next;
 		}
 
-		/* If current server is the leader, then two possible cases:
+		/*
+		 * If current server is the DTX leader, then there must be DTX leader switch,
+		 * current one is the new leader. To simplify the logic and avoid race with
+		 * DTX resync and resent RPC handler, let's wait for DTX resync or resent RPC
+		 * handler to handle it and retry related operation sometime later.
 		 *
-		 * 1. In DTX resync, the status may be resolved sometime later.
-		 * 2. The DTX resync is done, but failed to handle related DTX.
-		 * 3. For orphan cleanup, that is almost impossible unless another
-		 *    pool map changes between DTX resync and DTX orphan cleanup.
-		 *    Under such case, another DTX resync will be triggered. For
-		 *    current DTX orphan cleanup, just ignore such case.
+		 * For IO case, add such dsp (DTX) into act_list. If it has been committed or
+		 * aborted before related operation being retried (on current target locally),
+		 * then such dsp in act_list is harmless since nobody will use it; otherwise,
+		 * related logic in VOS will ask the operation sponsor to retry remotely when
+		 * hit such prepared DTX again during retry on current target locally.
 		 */
 		if (myrank == target->ta_comp.co_rank &&
 		    dss_get_module_info()->dmi_tgt_id == target->ta_comp.co_index) {
 			d_list_del(&dsp->dsp_link);
 			if (for_io) {
-				d_list_add_tail(&dsp->dsp_link, &self);
+				dsp->dsp_status = -DER_INPROGRESS;
+				d_list_add_tail(&dsp->dsp_link, act_list);
 			} else {
 				D_WARN("Hit self leader for DTX " DF_DTI " when cleanup\n",
 				       DP_DTI(&dsp->dsp_xid));
@@ -1087,13 +1096,23 @@ again:
 		 * then pool map may be refreshed during that. Let's retry
 		 * to find out the new leader.
 		 */
-		if (target->ta_comp.co_status != PO_COMP_ST_UP &&
-		    target->ta_comp.co_status != PO_COMP_ST_UPIN) {
-			if (unlikely(++count % 10 == 3))
+		if (!pool_dtx_leader_candidate_status(target->ta_comp.co_status)) {
+			if (unlikely(++count % 10 == 3)) {
 				D_WARN("Get stale DTX leader %u/%u (st: %x) for "DF_DTI
 				       " %d times, maybe dead loop\n",
 				       target->ta_comp.co_rank, target->ta_comp.co_id,
 				       target->ta_comp.co_status, DP_DTI(&dsp->dsp_xid), count);
+				d_list_del(&dsp->dsp_link);
+				if (for_io) {
+					dsp->dsp_status = -DER_INPROGRESS;
+					d_list_add_tail(&dsp->dsp_link, act_list);
+				} else {
+					dtx_dsp_free(dsp);
+				}
+				if (--(*check_count) == 0)
+					break;
+				continue;
+			}
 			goto again;
 		}
 
@@ -1158,8 +1177,8 @@ next:
 	}
 
 	if (len > 0) {
-		rc = dtx_rpc(cont, &head, NULL, len, DTX_REFRESH, 0, cmt_list, abt_list, act_list,
-			     for_io, &dca);
+		rc = dtx_rpc(cont, &head, NULL, len, DTX_REFRESH, 0, version, cmt_list, abt_list,
+			     act_list, for_io, &dca);
 
 		/*
 		 * For IO case, the DTX refresh failure caused by network trouble may be not fatal
@@ -1228,18 +1247,17 @@ next2:
 			 * RPC sponsor. Let's check such case to avoid confused abort failure.
 			 */
 
-			rc1 = vos_dtx_check(cont->sc_hdl, &dsp->dsp_xid,
-					    NULL, NULL, NULL, false);
+			rc1 = vos_dtx_check(cont->sc_hdl, &dsp->dsp_xid, NULL, NULL, NULL,
+					    DCI_DEFAULT);
 			if (rc1 == DTX_ST_COMMITTED || rc1 == DTX_ST_COMMITTABLE ||
 			    rc1 == -DER_NONEXIST) {
 				d_list_del(&dsp->dsp_link);
 				dtx_dsp_free(dsp);
 			} else {
-				rc1 = vos_dtx_abort(cont->sc_hdl, &dsp->dsp_xid, dsp->dsp_epoch,
-						    dsp->dsp_version);
-				D_ASSERT(rc1 != -DER_NO_PERM);
-
-				if (rc1 == 0 || !for_io) {
+				if (likely(rc1 != -DER_INPROGRESS))
+					rc1 = vos_dtx_abort(cont->sc_hdl, &dsp->dsp_xid,
+							    dsp->dsp_epoch, version);
+				if (rc1 == 0 || rc1 == -DER_INPROGRESS || !for_io) {
 					d_list_del(&dsp->dsp_link);
 					dtx_dsp_free(dsp);
 				}
@@ -1260,8 +1278,8 @@ next2:
 				d_list_del(&dsp->dsp_link);
 				dtx_dsp_free(dsp);
 			} else if (dsp->dsp_status == -DER_INPROGRESS) {
-				rc1 = vos_dtx_check(cont->sc_hdl, &dsp->dsp_xid,
-						    NULL, NULL, NULL, false);
+				rc1 = vos_dtx_check(cont->sc_hdl, &dsp->dsp_xid, NULL, NULL, NULL,
+						    DCI_DEFAULT);
 				if (rc1 != DTX_ST_COMMITTED && rc1 != DTX_ST_ABORTED &&
 				    rc1 != -DER_NONEXIST) {
 					if (!for_io)
@@ -1284,91 +1302,11 @@ next2:
 			goto out;
 	}
 
-	/* Handle the entries whose leaders are on current server. */
-	d_list_for_each_entry_safe(dsp, tmp, &self, dsp_link) {
-		struct dtx_entry	dte;
-		struct dtx_entry	*pdte = &dte;
-		struct dtx_cos_key	 dck;
-
-
-		d_list_del(&dsp->dsp_link);
-
-		dte.dte_xid = dsp->dsp_xid;
-		dte.dte_ver = pool->sp_map_version;
-		dte.dte_refs = 1;
-		dte.dte_mbs = dsp->dsp_mbs;
-
-		if (for_io) {
-			rc = vos_dtx_check(cont->sc_hdl, &dsp->dsp_xid, NULL, NULL, NULL, false);
-			switch(rc) {
-			case DTX_ST_COMMITTABLE:
-				dck.oid = dsp->dsp_oid;
-				dck.dkey_hash = dsp->dsp_dkey_hash;
-				rc = dtx_commit(cont, &pdte, &dck, 1, true);
-				if (rc < 0 && rc != -DER_NONEXIST && for_io)
-					d_list_add_tail(&dsp->dsp_link, cmt_list);
-				else
-					dtx_dsp_free(dsp);
-				continue;
-			case DTX_ST_COMMITTED:
-			case -DER_NONEXIST: /* Aborted */
-				dtx_dsp_free(dsp);
-				continue;
-			default:
-				break;
-			}
-		}
-
-		rc = dtx_status_handle_one(cont, &dte, dsp->dsp_oid, dsp->dsp_dkey_hash,
-					   dsp->dsp_epoch, NULL, NULL);
-		switch (rc) {
-		case DSHR_NEED_COMMIT: {
-			dck.oid = dsp->dsp_oid;
-			dck.dkey_hash = dsp->dsp_dkey_hash;
-			rc = dtx_commit(cont, &pdte, &dck, 1, true);
-			if (rc < 0 && rc != -DER_NONEXIST && for_io)
-				d_list_add_tail(&dsp->dsp_link, cmt_list);
-			else
-				dtx_dsp_free(dsp);
-			continue;
-		}
-		case DSHR_NEED_RETRY:
-			dtx_dsp_free(dsp);
-			if (for_io)
-				D_GOTO(out, rc = -DER_INPROGRESS);
-			continue;
-		case 0:
-		case DSHR_IGNORE:
-			dtx_dsp_free(dsp);
-			continue;
-		case DSHR_ABORT_FAILED:
-			if (for_io)
-				d_list_add_tail(&dsp->dsp_link, abt_list);
-			else
-				dtx_dsp_free(dsp);
-			continue;
-		case DSHR_CORRUPT:
-			dtx_dsp_free(dsp);
-			if (for_io)
-				D_GOTO(out, rc = -DER_DATA_LOSS);
-			continue;
-		default:
-			dtx_dsp_free(dsp);
-			if (for_io)
-				goto out;
-			continue;
-		}
-	}
-
 	rc = 0;
 
 out:
 	while ((drr = d_list_pop_entry(&head, struct dtx_req_rec, drr_link)) != NULL)
 		dtx_drr_cleanup(drr);
-
-	while ((dsp = d_list_pop_entry(&self, struct dtx_share_peer,
-				       dsp_link)) != NULL)
-		dtx_dsp_free(dsp);
 
 	return rc;
 }
@@ -1469,6 +1407,8 @@ struct dtx_coll_rpc_args {
 	uint32_t		 dcra_ver;
 	uint32_t                 dcra_min_rank;
 	uint32_t                 dcra_max_rank;
+	uint32_t                 dcra_led_rank;
+	uint32_t                 dcra_led_tag;
 	daos_epoch_t		 dcra_epoch;
 	d_rank_list_t		*dcra_ranks;
 	uint8_t			*dcra_hints;
@@ -1527,12 +1467,14 @@ dtx_coll_rpc(struct dtx_coll_rpc_args *dcra)
 
 	uuid_copy(dci->dci_po_uuid, dcra->dcra_cont->sc_pool_uuid);
 	uuid_copy(dci->dci_co_uuid, dcra->dcra_cont->sc_uuid);
-	dci->dci_xid = dcra->dcra_xid;
-	dci->dci_version = dcra->dcra_ver;
+	dci->dci_xid             = dcra->dcra_xid;
+	dci->dci_version         = dcra->dcra_ver;
 	dci->dci_min_rank        = dcra->dcra_min_rank;
 	dci->dci_max_rank        = dcra->dcra_max_rank;
-	dci->dci_epoch = dcra->dcra_epoch;
-	dci->dci_hints.ca_count = dcra->dcra_hint_sz;
+	dci->dci_led_rank        = dcra->dcra_led_rank;
+	dci->dci_led_tag         = dcra->dcra_led_tag;
+	dci->dci_epoch           = dcra->dcra_epoch;
+	dci->dci_hints.ca_count  = dcra->dcra_hint_sz;
 	dci->dci_hints.ca_arrays = dcra->dcra_hints;
 
 	rc = crt_req_send(req, dtx_coll_rpc_cb, dcra);
@@ -1568,20 +1510,22 @@ dtx_coll_rpc_helper(struct dss_chore *chore, bool is_reentrance)
 
 static int
 dtx_coll_rpc_prep(struct ds_cont_child *cont, struct dtx_coll_entry *dce, uint32_t opc,
-		  daos_epoch_t epoch, struct dtx_coll_rpc_args *dcra)
+		  daos_epoch_t epoch, uint32_t version, struct dtx_coll_rpc_args *dcra)
 {
 	int	rc;
 
-	dcra->dcra_cont = cont;
-	dcra->dcra_xid = dce->dce_xid;
-	dcra->dcra_opc = opc;
-	dcra->dcra_ver = dce->dce_ver;
+	dcra->dcra_cont     = cont;
+	dcra->dcra_xid      = dce->dce_xid;
+	dcra->dcra_opc      = opc;
+	dcra->dcra_ver      = version;
 	dcra->dcra_min_rank = dce->dce_min_rank;
 	dcra->dcra_max_rank = dce->dce_max_rank;
-	dcra->dcra_epoch = epoch;
-	dcra->dcra_ranks = dce->dce_ranks;
-	dcra->dcra_hints = dce->dce_hints;
-	dcra->dcra_hint_sz = dce->dce_hint_sz;
+	dcra->dcra_led_rank = dss_self_rank();
+	dcra->dcra_led_tag  = dss_get_module_info()->dmi_tgt_id;
+	dcra->dcra_epoch    = epoch;
+	dcra->dcra_ranks    = dce->dce_ranks;
+	dcra->dcra_hints    = dce->dce_hints;
+	dcra->dcra_hint_sz  = dce->dce_hint_sz;
 
 	dcra->dcra_chore.cho_func     = dtx_coll_rpc_helper;
 	dcra->dcra_chore.cho_priority = 1;
@@ -1642,7 +1586,8 @@ dtx_coll_commit(struct ds_cont_child *cont, struct dtx_coll_entry *dce, struct d
 	bool				 cos = true;
 
 	if (dce->dce_ranks != NULL)
-		rc = dtx_coll_rpc_prep(cont, dce, DTX_COLL_COMMIT, 0, &dcra);
+		rc = dtx_coll_rpc_prep(cont, dce, DTX_COLL_COMMIT, 0,
+				       cont->sc_pool->spc_map_version, &dcra);
 
 	/*
 	 * NOTE: Before committing the DTX on remote participants, we cannot remove the active
@@ -1714,7 +1659,8 @@ dtx_coll_commit(struct ds_cont_child *cont, struct dtx_coll_entry *dce, struct d
 }
 
 int
-dtx_coll_abort(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoch_t epoch)
+dtx_coll_abort(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoch_t epoch,
+	       uint32_t ver)
 {
 	struct dtx_coll_rpc_args	 dcra = { 0 };
 	int				*results = NULL;
@@ -1725,7 +1671,7 @@ dtx_coll_abort(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoc
 	int				 i;
 
 	if (dce->dce_ranks != NULL)
-		rc = dtx_coll_rpc_prep(cont, dce, DTX_COLL_ABORT, epoch, &dcra);
+		rc = dtx_coll_rpc_prep(cont, dce, DTX_COLL_ABORT, epoch, ver, &dcra);
 
 	/*
 	 * NOTE: The DTX abort maybe triggered by dtx_leader_end() for timeout on some DTX
@@ -1739,8 +1685,8 @@ dtx_coll_abort(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoc
 	if (dce->dce_bitmap != NULL) {
 		clrbit(dce->dce_bitmap, dss_get_module_info()->dmi_tgt_id);
 		len = dtx_coll_local_exec(cont->sc_pool_uuid, cont->sc_uuid, &dce->dce_xid, epoch,
-					  dce->dce_ver, DTX_COLL_ABORT, dce->dce_bitmap_sz,
-					  dce->dce_bitmap, &results);
+					  ver, DTX_COLL_ABORT, dce->dce_bitmap_sz, dce->dce_bitmap,
+					  &results);
 		if (len < 0) {
 			rc1 = len;
 		} else {
@@ -1760,7 +1706,7 @@ dtx_coll_abort(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoc
 	}
 
 	if (epoch != 0)
-		rc2 = vos_dtx_abort(cont->sc_hdl, &dce->dce_xid, epoch, dce->dce_ver);
+		rc2 = vos_dtx_abort(cont->sc_hdl, &dce->dce_xid, epoch, ver);
 	else
 		rc2 = vos_dtx_set_flags(cont->sc_hdl, &dce->dce_xid, 1, DTE_CORRUPTED);
 	if (rc2 > 0 || rc2 == -DER_NONEXIST)
@@ -1775,7 +1721,8 @@ dtx_coll_abort(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoc
 }
 
 int
-dtx_coll_check(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoch_t epoch)
+dtx_coll_check(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoch_t epoch,
+	       uint32_t version)
 {
 	struct dtx_coll_rpc_args	 dcra = { 0 };
 	int				*results = NULL;
@@ -1783,6 +1730,7 @@ dtx_coll_check(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoc
 	int				 rc = 0;
 	int				 rc1 = 0;
 	int				 i;
+	bool                             empty = true;
 
 	/*
 	 * If no other target, then current target is the unique
@@ -1792,19 +1740,26 @@ dtx_coll_check(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoc
 		return DTX_ST_PREPARED;
 
 	if (dce->dce_ranks != NULL)
-		rc = dtx_coll_rpc_prep(cont, dce, DTX_COLL_CHECK, epoch, &dcra);
+		rc = dtx_coll_rpc_prep(cont, dce, DTX_COLL_CHECK, epoch, version, &dcra);
 
 	if (dce->dce_bitmap != NULL) {
+		clrbit(dce->dce_bitmap, dss_get_module_info()->dmi_tgt_id);
 		len = dtx_coll_local_exec(cont->sc_pool_uuid, cont->sc_uuid, &dce->dce_xid, epoch,
-					  dce->dce_ver, DTX_COLL_CHECK, dce->dce_bitmap_sz,
+					  version, DTX_COLL_CHECK, dce->dce_bitmap_sz,
 					  dce->dce_bitmap, &results);
 		if (len < 0) {
+			empty = false;
 			rc1 = len;
 		} else {
 			D_ASSERT(results != NULL);
 			for (i = 0; i < len; i++) {
-				if (isset(dce->dce_bitmap, i))
+				if (isset(dce->dce_bitmap, i)) {
+					empty = false;
+					/* See dtx_coll_local_one() for -DER_EP_OLD. */
+					if (results[i] == -DER_EP_OLD)
+						results[i] = -DER_NONEXIST;
 					dtx_merge_check_result(&rc1, results[i]);
+				}
 			}
 		}
 		D_FREE(results);
@@ -1812,8 +1767,14 @@ dtx_coll_check(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoc
 
 	if (dce->dce_ranks != NULL) {
 		rc = dtx_coll_rpc_post(&dcra, rc);
-		if (dce->dce_bitmap != NULL)
+		if (dce->dce_bitmap != NULL && !empty)
 			dtx_merge_check_result(&rc, rc1);
+	} else if (empty) {
+		/*
+		 * If no other target, then current target is the unique
+		 * one and 'prepared', then related DTX can be committed.
+		 */
+		rc1 = DTX_ST_PREPARED;
 	}
 
 	D_CDEBUG((rc < 0 && rc != -DER_NONEXIST) || (rc1 < 0 && rc1 != -DER_NONEXIST), DLOG_ERR,

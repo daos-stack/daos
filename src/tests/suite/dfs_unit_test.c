@@ -201,6 +201,7 @@ dfs_test_modes(void **state)
 	daos_handle_t		coh;
 	dfs_attr_t		attr = {0};
 	dfs_t			*dfs;
+	daos_epoch_t             epoch;
 	int			rc;
 
 	if (arg->myrank != 0)
@@ -244,16 +245,31 @@ dfs_test_modes(void **state)
 	uuid_unparse(cuuid, str);
 	rc = daos_cont_open(arg->pool.poh, str, DAOS_COO_RW, &coh, &co_info, NULL);
 	assert_success(rc);
-	/** mount in Relaxed mode should fail with EPERM */
-	rc = dfs_mount(arg->pool.poh, coh, O_RDWR | DFS_RELAXED, &dfs);
-	assert_int_equal(rc, EPERM);
-	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY | DFS_RELAXED, &dfs);
-	assert_int_equal(rc, EPERM);
-	/** mount in default mode should fail with EPERM */
+	/** mount without the balanced flag should succeed and use balanced mode */
 	rc = dfs_mount(arg->pool.poh, coh, O_RDWR, &dfs);
-	assert_int_equal(rc, EPERM);
+	assert_int_equal(rc, 0);
+	rc = dfs_mkdir(dfs, NULL, "d", S_IFDIR | 0755, 0);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs, NULL, "d", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
 	/** mount in Balanced mode should succeed */
+	rc = dfs_mount(arg->pool.poh, coh, O_RDWR | DFS_BALANCED, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
 	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY | DFS_BALANCED, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
+	rc = daos_cont_create_snap(coh, &epoch, NULL, NULL);
+	assert_success(rc);
+	rc = dfs_mount_snap(arg->pool.poh, coh, O_RDONLY, epoch, NULL, &dfs);
 	assert_int_equal(rc, 0);
 	rc = dfs_umount(dfs);
 	assert_int_equal(rc, 0);
@@ -262,6 +278,39 @@ dfs_test_modes(void **state)
 	assert_success(rc);
 	rc = daos_cont_destroy(arg->pool.poh, str, 0, NULL);
 	assert_success(rc);
+
+	/** dfs_connect on a balanced container, with and without the balanced flag */
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	attr.da_mode = DFS_BALANCED;
+	rc = dfs_cont_create_with_label(arg->pool.poh, "bal_cont", &attr, NULL, NULL, NULL);
+	assert_int_equal(rc, 0);
+	/** first connect has no cached container handle and mounts through the retry loop */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** the container handle is now cached */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR | DFS_BALANCED, NULL,
+			 &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, "bal_cont", 0, NULL);
+	assert_int_equal(rc, 0);
+	/** dfs_connect creating a balanced container */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_CREAT | O_RDWR, &attr, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, "bal_cont", 0, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
 
 	/** create a DFS container with no mode specified */
 	rc = dfs_cont_create(arg->pool.poh, &cuuid, NULL, NULL, NULL);
@@ -2360,7 +2409,7 @@ dfs_test_readdir(void **state)
 
 	print_message("Running readdir test with OC_SX dir..\n");
 	dfs_test_readdir_internal(state, OC_SX);
-	if (test_runable(arg, 3)) {
+	if (test_runnable(arg, 3)) {
 		print_message("Running readdir test with OC_RP_3GX dir..\n");
 		dfs_test_readdir_internal(state, OC_RP_3GX);
 	}
@@ -2766,12 +2815,12 @@ dfs_test_multiple_pools(void **state)
 	char			str1[37], str2[37];
 	int			rc;
 
-	rc = dmg_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
+	rc = ctl_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
 			     128 * 1024 * 1024, 0, NULL, arg->pool.svc, uuid1);
 	assert_rc_equal(rc, 0);
 	uuid_unparse_lower(uuid1, str1);
 
-	rc = dmg_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
+	rc = ctl_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
 			     128 * 1024 * 1024, 0, NULL, arg->pool.svc, uuid2);
 	assert_rc_equal(rc, 0);
 	uuid_unparse_lower(uuid2, str2);
@@ -2813,9 +2862,9 @@ dfs_test_multiple_pools(void **state)
 	rc = dfs_fini();
 	assert_int_equal(rc, 0);
 
-	rc = dmg_pool_destroy(dmg_config_file, uuid1, arg->group, 1);
+	rc = ctl_pool_destroy(dmg_config_file, uuid1, arg->group, 1);
 	assert_rc_equal(rc, 0);
-	rc = dmg_pool_destroy(dmg_config_file, uuid2, arg->group, 1);
+	rc = ctl_pool_destroy(dmg_config_file, uuid2, arg->group, 1);
 	assert_rc_equal(rc, 0);
 }
 
@@ -3592,6 +3641,7 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 	mode_t		create_mode = S_IWUSR | S_IRUSR;
 	int		create_flags = O_RDWR | O_CREAT | O_EXCL;
 	char		*dirname = "pipeline_dir";
+	uint64_t         expected_matched = 0;
 	int		rc;
 
 	d_getenv_bool("DAOS_PIPELINE", &pipeline_enabled);
@@ -3610,6 +3660,8 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 			sprintf(name, "dir.%d", i);
 			rc = dfs_mkdir(dfs_mt, dir1, name, create_mode | S_IFDIR, 0);
 			assert_int_equal(rc, 0);
+			/** directories are always returned so the tree can be traversed */
+			expected_matched++;
 		} else {
 			daos_obj_id_t oid;
 
@@ -3623,6 +3675,10 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 
 			rc = dfs_release(f1);
 			assert_int_equal(rc, 0);
+
+			/** files match if created after the timestamp and the name contains ".6" */
+			if (i > NUM_ENTRIES / 2 && strstr(name, ".6") != NULL)
+				expected_matched++;
 		}
 
 		if (i == NUM_ENTRIES / 2) {
@@ -3677,24 +3733,8 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 			nr = NR_ENUM;
 			rc = dfs_readdir_with_filter(dfs_mt, dir1, dpipe, anchor, &nr, dents, oids,
 						     csizes, &nr_scanned);
-			/*
-			 * It is still possible to get INPROGRESS even with the sleep, so let's just
-			 * skip the test in this case.
-			 */
-			if (rc == EINPROGRESS) {
-				print_message("dfs_readdir_with_filter() returned EINPROGRESS; "
-					      "skipping test!\n");
-				free(dents);
-				free(anchors);
-				free(oids);
-				free(csizes);
-				dfs_pipeline_destroy(dpipe);
-				rc = dfs_release(dir1);
-				assert_int_equal(rc, 0);
-				rc = dfs_remove(dfs_mt, NULL, dirname, true, NULL);
-				assert_int_equal(rc, 0);
-				skip();
-			}
+			if (rc == EINPROGRESS)
+				goto skip_inprogress;
 			assert_int_equal(rc, 0);
 
 			nr_total += nr_scanned;
@@ -3716,6 +3756,30 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 
 	print_message("total entries scanned = %"PRIu64"\n", nr_total);
 	print_message("total entries matched = %"PRIu64"\n", nr_matched);
+	/** every entry must be scanned exactly once across all splits */
+	assert_int_equal(nr_total, NUM_ENTRIES);
+	assert_int_equal(nr_matched, expected_matched);
+
+	/** same with a single (non-split) anchor walking all shards */
+	daos_anchor_t full_anchor = {0};
+
+	nr_total   = 0;
+	nr_matched = 0;
+	while (!daos_anchor_is_eof(&full_anchor)) {
+		uint32_t nr = NR_ENUM;
+
+		rc = dfs_readdir_with_filter(dfs_mt, dir1, dpipe, &full_anchor, &nr, dents, oids,
+					     csizes, &nr_scanned);
+		if (rc == EINPROGRESS)
+			goto skip_inprogress;
+		assert_int_equal(rc, 0);
+		nr_total += nr_scanned;
+		nr_matched += nr;
+	}
+	print_message("full enumeration: scanned = %" PRIu64 ", matched = %" PRIu64 "\n", nr_total,
+		      nr_matched);
+	assert_int_equal(nr_total, NUM_ENTRIES);
+	assert_int_equal(nr_matched, expected_matched);
 
 	free(dents);
 	free(anchors);
@@ -3728,6 +3792,24 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 	assert_int_equal(rc, 0);
 	rc = dfs_remove(dfs_mt, NULL, dirname, true, NULL);
 	assert_int_equal(rc, 0);
+	return;
+
+skip_inprogress:
+	/*
+	 * It is still possible to get INPROGRESS even with the sleep, so let's just skip the test
+	 * in this case.
+	 */
+	print_message("dfs_readdir_with_filter() returned EINPROGRESS; skipping test!\n");
+	free(dents);
+	free(anchors);
+	free(oids);
+	free(csizes);
+	dfs_pipeline_destroy(dpipe);
+	rc = dfs_release(dir1);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, dirname, true, NULL);
+	assert_int_equal(rc, 0);
+	skip();
 }
 
 static void

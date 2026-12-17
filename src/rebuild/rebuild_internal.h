@@ -86,6 +86,7 @@ struct rebuild_tgt_pool_tracker {
 	/* new layout version for upgrade rebuild */
 	uint32_t		rt_new_layout_ver;
 
+	/* clang-format off */
 	unsigned int		rt_lead_puller_running:1,
 				rt_abort:1,
 				/* re-report #rebuilt cnt per master change */
@@ -93,7 +94,10 @@ struct rebuild_tgt_pool_tracker {
 				rt_finishing:1,
 				rt_scan_done:1,
 				rt_global_scan_done:1,
-				rt_global_done:1;
+				rt_global_done:1,
+				/* EC aggregation paused on all local targets */
+				rt_ec_paused:1;
+	/* clang-format on */
 };
 
 struct rebuild_server_status {
@@ -160,9 +164,24 @@ struct rebuild_global_pool_tracker {
 	uint32_t	rgt_refcount;
 
 	uint32_t	rgt_opc;
-	unsigned int                    rgt_abort : 1, /* abort: kill rebuild */
-	    rgt_init_scan : 1, rgt_stop_admin : 1,     /* stop: admin has asked to kill rebuild */
-	    rgt_include_up : 1;                        /* include UP rank domain for FAIL_RECLAIM */
+	/* Once migration succeeds, late target errors cannot change its result. */
+	enum {
+		RB_FINISH_NONE,
+		RB_FINISH_ACTIVE,
+		RB_FINISH_BACKOFF,
+		RB_FINISH_PAUSED,
+	} rgt_finish;
+	unsigned int rgt_abort : 1,                /* abort: kill rebuild */
+	    rgt_init_scan : 1, rgt_stop_admin : 1, /* stop: admin has asked to kill rebuild */
+	    rgt_include_up    : 1,                 /* include UP rank domain for FAIL_RECLAIM */
+	    /* Migration of op:Rebuild failed and its targets are being reverted in the pool
+	     * map: an admin stop is refused, the targets are reverted anyway.
+	     */
+	    rgt_reverting     : 1,
+	    /* The leader gave this rebuild up, see rgt_leader_abort(). Unlike rgt_abort, which
+	     * is also set e.g. when the migration fails.
+	     */
+	    rgt_leader_cancel : 1;
 
 	/* only valid when rgt_include_up is true (FAIL_RECLAIM), the original rebuild version */
 	uint32_t rgt_orig_rb_ver;
@@ -257,6 +276,11 @@ struct rebuild_task {
 	 * Then, on fail_reclaim finish, the pool rebuild state will be set to idle (NOT_STARTED).
 	 */
 	bool                            dst_stop_admin;
+
+	/* The task gave back its rg_inflight slot while it waits to complete its targets in
+	 * the pool map, see rebuild_finish_wait().
+	 */
+	bool                            dst_slot_released;
 
 	/* Track how many tries for certain daos_rebuild_opc_t */
 	uint32_t                        dst_num_op_rb; /* count of tries to run rebuild */

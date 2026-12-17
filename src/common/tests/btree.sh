@@ -9,8 +9,10 @@ VCMD=""
 BAT_NUM=${BAT_NUM:-"20000"}
 if [ "$USE_VALGRIND" = "memcheck" ]; then
     BAT_NUM="200"
+    supp_args="--suppressions=${VALGRIND_SUPP}"
+    [ -n "${VALGRIND_GO_SUPP:-}" ] && supp_args="${supp_args} --suppressions=${VALGRIND_GO_SUPP}"
     VCMD="valgrind --leak-check=full --show-reachable=yes --error-limit=no \
-          --suppressions=${VALGRIND_SUPP} --error-exitcode=42 --xml=yes \
+          ${supp_args} --error-exitcode=42 --xml=yes \
           --xml-file=unit-test-btree-%p.memcheck.xml"
 elif [ "$USE_VALGRIND" = "pmemcheck" ]; then
     VCMD="valgrind --tool=pmemcheck"
@@ -142,6 +144,18 @@ run_test()
         --start-test "'btree drain ${test_conf_pre} ${test_conf}'" \
         -R"${DYN}" -M"${PMEM}" -C "${UINT}${IPL}o:$ORDER" \
         -e -D
+
+        echo "B+tree query test..."
+        eval "${VCMD}" "$BTR" \
+        --start-test "'btree query ${test_conf_pre} ${test_conf}'" \
+        -R"${DYN}" -M"${PMEM}" -C "${UINT}${IPL}o:$ORDER" \
+        -u "1:Everybody" \
+        -q1 \
+        -u "2:More" \
+        -q2 \
+        -d "1" \
+        -q1 \
+        -D
 
     else
         echo "B+tree performance test..."

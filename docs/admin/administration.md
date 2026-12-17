@@ -67,12 +67,13 @@ severity, message, description, and cause.
 | system\_stop\_failed| INFO\_ONLY| ERROR| System shutdown failed during <action\> action, <errors\>  | Indicates that a user initiated controlled shutdown failed. <action\> identifies the failing shutdown action and <errors\> shows which ranks failed.| Ranks failed to stop.|
 | device\_set\_faulty| INFO\_ONLY| NOTICE or ERROR| Device: <uuid\> set faulty / Device: <uuid\> set faulty failed: <rc\> / Device: <uuid\> auto faulty detect / Device: <uuid\> auto faulty detect failed: <rc\> | Indicates that a device has either been explicitly automatically set as faulty. Device UUID specified in event data. | Either DMG set nvme-faulty command was used to explicitly set device as faulty or an error threshold was reached on a device which has triggered an auto faulty reaction. |
 | device\_media\_error| INFO\_ONLY| ERROR| Device: <uuid\> <error-type\> error logged from tgt\_id:<idx\> | Indicates that a device media error has been detected for a specific target. The error type could be unmap, write, read or checksum (csum). Device UUID and target ID specified in event data. | Media error occurred on backing device. |
-| device\_unplugged| INFO\_ONLY| NOTICE| Device: <uuid\> unplugged | Indicates device was physically removed from host. | NVMe SSD physically removed from host. |
+| device\_unplugged| INFO\_ONLY| NOTICE or ERROR| Device: <uuid\> unplugged / Device: <uuid\> [model:<model\>, serial:<serial\>] for target:<idx\> type:<type\> is unplugged | Indicates device was physically removed from host. The ERROR variant is raised at engine start-up when the device assigned to a target is not found, after which the engine aborts its start-up and exits. If a device unknown to SMD is present, device\_smd\_stale is raised as well. | NVMe SSD physically removed from host. |
 | device\_plugged| INFO\_ONLY| NOTICE| Detected hot plugged device: <bdev-name\> | Indicates device was physically inserted into host. | NVMe SSD physically added to host. |
 | device\_replace| INFO\_ONLY| NOTICE or ERROR| Replaced device: <uuid\> with device: <uuid\> [failed: <rc\>] | Indicates that a faulty device was replaced with a new device and if the operation failed. The old and new device IDs as well as any non-zero return code are specified in the event data. | Device was replaced using DMG nvme replace command. |
 | system\_fabric\_provider\_changed| INFO\_ONLY| NOTICE| System fabric provider has changed: <old-provider\> -> <new-provider\>| Indicates that the system-wide fabric provider has been updated. No other specific information is included in event data.| A system-wide fabric provider change has been intentionally applied to all joined ranks.|
 | device\_link\_speed\_changed| INFO\_ONLY| NOTICE or WARNING| NVMe PCIe device at <pci-address\> port-<idx\>: link speed changed to <transfer-rate\> (max <transfer-rate\>)| Indicates that an NVMe device link speed has changed. The negotiated and maximum device link speeds are indicated in the event message field and the severity is set to warning if the negotiated speed is not at maximum capability (and notice level severity if at maximum). No other specific information is included in the event data.| Either device link speed was previously downgraded and has returned to maximum or link speed has downgraded to a value that is less than its maximum capability.|
 | device\_link\_width\_changed| INFO\_ONLY| NOTICE or WARNING| NVMe PCIe device at <pci-address\> port-<idx\>: link width changed to <pcie-link-lanes\> (max <pcie-link-lanes\>)| Indicates that an NVMe device link width has changed. The negotiated and maximum device link widths are indicated in the event message field and the severity is set to warning if the negotiated width is not at maximum capability (and notice level severity if at maximum). No other specific information is included in the event data.| Either device link width was previously downgraded and has returned to maximum or link width has downgraded to a value that is less than its maximum capability.|
+| device\_smd\_stale| INFO\_ONLY| ERROR| SMD stale: dev <uuid\> (tgt:<idx\> type:<type\>) replaced by <uuid\> / SMD stale: dev <uuid\> (tgt:<idx\> type:<type\>), <count\> unassigned devices present | Indicates that at engine start-up the device assigned to target <idx\> in SMD (first UUID) is missing while devices unknown to SMD are present, so the SMD entry is likely stale. The unknown device (second UUID) is named only when there is one; otherwise their <count\> is given. <type\> is 0 (data), 1 (meta) or 2 (WAL). Raised together with device\_unplugged, before the engine exits. | NVMe SSD was replaced (or the engine's configured SSDs were changed) while the engine was not running, without updating the engine's SMD. |
 | device\_led\_set| INFO\_ONLY| NOTICE| LED on device <device\> set to state <state\>| Indicates that the LED state has been changed on a device. Device identifier and LED state are specified in the event message.| LED control command was issued to change device LED state for visual identification or fault indication.|
 
 ## System Logging
@@ -608,7 +609,7 @@ following `daos_server` log entries to indicate the parameters are written to
 the engine's NVMe config:
 
 ```bash
-DEBUG 13:59:29.229795 provider.go:592: BdevWriteConfigRequest: &{ForwardableRequest:{Forwarded:false} ConfigOutputPath:/mnt/daos0/daos_nvme.conf OwnerUID:10695475 OwnerGID:10695475 TierProps:[{Class:nvme DeviceList:0000:5e:00.0 DeviceFileSize:0 Tier:1 DeviceRoles:{OptionBits:0}}] HotplugEnabled:false HotplugBusidBegin:0 HotplugBusidEnd:0 Hostname:wolf-310.wolf.example.com AccelProps:{Engine: Options:0} SpdkRpcSrvProps:{Enable:false SockAddr:} AutoFaultyProps:{Enable:true MaxIoErrs:1 MaxCsumErrs:2} VMDEnabled:false ScannedBdevs:}
+DEBUG 13:59:29.229795 provider.go:592: BdevWriteConfigRequest: &{ForwardableRequest:{Forwarded:false} ConfigOutputPath:/mnt/daos0/daos_nvme.conf OwnerUID:10695475 OwnerGID:10695475 TierProps:[{Class:nvme DeviceList:0000:5e:00.0 DeviceFileSize:0 Tier:1 DeviceRoles:{OptionBits:0}}] HotplugEnabled:false HotplugRanges:[] Hostname:wolf-310.wolf.example.com AccelProps:{Engine: Options:0} SpdkRpcSrvProps:{Enable:false SockAddr:} AutoFaultyProps:{Enable:true MaxIoErrs:1 MaxCsumErrs:2} VMDEnabled:false ScannedBdevs:}
 Writing NVMe config file for engine instance 0 to "/mnt/daos0/daos_nvme.conf"
 ```
 
@@ -728,6 +729,19 @@ dev-replace operation performed successfully on the following host: boro-11:1000
 The FAULTY device will transition from an "EVICTED" state back to a "NORMAL" state,
 and will again be available for use with DAOS. The use case of this command will mainly
 be for testing or for accidental device eviction.
+
+- Restricting hotplug to a PCI domain/bus-ID range:
+
+When hotplug is enabled, each engine only reacts to hotplug events on NVMe SSDs whose PCI
+domain and bus-ID fall within one of a set of ranges that are derived automatically from the
+combined `bdev_list` of all of the engine's nvme-class storage tiers; this matches exactly the
+devices the engine was formatted with (up to a fixed limit of 64 filter entries per engine),
+including on multi-PCI-segment platforms where a single engine's SSDs span more than one
+non-zero PCI domain. If Volume Management Devices (VMD) are enabled, no PCI-domain/bus-ID
+filtering is applied at all, since VMD backing device addresses are unrelated to the owning
+NUMA node's PCI domain.
+
+This filter is not intended to be configured manually, and admins should not need to set it.
 
 #### Identification
 
@@ -1017,6 +1031,38 @@ specified on the command line:
 If the ranks were excluded from pools (e.g., unclean shutdown), they will need to
 be reintegrated. Please see the pool operation section for more information.
 
+### Engine Startup
+
+After the first `dmg storage format`, engines wait for
+`dmg system initialize` (or `dmg system extend` for hosts added later). When
+`daos_server` restarts, it restarts the engines whose ranks are members of the
+system, including ranks that were stopped with `dmg system stop`. A rank
+excluded with `dmg system exclude` is not restarted.
+
+- Initialize a System:
+
+```bash
+$ dmg system initialize -l ${storage_nodes} [--timeout=<duration>]
+```
+
+Starts the engines on the listed hosts (or the hosts in the dmg configuration
+file) and waits for them to join. With `--timeout`, hosts whose engines had
+not joined when it expired are named in the output and the command may be
+rerun once they are fixed; without it, the command waits until interrupted.
+A host that has not been formatted is reported as an error
+(`N engines awaiting format`) and the other hosts proceed.
+
+- Extend a System:
+
+```bash
+$ dmg system extend -l ${new_storage_nodes} [--timeout=<duration>]
+```
+
+The same operation for hosts added to a system that already has pools.
+
+`dmg storage format --replace` starts the engine it formats, so the rank it
+replaces rejoins without a further command.
+
 ### Engine Auto-Restart
 
 DAOS automatically restarts engines that self-terminate after being excluded from
@@ -1147,6 +1193,28 @@ If storage metadata for a rank is lost, for example after losing PMem contents a
 or after an SSD failure in MD-on-SSD mode, storage for that rank will need to be formatted and rank
 metadata regenerated. If other hardware on the storage server has not changed, the old rank can be
 "reused" by formatting using the `dmg storage format --replace` option.
+
+#### Selecting the Rank to Replace
+
+By default, `dmg storage format --replace` auto-detects which excluded rank to reuse by matching
+the joining engine's control address, fabric URIs/contexts, and fault domain against the existing
+system membership. A specific rank may instead be supplied explicitly with `--rank`:
+
+```bash
+$ dmg storage format -l storage-server-16 --replace --rank 2
+```
+
+- `--rank` is only valid in combination with `--replace`; it is rejected otherwise.
+- When `--rank` is supplied, the Management Service verifies the given rank is excluded from all
+  pools it belongs to and that the joining engine's UUID differs from the existing member's (i.e.
+  this is a genuine replacement, not a duplicate join).
+- When `--rank` is omitted, the same validation is performed against whichever member is found to
+  match the joining engine's connection details; if no unique match can be found, the join is
+  rejected.
+- As a safety check, if the engine's on-disk superblock already has a valid rank assigned, the
+  replace request is refused with `cannot replace: superblock already has valid rank <N>
+  (reformat required)` rather than silently reusing or overwriting it. This guards against
+  accidentally running `--replace` against an engine that was never actually reset.
 
 #### PMem (DCPM) Failure Recovery Workflow
 
@@ -1427,7 +1495,8 @@ stopped by running `dmg system stop` (if necessary with the `--force` flag).
 The erase operation will destroy any pools that may still exist, and will
 unconfigure the storage. It will not stop the daos\_server process, so
 the `dmg` command can still be used. For example, the system can be
-formatted again by running `dmg storage format`.
+formatted again by running `dmg storage format`, followed by
+`dmg system initialize` to start the engines.
 
 !!! note
     Note that `dmg system erase` does not currently reset the SCM.
@@ -1522,19 +1591,20 @@ To add a new server to an existing DAOS system, one should install:
 
 The daos\_control.yml file should also be updated to include the new DAOS server.
 
-Then start the daos\_server via systemd and format the new server via
-dmg as follows:
+Then start the daos\_server via systemd, format the new server and start its
+engines via dmg as follows:
 
 ```
 $ dmg storage format -l ${new_storage_node}
+$ dmg system extend -l ${new_storage_node}
 ```
 
 `new_storage_node` should be replaced with the hostname or the IP address of the
 new storage node (comma separated list or range of hosts for multiple nodes)
 to be added.
 
-Upon completion of the format operation, the new storage nodes will join
-the system (this can be checked with `dmg system query -v`).
+`dmg system extend` returns once the new storage nodes have joined the system
+(this can be checked with `dmg system query -v`).
 
 !!! note
     New pools created after the extension will automatically use the newly added

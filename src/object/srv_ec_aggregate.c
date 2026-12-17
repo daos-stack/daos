@@ -58,6 +58,9 @@
 #include <daos_srv/srv_obj_ec.h>
 #include "obj_ec.h"
 #include "srv_internal.h"
+#include "srv_ec_agg_range.h"
+
+#include <isa-l.h>
 
 #define EC_AGG_ITERATION_MAX	1024
 #define EC_AGG_PROCESS_CREDITS  128
@@ -120,8 +123,13 @@ struct ec_agg_entry {
 	struct pl_obj_layout	*ae_obj_layout;
 	struct daos_shard_loc    ae_peer_pshards[OBJ_EC_MAX_P];
 	uint32_t		 ae_grp_idx;
-	uint32_t		ae_is_leader:1,
-				ae_process_partial:1;
+	uint32_t                 ae_is_leader : 1, ae_process_partial : 1;
+	/* The two flags below cache, for the current akey, the result of the scan for updates
+	 * newer than this round of aggregation, see agg_stripe_has_newer(). They are reset for
+	 * every akey by agg_akey().
+	 */
+	uint32_t                 ae_newer_checked : 1; /* akey scanned already */
+	uint32_t                 ae_no_newer      : 1; /* akey has nothing newer than the round */
 };
 
 /* Parameters used to drive iterate all.
@@ -130,8 +138,12 @@ struct ec_agg_param {
 	struct ec_agg_pool_info	 ap_pool_info;	 /* pool/cont info            */
 	struct ec_agg_entry	 ap_agg_entry;	 /* entry used for each OID   */
 	daos_epoch_range_t	 ap_epr;	 /* hi/lo extent threshold    */
-	daos_epoch_t		 ap_filter_eph;	 /* Aggregatable filter epoch */
+	struct ec_agg_range      ap_range;       /* Epoch range being processed */
 	daos_epoch_t		 ap_min_unagg_eph; /* minimum unaggregate epoch */
+	/* HLC when this aggregation was set up, i.e. not older than any rebuild finished before
+	 * the engine started, see agg_stripe_has_newer().
+	 */
+	daos_epoch_t             ap_start_eph;
 	daos_handle_t		 ap_cont_handle; /* VOS container handle */
 	int			(*ap_yield_func)(void *arg); /* yield function*/
 	void			*ap_yield_arg;   /* yield argument            */
@@ -150,6 +162,7 @@ struct ec_agg_stripe_ud {
 	unsigned int		 asu_cell_cnt;  /* Count of cells        */
 	bool			 asu_recalc;    /* Should recalc parity  */
 	bool                     asu_write_par; /* Should write parity   */
+	int                      asu_tgt_id;    /* Originating VOS target, not the IOFW target */
 	daos_iod_t		 asu_iod;
 	d_iov_t			 asu_csum_iov;
 	struct dcs_iod_csums	*asu_iod_csums; /* iod csums */
@@ -615,8 +628,8 @@ agg_fetch_odata_cells(struct ec_agg_entry *entry, uint8_t *bit_map,
 	}
 	epoch = is_recalc ? stripe->as_hi_epoch :
 		entry->ae_par_extent.ape_epoch;
-	rc = dsc_obj_fetch(entry->ae_obj_hdl, epoch, &entry->ae_dkey, 1, &iod,
-			   &sgl, NULL, DIOF_FOR_EC_AGG, NULL, NULL);
+	rc    = dsc_obj_fetch(entry->ae_obj_hdl, epoch, &entry->ae_dkey, 1, &iod, &sgl, NULL,
+			      DIOF_FOR_EC_AGG | DIOF_EC_NO_DEGRADE, NULL, NULL);
 	if (rc)
 		D_ERROR("dsc_obj_fetch failed: "DF_RC"\n", DP_RC(rc));
 
@@ -1478,6 +1491,7 @@ retry:
 		ec_agg_in->ea_stripenum = entry->ae_cur_stripe.as_stripenum;
 		ec_agg_in->ea_map_ver =
 			agg_param->ap_pool_info.api_pool->sp_map_version;
+		ec_agg_in->ea_src_tgt             = stripe_ud->asu_tgt_id + 1;
 		ec_agg_in->ea_iod_csums.ca_arrays = NULL;
 		ec_agg_in->ea_iod_csums.ca_count = 0;
 		iod_csums = NULL;
@@ -1566,7 +1580,7 @@ out:
 	 * of all parity shards.
 	 * NB: it's OK if the only remote parity peer failed.
 	 */
-	rc = peer_updated > 0 ? 0 : peer_rc;
+	rc = peer_updated > 0 ? 0 : (peer_rc ?: rc);
 	ABT_eventual_set(stripe_ud->asu_eventual, (void *)&rc, sizeof(rc));
 }
 
@@ -1597,6 +1611,7 @@ agg_peer_update(struct ec_agg_entry *entry, bool write_parity)
 		return rc;
 	}
 	tid = dss_get_module_info()->dmi_tgt_id;
+	stripe_ud.asu_tgt_id = tid;
 	rc = dss_ult_create(agg_peer_update_ult, &stripe_ud,
 			    DSS_XS_IOFW, tid, 0, NULL);
 	if (rc)
@@ -1693,8 +1708,8 @@ agg_process_holes_ult(void *arg)
 		struct daos_csummer	*csummer;
 
 		rc = dsc_obj_fetch(entry->ae_obj_hdl, entry->ae_cur_stripe.as_hi_epoch,
-				   &entry->ae_dkey, 1, iod, &entry->ae_sgl,
-				   NULL, DIOF_FOR_EC_AGG, NULL, NULL);
+				   &entry->ae_dkey, 1, iod, &entry->ae_sgl, NULL,
+				   DIOF_FOR_EC_AGG | DIOF_EC_NO_DEGRADE, NULL, NULL);
 		if (rc) {
 			D_ERROR("dsc_obj_fetch failed: "DF_RC"\n", DP_RC(rc));
 			D_GOTO(out, rc);
@@ -1771,6 +1786,7 @@ retry:
 		ec_rep_in->er_epoch_range.epr_lo = agg_param->ap_epr.epr_lo;
 		ec_rep_in->er_epoch_range.epr_hi = entry->ae_cur_stripe.as_hi_epoch;
 		ec_rep_in->er_map_ver = agg_param->ap_pool_info.api_pool->sp_map_version;
+		ec_rep_in->er_src_tgt             = stripe_ud->asu_tgt_id + 1;
 		ec_rep_in->er_bulk = bulk_hdl;
 		ec_rep_in->er_comm_in.req_in_enqueue_id = enqueue_id;
 		rc = dss_rpc_send(rpc);
@@ -1815,7 +1831,7 @@ out:
 	/* NB: before switching to DTX, any successful parity write is deemed as success
 	 * of all parity shards.
 	 */
-	rc = peer_updated > 0 ? 0 : peer_rc;
+	rc = peer_updated > 0 ? 0 : (peer_rc ?: rc);
 	ABT_eventual_set(stripe_ud->asu_eventual, (void *)&rc, sizeof(rc));
 }
 
@@ -1858,6 +1874,7 @@ agg_process_holes(struct ec_agg_entry *entry)
 		goto out;
 	}
 	tid = dss_get_module_info()->dmi_tgt_id;
+	stripe_ud.asu_tgt_id = tid;
 
 	rc = dss_ult_create(agg_process_holes_ult, &stripe_ud,
 			    DSS_XS_IOFW, tid, 0, NULL);
@@ -1925,6 +1942,159 @@ out:
 	return rc;
 }
 
+/* vos_iterate() callback of agg_newer_scan(): one extent is enough, stop the iteration */
+static int
+agg_stripe_newer_cb(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
+		    vos_iter_param_t *param, void *cb_arg, unsigned int *acts)
+{
+	*(bool *)cb_arg = true;
+	return 1;
+}
+
+/*
+ * Scan @recx of the current akey (the whole akey if rx_nr is 0) for any extent, visible or not,
+ * with an epoch higher than the upper bound of this round of aggregation. An update which is
+ * still in-flight is counted as well.
+ *
+ * This is a standalone iteration: the iterator driving the aggregation is limited to the epoch
+ * range of the round and cannot see those extents.
+ */
+static int
+agg_newer_scan(struct ec_agg_param *agg_param, struct ec_agg_entry *entry, daos_recx_t *recx,
+	       bool *newer)
+{
+	vos_iter_param_t        iter_param = {0};
+	struct vos_iter_anchors anchors    = {0};
+	int                     rc;
+
+	iter_param.ip_hdl        = agg_param->ap_cont_handle;
+	iter_param.ip_oid        = entry->ae_oid;
+	iter_param.ip_dkey       = entry->ae_dkey;
+	iter_param.ip_akey       = entry->ae_akey;
+	iter_param.ip_epr.epr_lo = agg_param->ap_epr.epr_hi + 1;
+	iter_param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
+	iter_param.ip_epc_expr   = VOS_IT_EPC_RE;
+	iter_param.ip_recx       = *recx;
+	rc = vos_iterate(&iter_param, VOS_ITER_RECX, false, &anchors, agg_stripe_newer_cb, NULL,
+			 newer, NULL);
+	if (rc == -DER_INPROGRESS)
+		*newer = true;
+	else if (rc < 0 && rc != -DER_NONEXIST)
+		return rc;
+
+	return 0;
+}
+
+/*
+ * Check whether the current stripe has any update (partial or full stripe) newer than the upper
+ * bound of this round of aggregation, in which case its parity must not be generated now.
+ *
+ * Parity generated at epoch E requires every data shard to still hold its part of the stripe as
+ * it was at E. Normally that is guaranteed because VOS aggregation is capped by the EC
+ * aggregation boundary, but rebuild only migrates the visible extents: if part of the stripe was
+ * overwritten at T (> E) and the data shard of that part was rebuilt after T, that shard only
+ * holds the data at T. Generating the parity at E afterwards, from the old replicas still kept
+ * on the parity shard, would make any later degraded fetch or rebuild based on that parity read
+ * nothing at E from the rebuilt shard: wrong data is reconstructed silently, or the migration
+ * fails with -DER_DATA_LOSS.
+ *
+ * The check is not needed, and not done, in the cases below. Skipping it matters: a skipped
+ * stripe holds back the EC aggregation boundary, which caps VOS aggregation of the container.
+ */
+static int
+agg_stripe_has_newer(struct ec_agg_param *agg_param, struct ec_agg_entry *entry, bool *newer)
+{
+	daos_recx_t recx = {0};
+	int         i;
+	int         rc;
+
+	*newer = false;
+	/* nothing can be newer, and epr_hi + 1 would overflow */
+	if (agg_param->ap_epr.epr_hi >= DAOS_EPOCH_MAX - 1)
+		return 0;
+
+	/* 1. The round reaches the stable epoch of the last rebuild.
+	 *
+	 * Rebuild only drops the versions which were covered at its stable epoch: updates newer
+	 * than that epoch are applied to the rebuilt shard directly, and updates at or below it
+	 * are rejected once it is known (see check_update_rebuild_race()). Such a round sees all
+	 * the updates that covered the dropped versions, so the parity it generates matches the
+	 * data shards even if the stripe is updated again later. Without this, a stripe
+	 * overwritten more often than the aggregation gap would never be aggregated.
+	 *
+	 * ds_pool::sp_rebuild_epoch is not set for the rebuilds finished before this engine
+	 * (re)started, the time when the aggregation was set up covers them.
+	 */
+	if (agg_param->ap_epr.epr_hi >=
+	    max(agg_param->ap_pool_info.api_pool->sp_rebuild_epoch, agg_param->ap_start_eph))
+		return 0;
+
+	/* 2. The round is bounded by a snapshot epoch.
+	 *
+	 * Rebuild migrates the view of every snapshot, so the content of the stripe at a
+	 * snapshot epoch is always preserved on the data shards.
+	 */
+	for (i = 0; i < agg_param->ap_cont->sc_snapshots_nr; i++) {
+		if (agg_param->ap_cont->sc_snapshots[i] == agg_param->ap_epr.epr_hi)
+			return 0;
+	}
+
+	/* 3. The akey has nothing newer than the round at all, which is the common case: scan
+	 * the whole akey once, so that its stripes do not need to be scanned one by one.
+	 */
+	if (!entry->ae_newer_checked) {
+		rc = agg_newer_scan(agg_param, entry, &recx, newer);
+		if (rc != 0)
+			return rc;
+		entry->ae_newer_checked = 1;
+		entry->ae_no_newer      = !*newer;
+		*newer                  = false;
+	}
+	if (entry->ae_no_newer)
+		return 0;
+
+	/* The akey has something newer, check this stripe. A partial update is kept as replica
+	 * extent on the parity shard, a full stripe update only as parity extent, so scan both
+	 * the replica range and the parity range of the stripe.
+	 */
+	recx.rx_nr  = ec_age2ss(entry);
+	recx.rx_idx = entry->ae_cur_stripe.as_stripenum * ec_age2ss(entry);
+	rc          = agg_newer_scan(agg_param, entry, &recx, newer);
+	if (rc != 0 || *newer)
+		return rc;
+
+	recx.rx_nr  = ec_age2cs(entry);
+	recx.rx_idx = PARITY_INDICATOR | (entry->ae_cur_stripe.as_stripenum * ec_age2cs(entry));
+	return agg_newer_scan(agg_param, entry, &recx, newer);
+}
+
+/*
+ * Called by the parity leader right before it generates or updates the parity of the current
+ * stripe, to decide whether the stripe has to be skipped in this round because of a newer update,
+ * see agg_stripe_has_newer().
+ *
+ * A skipped stripe is left untouched: no parity is written and no replica is removed. Its lowest
+ * epoch is recorded in ap_min_unagg_eph, so that the EC aggregation epoch (and the boundary
+ * derived from it) does not pass its replicas and a later round aggregates it at its latest
+ * content.
+ */
+static int
+agg_stripe_skip_newer(struct ec_agg_param *agg_param, struct ec_agg_entry *entry, bool *skip)
+{
+	int rc;
+
+	rc = agg_stripe_has_newer(agg_param, entry, skip);
+	if (rc != 0 || !*skip)
+		return rc;
+
+	D_DEBUG(DB_EPC, DF_UOID " stripe %lu has update newer than " DF_X64 ", skip\n",
+		DP_UOID(entry->ae_oid), entry->ae_cur_stripe.as_stripenum,
+		agg_param->ap_epr.epr_hi);
+	agg_param->ap_min_unagg_eph =
+	    min(agg_param->ap_min_unagg_eph, entry->ae_cur_stripe.as_lo_epoch);
+	return 0;
+}
+
 /* Process the prior stripe. Invoked when the iterator has moved to the first
  * extent in the subsequent.
  */
@@ -1935,6 +2105,7 @@ agg_process_stripe(struct ec_agg_param *agg_param, struct ec_agg_entry *entry)
 	struct vos_iter_anchors	anchors = { 0 };
 	bool			update_vos = true;
 	bool			write_parity = true;
+	bool                    skip         = false;
 	int			rc = 0;
 
 	/* avoid race between EC aggregation and rebuild scanner */
@@ -1992,7 +2163,12 @@ agg_process_stripe(struct ec_agg_param *agg_param, struct ec_agg_entry *entry)
 	 */
 	if (ec_age_stripe_full(entry, ec_age_with_parity(entry))) {
 		if (entry->ae_is_leader) {
-			rc = agg_encode_local_parity(entry);
+			/* no parity below a newer update of the stripe */
+			rc = agg_stripe_skip_newer(agg_param, entry, &skip);
+			if (rc == 0 && !skip)
+				rc = agg_encode_local_parity(entry);
+			else
+				update_vos = false;
 		} else {
 			update_vos = false;
 			agg_param->ap_min_unagg_eph = min(agg_param->ap_min_unagg_eph,
@@ -2011,6 +2187,15 @@ agg_process_stripe(struct ec_agg_param *agg_param, struct ec_agg_entry *entry)
 		update_vos = false;
 		agg_param->ap_min_unagg_eph = min(agg_param->ap_min_unagg_eph,
 						  entry->ae_cur_stripe.as_lo_epoch);
+		goto out;
+	}
+
+	/* The parity is going to be updated for the newer partial replicas or holes: same as
+	 * above, not below a newer update of the stripe.
+	 */
+	rc = agg_stripe_skip_newer(agg_param, entry, &skip);
+	if (rc != 0 || skip) {
+		update_vos = false;
 		goto out;
 	}
 
@@ -2356,6 +2541,8 @@ agg_akey(daos_handle_t ih, vos_iter_entry_t *entry,
 	}
 	agg_entry->ae_akey = entry->ie_key;
 	agg_entry->ae_thdl = ih;
+	agg_entry->ae_newer_checked = 0;
+	agg_entry->ae_no_newer      = 0;
 
 	return 0;
 }
@@ -2483,15 +2670,22 @@ agg_filter(daos_handle_t ih, vos_iter_desc_t *desc, void *cb_arg, unsigned int *
 	}
 
 check:
-	if (desc->id_agg_write <= agg_param->ap_filter_eph) {
+	/* An object is left out by the epoch of its latest write, a key of an object which passed
+	 * by the write timestamp cache if that can be relied on, see VOS_IT_AGG_LAST_WRITE.
+	 */
+	if (desc->id_type == VOS_ITER_OBJ
+		? ec_agg_range_skip_obj(&agg_param->ap_range, desc->id_agg_write)
+		: ec_agg_range_skip_key(&agg_param->ap_range, desc->id_agg_write)) {
 		if (desc->id_type == VOS_ITER_OBJ)
-			D_DEBUG(DB_EPC, "Skip oid:"DF_UOID" agg_epoch="DF_X64" filter="DF_X64"\n",
+			D_DEBUG(DB_EPC,
+				"Skip oid:" DF_UOID " last write=" DF_X64 " filter=" DF_X64 "\n",
 				DP_UOID(desc->id_oid), desc->id_agg_write,
-				agg_param->ap_filter_eph);
+				agg_param->ap_range.ar_filter_eph);
 		else
-			D_DEBUG(DB_EPC, "Skip key:"DF_KEY" agg_epoch="DF_X64" filter="DF_X64"\n",
+			D_DEBUG(DB_EPC,
+				"Skip key:" DF_KEY " last write=" DF_X64 " filter=" DF_X64 "\n",
 				DP_KEY(&desc->id_key), desc->id_agg_write,
-				agg_param->ap_filter_eph);
+				agg_param->ap_range.ar_filter_eph);
 		agg_param->ap_credits += EC_AGG_FILTER_CREDITS;
 		*acts = VOS_ITER_CB_SKIP;
 		goto done;
@@ -2531,6 +2725,7 @@ ec_agg_object(daos_handle_t ih, vos_iter_entry_t *entry, struct ec_agg_param *ag
 	struct pl_map		*map;
 	struct daos_oclass_attr  oca;
 	struct cont_props	 props;
+	struct pl_obj_shard     *shard;
 	uint32_t                 shard_nr;
 	int			 rc = 0;
 
@@ -2557,6 +2752,24 @@ ec_agg_object(daos_handle_t ih, vos_iter_entry_t *entry, struct ec_agg_param *ag
 	agg_param->ap_credits += min(512, roundup(shard_nr, 32) / 32);
 	rc = pl_obj_place(map, agg_entry->ae_oid.id_layout_ver, &md, DAOS_OO_RO, NULL,
 			  &agg_entry->ae_obj_layout);
+	if (rc != 0)
+		goto out;
+
+	/*
+	 * Skip a stale shard, i.e. not placed on this target:
+	 * - during reintegration, peer updates still go to the old shard, newer than the reclaim
+	 *   epoch, so reclaim leaves them;
+	 * - the leader never aggregates the old shard, so its replicas are found unaggregated in
+	 *   every round and keep ap_min_unagg_eph, i.e. the EC aggregation epoch, below them.
+	 */
+	shard = pl_obj_get_shard(agg_entry->ae_obj_layout, entry->ie_oid.id_shard);
+	if (shard->po_target == -1 || shard->po_shard != entry->ie_oid.id_shard ||
+	    shard->po_rank != dss_self_rank() ||
+	    shard->po_index != dss_get_module_info()->dmi_tgt_id) {
+		D_DEBUG(DB_EPC, "Skip oid:" DF_UOID " stale shard not in layout\n",
+			DP_UOID(entry->ie_oid));
+		*acts |= VOS_ITER_CB_SKIP;
+	}
 
 out:
 	if (map != NULL)
@@ -2708,6 +2921,7 @@ ec_agg_param_init(struct ds_cont_child *cont, struct agg_param *param)
 	info->api_pool = cont->sc_pool->spc_pool;
 
 	agg_param->ap_cont              = cont;
+	agg_param->ap_start_eph         = d_hlc_get();
 	agg_param->ap_cont_handle	= cont->sc_hdl;
 	agg_param->ap_yield_func	= agg_rate_ctl;
 	agg_param->ap_yield_arg		= param;
@@ -2766,7 +2980,8 @@ cont_ec_aggregate_cb(struct ds_cont_child *cont, daos_epoch_range_t *epr,
 	struct dtx_id		 dti = { 0 };
 	struct dtx_epoch	 epoch = { 0 };
 	daos_unit_oid_t		 oid = { 0 };
-	uint64_t                  ec_agg_eph;
+	struct ec_agg_range      *range = &ec_agg_param->ap_range;
+	daos_epoch_t              report;
 	int			 blocks = 0;
 	int			 rc = 0;
 
@@ -2787,7 +3002,7 @@ cont_ec_aggregate_cb(struct ds_cont_child *cont, daos_epoch_range_t *epr,
 	if (!cont->sc_ec_agg_eph_valid) {
 		D_DEBUG(DB_EPC, DF_CONT ": pause EC aggregation for sc_ec_agg_eph_boundary.\n",
 			DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid));
-		return 0;
+		return ec_agg_range_no_boundary(flags & VOS_AGG_FL_FORCE_SCAN);
 	}
 
 	if (cont->sc_ec_agg_eph == 0) {
@@ -2797,38 +3012,33 @@ cont_ec_aggregate_cb(struct ds_cont_child *cont, daos_epoch_range_t *epr,
 		cont->sc_ec_agg_eph = cont->sc_ec_agg_eph_boundary;
 	}
 
-	if (cont->sc_ec_update_timestamp == 0) {
-		vos_cont_info_t info;
-
-		/* load the timestamp of the last write that can be aggregated from VOS */
-		vos_cont_query(ec_agg_param->ap_cont_handle, &info);
-		cont->sc_ec_update_timestamp = info.ci_agg_write;
-	}
-
-	ec_agg_eph                     = cont->sc_ec_agg_eph;
+	/* The timestamp which VOS stores for the writes which need aggregation is not used: it is
+	 * not maintained for every write, and zero does not mean "nothing to aggregate".
+	 */
 	ec_agg_param->ap_min_unagg_eph = DAOS_EPOCH_MAX;
-	if (flags & VOS_AGG_FL_FORCE_SCAN) {
-		/** We don't want to use the latest container aggregation epoch for the filter
-		 *  in this case.   We instead use the lower bound of the epoch range.
-		 */
-		ec_agg_param->ap_filter_eph = epr->epr_lo;
-	} else {
-		ec_agg_param->ap_filter_eph = MAX(epr->epr_lo, cont->sc_ec_agg_eph);
-	}
-
-	if (ec_agg_param->ap_filter_eph != 0 &&
-	    ec_agg_param->ap_filter_eph >= cont->sc_ec_update_timestamp) {
+	switch (ec_agg_range_begin(range, epr, flags & VOS_AGG_FL_FORCE_SCAN, cont->sc_ec_agg_eph,
+				   cont->sc_pool->spc_map_version, cont->sc_ec_nontx_timestamp,
+				   cont->sc_ec_update_timestamp)) {
+	case EC_AGG_RANGE_SKIP:
+		D_DEBUG(DB_EPC,
+			DF_CONT " range " DF_X64 "-" DF_X64 " does not continue " DF_X64 "\n",
+			DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), epr->epr_lo, epr->epr_hi,
+			cont->sc_ec_agg_eph);
+		return 0;
+	case EC_AGG_RANGE_IDLE:
 		D_DEBUG(DB_EPC, DF_CONT " skip EC agg " DF_U64 ">= " DF_U64 "\n",
-			DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), ec_agg_param->ap_filter_eph,
+			DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), range->ar_filter_eph,
 			cont->sc_ec_update_timestamp);
 		goto update_hae;
+	default:
+		break;
 	}
 
 	iter_param.ip_hdl		= cont->sc_hdl;
 	iter_param.ip_epr.epr_lo	= epr->epr_lo;
 	iter_param.ip_epr.epr_hi	= epr->epr_hi;
 	iter_param.ip_epc_expr		= VOS_IT_EPC_RR;
-	iter_param.ip_flags             = VOS_IT_RECX_VISIBLE | VOS_IT_FOR_AGG;
+	iter_param.ip_flags = VOS_IT_RECX_VISIBLE | VOS_IT_FOR_AGG | VOS_IT_AGG_LAST_WRITE;
 	iter_param.ip_recx.rx_idx	= 0ULL;
 	iter_param.ip_recx.rx_nr	= ~PARITY_INDICATOR;
 	iter_param.ip_filter_cb		= agg_filter;
@@ -2894,30 +3104,35 @@ update_hae:
 		/* If pool map updated during this round of aggregation, the sc_ec_agg_eph
 		 * possibly be reset by ds_cont_child_reset_ec_agg_eph_all().
 		 * For that case should not bump local sc_ec_agg_eph and rescan from the reset
-		 * value (sc_ec_agg_eph_boundary).
+		 * value (sc_ec_agg_eph_boundary): end the round, the next one selects its ranges
+		 * by the new epoch.
 		 */
-		if (cont->sc_ec_agg_eph != ec_agg_eph) {
-			D_INFO(DF_CONT " sc_ec_agg_eph changed from " DF_X64 " to " DF_X64
-				       " don't bump EC aggregation epoch",
-			       DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), ec_agg_eph,
-			       cont->sc_ec_agg_eph);
+		rc =
+		    ec_agg_range_end(range, cont->sc_pool->spc_map_version,
+				     ec_agg_param->ap_min_unagg_eph, &cont->sc_ec_agg_eph, &report);
+		if (rc == EC_AGG_RANGE_VOID) {
+			D_INFO(
+			    DF_CONT " sc_ec_agg_eph " DF_X64 " -> " DF_X64 ", map version %u -> %u,"
+				    " don't bump EC aggregation epoch",
+			    DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), range->ar_agg_eph,
+			    cont->sc_ec_agg_eph, range->ar_map_ver, cont->sc_pool->spc_map_version);
 			return rc;
 		}
 
-		cont->sc_ec_agg_eph = max(cont->sc_ec_agg_eph, epr->epr_hi);
 		if (!cont->sc_stopping && cont->sc_query_ec_agg_eph) {
-			uint64_t orig, cur, cur_eph;
+			uint64_t orig, cur;
 
-			cur_eph = min(ec_agg_param->ap_min_unagg_eph, cont->sc_ec_agg_eph);
 			orig = d_hlc2sec(*cont->sc_query_ec_agg_eph);
-			cur     = d_hlc2sec(cur_eph);
-			if (orig && cur > orig && (cur - orig) >= 600)
+			cur  = d_hlc2sec(report);
+			/* a forced scan reports its ranges one by one, from the snapshots */
+			if (orig && cur > orig && (cur - orig) >= 600 &&
+			    !(flags & VOS_AGG_FL_FORCE_SCAN))
 				D_WARN(DF_CONT" Sluggish EC boundary bumping: "
 				       ""DF_U64" -> "DF_U64", gap:"DF_U64"\n",
 				       DP_CONT(cont->sc_pool_uuid, cont->sc_uuid),
 				       orig, cur, cur - orig);
 
-			*cont->sc_query_ec_agg_eph = cur_eph;
+			*cont->sc_query_ec_agg_eph = report;
 		}
 	}
 

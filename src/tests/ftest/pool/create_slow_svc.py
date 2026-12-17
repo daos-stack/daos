@@ -298,7 +298,7 @@ class PoolCreateSlowSvc(TestWithServers):
 
         :avocado: tags=all,daily_regression
         :avocado: tags=vm
-        :avocado: tags=pool,pool_create,fault_injection
+        :avocado: tags=pool,pool_create,fault_injection,faults
         :avocado: tags=PoolCreateSlowSvc,test_pool_create_slow_svc
         """
         delay_ms = self.params.get("create_rsvc_delay_ms", "/run/slow_svc/*")
@@ -323,7 +323,7 @@ class PoolCreateSlowSvc(TestWithServers):
 
         :avocado: tags=all,daily_regression
         :avocado: tags=vm
-        :avocado: tags=pool,pool_create,fault_injection
+        :avocado: tags=pool,pool_create,fault_injection,faults
         :avocado: tags=PoolCreateSlowSvc,test_pool_create_slow_svc_retry
         """
         delay_ms = self.params.get("create_rsvc_delay_ms", "/run/slow_svc_retry/*")
@@ -346,7 +346,7 @@ class PoolCreateSlowSvc(TestWithServers):
 
         :avocado: tags=all,daily_regression
         :avocado: tags=vm
-        :avocado: tags=pool,pool_create,fault_injection
+        :avocado: tags=pool,pool_create,fault_injection,faults
         :avocado: tags=PoolCreateSlowSvc,test_pool_create_slow_svc_slow_destroy
         """
         create_rsvc_delay_ms = self.params.get("create_rsvc_delay_ms",
@@ -375,7 +375,7 @@ class PoolCreateSlowSvc(TestWithServers):
 
         :avocado: tags=all,daily_regression
         :avocado: tags=vm
-        :avocado: tags=pool,pool_create,fault_injection
+        :avocado: tags=pool,pool_create,fault_injection,faults
         :avocado: tags=PoolCreateSlowSvc,test_pool_create_slow_svc_retry_timeout
         """
         create_rsvc_delay_ms = self.params.get("create_rsvc_delay_ms",

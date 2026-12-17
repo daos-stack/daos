@@ -120,6 +120,12 @@ struct pool_component {
 	uint32_t	co_nr;
 };
 
+static inline bool
+pool_dtx_leader_candidate_status(uint32_t status)
+{
+	return status == PO_COMP_ST_UPIN || status == PO_COMP_ST_DRAIN;
+}
+
 /**
  * True if the DOWNOUT component was inserted as DOWNOUT at pool creation and never
  * successfully reintegrated. Signature is `co_fseq == co_ver`: real DOWNOUT goes through
@@ -354,6 +360,11 @@ int pool_map_find_failed_tgts(struct pool_map *map, struct pool_target **tgt_pp,
 			      unsigned int *tgt_cnt);
 int pool_map_find_upin_tgts(struct pool_map *map, struct pool_target **tgt_pp,
 			  unsigned int *tgt_cnt);
+uint32_t
+pool_target_event_ver(struct pool_target *tgt);
+int
+pool_map_find_rebuild_done_tgts(struct pool_map *map, uint32_t ver, uint32_t states, uint32_t *nr,
+				struct pool_target_id_list *ids);
 int pool_map_update_failed_cnt(struct pool_map *map);
 int pool_map_find_targets_on_ranks(struct pool_map *map,
 				   d_rank_list_t *rank_list,

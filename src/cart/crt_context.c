@@ -255,7 +255,7 @@ crt_context_provider_create(crt_context_t *crt_ctx, crt_provider_t provider, boo
 	size_t			uri_len = CRT_ADDR_STR_MAX_LEN;
 	int			ctx_idx;
 	int			max_ctx_num;
-	d_list_t		*ctx_list;
+	d_list_t                *ctx_list;
 
 	if (crt_ctx == NULL) {
 		D_ERROR("invalid parameter of NULL crt_ctx.\n");
@@ -310,6 +310,15 @@ crt_context_provider_create(crt_context_t *crt_ctx, crt_provider_t provider, boo
 
 	ctx_list = crt_provider_get_ctx_list(primary, provider);
 	d_list_add_tail(&ctx->cc_link, ctx_list);
+
+	/* record ctx_idx=0 classes for either primary or secondary providers */
+	if (ctx_idx == 0) {
+		struct crt_prov_gdata *prov_data;
+
+		prov_data = HG_Class_get_data(ctx->cc_hg_ctx.chc_hgcla);
+		D_ASSERT(prov_data != NULL);
+		prov_data->cpg_bulk_hg_class = ctx->cc_hg_ctx.chc_hgcla;
+	}
 
 	D_RWLOCK_UNLOCK(&crt_gdata.cg_rwlock);
 
@@ -442,6 +451,11 @@ crt_context_create_secondary(crt_context_t *crt_ctx, int idx)
 {
 	crt_provider_t sec_prov;
 
+	if (!crt_is_service() || idx != 0) {
+		D_ERROR("Secondary contexts require a server and provider index 0\n");
+		return -DER_INVAL;
+	}
+
 	if (crt_gdata.cg_secondary_provs == NULL) {
 		D_ERROR("Secondary provider not initialized\n");
 		return -DER_INVAL;
@@ -513,7 +527,7 @@ crt_rpc_complete_and_unlock(struct crt_rpc_priv *rpc_priv, int rc)
 	cbinfo.cci_rc  = rc;
 
 	if (cbinfo.cci_rc == 0)
-		cbinfo.cci_rc = rpc_priv->crp_reply_hdr.cch_rc;
+		cbinfo.cci_rc = rpc_priv->crp_reply_hdr.crh_status;
 
 	if (cbinfo.cci_rc != 0)
 		RPC_CWARN(crt_quiet_error(cbinfo.cci_rc), DB_NET, rpc_priv, "failed, " DF_RC "\n",
@@ -852,6 +866,20 @@ crt_context_destroy(crt_context_t crt_ctx, int force)
 
 	provider = ctx->cc_hg_ctx.chc_provider;
 
+	if (ctx->cc_hg_ctx.chc_hgcla != NULL && !ctx->cc_hg_ctx.chc_shared_hg_class) {
+		struct crt_prov_gdata *prov_data;
+
+		prov_data = HG_Class_get_data(ctx->cc_hg_ctx.chc_hgcla);
+		if (prov_data != NULL) {
+			D_RWLOCK_WRLOCK(&crt_gdata.cg_rwlock);
+
+			if (prov_data->cpg_bulk_hg_class == ctx->cc_hg_ctx.chc_hgcla)
+				prov_data->cpg_bulk_hg_class = NULL;
+
+			D_RWLOCK_UNLOCK(&crt_gdata.cg_rwlock);
+		}
+	}
+
 	rc = crt_hg_ctx_fini(&ctx->cc_hg_ctx);
 	if (rc) {
 		D_ERROR("crt_hg_ctx_fini failed() rc: " DF_RC "\n", DP_RC(rc));
@@ -1051,8 +1079,7 @@ crt_req_timeout_track(struct crt_rpc_priv *rpc_priv)
 	if (rpc_priv->crp_in_binheap == 1)
 		D_GOTO(out, rc = 0);
 
-	/* Set the deadline as RPC is starting to be tracked */
-	rpc_priv->crp_deadline_sec = crt_timeout_to_deadline(rpc_priv->crp_timeout_sec);
+	rpc_priv->crp_deadline_sec = d_timeout_to_deadline(rpc_priv->crp_timeout_sec);
 
 	/* add to binheap for timeout tracking */
 	RPC_ADDREF(rpc_priv); /* decref in crt_req_timeout_untrack */
@@ -1274,19 +1301,23 @@ crt_context_timeout_check(struct crt_context *crt_ctx)
 		if (!print_once) {
 			print_once = true;
 
-			RPC_WARN(rpc_priv,
-				 "ctx_id %d, (status: %#x) timed out (%d seconds) [deadline: %d], "
-				 "target (%d:%d)\n",
-				 crt_ctx->cc_idx, rpc_priv->crp_state, rpc_priv->crp_timeout_sec,
-				 rpc_priv->crp_deadline_sec, rpc_priv->crp_pub.cr_ep.ep_rank,
-				 rpc_priv->crp_pub.cr_ep.ep_tag);
+			RPC_WARN(
+			    rpc_priv,
+			    "ctx_id %d, (status: %#x) timed out (%d seconds) [deadline_sec: " DF_U64
+			    "], "
+			    "target (%d:%d)\n",
+			    crt_ctx->cc_idx, rpc_priv->crp_state, rpc_priv->crp_timeout_sec,
+			    rpc_priv->crp_deadline_sec, rpc_priv->crp_pub.cr_ep.ep_rank,
+			    rpc_priv->crp_pub.cr_ep.ep_tag);
 		} else {
-			RPC_INFO(rpc_priv,
-				 "ctx_id %d, (status: %#x) timed out (%d seconds) [deadline: %d], "
-				 "target (%d:%d)\n",
-				 crt_ctx->cc_idx, rpc_priv->crp_state, rpc_priv->crp_timeout_sec,
-				 rpc_priv->crp_deadline_sec, rpc_priv->crp_pub.cr_ep.ep_rank,
-				 rpc_priv->crp_pub.cr_ep.ep_tag);
+			RPC_INFO(
+			    rpc_priv,
+			    "ctx_id %d, (status: %#x) timed out (%d seconds) [deadline_sec: " DF_U64
+			    "], "
+			    "target (%d:%d)\n",
+			    crt_ctx->cc_idx, rpc_priv->crp_state, rpc_priv->crp_timeout_sec,
+			    rpc_priv->crp_deadline_sec, rpc_priv->crp_pub.cr_ep.ep_rank,
+			    rpc_priv->crp_pub.cr_ep.ep_tag);
 		}
 
 		crt_req_timeout_hdlr(rpc_priv);

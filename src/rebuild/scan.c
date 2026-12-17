@@ -34,6 +34,8 @@
 #define REBUILD_SEND_BATCH_MIN         (REBUILD_SEND_LIMIT / 4)
 /* Maximum seconds to wait for a batch to fill before flushing anyway. */
 #define REBUILD_SEND_BATCH_TIMEOUT_SEC 1
+/* Max time FAIL_RECLAIM waits for reintegration pre-discard before giving up */
+#define REBUILD_DISCARD_WAIT_MAX_SECS  600
 
 struct rebuild_send_arg {
 	struct rebuild_tgt_pool_tracker *rpt;
@@ -1066,6 +1068,8 @@ next:
 	if (unlikely(cont_child->sc_dtx_delay_reset == 1)) {
 		stop_dtx_reindex_ult(cont_child, true);
 		vos_dtx_cache_reset(cont_child->sc_hdl, false);
+		cont_child->sc_dtx_delay_reset = 0;
+		cont_child->sc_dtx_indexed     = 0;
 	}
 
 	cont_child->sc_rebuilding = 1;
@@ -1124,6 +1128,10 @@ next:
 	param.ip_epr.epr_lo = 0;
 	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
 	param.ip_flags = VOS_IT_FOR_MIGRATION;
+	/* Upgrade cleanup must also visit obsolete layout entries beyond the reclaim epoch. */
+	if (rpt->rt_new_layout_ver == 0 &&
+	    (rpt->rt_rebuild_op == RB_OP_RECLAIM || rpt->rt_rebuild_op == RB_OP_FAIL_RECLAIM))
+		param.ip_epr.epr_hi = rpt->rt_reclaim_epoch;
 	uuid_copy(arg->co_uuid, entry->ie_couuid);
 	arg->snapshot_cnt = snapshot_cnt;
 	arg->cont_child = cont_child;
@@ -1215,8 +1223,6 @@ rebuild_scanner(void *data)
 	if (child == NULL)
 		D_GOTO(out, rc = -DER_NONEXIST);
 
-	ds_cont_child_wait_ec_agg_pause(child, rebuild_wait_ec_pause);
-
 	/* There maybe orphan DTX entries after DTX resync, let's cleanup before rebuild scan. */
 	rc = dtx_cleanup_orphan(rpt->rt_pool_uuid, rpt->rt_pool->sp_dtx_resync_version);
 	if (rc != 0)
@@ -1295,6 +1301,31 @@ out:
 	return rc;
 }
 
+static bool
+rebuild_discard_wait_stop(void *arg)
+{
+	struct rebuild_tgt_pool_tracker *rpt = arg;
+
+	return rpt->rt_abort || rpt->rt_finishing || rpt->rt_global_done;
+}
+
+static int
+rebuild_ec_agg_pause(void *data)
+{
+	struct rebuild_tgt_pool_tracker *rpt = data;
+	struct ds_pool_child            *child;
+	int                              rc;
+
+	child = ds_pool_child_lookup(rpt->rt_pool_uuid);
+	if (child == NULL)
+		return -DER_NONEXIST;
+
+	/* -DER_TIMEDOUT fails this rebuild, which is retried after fail reclaim */
+	rc = ds_cont_child_wait_ec_agg_pause(child, rebuild_wait_ec_pause);
+	ds_pool_child_put(child);
+	return rc;
+}
+
 /**
  * Wait for pool map and setup global status, then spawn scanners for all
  * service xsteams
@@ -1306,20 +1337,33 @@ rebuild_scan_leader(void *data)
 	struct rebuild_pool_tls         *tls;
 	int                              rc;
 
-	if (rpt->rt_pool->sp_gl_dtx_resync_version >= rpt->rt_rebuild_ver) {
-		D_DEBUG(DB_REBUILD, DF_RB " sp_gl_dtx_resync_version %d exceed rt_rebuild_ver %d.",
-			DP_RB_RPT(rpt), rpt->rt_pool->sp_gl_dtx_resync_version,
-			rpt->rt_rebuild_ver);
-		if (rpt->rt_global_dtx_resync_version < rpt->rt_pool->sp_gl_dtx_resync_version)
-			rpt->rt_global_dtx_resync_version = rpt->rt_pool->sp_gl_dtx_resync_version;
-		goto do_scan;
-	} else {
-		D_DEBUG(DB_REBUILD, DF_RB " check resync %u/%u < %u\n", DP_RB_RPT(rpt),
-			rpt->rt_pool->sp_dtx_resync_version, rpt->rt_global_dtx_resync_version,
-			rpt->rt_rebuild_ver);
+	/*
+	 * Pause EC aggregation locally. The DTX resync version is reported to the leader only
+	 * after rt_ec_paused is set, so the global DTX resync wait below is also the global
+	 * EC aggregation pause barrier.
+	 */
+	rc = ds_pool_thread_collective(rpt->rt_pool_uuid,
+				       PO_COMP_ST_NEW | PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT,
+				       rebuild_ec_agg_pause, rpt, 0);
+	if (rc) {
+		DL_ERROR(rc, DF_RB " failed to pause EC aggregation", DP_RB_RPT(rpt));
+		D_GOTO(out, rc);
 	}
 
-	/* Wait for dtx resync to finish */
+	/* Test only: delay reporting local EC pause to hold the global barrier */
+	while (daos_fail_check(DAOS_REBUILD_EC_PAUSE_HANG) && !rpt->rt_abort && !rpt->rt_finishing)
+		dss_sleep(1000);
+	rpt->rt_ec_paused = 1;
+
+	D_DEBUG(DB_REBUILD, DF_RB " check resync %u/%u < %u\n", DP_RB_RPT(rpt),
+		rpt->rt_pool->sp_dtx_resync_version, rpt->rt_global_dtx_resync_version,
+		rpt->rt_rebuild_ver);
+
+	/*
+	 * Wait for dtx resync to finish and EC aggregation to be paused on all engines. Do not
+	 * skip it based on a previous rebuild's result, which does not cover the EC aggregation
+	 * pause of this rebuild.
+	 */
 	while (rpt->rt_global_dtx_resync_version < rpt->rt_rebuild_ver) {
 		if (!rpt->rt_abort && !rpt->rt_finishing) {
 			ABT_mutex_lock(rpt->rt_lock);
@@ -1335,13 +1379,27 @@ rebuild_scan_leader(void *data)
 			D_GOTO(out, rc = -DER_SHUTDOWN);
 		}
 	}
-	if (rpt->rt_pool->sp_gl_dtx_resync_version < rpt->rt_global_dtx_resync_version) {
-		rpt->rt_pool->sp_gl_dtx_resync_version = rpt->rt_global_dtx_resync_version;
-		D_INFO(DF_RB " update sp_gl_dtx_resync_version to %d", DP_RB_RPT(rpt),
-		       rpt->rt_pool->sp_gl_dtx_resync_version);
+	/*
+	 * Reintegration pre-discard runs independently of the rebuild task and can outlive
+	 * an admin stop. The stopped reintegration targets stay UP and FAIL_RECLAIM scans
+	 * them, so it must wait before starting another discard on them.
+	 */
+	if (rpt->rt_rebuild_op == RB_OP_FAIL_RECLAIM) {
+		uint32_t wait_secs = 0;
+
+		rc = ds_pool_wait_discard(rpt->rt_pool, REBUILD_DISCARD_WAIT_MAX_SECS, false,
+					  rebuild_discard_wait_stop, rpt, &wait_secs);
+		if (rc != 0) {
+			DL_ERROR(rc, DF_RB " wait for reintegration discard failed after %u secs",
+				 DP_RB_RPT(rpt), wait_secs);
+			D_GOTO(out, rc);
+		}
+		if (wait_secs > 0)
+			D_INFO(DF_RB " reintegration discard finished after %u seconds, "
+				     "start fail reclaim scan\n",
+			       DP_RB_RPT(rpt), wait_secs);
 	}
 
-do_scan:
 	D_INFO(DF_RB " scan collective begin\n", DP_RB_RPT(rpt));
 	rc = ds_pool_thread_collective(rpt->rt_pool_uuid, PO_COMP_ST_NEW | PO_COMP_ST_DOWN |
 				       PO_COMP_ST_DOWNOUT, rebuild_scanner, rpt,

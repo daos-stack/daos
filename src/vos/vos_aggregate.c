@@ -2607,9 +2607,10 @@ aggregate_enter(struct vos_container *cont, int agg_mode, daos_epoch_range_t *ep
 		break;
 	case AGG_MODE_OBJ_DISCARD:
 		/** Theoretically, this could overlap with vos_discard as well
-		 * as aggregation but it makes the logic in vos_obj_hold more
-		 * complicated so defer for now and just disallow it. We can
-		 * conflict with aggregation, however without issues.
+		 * but it makes the logic in vos_obj_hold more complicated so
+		 * defer for now and just disallow it. It can overlap with
+		 * aggregation, conflicts on the same object are excluded by
+		 * vos_obj_hold() with VOS_OBJ_DISCARD/VOS_OBJ_AGGREGATE.
 		 */
 		if (cont->vc_in_discard) {
 			D_ERROR(DF_CONT ": Already in discard epr[" DF_U64 ", " DF_U64 "]\n",

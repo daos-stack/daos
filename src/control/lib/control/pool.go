@@ -206,7 +206,7 @@ func (r *poolRequest) canRetry(reqErr error, try uint) bool {
 		// These pool errors can be retried.
 		case daos.TimedOut, daos.GroupVersionMismatch,
 			daos.TryAgain, daos.OutOfGroup, daos.Unreachable,
-			daos.Excluded:
+			daos.Excluded, daos.MercuryError:
 			return true
 		default:
 			return false
@@ -1079,7 +1079,12 @@ func PoolExtend(ctx context.Context, rpcClient UnaryInvoker, req *PoolExtendReq)
 		return err
 	}
 
-	return errors.Wrap(ur.getMSError(), "pool extend failed")
+	err = ur.getMSError()
+	if errors.Cause(err) == daos.Exists {
+		err = errors.Wrap(err, "some ranks are already in the pool, specify only new ranks")
+	}
+
+	return errors.Wrap(err, "pool extend failed")
 }
 
 // Implements poolRankOpSig.

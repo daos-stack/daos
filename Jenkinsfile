@@ -679,23 +679,26 @@ pipeline {
                defaultValue: 'ci_fi_vm1',
                description: 'Label to use for Fault Injection (FI) tests')
         string(name: 'FUNCTIONAL_HARDWARE_MEDIUM_LABEL',
-               defaultValue: 'ci_nvme5',
+               defaultValue: 'nodes_5 && nvme && pmem && ofed',
                description: 'Label to use for the Functional Hardware Medium stages')
         string(name: 'FUNCTIONAL_HARDWARE_MEDIUM_MD_ON_SSD_LABEL',
-               defaultValue: 'ci_nvme5 || ci_nvme5_only',
+               defaultValue: 'nodes_5 && nvme && ofed',
                description: 'Label to use for the Functional Hardware Medium MD on SSD stage')
         string(name: 'FUNCTIONAL_HARDWARE_MEDIUM_PROVIDER_LABEL',
-               defaultValue: 'ci_ofed5',
+               defaultValue: 'nodes_5 && nvme && pmem && ofed',
                description: 'Label to use for 5 node Functional Hardware Medium Provider stages')
         string(name: 'FUNCTIONAL_HARDWARE_MEDIUM_PROVIDER_MD_ON_SSD_LABEL',
-               defaultValue: 'ci_ofed5 || ci_nvme5_only',
+               defaultValue: 'nodes_5 && nvme && ofed',
                description: 'Label to use for the Functional Hardware Medium Provider MD on SSD stage')
         string(name: 'FUNCTIONAL_HARDWARE_MEDIUM_VMD_LABEL',
-               defaultValue: 'ci_vmd5',
+               defaultValue: 'nodes_5 && vmd',
                description: 'Label to use for the Functional Hardware Medium VMD stage')
         string(name: 'FUNCTIONAL_HARDWARE_LARGE_LABEL',
-               defaultValue: 'ci_nvme9',
-               description: 'Label to use for 9 node Functional Hardware Large (MD on SSD) stages')
+               defaultValue: 'nodes_9 && pmem && nvme && ofed',
+               description: 'Label to use for 9 node Functional Hardware Large stages')
+        string(name: 'FUNCTIONAL_HARDWARE_LARGE_MD_ON_SSD_LABEL',
+               defaultValue: 'nodes_9 && nvme && ofed',
+               description: 'Label to use for 9 node Functional Hardware Large MD on SSD stages')
         string(name: 'FUNCTIONAL_CLUSTER_BOX_MEDIUM_LABEL',
                defaultValue: 'cluster_box',
                description: 'Label to use for the Functional Cluster Box stages')
@@ -739,21 +742,6 @@ pipeline {
                         script {
                             env.RELEASE_BRANCH = releaseBranch()
                             echo 'Release branch == ' + env.RELEASE_BRANCH
-                        }
-                    }
-                }
-                stage('Branch name check') {
-                    when { changeRequest() }
-                    steps {
-                        script {
-                            if (env.CHANGE_ID.toInteger() > 9742 && !env.CHANGE_BRANCH.contains('/')) {
-                                error('Your PR branch name does not follow the rules. Please rename it ' +
-                                      'according to the rules described here: ' +
-                                      'https://daosio.atlassian.net/l/cp/UP1sPTvc#branch_names.  ' +
-                                      'Once you have renamed your branch locally to match the ' +
-                                      'format, close this PR and open a new one using the newly renamed ' +
-                                      'local branch.')
-                            }
                         }
                     }
                 }
@@ -1071,6 +1059,10 @@ pipeline {
                         label cachedCommitPragma(pragma: 'VM1-label', def_val: params.CI_UNIT_VM1_LABEL)
                     }
                     steps {
+                        // Memcheck the valgrind-tagged build so the Go runtime's
+                        // valgrind client requests suppress the resident-runtime
+                        // noise from libdaos_control.so, like the NLT stage does.
+                        unstash 'opt-daos-valgrind'
                         job_step_update(
                             unitTest(timeout_time: 160,
                                      unstash_opt: true,
@@ -1097,6 +1089,8 @@ pipeline {
                         label params.CI_UNIT_VM1_NVME_LABEL
                     }
                     steps {
+                        // Memcheck the valgrind-tagged build (see 'Unit Test with memcheck').
+                        unstash 'opt-daos-valgrind'
                         job_step_update(
                             unitTest(timeout_time: 180,
                                      unstash_opt: true,

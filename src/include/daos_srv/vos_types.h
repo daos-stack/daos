@@ -97,8 +97,8 @@ enum vos_pool_open_flags {
 	VOS_POF_RDB = (1 << 4),
 	/** SYS DB pool */
 	VOS_POF_SYSDB = (1 << 5),
-	/** Open the pool for daos check query, that will bypass EXEL flags. */
-	VOS_POF_FOR_CHECK_QUERY = (1 << 6),
+	/** Open the pool for check (or under restricted mode), compatible with VOS_POF_EXCL. */
+	VOS_POF_FOR_CHECK = (1 << 6),
 	/** Open the pool for feature fetch/update, that will skip VEA load */
 	VOS_POF_FOR_FEATURE_FLAG = (1 << 7),
 	/** To identify this is a recreate operation. */
@@ -403,8 +403,14 @@ enum {
 	VOS_IT_FOR_AGG = (1 << 9),
 	/** Checking whether the target is aborted or not. */
 	VOS_IT_FOR_CHECK = (1 << 10),
+	/** The filter callback gets the epoch of the latest write as id_agg_write, rather than the
+	 *  stored timestamp of the writes which need aggregation, which is not maintained for
+	 *  every write. Object: vo_max_write. Key: the write timestamp cache, which a write
+	 *  without DTX does not update. DAOS_EPOCH_MAX if it is not known.
+	 */
+	VOS_IT_AGG_LAST_WRITE = (1 << 11),
 	/** Mask for all flags */
-	VOS_IT_MASK = (1 << 11) - 1,
+	VOS_IT_MASK = (1 << 12) - 1,
 };
 
 typedef struct {

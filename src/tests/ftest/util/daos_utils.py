@@ -518,7 +518,8 @@ class DaosCommand(DaosCommandBase):
         Args:
             pool (str): pool UUID or label
             cont (str): container UUID or label
-            properties (list): "name" field(s). Defaults to None.
+            properties (str or list, optional): name(s) of specific properties to get. Defaults to
+                None, which will get all properties.
 
         Returns:
             str: JSON that contains the command output.
@@ -647,8 +648,11 @@ class DaosCommand(DaosCommandBase):
         #   "error": null,
         #   "status": 0
         # }
-        props = list_to_str(properties, ',') if properties else None
-
+        props = None
+        if isinstance(properties, (list, tuple)):
+            props = list_to_str(properties, ',')
+        elif properties is not None:
+            props = str(properties)
         return self._get_json_result(("container", "get-prop"), pool=pool, cont=cont, prop=props)
 
     def container_set_owner(self, pool, cont, user=None, group=None, uid=None, gid=None,
@@ -909,13 +913,14 @@ class DaosCommand(DaosCommandBase):
             ("faults", "container"), pool=pool, cont=cont, location=location,
             sys_name=sys_name, path=path, rank=rank, frequency=frequency)
 
-    def faults_set_param(self, rank=None, frequency=None, location=None):
+    def faults_set_param(self, rank=None, frequency=None, location=None, value=None):
         """For 'daos faults set-param'
 
         Args:
             rank (str): Rank to inject fault on (default: all). Defaults to None.
             frequency (str): Fault injection frequency (default: once). Defaults to None.
             location (str): Fault injection location (default: none). Defaults to None.
+            value (str): Fault injection value (default: none). Defaults to None.
 
         Returns:
             dict: JSON output
@@ -924,7 +929,7 @@ class DaosCommand(DaosCommandBase):
             CommandFailure: if the command fails.
         """
         return self._get_json_result(
-            ("faults", "set-param"), rank=rank, frequency=frequency, location=location)
+            ("faults", "set-param"), rank=rank, frequency=frequency, location=location, value=value)
 
     def filesystem_copy(self, src, dst, preserve_props=None):
         """Copy a POSIX container or path to another POSIX container or path.
