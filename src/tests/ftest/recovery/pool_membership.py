@@ -93,7 +93,7 @@ class PoolMembershipTest(IorTestBase):
 
         :avocado: tags=all,daily_regression
         :avocado: tags=hw,medium
-        :avocado: tags=recovery,cat_recov,pool_membership
+        :avocado: tags=recovery,cat_recov,pool_membership,faults
         :avocado: tags=PoolMembershipTest,test_orphan_pool_shard
         """
         rank_to_mount = {}
