@@ -10,7 +10,7 @@ setup:
   start_servers_once: false
 
 server_config:
-  name: daos_server
+  name: daos_nvme_recovery
   engines_per_host: 2
   engines:
     0:
