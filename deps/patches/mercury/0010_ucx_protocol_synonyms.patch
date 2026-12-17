@@ -179,7 +179,7 @@ index 41c77c4..9d7ee88 100644
      const char *protocol_name =
          (na_info != NULL) ? na_info->protocol_name : NULL;
 diff --git a/src/na/na_ucx.c b/src/na/na_ucx.c
-index 96501b2..9a6c635 100644
+index 96501b2..64468fd 100644
 --- a/src/na/na_ucx.c
 +++ b/src/na/na_ucx.c
 @@ -331,6 +331,12 @@ na_ucs_log_level_to_string(enum hg_log_level level);
@@ -187,10 +187,10 @@ index 96501b2..9a6c635 100644
  na_ucs_status_to_na(ucs_status_t status);
  
 +/**
-+ * Generates protocol synonyms for verbose output.
++ * Generates protocol aliases for verbose output.
 + */
 +static na_return_t
-+na_ucx_add_protocol_synonyms( struct na_protocol_info **na_protocol_info_p,
++na_ucx_add_protocol_aliases(struct na_protocol_info **na_protocol_info_p,
 +    const char *orig_protocol_name);
  /**
   * Resolves transport aliases.
@@ -210,7 +210,7 @@ index 96501b2..9a6c635 100644
  
 +/*---------------------------------------------------------------------------*/
 +static na_return_t
-+na_ucx_add_protocol_synonyms(struct na_protocol_info **na_protocol_info_p,
++na_ucx_add_protocol_aliases(struct na_protocol_info **na_protocol_info_p,
 +     const char *orig_protocol_name)
 +{
 +    char tl_name[UCT_TL_NAME_MAX];
@@ -319,8 +319,8 @@ index 96501b2..9a6c635 100644
      *na_protocol_info_p = na_protocol_info;
  
 +    if (verbose && orig_protocol_name) {
-+        ret = na_ucx_add_protocol_synonyms(na_protocol_info_p, orig_protocol_name);
-+        NA_CHECK_SUBSYS_NA_ERROR(cls, error, ret, "Could not add synonyms");
++        ret = na_ucx_add_protocol_aliases(na_protocol_info_p, orig_protocol_name);
++        NA_CHECK_SUBSYS_NA_ERROR(cls, error, ret, "Could not add aliases");
 +	}
 +
      return NA_SUCCESS;
