@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2021-2024 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 // (C) Copyright 2025 Google LLC
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -534,6 +535,45 @@ func TestFlags_FsCheckFlag(t *testing.T) {
 				Set:   true,
 				Flags: 29,
 			},
+		},
+		"valid32": {
+			arg: "fix-hl",
+			expFlag: &FsCheckFlag{
+				Set:   true,
+				Flags: 32,
+			},
+		},
+		"valid33": {
+			arg: "print,fix-hl",
+			expFlag: &FsCheckFlag{
+				Set:   true,
+				Flags: 33,
+			},
+		},
+		"valid35": {
+			arg: "print,remove,fix-hl",
+			expFlag: &FsCheckFlag{
+				Set:   true,
+				Flags: 35,
+			},
+		},
+		"valid37": {
+			arg: "print,relink,fix-hl",
+			expFlag: &FsCheckFlag{
+				Set:   true,
+				Flags: 37,
+			},
+		},
+		"untrimmed, upper case fix-hl": {
+			arg: "print, FIX-HL ",
+			expFlag: &FsCheckFlag{
+				Set:   true,
+				Flags: 33,
+			},
+		},
+		"invalid fix_hl": {
+			arg:    "print,fix_hl",
+			expErr: errors.New("unknown filesystem check flags: \"print,fix_hl\""),
 		},
 		"untrimmed, upper case": {
 			arg: "print, VeRiFy,relink",

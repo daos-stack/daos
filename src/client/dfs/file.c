@@ -45,24 +45,15 @@ dfs_get_chunk_size(dfs_obj_t *obj, daos_size_t *chunk_size)
 	return 0;
 }
 
+/** write the chunk size field of the inode stored under @dkey in object @oh */
 static int
-set_chunk_size(dfs_t *dfs, dfs_obj_t *obj, daos_size_t csize)
+update_inode_csize(daos_handle_t oh, daos_key_t *dkey, daos_size_t csize)
 {
-	daos_handle_t oh;
-	d_sg_list_t   sgl;
-	d_iov_t       sg_iov;
-	daos_iod_t    iod;
-	daos_recx_t   recx;
-	daos_key_t    dkey;
-	int           rc, rc2;
-
-	/** Open parent object and fetch entry of obj from it */
-	rc = daos_obj_open(dfs->coh, obj->parent_oid, DAOS_OO_RW, &oh, NULL);
-	if (rc)
-		return daos_der2errno(rc);
-
-	/** set dkey as the entry name */
-	d_iov_set(&dkey, (void *)obj->name, strlen(obj->name));
+	d_sg_list_t sgl;
+	d_iov_t     sg_iov;
+	daos_iod_t  iod;
+	daos_recx_t recx;
+	int         rc;
 
 	/** set akey as the inode name */
 	d_iov_set(&iod.iod_name, INODE_AKEY_NAME, sizeof(INODE_AKEY_NAME) - 1);
@@ -79,17 +70,66 @@ set_chunk_size(dfs_t *dfs, dfs_obj_t *obj, daos_size_t csize)
 	sgl.sg_nr_out = 0;
 	sgl.sg_iovs   = &sg_iov;
 
-	rc = daos_obj_update(oh, DAOS_TX_NONE, DAOS_COND_DKEY_UPDATE, &dkey, 1, &iod, &sgl, NULL);
+	rc = daos_obj_update(oh, DAOS_TX_NONE, DAOS_COND_DKEY_UPDATE, dkey, 1, &iod, &sgl, NULL);
 	if (rc) {
 		D_ERROR("Failed to update chunk size: " DF_RC "\n", DP_RC(rc));
-		D_GOTO(out, rc = daos_der2errno(rc));
+		return daos_der2errno(rc);
 	}
+	return 0;
+}
 
-out:
+/** update the chunk size in the entry of obj */
+static int
+set_chunk_size(dfs_t *dfs, dfs_obj_t *obj, daos_size_t csize)
+{
+	daos_handle_t oh;
+	daos_key_t    dkey;
+	int           rc, rc2;
+
+	/** Open parent object and fetch entry of obj from it */
+	rc = daos_obj_open(dfs->coh, obj->parent_oid, DAOS_OO_RW, &oh, NULL);
+	if (rc)
+		return daos_der2errno(rc);
+
+	/** set dkey as the entry name */
+	d_iov_set(&dkey, (void *)obj->name, strlen(obj->name));
+	rc = update_inode_csize(oh, &dkey, csize);
+
 	rc2 = daos_obj_close(oh, NULL);
 	if (rc == 0)
 		rc = daos_der2errno(rc2);
 	return rc;
+}
+
+/*
+ * Update the chunk size in the GIT inode of a hardlinked file. Its other names keep the old chunk
+ * size in their entries until the DFS checker fixes hardlinks, which copies the GIT chunk size to
+ * every name.
+ */
+static int
+set_git_chunk_size(dfs_t *dfs, dfs_obj_t *obj, daos_size_t csize)
+{
+	struct dfs_entry entry = {0};
+	daos_key_t       dkey;
+	int              rc;
+
+	if (!daos_handle_is_valid(dfs->git_oh))
+		return ENOTSUP;
+
+	rc = git_fetch_entry(dfs->git_oh, DAOS_TX_NONE, &obj->oid, &entry, 0, NULL, NULL, NULL);
+	if (rc)
+		return rc;
+
+	d_iov_set(&dkey, &obj->oid, sizeof(obj->oid));
+	rc = update_inode_csize(dfs->git_oh, &dkey, csize);
+	if (rc)
+		return rc;
+
+	if (entry.link_cnt > 1)
+		D_PRINT("%s is one of " DF_U64 " names of the same file. Use daos fs check "
+			"--flags=fix-hl so that all names use the new chunk size\n",
+			obj->name, entry.link_cnt);
+	return 0;
 }
 
 int
@@ -134,6 +174,17 @@ dfs_file_update_chunk_size(dfs_t *dfs, dfs_obj_t *obj, daos_size_t csize)
 	rc = set_chunk_size(dfs, obj, csize);
 	if (rc)
 		return rc;
+
+	/*
+	 * If the file is a hardlink, update its GIT entry too, so that its other names pick up the
+	 * new chunk size when the DFS checker fixes hardlinks or new hardlinks are created later by
+	 * dfs.
+	 */
+	if (DFS_IS_HARDLINK(obj->mode)) {
+		rc = set_git_chunk_size(dfs, obj, csize);
+		if (rc)
+			return rc;
+	}
 
 	/* need to update the array handle chunk size */
 	rc = daos_array_update_chunk_size(obj->oh, csize);

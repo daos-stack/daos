@@ -358,7 +358,7 @@ func (cmd *fsGetAttrCmd) Execute(_ []string) error {
 type fsCheckCmd struct {
 	existingContainerCmd
 
-	FsckFlags FsCheckFlag `long:"flags" short:"f" description:"comma-separated flags: print, remove, relink, verify, evict"`
+	FsckFlags FsCheckFlag `long:"flags" short:"f" description:"comma-separated flags: print, remove, relink, verify, evict, fix-hl"`
 	DirName   string      `long:"dir-name" short:"n" description:"directory name under lost+found to store leaked oids (a timestamp dir would be created if this is not specified)"`
 }
 

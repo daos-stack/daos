@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2021-2024 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 // (C) Copyright 2025 Google LLC
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -264,6 +265,8 @@ func (f *FsCheckFlag) UnmarshalFlag(fv string) error {
 			f.Flags |= C.DFS_CHECK_RELINK
 		case "verify":
 			f.Flags |= C.DFS_CHECK_VERIFY
+		case "fix-hl":
+			f.Flags |= C.DFS_CHECK_FIX_HL
 		default:
 			return errors.Errorf("unknown filesystem check flags: %q", fv)
 		}

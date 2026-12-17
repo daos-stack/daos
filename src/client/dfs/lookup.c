@@ -627,6 +627,94 @@ dfs_lookup_rel(dfs_t *dfs, dfs_obj_t *parent, const char *name, int flags, dfs_o
 }
 
 int
+dfs_lookup_dentry(dfs_t *dfs, dfs_obj_t *parent, const char *name, int flags, dfs_obj_t **_obj)
+{
+	dfs_obj_t       *obj;
+	struct dfs_entry entry = {0};
+	bool             exists;
+	int              daos_mode;
+	size_t           len;
+	int              rc;
+
+	if (dfs == NULL || !dfs->mounted)
+		return EINVAL;
+	if (_obj == NULL)
+		return EINVAL;
+	if (parent == NULL)
+		parent = &dfs->root;
+	else if (!S_ISDIR(parent->mode))
+		return ENOTDIR;
+
+	rc = check_name(name, &len);
+	if (rc)
+		return rc;
+
+	daos_mode = get_daos_obj_mode(flags);
+	if (daos_mode == -1)
+		return EINVAL;
+
+	rc = fetch_entry(dfs->layout_v, parent->oh, dfs->th, name, len, true, &exists, &entry, 0,
+			 NULL, NULL, NULL);
+	if (rc)
+		return rc;
+	if (!exists)
+		return ENOENT;
+
+	D_ALLOC_PTR(obj);
+	if (obj == NULL) {
+		D_FREE(entry.value);
+		return ENOMEM;
+	}
+
+	strncpy(obj->name, name, len + 1);
+	oid_cp(&obj->parent_oid, parent->oid);
+	oid_cp(&obj->oid, entry.oid);
+	obj->mode  = entry.mode;
+	obj->dfs   = dfs;
+	obj->flags = flags;
+
+	switch (entry.mode & S_IFMT) {
+	case S_IFREG:
+		rc = daos_array_open_with_attr(
+		    dfs->coh, entry.oid, dfs->th, daos_mode, 1,
+		    entry.chunk_size ? entry.chunk_size : dfs->attr.da_chunk_size, &obj->oh, NULL);
+		if (rc) {
+			D_ERROR("daos_array_open_with_attr() Failed " DF_RC "\n", DP_RC(rc));
+			D_GOTO(err_obj, rc = daos_der2errno(rc));
+		}
+		break;
+	case S_IFLNK:
+		/** the symlink is not followed */
+		if (entry.value == NULL) {
+			D_ERROR("Symlink entry found with no value\n");
+			D_GOTO(err_obj, rc = EIO);
+		}
+		obj->value  = entry.value;
+		entry.value = NULL;
+		break;
+	case S_IFDIR:
+		rc = daos_obj_open(dfs->coh, entry.oid, daos_mode, &obj->oh, NULL);
+		if (rc) {
+			D_ERROR("daos_obj_open() Failed: " DF_RC "\n", DP_RC(rc));
+			D_GOTO(err_obj, rc = daos_der2errno(rc));
+		}
+		obj->d.chunk_size = entry.chunk_size;
+		obj->d.oclass     = entry.oclass;
+		break;
+	default:
+		D_ERROR("Invalid entry type (not a dir, file, symlink).\n");
+		D_GOTO(err_obj, rc = EINVAL);
+	}
+
+	*_obj = obj;
+	return 0;
+err_obj:
+	D_FREE(entry.value);
+	D_FREE(obj);
+	return rc;
+}
+
+int
 dfs_lookupx(dfs_t *dfs, dfs_obj_t *parent, const char *name, int flags, dfs_obj_t **obj,
 	    mode_t *mode, struct stat *stbuf, int xnr, char *xnames[], void *xvals[],
 	    daos_size_t *xsizes)

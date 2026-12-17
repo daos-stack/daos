@@ -1245,9 +1245,13 @@ set_sb_params(bool for_update, daos_iod_t *iods, daos_key_t *dkey)
 	set_daos_iod(for_update, &iods[CONT_HINT_IDX], CONT_HINT_NAME, DAOS_CONT_HINT_MAX_LEN);
 }
 
+/*
+ * sb_ver_io is optional. With create, it is the SB version to write (DFS_SB_VERSION if NULL).
+ * Without create, it returns the SB version read from the container.
+ */
 int
 open_sb(daos_handle_t coh, bool create, bool punch, int omode, daos_obj_id_t super_oid,
-	dfs_attr_t *attr, daos_handle_t *oh, dfs_layout_ver_t *ver, dfs_sb_ver_t *sb_ver_out)
+	dfs_attr_t *attr, daos_handle_t *oh, dfs_layout_ver_t *ver, dfs_sb_ver_t *sb_ver_io)
 {
 	d_sg_list_t      sgls[SB_AKEYS];
 	d_iov_t          sg_iovs[SB_AKEYS];
@@ -1312,7 +1316,7 @@ open_sb(daos_handle_t coh, bool create, bool punch, int omode, daos_obj_id_t sup
 		}
 
 		magic      = DFS_SB_MAGIC;
-		sb_ver     = DFS_SB_VERSION;
+		sb_ver     = sb_ver_io ? *sb_ver_io : DFS_SB_VERSION;
 		layout_ver = DFS_LAYOUT_VERSION;
 
 		if (attr->da_chunk_size != 0)
@@ -1378,8 +1382,8 @@ open_sb(daos_handle_t coh, bool create, bool punch, int omode, daos_obj_id_t sup
 	D_DEBUG(DB_ALL, "DFS Library Layout version: %d\n", DFS_LAYOUT_VERSION);
 
 	*ver                    = layout_ver;
-	if (sb_ver_out)
-		*sb_ver_out = sb_ver;
+	if (sb_ver_io)
+		*sb_ver_io = sb_ver;
 	attr->da_chunk_size     = (chunk_size) ? chunk_size : DFS_DEFAULT_CHUNK_SIZE;
 	attr->da_oclass_id      = oclass;
 	attr->da_dir_oclass_id  = dir_oclass;
