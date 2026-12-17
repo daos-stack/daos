@@ -1046,19 +1046,6 @@ vos_dtx_alloc(struct umem_instance *umm, struct dtx_handle *dth)
 	cont = vos_hdl2cont(dth->dth_coh);
 	D_ASSERT(cont != NULL);
 
-	/*
-	 * Do not allow a modification with a pool map older than the fence. Check it before the
-	 * epoch, so that the sender refreshes its pool map instead of retrying with a new epoch.
-	 */
-	if (unlikely(dth->dth_ver < cont->vc_pool->vp_mod_fence_ver)) {
-		rc = vos_dtx_fence_err(dth);
-		D_INFO("Reject DTX " DF_DTI " with pool map version %u vs fence %u, epoch " DF_X64
-		       ", bound " DF_X64 ": " DF_RC "\n",
-		       DP_DTI(&dth->dth_xid), dth->dth_ver, cont->vc_pool->vp_mod_fence_ver,
-		       dth->dth_epoch, cont->vc_mod_epoch_bound, DP_RC(rc));
-		return rc;
-	}
-
 	/* Do not allow the modification with too old epoch. */
 	if (dth->dth_epoch <= cont->vc_mod_epoch_bound) {
 		now = daos_gettime_coarse();
@@ -1872,10 +1859,6 @@ vos_dtx_prepared(struct dtx_handle *dth, struct vos_dtx_cmt_ent **dce_p)
 
 	if (!dth->dth_active)
 		return 0;
-
-	/* Last check for the modification fence, normally vos_tx_begin() rejects it earlier. */
-	if (unlikely(dth->dth_fence_rejected))
-		return vos_dtx_fence_err(dth);
 
 	/* There must be vos_dtx_attach() before prepared. */
 	D_ASSERT(dae != NULL);
@@ -4355,23 +4338,6 @@ cmt:
 	return 0;
 }
 
-void
-vos_pool_mod_fence_set(daos_handle_t poh, uint32_t ver)
-{
-	struct vos_pool *pool = vos_hdl2pool(poh);
-
-	D_ASSERT(pool != NULL);
-
-	if (pool->vp_mod_fence_ver < ver) {
-		D_DEBUG(DB_TRACE,
-			"Increase modification fence from %u to %u for pool " DF_UUID "\n",
-			pool->vp_mod_fence_ver, ver, DP_UUID(pool->vp_id));
-		pool->vp_mod_fence_ver = ver;
-		/* The entries which are in the active DTX tables now are ahead of the fence. */
-		pool->vp_mod_fence_seq = pool->vp_dtx_seq;
-	}
-}
-
 bool
 vos_dtx_fence_busy(daos_handle_t coh, struct vos_dtx_blocker *blocker)
 {
@@ -4426,26 +4392,8 @@ vos_dtx_renew_epoch(struct dtx_handle *dth)
 {
 	struct vos_dtx_act_ent	*dae = dth->dth_ent;
 
-	if (dae != NULL) {
-		struct vos_container *cont = vos_hdl2cont(dth->dth_coh);
-
-		/*
-		 * A DTX with a pool map older than the fence must not move to a new epoch: who
-		 * set the fence expects none of them after the epoch it took then. Mark the
-		 * handle now, so that the rejection does not depend on a later fence.
-		 */
-		if (unlikely(dth->dth_ver < cont->vc_pool->vp_mod_fence_ver)) {
-			if (!dth->dth_fence_rejected)
-				D_INFO("DTX " DF_DTI " with pool map version %u vs fence %u renews "
-				       "epoch " DF_X64 " => " DF_X64 ", reject it\n",
-				       DP_DTI(&dth->dth_xid), dth->dth_ver,
-				       cont->vc_pool->vp_mod_fence_ver, DAE_EPOCH(dae),
-				       dth->dth_epoch);
-			dth->dth_fence_rejected = 1;
-		}
-
+	if (dae != NULL)
 		DAE_EPOCH(dae) = dth->dth_epoch;
-	}
 
 	if (dth->dth_local_stub != NULL)
 		lrua_refresh_key(dth->dth_local_stub, dth->dth_epoch);

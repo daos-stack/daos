@@ -893,7 +893,6 @@ dtx_handle_reinit(struct dtx_handle *dth)
 		D_ASSERT(dth->dth_pinned != 0);
 	}
 
-	/* dth_fence_rejected is kept: it is still the same DTX, see vos_dtx_renew_epoch(). */
 	dth->dth_modify_shared      = 0;
 	dth->dth_active             = 0;
 	dth->dth_local_tx_started   = 0;
@@ -953,7 +952,6 @@ dtx_handle_init(struct dtx_id *dti, daos_handle_t xoh, struct dtx_epoch *epoch, 
 	dth->dth_delay_aborted      = 0;
 	dth->dth_already            = 0;
 	dth->dth_need_validation    = 0;
-	dth->dth_fence_rejected     = 0;
 	dth->dth_local              = (flags & DTX_LOCAL) ? 1 : 0;
 	dth->dth_dti_cos            = dti_cos;
 	dth->dth_dti_cos_count      = dti_cos_cnt;

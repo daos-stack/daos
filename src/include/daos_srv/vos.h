@@ -1018,16 +1018,13 @@ vos_dtx_renew_epoch(struct dtx_handle *dth);
 
 /**
  * Set the modification fence of the pool on this target. Afterwards a DTX with a pool map
- * version older than \a ver:
- * - cannot be added to the active DTX table;
- * - if it is in the table already, fails before its local modification once its epoch is
- *   renewed. That decision sticks to the DTX, a later fence does not change it.
- * The error is -DER_STALE, or -DER_TX_RESTART for a distributed transaction.
+ * version older than \a ver cannot start its local modification: it fails with -DER_STALE,
+ * or -DER_TX_RESTART for a distributed transaction.
  *
  * The fence is not a write lock:
  * - It only moves forward, is kept in DRAM, and is lost when the pool is closed.
- * - It does not wait. The DTXs already in the table continue, and are committed, aborted
- *   or resent as before; use vos_dtx_fence_busy() to wait for them.
+ * - It does not wait. A DTX whose local modification has started continues, and is
+ *   committed, aborted or resent as before; use vos_dtx_fence_busy() to wait for those.
  * - DTXs of \a ver or newer, and modifications without DTX, are not affected.
  *
  * \param poh	[IN]	Pool open handle
@@ -1063,7 +1060,8 @@ enum {
  * Check whether the container still has a DTX entry which was in its active DTX table when
  * the modification fence of the pool was moved the last time, and which is neither committed
  * nor aborted. The entries re-indexed from disk always count as such. When there is none, no
- * DTX with a pool map older than the fence is left in the table. Only the head of the table
+ * DTX with a pool map older than the fence has modified, or will modify, anything which is
+ * not committed: those added to the table later are rejected. Only the head of the table
  * is checked, after the rare entries ahead of the fence which are committed or aborted but
  * could not be removed.
  *
