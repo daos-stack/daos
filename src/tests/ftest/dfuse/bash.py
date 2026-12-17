@@ -80,6 +80,7 @@ class DfuseBashCmd(TestWithServers):
         with open(os.path.join(fuse_root_dir, "src.c"), "w", encoding="utf-8") as fd:
             fd.write('#include <stdio.h>\n\nint main(void) {\nprintf("Hello World!");\n}\n')
         link_name = os.path.join(fuse_root_dir, "link_c")
+        hlink_name = os.path.join(fuse_root_dir, "hlink_c")
 
         with open(os.path.join(fuse_root_dir, "src_a.c"), "w", encoding="utf-8") as fd:
             fd.write('#include <stdio.h>\n\nvoid fun_a(void) {\nprintf("fun_a()");\n}\n')
@@ -143,6 +144,15 @@ class DfuseBashCmd(TestWithServers):
             ('curl "https://jenkins.daos.hpc.amslabs.hpecorp.net" '
              f'-o {fuse_root_dir}/download.html')
         ]
+
+        commands.extend([
+            f"ln {fuse_root_dir}/src.c {hlink_name}",
+            f'[[ "$(stat -c%h {fuse_root_dir}/src.c)" -eq "2" ]]'])
+        # With D_IL_NO_BYPASS=1, hardlink stat returns different inodes
+        # To be fixed by DAOS-20229
+        if not nobypass:
+            commands.append(
+                f'[[ "$(stat -c%i {fuse_root_dir}/src.c)" -eq "$(stat -c%i {hlink_name})" ]]')
 
         for cmd in commands:
             self.log_step(f'Running command: {cmd}')
