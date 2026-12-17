@@ -72,5 +72,6 @@ Check pool:
 -- Empty tree
 - Garbage collector's tree: ok.
 Check pool: ok.
-Check container(s): skipped.
-Check oid(s): skipped.
+Check container: skipped.
+Check oid: skipped.
+Check oid: skipped.

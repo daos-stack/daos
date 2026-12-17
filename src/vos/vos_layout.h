@@ -341,6 +341,12 @@ D_CASSERT(offsetof(struct vos_cont_df, cd_dtx_committed_tail) ==
 	  offsetof(struct vos_cont_df, cd_dtx_committed_head) +
 	  sizeof(((struct vos_cont_df *)0)->cd_dtx_committed_head));
 
+/** Parameters for vos_cont_df btree */
+struct cont_df_args {
+	struct vos_cont_df *ca_cont_df;
+	struct vos_pool    *ca_pool;
+};
+
 /** btree (d/a-key) record bit flags */
 enum vos_krec_bf {
 	/* Array value (evtree) */

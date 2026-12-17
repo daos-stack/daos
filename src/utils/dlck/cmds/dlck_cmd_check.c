@@ -4,11 +4,15 @@
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 
+#include <stdlib.h>
+
+#define DAOS_PMEM_BUILD  /** required by mem.h to get the definitions required for vos_internal.h  \
+			  */
 #include <daos/mem.h>
 #include <daos_srv/mgmt_tgt_common.h>
 #include <daos_srv/vos.h>
 
-#include <stdlib.h>
+#include "../../../vos/vos_internal.h"
 
 #include "../dlck_args.h"
 #include "../dlck_bitmap.h"
@@ -40,40 +44,112 @@
 struct bundle {
 	struct xstream_arg *xa;
 	struct checker     *ck;
+	daos_handle_t       poh;
 };
+
+typedef void (*iterate_cb_t)(d_iov_t *key, d_iov_t *value, struct bundle *bndl);
+
+/**
+ * Iterate over all entries in a dbtree and call the provided callback for each entry.
+ *
+ * \note Key and value iovs have to be populated as the fetch for the provided btree requires.
+ *
+ * \param[in]	th		Tree handle.
+ * \param[in]	key		Pointer to the key iov.
+ * \param[in]	value		Pointer to the value iov.
+ * \param[in]	callback	Callback function to call for each entry.
+ * \param[in]	bndl		Bundle of arguments.
+ *
+ * \retval DER_SUCCESS	On success.
+ * \retval -DER_*	On error. Except for -DER_NONEXIST.
+ */
+static int
+iterate(daos_handle_t th, d_iov_t *key, d_iov_t *value, iterate_cb_t callback, struct bundle *bndl)
+{
+	daos_handle_t ih;
+	int           rc;
+
+	D_ASSERT(key != NULL);
+	D_ASSERT(value != NULL);
+
+	rc = dbtree_iter_prepare(th, 0, &ih);
+	if (rc != 0) {
+		return rc;
+	}
+
+	rc = dbtree_iter_probe(ih, BTR_PROBE_FIRST, DAOS_INTENT_CHECK, NULL, NULL);
+	if (rc == -DER_NONEXIST) {
+		rc = DER_SUCCESS;
+		goto exit_finish;
+	}
+	if (rc != 0) {
+		goto exit_finish;
+	}
+
+	do {
+		rc = dbtree_iter_fetch(ih, key, value, NULL);
+		if (rc != 0) {
+			break;
+		}
+		callback(key, value, bndl);
+		rc = dbtree_iter_next(ih);
+		if (rc == -DER_NONEXIST) {
+			rc = DER_SUCCESS;
+			break;
+		}
+	} while (rc == 0);
+
+exit_finish:
+	(void)dbtree_iter_finish(ih);
+	return rc;
+}
+
+#define CK_DKEY_TREE_STR "Dkey tree"
+
+static int
+obj_check(struct vos_obj_df *obj, struct bundle *bndl)
+{
+	struct vos_pool *pool = vos_hdl2pool(bndl->poh);
+	struct checker  *ck   = bndl->ck;
+	int              rc;
+
+	CK_PRINTF(ck, CK_DKEY_TREE_STR "...\n");
+	CK_INDENT(ck, rc = dbtree_check_inplace(&obj->vo_tree, &pool->vp_uma, NULL, ck));
+	CK_PRINTFL_RC(ck, rc, CK_DKEY_TREE_STR);
+
+	return rc;
+}
 
 #define CK_OID_FMT "Check oid: " DF_UOID
 
 /**
  * Target thread (worker). Check a single object.
  *
- * \param[in]	ih	Iterator handle.
- * \param[in]	entry	Iterator entry.
- * \param[in]	type	Iteration type.
- * \param[in]	param	Unused.
- * \param[in]	cb_arg	Bundle of arguments.
- * \param[in]	acts	Unused.
- *
- * \retval DER_SUCCESS	Success.
- * \retval -DER_*	Errors returned by vos_iter_check().
+ * \param[in]	key	Empty.
+ * \param[in]	value	Value of the container.
+ * \param[in]	bndl	Bundle of arguments.
  */
-static int
-obj_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
-	    vos_iter_param_t *param, void *cb_arg, unsigned int *acts)
+static void
+obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 {
-	struct bundle  *bndl = cb_arg;
+	struct vos_obj_df *obj;
 	struct checker *ck   = bndl->ck;
 	int             rc;
 
-	if (bndl->xa->ctrl->scope.objects) {
-		CK_PRINTF(ck, CK_OID_FMT "...\n", DP_UOID(entry->ie_oid));
-		CK_INDENT(ck, rc = vos_iter_check(ih, ck));
-		CK_PRINTFL_RC(ck, rc, CK_OID_FMT, DP_UOID(entry->ie_oid));
-		dlck_status_set(&bndl->xa->status, &ck->ck_status);
-	}
+	D_ASSERT(value->iov_buf != NULL);
+	D_ASSERT(value->iov_len == vos_obj_df_size(vos_hdl2pool(bndl->poh)));
 
-	/** continue checking other objects even if this one failed */
-	return 0;
+	obj = value->iov_buf;
+
+	if (bndl->xa->ctrl->scope.objects) {
+		CK_PRINTF(ck, CK_OID_FMT "...\n", DP_UOID(obj->vo_id));
+		CK_INDENT(ck, rc = obj_check(obj, bndl));
+		CK_PRINTFL_RC(ck, rc, CK_OID_FMT, DP_UOID(obj->vo_id));
+		dlck_status_set(&bndl->xa->status, &ck->ck_status);
+	} else {
+		CK_PRINTF(bndl->ck, "Check oid: skipped.\n");
+		/** Continue with calling the iterator to go down the VOS tree. */
+	}
 }
 
 /**
@@ -85,20 +161,15 @@ obj_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 static void
 objs_process(daos_handle_t coh, struct bundle *bndl)
 {
-	vos_iter_param_t        param   = {0};
-	struct vos_iter_anchors anchors = {0};
-	int                     rc;
+	struct vos_container *cont = vos_hdl2cont(coh);
+	d_iov_t               key;
+	d_iov_t               value;
+	int                   rc;
 
-	if (!bndl->xa->ctrl->scope.objects) {
-		CK_PRINTF(bndl->ck, "Check oid(s): skipped.\n");
-		/** Continue with calling the iterator to go down the VOS tree. */
-	}
+	d_iov_set(&key, NULL, 0);
+	d_iov_set(&value, NULL, 0);
 
-	param.ip_hdl        = coh;
-	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
-	param.ip_flags      = VOS_IT_FOR_CHECK;
-
-	rc = vos_iterate(&param, VOS_ITER_OBJ, false, &anchors, obj_process, NULL, bndl, NULL);
+	rc = iterate(cont->vc_btr_hdl, &key, &value, obj_process, bndl);
 
 	/** Just in case there is a problem with the iterator. Most of the issues are accounted for
 	 * in the callback. */
@@ -106,36 +177,48 @@ objs_process(daos_handle_t coh, struct bundle *bndl)
 }
 
 /**
- * Target thread (worker). VOS iterator callback. Check a single container.
+ * Target thread (worker). Check a single container.
  *
- * \param[in]	ih	Iterator handle.
- * \param[in]	entry	Iterator entry.
- * \param[in]	type	Iteration type.
- * \param[in]	param	Iterator parameters.
- * \param[in]	cb_arg	Callback argument.
- * \param[in]	acts	Actions.
- *
- * \retval DER_SUCCESS	Success.
- * \retval -DER_*	Errors returned by vos_cont_open_ex().
+ * \param[in]	key	Empty.
+ * \param[in]	value	Value of the container.
+ * \param[in]	bndl	Bundle of arguments.
  */
-static int
-cont_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
-	     vos_iter_param_t *param, void *cb_arg, unsigned int *acts)
+static void
+cont_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 {
-	struct bundle      *bndl    = cb_arg;
+	struct cont_df_args *args;
+	unsigned char       *co_uuid;
 	struct xstream_arg *xa      = bndl->xa;
 	struct checker     *main_ck = &xa->ctrl->checker;
 	struct checker     *ck      = bndl->ck;
-	struct checker     *eff_ck  = xa->ctrl->scope.containers ? ck : NULL;
+	struct checker      *eff_ck  = NULL;
 	bool                fi_reenable;
-	const uint64_t      exp_fail_locs[] = {DLCK_FAULT_CONT_DOES_NOT_EXIST, 0};
+	const uint64_t       exp_fail_locs[] = {DLCK_FAULT_CONT_DOES_NOT_EXIST, 0};
 	daos_handle_t       coh;
 	int                 rc;
 
+	D_ASSERT(value->iov_buf != NULL);
+	D_ASSERT(value->iov_len == sizeof(struct cont_df_args));
+
+	args = value->iov_buf;
+
+	/**
+	 * Fetch of the VOS_BTR_CONT_TABLE tree does not set the key part, so the container's UUID
+	 * has to be read from the value part. It makes the UUID check in the vos_cont_open_ex
+	 * function looks a little silly.
+	 */
+	co_uuid = args->ca_cont_df->cd_id;
+
+	if (!xa->ctrl->scope.containers) {
+		CK_PRINTF(ck, "Check container: skipped.\n");
+		/** Continue with calling the iterator to go down the VOS tree. */
+	} else {
+		eff_ck = ck;
+	}
+
 	checker_fi_entry(exp_fail_locs, &fi_reenable);
-	rc = vos_cont_open_ex(param->ip_hdl, entry->ie_couuid, eff_ck, &coh);
-	CONT_REPORT_RESULT(main_ck, xa->xs->tgt_id, entry->ie_couuid, rc,
-			   ck->ck_status.warnings_num);
+	rc = vos_cont_open_ex(bndl->poh, co_uuid, eff_ck, &coh);
+	CONT_REPORT_RESULT(main_ck, xa->xs->tgt_id, co_uuid, rc, ck->ck_status.warnings_num);
 	checker_fi_exit(fi_reenable);
 	/** vos_cont_open_ex() is fully instrumented, so rc is already accounted for in the
 	 * checker's status if provided. */
@@ -148,9 +231,6 @@ cont_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 		objs_process(coh, bndl);
 		(void)vos_cont_close(coh);
 	}
-
-	/** continue checking other containers even if this one failed */
-	return 0;
 }
 
 /**
@@ -162,22 +242,18 @@ cont_process(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
 static void
 conts_process(struct xstream_arg *xa, daos_handle_t poh, struct checker *ck)
 {
-	vos_iter_param_t        param   = {0};
-	struct vos_iter_anchors anchors = {0};
-	struct bundle           cb_arg  = {.xa = xa, .ck = ck};
-	int                     rc;
+	struct vos_pool    *pool = vos_hdl2pool(poh);
+	struct bundle       bndl = {.xa = xa, .ck = ck, .poh = poh};
+	struct d_uuid       ukey = {0};
+	struct cont_df_args args;
+	d_iov_t             key;
+	d_iov_t             value;
+	int                 rc;
 
-	if (!xa->ctrl->scope.containers) {
-		CK_PRINTF(ck, "Check container(s): skipped.\n");
-		/** Continue with calling the iterator to go down the VOS tree. */
-	}
+	d_iov_set(&key, &ukey, sizeof(struct d_uuid));
+	d_iov_set(&value, &args, sizeof(struct cont_df_args));
 
-	param.ip_hdl        = poh;
-	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
-	param.ip_flags      = VOS_IT_FOR_CHECK;
-
-	rc = vos_iterate(&param, VOS_ITER_COUUID, false, &anchors, cont_process, NULL, &cb_arg,
-			 NULL);
+	rc = iterate(pool->vp_cont_th, &key, &value, cont_process, &bndl);
 
 	/** Just in case there is a problem with the iterator. Most of the issues are accounted for
 	 * in the callback. */

@@ -72,15 +72,6 @@ oi_hkey_cmp(struct btr_instance *tins, struct btr_record *rec, void *hkey)
 	return dbtree_key_cmp_rc(memcmp(oid1, oid2, sizeof(*oid1)));
 }
 
-static inline unsigned int
-vos_obj_df_size(struct vos_pool *pool)
-{
-	if (vos_pool_is_p2(pool))
-		return sizeof(struct vos_obj_p2_df);
-
-	return sizeof(struct vos_obj_df);
-}
-
 static int
 oi_rec_alloc(struct btr_instance *tins, d_iov_t *key_iov,
 	     d_iov_t *val_iov, struct btr_record *rec, d_iov_t *val_out)
@@ -888,31 +879,6 @@ exit:
 	return rc;
 }
 
-#define CK_DKEY_TREE_STR "Dkey tree"
-
-static int
-oi_iter_check(struct vos_iterator *iter, struct checker *ck)
-{
-	struct vos_oi_iter *oiter = iter2oiter(iter);
-	d_iov_t             iov;
-	struct vos_obj_df  *obj;
-	int                 rc;
-
-	rc = dbtree_iter_fetch(oiter->oit_hdl, NULL, &iov, NULL);
-	if (rc != DER_SUCCESS) {
-		return rc;
-	}
-
-	obj = (struct vos_obj_df *)iov.iov_buf;
-
-	CK_PRINTF(ck, CK_DKEY_TREE_STR "...\n");
-	CK_INDENT(ck, rc = dbtree_check_inplace(&obj->vo_tree, &oiter->oit_cont->vc_pool->vp_uma,
-						NULL, ck));
-	CK_PRINTFL_RC(ck, rc, CK_DKEY_TREE_STR);
-
-	return rc;
-}
-
 int
 oi_iter_check_punch(daos_handle_t ih)
 {
@@ -1060,7 +1026,6 @@ struct vos_iter_ops vos_oi_iter_ops = {
     .iop_next              = oi_iter_next,
     .iop_fetch             = oi_iter_fetch,
     .iop_process           = oi_iter_process,
-    .iop_check             = oi_iter_check,
 };
 
 bool

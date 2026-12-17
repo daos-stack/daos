@@ -1392,18 +1392,6 @@ int
 vos_iter_validate(daos_handle_t ih);
 
 /**
- * Check an iterator.
- *
- * \param[in] ih	Iterator handle.
- * \param[in] ck	Checker.
- *
- * \retval DER_SUCCESS	Success.
- * \retval -DER_*	Errors returned by the iterator check.
- */
-int
-vos_iter_check(daos_handle_t ih, struct checker *ck);
-
-/**
  * Iterate VOS entries (i.e., containers, objects, dkeys, etc.) and call \a
  * cb(\a arg) for each entry.
  *

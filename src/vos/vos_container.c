@@ -24,14 +24,6 @@
 
 #include "vos_internal.h"
 
-/**
- * Parameters for vos_cont_df btree
- */
-struct cont_df_args {
-	struct vos_cont_df	*ca_cont_df;
-	struct vos_pool		*ca_pool;
-};
-
 static int
 cont_df_hkey_size(void)
 {
