@@ -7,10 +7,12 @@ Simple utility which takes an existing VOS pool and creates and populates a cont
 `dlck_test_helper` accepts the same parameters as `daos_engine` and `dlck`, for example:
 
 ```sh
-./dlck_test_helper --file 102d950b-7cd7-4a02-9ae2-30d08d1f5900,0 --storage /dev/shm/daos
+./dlck_test_helper --file 102d950b-7cd7-4a02-9ae2-30d08d1f5900,0 --storage /dev/shm/daos --no_nvme
 ```
 
-**Note**: To use `dlck_test_helper` against an MD-on-SSD pool provide the `--nvme` parameter.
+**Note**: To use `dlck_test_helper` against an MD-on-SSD pool provide the `--nvme` parameter instead of `--no_nvme`.
+
+**Note**: Add `--mem_size 0` to `--no_nvme` when hugepages are unavailable. Hugepages are required when using `--nvme`.
 
 ## Container's contents
 

@@ -104,6 +104,8 @@ class DlckBasicTest(TestDlck):
             # Make sure to clean the mounts even if the test hits an error.
             dlck.register_cleanup_method(self.unmount_dlck_tmpfs, tmpfs_mount=tmpfs_mount)
             dlck.storage.value = tmpfs_mount
+        else:
+            dlck.no_nvme.value = True
 
         self.log_step("Run dlck command to check the health of the pool and storage")
         dlck.timeout = 120
@@ -157,6 +159,8 @@ class DlckBasicTest(TestDlck):
             # Make sure to clean the mounts even if the test hits an error.
             dlck.register_cleanup_method(self.unmount_dlck_tmpfs, tmpfs_mount=tmpfs_mount)
             dlck.storage.value = tmpfs_mount
+        else:
+            dlck.no_nvme.value = True
 
         for test_fault in fault_list:
             if test_fault == "DAOS_FAULT_POOL_OPEN_BIO" and \

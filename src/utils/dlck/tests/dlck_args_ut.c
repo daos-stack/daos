@@ -38,6 +38,7 @@ __wrap_argp_failure(const struct argp_state *__restrict __state, int __status, i
 	check_expected_ptr(__state);
 	assert_int_equal(__status, PARSER_FAILURE);
 	assert_int_equal(__errnum, PARSER_FAILURE);
+	check_expected(__fmt);
 }
 
 static error_t
@@ -98,7 +99,7 @@ setup_engine_args_default(void **state_ptr)
  * the expected special key values.
  */
 static void
-test_parser_children_connection(void **unused)
+test__parser_children_connection(void **unused)
 {
 	/** special keys as they are provided for each of the parsers in order */
 	int   keys[] = {ARGP_KEY_INIT, ARGP_KEY_NO_ARGS, ARGP_KEY_END, ARGP_KEY_SUCCESS,
@@ -117,22 +118,110 @@ test_parser_children_connection(void **unused)
 	dlck_args_parse(argc, argv, &Ctrl);
 }
 
+/** engine parser + KEY_ENGINE_NO_NVME */
 static void
-test_engine_parser_END_no_storage_path_fail(void **state_ptr)
+test__engine_parser_KEY_ENGINE_NO_NVME(void **state_ptr)
+{
+	struct argp_state       *state = *state_ptr;
+	struct dlck_args_engine *args  = state->input;
+	error_t                  ret;
+
+	ret = Argp_engine_parser_real(KEY_ENGINE_NO_NVME, NULL, state);
+	assert_int_equal(ret, 0);
+	assert_true(args->no_nvme);
+}
+
+/** engine parser + ARGP_KEY_END + no storage path */
+static void
+test__engine_parser_END__no_storage_path_fail(void **state_ptr)
 {
 	struct argp_state *state = *state_ptr;
 	error_t            ret;
 
 	expect_uint_value(__wrap_argp_failure, __state, (uintptr_t)state);
+	expect_string(__wrap_argp_failure, __fmt, "Storage path not provided");
 
 	ret = Argp_engine_parser_real(ARGP_KEY_END, NULL, state);
 	assert_int_equal(ret, PARSER_FAILURE);
 }
 
+/** engine parser + ARGP_KEY_END + neither --nvme nor --no_nvme */
+static void
+test__engine_parser_END__no_nvme_option_fail(void **state_ptr)
+{
+	struct argp_state       *state = *state_ptr;
+	struct dlck_args_engine *args  = state->input;
+	error_t                  ret;
+
+	args->storage_path = "/mnt/daos";
+
+	expect_uint_value(__wrap_argp_failure, __state, (uintptr_t)state);
+	expect_string(__wrap_argp_failure, __fmt, "Either --nvme or --no_nvme must be provided");
+
+	ret = Argp_engine_parser_real(ARGP_KEY_END, NULL, state);
+	assert_int_equal(ret, PARSER_FAILURE);
+}
+
+/** engine parser + ARGP_KEY_END + both --nvme and --no_nvme */
+static void
+test__engine_parser_END__nvme_and_no_nvme_fail(void **state_ptr)
+{
+	struct argp_state       *state = *state_ptr;
+	struct dlck_args_engine *args  = state->input;
+	error_t                  ret;
+
+	args->storage_path = "/mnt/daos";
+	args->nvme_conf    = "nvme.yaml";
+	args->no_nvme      = true;
+
+	expect_uint_value(__wrap_argp_failure, __state, (uintptr_t)state);
+	expect_string(__wrap_argp_failure, __fmt, "--nvme and --no_nvme are mutually exclusive");
+
+	ret = Argp_engine_parser_real(ARGP_KEY_END, NULL, state);
+	assert_int_equal(ret, PARSER_FAILURE);
+}
+
+/** engine parser + ARGP_KEY_END + --no_nvme */
+static void
+test__engine_parser_END__no_nvme_success(void **state_ptr)
+{
+	struct argp_state       *state = *state_ptr;
+	struct dlck_args_engine *args  = state->input;
+	error_t                  ret;
+
+	args->storage_path = "/mnt/daos";
+	args->no_nvme      = true;
+
+	ret = Argp_engine_parser_real(ARGP_KEY_END, NULL, state);
+	assert_int_equal(ret, 0);
+}
+
+/** engine parser + ARGP_KEY_END + --nvme */
+static void
+test__engine_parser_END__nvme_success(void **state_ptr)
+{
+	struct argp_state       *state = *state_ptr;
+	struct dlck_args_engine *args  = state->input;
+	error_t                  ret;
+
+	args->storage_path = "/mnt/daos";
+	args->nvme_conf    = "nvme.yaml";
+
+	ret = Argp_engine_parser_real(ARGP_KEY_END, NULL, state);
+	assert_int_equal(ret, 0);
+}
+
+#define TEST(ID, FUNC, TEST_SETUP, TARGETS)                                                        \
+	{"DLCK_ARGS_" #ID ": " #FUNC, FUNC, TEST_SETUP, NULL, NULL}
+
 static const struct CMUnitTest dlck_args_tests[] = {
-    {"DLCK_ARGS100: parser - children connection", test_parser_children_connection, NULL, NULL},
-    {"DLCK_ARGS200: engine parser + ARGP_KEY_END + no storage path",
-     test_engine_parser_END_no_storage_path_fail, setup_engine_args_default, NULL},
+    TEST(100, test__parser_children_connection, NULL, NULL),
+    TEST(200, test__engine_parser_KEY_ENGINE_NO_NVME, setup_engine_args_default, NULL),
+    TEST(300, test__engine_parser_END__no_storage_path_fail, setup_engine_args_default, NULL),
+    TEST(301, test__engine_parser_END__no_nvme_option_fail, setup_engine_args_default, NULL),
+    TEST(302, test__engine_parser_END__nvme_and_no_nvme_fail, setup_engine_args_default, NULL),
+    TEST(303, test__engine_parser_END__no_nvme_success, setup_engine_args_default, NULL),
+    TEST(304, test__engine_parser_END__nvme_success, setup_engine_args_default, NULL),
 };
 
 int
