@@ -958,7 +958,7 @@ class PosixTests():
             os.unlink(fname)
             print(os.fstat(ofd.fileno()))
 
-    @needs_dfuse_with_opt(caching_variants=[False], il_variants=['native'])
+    @needs_dfuse_with_opt(caching_variants=[False], il_variants=['native', 'pil4dfs'])
     def test_hardlink_basic(self):
         """Create a hardlink and check both names share one inode.
 
