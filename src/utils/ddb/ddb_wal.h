@@ -7,8 +7,31 @@
 #ifndef DAOS_DDB_WAL_H
 #define DAOS_DDB_WAL_H
 
+#include <stdint.h>
+#include <uuid/uuid.h>
+
 struct bio_meta_context;
 struct ddb_ctx;
+
+/** Header of the WAL of a WAL session, with the WAL usage that BIO derives from it. */
+struct ddb_wal_hdr {
+	uint32_t dwh_magic;
+	uint32_t dwh_version;
+	uint32_t dwh_gen;         /* WAL re-format timestamp */
+	uint16_t dwh_blk_bytes;   /* WAL block size, in bytes */
+	uint16_t dwh_flags;       /* WAL header flags */
+	uint64_t dwh_tot_blks;    /* WAL capacity, in blocks */
+	uint64_t dwh_ckp_id;      /* Last check-pointed transaction ID */
+	uint64_t dwh_commit_id;   /* Last committed transaction ID */
+	uint32_t dwh_ckp_blks;    /* Blocks used by the last check-pointed transaction */
+	uint32_t dwh_commit_blks; /* Blocks used by the last committed transaction */
+	uuid_t   dwh_pool_id;     /* Pool UUID */
+	uint32_t dwh_compat;      /* Compatibility bits */
+	uint32_t dwh_vos_id;      /* Per-engine target ID */
+	uint32_t dwh_csum;        /* Checksum of the header */
+	uint32_t dwh_used_blks;   /* Blocks used by the transactions not check-pointed yet */
+	uint64_t dwh_unused_id;   /* Next unused transaction ID */
+};
 
 /**
  * Open the meta and WAL blobs of a MD-on-SSD VOS target without opening the VOS pool, so that the
@@ -53,5 +76,15 @@ dw_open(const char *path, const char *db_path, struct ddb_ctx *ctx, struct bio_m
  */
 int
 dw_close(struct bio_meta_context *mc);
+
+/**
+ * Get the WAL header of a WAL session. dw_open() has verified it: its checksum is valid and its
+ * content is consistent.
+ *
+ * @param mc		BIO meta context returned by dw_open().
+ * @param hdr		Filled with the WAL header.
+ */
+void
+dw_hdr_get(struct bio_meta_context *mc, struct ddb_wal_hdr *hdr);
 
 #endif /* DAOS_DDB_WAL_H */

@@ -11,6 +11,7 @@
 #include <daos_srv/smd.h>
 #include <daos_srv/vos.h>
 #include <vos_internal.h>
+#include <bio_wal.h>
 
 #include "ddb_common.h"
 #include "ddb_parse.h"
@@ -114,4 +115,30 @@ dw_close(struct bio_meta_context *mc)
 	vos_self_fini();
 
 	return rc;
+}
+
+void
+dw_hdr_get(struct bio_meta_context *mc, struct ddb_wal_hdr *hdr)
+{
+	struct wal_header  *wal_hdr = &mc->mc_wal_info.si_header;
+	struct bio_wal_info info;
+
+	hdr->dwh_magic       = wal_hdr->wh_magic;
+	hdr->dwh_version     = wal_hdr->wh_version;
+	hdr->dwh_gen         = wal_hdr->wh_gen;
+	hdr->dwh_blk_bytes   = wal_hdr->wh_blk_bytes;
+	hdr->dwh_flags       = wal_hdr->wh_flags;
+	hdr->dwh_tot_blks    = wal_hdr->wh_tot_blks;
+	hdr->dwh_ckp_id      = wal_hdr->wh_ckp_id;
+	hdr->dwh_commit_id   = wal_hdr->wh_commit_id;
+	hdr->dwh_ckp_blks    = wal_hdr->wh_ckp_blks;
+	hdr->dwh_commit_blks = wal_hdr->wh_commit_blks;
+	uuid_copy(hdr->dwh_pool_id, wal_hdr->wh_pool_id);
+	hdr->dwh_compat = wal_hdr->wh_compat;
+	hdr->dwh_vos_id = wal_hdr->wh_vos_id;
+	hdr->dwh_csum   = wal_hdr->wh_csum;
+
+	bio_wal_query(mc, &info);
+	hdr->dwh_used_blks = info.wi_used_blks;
+	hdr->dwh_unused_id = info.wi_unused_id;
 }
