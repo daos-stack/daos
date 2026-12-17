@@ -179,7 +179,7 @@ index 41c77c4..9d7ee88 100644
      const char *protocol_name =
          (na_info != NULL) ? na_info->protocol_name : NULL;
 diff --git a/src/na/na_ucx.c b/src/na/na_ucx.c
-index 96501b2..46316e5 100644
+index 96501b2..9a6c635 100644
 --- a/src/na/na_ucx.c
 +++ b/src/na/na_ucx.c
 @@ -331,6 +331,12 @@ na_ucs_log_level_to_string(enum hg_log_level level);
@@ -204,7 +204,7 @@ index 96501b2..46316e5 100644
      struct na_protocol_info **na_protocol_info_p);
  
  /* check_protocol */
-@@ -1197,6 +1203,80 @@ na_ucs_log_level_to_string(enum hg_log_level level)
+@@ -1197,6 +1203,81 @@ na_ucs_log_level_to_string(enum hg_log_level level)
      }
  }
  
@@ -245,6 +245,7 @@ index 96501b2..46316e5 100644
 +               NA_UCX_CLASS_NAME, "ud_v", na_protocol_iter->device_name);
 +        } else {
 +			na_protocol_iter = na_protocol_iter->next;
++			continue;
 +		}
 +        NA_CHECK_SUBSYS_ERROR(cls, entry == NULL, error, ret, NA_NOMEM,
 +            "Could not allocate protocol info entry");
@@ -285,7 +286,7 @@ index 96501b2..46316e5 100644
  /*---------------------------------------------------------------------------*/
  static na_return_t
  na_uct_get_transport_alias(
-@@ -3379,17 +3459,22 @@ na_ucx_release(void *arg)
+@@ -3379,17 +3460,22 @@ na_ucx_release(void *arg)
  
  static na_return_t
  na_ucx_get_protocol_info(
@@ -309,7 +310,11 @@ index 96501b2..46316e5 100644
      /* parse protocol_name if provided */
      if ((protocol_name != NULL) && (strstr(protocol_name, "_") != NULL)) {
          ret =
-@@ -3415,6 +3500,11 @@ na_ucx_get_protocol_info(
+@@ -3412,9 +3498,15 @@ na_ucx_get_protocol_info(
+     }
+ 
+     uct_release_component_list(components);
++	components = NULL;
  
      *na_protocol_info_p = na_protocol_info;
  
