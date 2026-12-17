@@ -1,5 +1,6 @@
 """
   (C) Copyright 2020-2023 Intel Corporation.
+  (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 """
@@ -30,11 +31,12 @@ class DmgNetworkScanTest(TestWithServers):
 
         """
         server_provider = self.server_managers[0].get_config_value("provider")
+        info = get_network_information(
+            self.log, self.hostlist_servers, SUPPORTED_PROVIDERS, hg_info_args="-v " + "'" + server_provider + "'")
         sys_info = []
-        for entry in get_network_information(self.log, self.hostlist_servers, SUPPORTED_PROVIDERS):
-            if server_provider == entry.provider:
-                entry.device = None
-                sys_info.append(entry)
+        for entry in info:
+            entry.device = None
+            sys_info.append(entry)
         return sys_info
 
     def get_dmg_info(self):
