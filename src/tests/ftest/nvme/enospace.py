@@ -465,9 +465,9 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         # Fill 75% of current SCM free space. Aggregation is Enabled so NVMe space will
         # start to fill up.
         # pylint: disable-next=logging-too-few-args
-        self.log.info('--Filling 65% of the current SCM free space--')
+        self.log.info('--Filling 90% of the current SCM free space--')
         try:
-            self.start_ior_load(storage='SCM', operation="Auto_Write", percent=65)
+            self.start_ior_load(storage='SCM', operation="Auto_Write", percent=90)
         finally:
             self.display_stats()
 
@@ -737,14 +737,14 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
             self.log.info("IOR Baseline Read MiB %d: %s", i, max_rd_mib_baseline[-1])
 
         # Run IOR to fill the pool.
-        self.log_step('Running IOR to fill ~65% of the pool')
+        self.log_step('Running IOR to fill ~90% of the pool')
         # self.run_enospace_with_bg_job(self.client_log)
         container_fill = self.get_container(self.pool)
-        self.fill_pool(container_fill, 65)
+        self.fill_pool(container_fill, 90)
 
         # Read the same container which was written at the beginning.
         # self.start_ior_load(storage='SCM', operation='Auto_Read', percent=1)
-        self.log_step('Running IOR read after ~65% of the pool filled')
+        self.log_step('Running IOR read after ~90% of the pool filled')
         max_rd_mib_latest = []
         for i in range(iterations):
             ior_matrix = self._get_ior_metrics(
@@ -755,7 +755,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
                 block_size=block_size,
                 namespace='/run/ior_perf/*')
             max_rd_mib_latest.append(float(ior_matrix[0][int(IorMetrics.MAX_MIB)]))
-            self.log.info("65%% filled IOR Latest Read MiB %d: %s", i, max_rd_mib_latest[-1])
+            self.log.info("90%% filled IOR Latest Read MiB %d: %s", i, max_rd_mib_latest[-1])
 
         # Check if latest IOR read performance is in Tolerance of 5%, when
         # Storage space is full.
@@ -768,7 +768,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         self.log.info("Average IOR Latest Read MiB: %s", avg_rd_latest)
         if abs(avg_rd_baseline - avg_rd_latest) > (avg_rd_baseline / 100 * 5):
             self.fail('Latest IOR performance is not under 5% Tolerance'
-                      ' Average baseline Read MiB  = {} and Average after 65% fill Read MiB = {}'
+                      ' Average baseline Read MiB  = {} and Average after 90% fill Read MiB = {}'
                       .format(avg_rd_baseline, avg_rd_latest))
 
     def test_performance_storage_full(self):
