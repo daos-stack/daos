@@ -302,22 +302,31 @@ iod_dma_completion(struct bio_desc *biod, int err)
 }
 
 void
-iod_dma_wait(struct bio_desc *biod)
+bio_iod_wait(struct bio_desc *biod)
 {
 	struct bio_xs_context	*xs_ctxt = biod->bd_ctxt->bic_xs_ctxt;
 	int			 rc;
 
+	if (biod->bd_inflights == 0)
+		return;
+
 	D_ASSERT(xs_ctxt != NULL);
 	if (xs_ctxt->bxc_self_polling) {
 		D_DEBUG(DB_IO, "Self poll completion\n");
-		rc = xs_poll_completion(xs_ctxt, &biod->bd_inflights, 0);
-		if (rc)
-			D_ERROR("Self poll completion failed. "DF_RC"\n", DP_RC(rc));
-	} else if (biod->bd_inflights != 0) {
+		/* A zero timeout polls until the counter reaches zero. */
+		xs_poll_completion(xs_ctxt, &biod->bd_inflights, 0);
+		return;
+	}
+
+	if (biod->bd_dma_done != ABT_EVENTUAL_NULL) {
 		rc = ABT_eventual_wait(biod->bd_dma_done, NULL);
 		if (rc != ABT_SUCCESS)
 			D_ERROR("ABT eventual wait failed. %d\n", rc);
 	}
+
+	/* A failed wait does not cancel the DMA. Let the polling ULT drain it. */
+	while (biod->bd_inflights != 0)
+		ABT_thread_yield();
 }
 
 void
@@ -325,8 +334,7 @@ bio_iod_free(struct bio_desc *biod)
 {
 	int i;
 
-	if (biod->bd_async_post && biod->bd_dma_done != ABT_EVENTUAL_NULL)
-		iod_dma_wait(biod);
+	bio_iod_wait(biod);
 
 	D_ASSERT(!biod->bd_buffer_prep);
 
@@ -1243,7 +1251,7 @@ dma_rw(struct bio_desc *biod)
 	biod->bd_inflights -= 1;
 
 	if (!biod->bd_async_post) {
-		iod_dma_wait(biod);
+		bio_iod_wait(biod);
 		D_DEBUG(DB_IO, "Wait DMA done, type:%d\n", biod->bd_type);
 	}
 }
