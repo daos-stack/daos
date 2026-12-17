@@ -243,11 +243,11 @@ dw_open_pmem_test(void **state)
 
 	wal_test_ddb_ctx_init(&ctx);
 
-	assert_rc_equal(dw_open(tctx->wt_vos_path, NULL, &ctx, &mc), -DER_NOTSUPPORTED);
+	assert_rc_equal(dw_open(tctx->wt_vos_path, NULL, &ctx, &mc), -DER_NOTAPPLICABLE);
 	assert_null(mc);
 
 	/* The refusal is repeatable: nothing is left initialized by the failed attempt */
-	assert_rc_equal(dw_open(tctx->wt_vos_path, NULL, &ctx, &mc), -DER_NOTSUPPORTED);
+	assert_rc_equal(dw_open(tctx->wt_vos_path, NULL, &ctx, &mc), -DER_NOTAPPLICABLE);
 	assert_null(mc);
 }
 

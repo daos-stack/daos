@@ -869,6 +869,116 @@ dtx_18(void **state)
 	assert_memory_equal(update_buf, fetch_buf, UPDATE_BUF_SIZE);
 }
 
+/*
+ * The DTX is aborted by race when its sponsor is committing the local TX for DTX prepare.
+ * The former prepared DTX is piggybacked via the CoS list to be committed in the same local TX.
+ */
+static void
+vts_dtx_delay_abort(struct io_test_args *args, bool fail_tx)
+{
+	struct dtx_handle *dth = NULL;
+	struct dtx_id      cos_xid;
+	struct dtx_id      xid;
+	daos_iod_t         iod = {0};
+	d_sg_list_t        sgl = {0};
+	daos_recx_t        rex = {0};
+	daos_key_t         dkey;
+	daos_key_t         akey;
+	d_iov_t            val_iov;
+	d_iov_t            dkey_iov;
+	uint64_t           epoch;
+	uint64_t           dkey_hash;
+	char               dkey_buf[UPDATE_DKEY_SIZE];
+	char               akey_buf[UPDATE_AKEY_SIZE];
+	char               update_buf1[UPDATE_BUF_SIZE];
+	char               update_buf2[UPDATE_BUF_SIZE];
+	char               fetch_buf[UPDATE_BUF_SIZE];
+	int                rc;
+
+	vts_dtx_prep_update(args, &val_iov, &dkey_iov, &dkey, dkey_buf, &akey, akey_buf, &iod, &sgl,
+			    &rex, update_buf1, UPDATE_BUF_SIZE, UPDATE_REC_SIZE, &dkey_hash, &epoch,
+			    false);
+
+	vts_dtx_begin(&args->oid, args->ctx.tc_co_hdl, epoch, dkey_hash, &dth);
+
+	rc = io_test_obj_update(args, epoch, 0, &dkey, &iod, &sgl, dth, true);
+	assert_rc_equal(rc, 0);
+
+	cos_xid = dth->dth_xid;
+
+	/* The 1st DTX is 'prepared'. */
+	vts_dtx_end(dth);
+
+	dts_buf_render(update_buf2, UPDATE_BUF_SIZE);
+	d_iov_set(&val_iov, update_buf2, UPDATE_BUF_SIZE);
+
+	vts_dtx_begin(&args->oid, args->ctx.tc_co_hdl, ++epoch, dkey_hash, &dth);
+
+	xid                    = dth->dth_xid;
+	dth->dth_dti_cos       = &cos_xid;
+	dth->dth_dti_cos_count = 1;
+
+	daos_fail_value_set(fail_tx ? 1 : 0);
+	daos_fail_loc_set(DAOS_DTX_DELAY_ABORT | DAOS_FAIL_ONCE);
+	rc = io_test_obj_update(args, epoch, 0, &dkey, &iod, &sgl, dth, false);
+	daos_fail_loc_reset();
+	daos_fail_value_set(0);
+
+	if (fail_tx) {
+		/* Nothing to be aborted, the CoS DTX commit is rolled back with the local TX. */
+		assert_rc_equal(rc, -DER_IO);
+		assert_int_equal(dth->dth_delay_aborted, 0);
+		assert_int_equal(dth->dth_cos_done, 0);
+	} else {
+		/* The 2nd DTX is aborted, but the CoS DTX has been committed. */
+		assert_rc_equal(rc, -DER_INPROGRESS);
+		assert_int_equal(dth->dth_delay_aborted, 1);
+		assert_int_equal(dth->dth_aborted, 1);
+		assert_int_equal(dth->dth_cos_done, 1);
+		assert_null(dth->dth_ent);
+	}
+
+	vts_dtx_end(dth);
+
+	rc = vos_dtx_check(args->ctx.tc_co_hdl, &xid, NULL, NULL, NULL, DCI_DEFAULT);
+	assert_rc_equal(rc, -DER_NONEXIST);
+
+	rc = vos_dtx_check(args->ctx.tc_co_hdl, &cos_xid, NULL, NULL, NULL, DCI_DEFAULT);
+	assert_int_equal(rc, fail_tx ? DTX_ST_PREPARED : DTX_ST_COMMITTED);
+
+	/* The leader may commit the CoS DTX again. */
+	rc = vos_dtx_commit(args->ctx.tc_co_hdl, &cos_xid, 1, false, NULL);
+	assert_rc_equal(rc, fail_tx ? 1 : 0);
+
+	memset(fetch_buf, 0, UPDATE_BUF_SIZE);
+	d_iov_set(&val_iov, fetch_buf, UPDATE_BUF_SIZE);
+	iod.iod_size = DAOS_REC_ANY;
+
+	rc = io_test_obj_fetch(args, epoch, 0, &dkey, &iod, &sgl, true);
+	assert_rc_equal(rc, 0);
+
+	/* Only the data written via the 1st DTX is visible. */
+	assert_memory_equal(update_buf1, fetch_buf, UPDATE_BUF_SIZE);
+}
+
+/* Delayed DTX abort after the local TX for DTX prepare being committed */
+static void
+dtx_19(void **state)
+{
+	FAULT_INJECTION_REQUIRED();
+
+	vts_dtx_delay_abort(*state, false);
+}
+
+/* Delayed DTX abort with the local TX for DTX prepare failed */
+static void
+dtx_20(void **state)
+{
+	FAULT_INJECTION_REQUIRED();
+
+	vts_dtx_delay_abort(*state, true);
+}
+
 static int
 dtx_tst_teardown(void **state)
 {
@@ -877,32 +987,22 @@ dtx_tst_teardown(void **state)
 }
 
 static const struct CMUnitTest dtx_tests[] = {
-	{ "VOS506: DTX commit visibility (single value, punch key)",
-	  dtx_6, NULL, dtx_tst_teardown },
-	{ "VOS507: DTX commit visibility (extent value, punch key)",
-	  dtx_7, NULL, dtx_tst_teardown },
-	{ "VOS508: DTX commit visibility (single value, punch obj)",
-	  dtx_8, NULL, dtx_tst_teardown },
-	{ "VOS509: DTX commit visibility (extent value, punch obj)",
-	  dtx_9, NULL, dtx_tst_teardown },
-	{ "VOS510: DTX abort visibility (single value, punch key)",
-	  dtx_10, NULL, dtx_tst_teardown },
-	{ "VOS511: DTX abort visibility (extent value, punch key)",
-	  dtx_11, NULL, dtx_tst_teardown },
-	{ "VOS512: DTX abort visibility (single value, punch obj)",
-	  dtx_12, NULL, dtx_tst_teardown },
-	{ "VOS513: DTX abort visibility (extent value, punch obj)",
-	  dtx_13, NULL, dtx_tst_teardown },
-	{ "VOS514: DTX ops against committed DTX",
-	  dtx_14, NULL, dtx_tst_teardown },
-	{ "VOS515: DTX ops against aborted DTX",
-	  dtx_15, NULL, dtx_tst_teardown },
-	{ "VOS516: DTX in CoS cache makes related data record as readable",
-	  dtx_16, NULL, dtx_tst_teardown },
-	{ "VOS517: list dkey with DTX",
-	  dtx_17, NULL, dtx_tst_teardown },
-	{ "VOS518: DTX aggregation",
-	  dtx_18, NULL, dtx_tst_teardown },
+    {"VOS506: DTX commit visibility (single value, punch key)", dtx_6, NULL, dtx_tst_teardown},
+    {"VOS507: DTX commit visibility (extent value, punch key)", dtx_7, NULL, dtx_tst_teardown},
+    {"VOS508: DTX commit visibility (single value, punch obj)", dtx_8, NULL, dtx_tst_teardown},
+    {"VOS509: DTX commit visibility (extent value, punch obj)", dtx_9, NULL, dtx_tst_teardown},
+    {"VOS510: DTX abort visibility (single value, punch key)", dtx_10, NULL, dtx_tst_teardown},
+    {"VOS511: DTX abort visibility (extent value, punch key)", dtx_11, NULL, dtx_tst_teardown},
+    {"VOS512: DTX abort visibility (single value, punch obj)", dtx_12, NULL, dtx_tst_teardown},
+    {"VOS513: DTX abort visibility (extent value, punch obj)", dtx_13, NULL, dtx_tst_teardown},
+    {"VOS514: DTX ops against committed DTX", dtx_14, NULL, dtx_tst_teardown},
+    {"VOS515: DTX ops against aborted DTX", dtx_15, NULL, dtx_tst_teardown},
+    {"VOS516: DTX in CoS cache makes related data record as readable", dtx_16, NULL,
+     dtx_tst_teardown},
+    {"VOS517: list dkey with DTX", dtx_17, NULL, dtx_tst_teardown},
+    {"VOS518: DTX aggregation", dtx_18, NULL, dtx_tst_teardown},
+    {"VOS519: Delayed DTX abort with committed local TX", dtx_19, NULL, dtx_tst_teardown},
+    {"VOS520: Delayed DTX abort with failed local TX", dtx_20, NULL, dtx_tst_teardown},
 };
 
 int

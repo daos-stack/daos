@@ -2205,7 +2205,6 @@ add_conn_cb(daos_handle_t ih, d_iov_t *key, d_iov_t *val, void *varg)
 	conn->pic_obj_ver    = arg->obj_ver;
 	iv_conns->pic_size += pool_iv_conn_size(hdl->ph_cred_len);
 
-	D_INFO("load handle " DF_UUID "\n", DP_UUID(conn->pic_hdl));
 	return 0;
 }
 
@@ -4117,7 +4116,7 @@ ds_pool_eval_self_heal_handler(crt_rpc_t *rpc)
 	if (in->pesi_sys_self_heal & DS_MGMT_SELF_HEAL_POOL_REBUILD &&
 	    entry->dpe_val & DAOS_SELF_HEAL_AUTO_REBUILD) {
 		D_INFO(DF_UUID ": evaluate pool_rebuild\n", DP_UUID(svc->ps_uuid));
-		rc = ds_rebuild_admin_start(svc->ps_pool);
+		rc = ds_rebuild_admin_start(svc->ps_pool, false /* resume */);
 		if (rc != 0)
 			DL_ERROR(rc, DF_UUID ": failed to evaluate pool_rebuild",
 				 DP_UUID(svc->ps_uuid));
@@ -7542,6 +7541,21 @@ pool_prop_recov_cont_check_and_update(struct rdb_tx *tx, struct pool_svc *svc, b
 	return rc;
 }
 
+/* Arguments of a rebuild completion or revert, see pool_svc_update_map_internal(). */
+struct pool_rebuild_end {
+	/* leader term which ran the rebuild */
+	uint64_t                    pre_term;
+	/* rebuild pool map version */
+	uint32_t                    pre_ver;
+	/* targets of the rebuild task */
+	struct pool_target_id_list *pre_tgts;
+	/* out, optional (revert only): targets for the retry, and the lowest co_fseq of
+	 * the DOWN targets among them
+	 */
+	struct pool_target_id_list *pre_retry_tgts;
+	uint32_t                   *pre_down_ver;
+};
+
 /*
  * Perform an update to the pool map of \a svc.
  *
@@ -7569,6 +7583,11 @@ pool_prop_recov_cont_check_and_update(struct rdb_tx *tx, struct pool_svc *svc, b
  *				initialized to empty and freed by the caller)
  * \param[in]	src		source of the map update
  * \param[in]	flags		flags, such as skip the RF check, or check cont recovery
+ * \param[in]	rbe		if not NULL, complete or revert a rebuild
+ *				(MAP_FINISH_REBUILD, MAP_REVERT_REBUILD): the targets are
+ *				selected by rebuild version from the pool map of this
+ *				transaction, see ds_pool_map_rebuild_end(), and \a tgts
+ *				must be empty
  */
 static int
 pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclude_rank,
@@ -7577,7 +7596,8 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 			     struct pool_target_addr_list *tgt_addrs, struct rsvc_hint *hint,
 			     bool *p_updated, uint32_t *map_version_p, uint32_t *tgt_map_ver,
 			     struct pool_target_addr_list *inval_tgt_addrs,
-			     enum map_update_source src, uint32_t flags)
+			     enum map_update_source src, uint32_t flags,
+			     struct pool_rebuild_end *rbe)
 {
 	struct rdb_tx		tx;
 	struct pool_map	       *map;
@@ -7631,7 +7651,11 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 	if (rc != 0)
 		goto out_lock;
 
-	if (opc == MAP_EXTEND) {
+	if (rbe != NULL) {
+		/* targets are selected from the map of this transaction, below */
+		D_ASSERT(opc == MAP_FINISH_REBUILD || opc == MAP_REVERT_REBUILD);
+		D_ASSERT(tgts->pti_number == 0 && tgts->pti_ids == NULL);
+	} else if (opc == MAP_EXTEND) {
 		D_ASSERT(extend_rank_list != NULL);
 		map_version = pool_map_get_version(map) + 1;
 		rc          = gen_pool_buf(map, &map_buf, map_version, extend_domains_nr,
@@ -7689,8 +7713,13 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 	 * before and after. If the version hasn't changed, we are done.
 	 */
 	map_version_before = pool_map_get_version(map);
-	rc = ds_pool_map_tgts_update(svc->ps_uuid, map, tgts, opc, exclude_rank, tgt_map_ver,
-				     true /* print_changes */);
+	if (rbe != NULL)
+		rc = ds_pool_map_rebuild_end(svc->ps_uuid, map, opc, rbe->pre_ver, rbe->pre_tgts,
+					     tgt_map_ver, true /* print_changes */,
+					     rbe->pre_retry_tgts, rbe->pre_down_ver);
+	else
+		rc = ds_pool_map_tgts_update(svc->ps_uuid, map, tgts, opc, exclude_rank,
+					     tgt_map_ver, true /* print_changes */);
 	if (rc != 0)
 		D_GOTO(out_map, rc);
 	map_version = pool_map_get_version(map);
@@ -7779,7 +7808,7 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 	if (rc != 0) {
 		DL_ERROR(rc, DF_UUID": failed to remove undesired pool service replicas",
 			 DP_UUID(svc->ps_uuid));
-		goto out_map;
+		goto out_map_buf;
 	}
 
 	rc = rdb_tx_commit(&tx);
@@ -7921,9 +7950,9 @@ pool_update_map_internal(uuid_t pool_uuid, unsigned int opc, bool exclude_rank,
 	if (rc != 0)
 		return rc;
 
-	rc = pool_svc_update_map_internal(svc, opc, exclude_rank, NULL, 0, NULL, tgts, tgt_addrs,
-					  hint, p_updated, map_version_p, tgt_map_ver,
-					  inval_tgt_addrs, MUS_DMG, POOL_TGT_UPDATE_SKIP_RF_CHECK);
+	rc = pool_svc_update_map_internal(
+	    svc, opc, exclude_rank, NULL, 0, NULL, tgts, tgt_addrs, hint, p_updated, map_version_p,
+	    tgt_map_ver, inval_tgt_addrs, MUS_DMG, POOL_TGT_UPDATE_SKIP_RF_CHECK, NULL /* rbe */);
 
 	pool_svc_put_leader(svc);
 	return rc;
@@ -7943,19 +7972,95 @@ ds_pool_tgt_add_in(uuid_t pool_uuid, struct pool_target_id_list *list)
 					NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
-int
-ds_pool_tgt_finish_rebuild(uuid_t pool_uuid, struct pool_target_id_list *list,
-			   uint32_t *reclaim_ver)
+static int
+pool_rebuild_end(uuid_t pool_uuid, unsigned int opc, bool exclude_rank,
+		 struct pool_rebuild_end *rbe, uint32_t *tgt_map_ver)
 {
-	return pool_update_map_internal(pool_uuid, MAP_FINISH_REBUILD, true, list, NULL, NULL, NULL,
-					NULL, reclaim_ver, NULL);
+	struct pool_target_id_list tgts = {0};
+	struct pool_svc           *svc;
+	int                        rc;
+
+	rc = pool_svc_lookup_leader(pool_uuid, &svc, NULL /* hint */);
+	if (rc != 0)
+		return rc;
+
+	/*
+	 * Only the leader term which ran the rebuild may complete or revert it: a later
+	 * term regenerates the rebuild tasks from the pool map.
+	 */
+	if (svc->ps_rsvc.s_term != rbe->pre_term) {
+		D_INFO(DF_UUID ": rebuild ver %u of term " DF_U64 ", term is " DF_U64 " now\n",
+		       DP_UUID(pool_uuid), rbe->pre_ver, rbe->pre_term, svc->ps_rsvc.s_term);
+		rc = -DER_NOTLEADER;
+	} else {
+		rc = pool_svc_update_map_internal(svc, opc, exclude_rank, NULL, 0, NULL, &tgts,
+						  NULL, NULL, NULL, NULL, tgt_map_ver, NULL,
+						  MUS_DMG, POOL_TGT_UPDATE_SKIP_RF_CHECK, rbe);
+	}
+
+	pool_svc_put_leader(svc);
+	pool_target_id_list_free(&tgts);
+	return rc;
 }
 
+/**
+ * Complete the rebuild of pool map version \a rebuild_ver: move the targets it covers out of
+ * transition (DOWN and DRAIN to DOWNOUT, UP to UPIN), see ds_pool_map_rebuild_end().
+ *
+ * \param[in]	pool_uuid	pool UUID
+ * \param[in]	term		leader term which ran the rebuild
+ * \param[in]	rebuild_ver	rebuild pool map version
+ * \param[in]	tgts		targets of the rebuild task
+ * \param[out]	reclaim_ver	pool map version after the update, for the reclaim that
+ *				follows; 0 if no target was left (pool map unchanged)
+ *
+ * \return	0 or a negative error; -DER_NOTLEADER if \a term is not the current term.
+ *		Idempotent.
+ */
 int
-ds_pool_tgt_revert_rebuild(uuid_t pool_uuid, struct pool_target_id_list *list)
+ds_pool_rebuild_finish(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
+		       struct pool_target_id_list *tgts, uint32_t *reclaim_ver)
 {
-	return pool_update_map_internal(pool_uuid, MAP_REVERT_REBUILD, false, list,
-					NULL, NULL, NULL, NULL, NULL, NULL);
+	struct pool_rebuild_end rbe = {.pre_term = term, .pre_ver = rebuild_ver, .pre_tgts = tgts};
+
+	return pool_rebuild_end(pool_uuid, MAP_FINISH_REBUILD, true, &rbe, reclaim_ver);
+}
+
+/**
+ * Revert the failed rebuild of pool map version \a rebuild_ver: move its DRAIN and UP targets
+ * back to their previous status. See ds_pool_rebuild_finish() for the other parameters.
+ *
+ * \param[out]	retry_tgts	optional, empty on entry: targets for the retry of the
+ *				rebuild, i.e. \a tgts plus the targets covered by the
+ *				rebuild which are DOWN after the revert, in the task list
+ *				or not, and still need a rebuild. Built in the transaction
+ *				of the revert. Free with pool_target_id_list_free(). Empty
+ *				on error.
+ * \param[out]	down_ver	required with \a retry_tgts: lowest co_fseq of these DOWN
+ *				targets in the pool map of the revert; 0 if there is none.
+ */
+int
+ds_pool_rebuild_revert(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
+		       struct pool_target_id_list *tgts, struct pool_target_id_list *retry_tgts,
+		       uint32_t *down_ver)
+{
+	struct pool_rebuild_end rbe = {.pre_term       = term,
+				       .pre_ver        = rebuild_ver,
+				       .pre_tgts       = tgts,
+				       .pre_retry_tgts = retry_tgts,
+				       .pre_down_ver   = down_ver};
+	int                     rc;
+
+	D_ASSERT(retry_tgts == NULL || down_ver != NULL);
+
+	rc = pool_rebuild_end(pool_uuid, MAP_REVERT_REBUILD, false, &rbe, NULL);
+	/* the list is from a transaction which was not committed */
+	if (rc != 0 && retry_tgts != NULL) {
+		pool_target_id_list_free(retry_tgts);
+		retry_tgts->pti_number = 0;
+	}
+
+	return rc;
 }
 
 /*
@@ -8013,7 +8118,7 @@ pool_svc_update_map(struct pool_svc *svc, crt_opcode_t opc, bool exclude_rank,
 	rc = pool_svc_update_map_internal(svc, opc, exclude_rank, extend_rank_list,
 					  extend_domains_nr, extend_domains, &target_list, list,
 					  hint, &updated, map_version, &tgt_map_ver, inval_list_out,
-					  src, flags);
+					  src, flags, NULL /* rbe */);
 	if (rc)
 		D_GOTO(out, rc);
 
@@ -8096,7 +8201,8 @@ out:
  *   those are the ones about to be reintegrated and whose stale data needs discarding.
  * - For EXTEND, only targets currently in PO_COMP_ST_NEW are kept (or targets that are
  *   not part of the pool map yet at all, i.e. brand new ranks/targets being added, which
- *   can't hold any pool data yet and are therefore always safe to discard).
+ *   can't hold any pool data yet and are therefore always safe to discard). If some
+ *   ranks are new but others are already in the pool, -DER_EXIST is returned.
  *
  * \a valid_list is allocated by this function and must be freed by the caller with
  * pool_target_addr_list_free(), regardless of the return value.
@@ -8107,7 +8213,8 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 {
 	struct pool_map *map;
 	uint32_t         wanted_status, disallow_status;
-	const char      *op_str = reint ? "reintegrate" : "extend";
+	const char      *op_str       = reint ? "reintegrate" : "extend";
+	d_rank_t         in_pool_rank = CRT_NO_RANK;
 	int              i;
 	int              rc = 0;
 
@@ -8164,6 +8271,7 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 				       DP_UUID(svc->ps_pool->sp_uuid), op_str, addr->pta_rank,
 				       tgts[j].ta_comp.co_id, tgts[j].ta_comp.co_status,
 				       pool_map_get_version(map));
+				in_pool_rank = addr->pta_rank;
 				continue;
 			}
 
@@ -8174,6 +8282,17 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 			if (rc != 0)
 				goto out;
 		}
+	}
+
+	/*
+	 * Extending with only ranks already in the pool is a no-op, but mixing them with new
+	 * ranks is not supported.
+	 */
+	if (!reint && in_pool_rank != CRT_NO_RANK && valid_list->pta_number > 0) {
+		rc = -DER_EXIST;
+		DL_ERROR(rc, DF_UUID ": %s: rank %u (and maybe others) already in pool map %u",
+			 DP_UUID(svc->ps_pool->sp_uuid), op_str, in_pool_rank,
+			 pool_map_get_version(map));
 	}
 out:
 	ABT_rwlock_unlock(svc->ps_pool->sp_lock);
@@ -8274,7 +8393,7 @@ pool_join_pre(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
 
 	rc = pool_discard_filter_tgts(svc, list, reint, &valid_list);
 	if (rc != 0)
-		goto out;
+		goto out_valid_list;
 
 	if (valid_list.pta_number == 0) {
 		D_INFO(DF_UUID ": no valid target to join\n", DP_UUID(svc->ps_uuid));
@@ -8297,8 +8416,383 @@ pool_join_pre(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
 
 out_valid_list:
 	pool_target_addr_list_free(&valid_list);
-out:
 	return rc;
+}
+
+/*
+ * Strict validation of an admin-initiated discard against the authoritative
+ * pool map. Unlike pool_discard_filter_tgts() (which silently skips
+ * unqualified targets for the reintegration flow), a manual discard is
+ * all-or-nothing: any target of a requested rank not in DOWN/DOWNOUT fails
+ * the whole request, so that a typo in the rank list can never turn into a
+ * partial destructive operation. (DOWN is as legitimate as DOWNOUT here: e.g.
+ * ranks excluded without rebuild across a server upgrade; either way the
+ * data-sync reintegration would discard their data anyway.)
+ *
+ * A manual discard always covers all targets of a rank:
+ * it holds the rank-wide sp_discarding guard, so a discard of only some
+ * targets would make the reintegration's own discard of the others fail
+ * with -DER_BUSY and leave them uncleaned.
+ */
+static int
+pool_discard_leader_validate(struct pool_svc *svc, d_rank_list_t *ranks, uint32_t *map_version)
+{
+	uint32_t allowed = PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT;
+	uint32_t i;
+	int      rc = 0;
+
+	ABT_rwlock_rdlock(svc->ps_pool->sp_lock);
+	for (i = 0; i < ranks->rl_nr; i++) {
+		d_rank_t            rank = ranks->rl_ranks[i];
+		struct pool_target *tgts = NULL;
+		int                 tgt_nr;
+		int                 j;
+
+		tgt_nr = pool_map_find_target_by_rank_idx(svc->ps_pool->sp_map, rank, -1 /* all */,
+							  &tgts);
+		if (tgt_nr <= 0) {
+			D_ERROR(DF_UUID ": discard rank %u: not in pool map\n",
+				DP_UUID(svc->ps_pool->sp_uuid), rank);
+			rc = -DER_NONEXIST;
+			break;
+		}
+		for (j = 0; j < tgt_nr; j++) {
+			if (!(tgts[j].ta_comp.co_status & allowed)) {
+				D_ERROR(DF_UUID ": discard rank %u target %u: status %u is not "
+						"DOWN/DOWNOUT, rejecting the whole request\n",
+					DP_UUID(svc->ps_pool->sp_uuid), rank,
+					tgts[j].ta_comp.co_index, tgts[j].ta_comp.co_status);
+				rc = -DER_INVAL;
+				break;
+			}
+		}
+		if (rc != 0)
+			break;
+	}
+	if (rc == 0)
+		*map_version = pool_map_get_version(svc->ps_pool->sp_map);
+	ABT_rwlock_unlock(svc->ps_pool->sp_lock);
+	return rc;
+}
+
+struct pool_discard_manual_arg {
+	crt_context_t                    pdma_ctx;
+	crt_opcode_t                     pdma_opc;
+	uuid_t                           pdma_uuid;
+	uint32_t                         pdma_quiesce_sec;
+	uint32_t                         pdma_map_version;
+	struct pool_discard_rank_result *pdma_result;
+	ABT_future                       pdma_future;
+};
+
+static void
+pool_tgt_discard_manual_ult(void *data)
+{
+	struct pool_discard_manual_arg     *arg    = data;
+	struct pool_discard_rank_result    *result = arg->pdma_result;
+	struct pool_tgt_discard_manual_in  *in;
+	struct pool_tgt_discard_manual_out *out;
+	crt_endpoint_t                      ep;
+	crt_rpc_t                          *rpc;
+	int                                 rc;
+
+	result->pdrr_outcome = POOL_DISCARD_NOT_SENT;
+	ep.ep_grp            = NULL;
+	ep.ep_rank           = result->pdrr_rank;
+	ep.ep_tag            = 0;
+	rc                   = crt_req_create(arg->pdma_ctx, &ep, arg->pdma_opc, &rpc);
+	if (rc != 0)
+		goto out;
+
+	in = crt_req_get(rpc);
+	uuid_copy(in->ptdmi_uuid, arg->pdma_uuid);
+	in->ptdmi_rank        = result->pdrr_rank;
+	in->ptdmi_quiesce_sec = arg->pdma_quiesce_sec;
+	in->ptdmi_map_version = arg->pdma_map_version;
+
+	result->pdrr_outcome = POOL_DISCARD_UNKNOWN;
+	rc                   = dss_rpc_send(rpc);
+	if (rc == 0) {
+		out = crt_reply_get(rpc);
+		/* when successful (out->ptdmo_rc == 0), out->ptdmo_reused should be 0 or 1:
+		 *   0: accepted
+		 *   1: reused
+		 */
+		if (out == NULL || out->ptdmo_rc > 0 ||
+		    (out->ptdmo_rc == 0 && out->ptdmo_reused > 1)) {
+			rc = -DER_PROTO;
+		} else {
+			rc = out->ptdmo_rc;
+			if (rc != 0)
+				result->pdrr_outcome = POOL_DISCARD_REJECTED;
+			else
+				result->pdrr_outcome =
+				    out->ptdmo_reused ? POOL_DISCARD_REUSED : POOL_DISCARD_ACCEPTED;
+		}
+	}
+	crt_req_decref(rpc);
+out:
+	result->pdrr_status = rc;
+	rc                  = ABT_future_set(arg->pdma_future, NULL);
+	D_ASSERTF(rc == ABT_SUCCESS, "ABT_future_set failed %d.\n", rc);
+}
+
+/*
+ * Handler of POOL_DISCARD ("dmg pool discard"): validate the request against
+ * the authoritative pool map (all-or-nothing), then ask every involved rank
+ * to discard (unicast, async on the rank: discard + NVMe GC quiesce run in
+ * the background there; progress is polled via POOL_DISCARD_QUERY).
+ */
+void
+ds_pool_discard_handler(crt_rpc_t *rpc)
+{
+	static const char *const outcomes[] = {
+	    [POOL_DISCARD_UNKNOWN]  = "acceptance unknown",
+	    [POOL_DISCARD_ACCEPTED] = "accepted",
+	    [POOL_DISCARD_REUSED]   = "reused",
+	    [POOL_DISCARD_REJECTED] = "rejected",
+	    [POOL_DISCARD_NOT_SENT] = "not sent",
+	};
+	struct pool_discard_in          *in  = crt_req_get(rpc);
+	struct pool_discard_out         *out = crt_reply_get(rpc);
+	struct pool_svc                 *svc;
+	struct pool_discard_rank_result *results      = NULL;
+	struct pool_discard_manual_arg  *args         = NULL;
+	d_rank_list_t                   *unique_ranks = NULL;
+	d_rank_list_t                    ranks;
+	ABT_future                       future = ABT_FUTURE_NULL;
+	crt_opcode_t                     opc    = POOL_TGT_DISCARD_MANUAL;
+	uint32_t                         map_version;
+	uint32_t                         i;
+	int                              rc;
+
+	ranks.rl_nr    = in->pdci_ranks.ca_count;
+	ranks.rl_ranks = in->pdci_ranks.ca_arrays;
+	if (ranks.rl_ranks == NULL || ranks.rl_nr == 0 || in->pdci_ranks.ca_count > UINT32_MAX)
+		D_GOTO(out, rc = -DER_INVAL);
+	if (in->pdci_quiesce_sec > DAOS_POOL_DISCARD_QUIESCE_MAX_SEC)
+		D_GOTO(out, rc = -DER_INVAL);
+
+	rc = pool_svc_lookup_leader(in->pdci_op.pi_uuid, &svc, &out->pdco_op.po_hint);
+	if (rc != 0)
+		goto out;
+
+	D_INFO(DF_UUID ": manual discard request: nranks %u quiesce %u sec\n",
+	       DP_UUID(svc->ps_uuid), ranks.rl_nr, in->pdci_quiesce_sec);
+
+	/*
+	 * A manual discard only makes sense for the data-sync reintegration
+	 * mode (the reintegration discards the data anyway). In other modes
+	 * (e.g. no_data_sync) the data of DOWN ranks is expected to be
+	 * preserved for their return, so refuse to destroy it.
+	 */
+	if (svc->ps_pool->sp_reint_mode != DAOS_REINT_MODE_DATA_SYNC) {
+		D_ERROR(DF_UUID ": manual discard requires reintegration mode data_sync "
+				"(current mode %u)\n",
+			DP_UUID(svc->ps_uuid), svc->ps_pool->sp_reint_mode);
+		D_GOTO(out_svc, rc = -DER_INVAL);
+	}
+
+	rc = pool_discard_leader_validate(svc, &ranks, &map_version);
+	if (rc != 0)
+		goto out_svc;
+
+	rc = d_rank_list_dup_sort_uniq(&unique_ranks, &ranks);
+	if (rc != 0)
+		goto out_svc;
+
+	D_ALLOC_ARRAY(results, unique_ranks->rl_nr);
+	if (results == NULL)
+		D_GOTO(out_svc, rc = -DER_NOMEM);
+	D_ALLOC_ARRAY(args, unique_ranks->rl_nr);
+	if (args == NULL)
+		D_GOTO(out_svc, rc = -DER_NOMEM);
+
+	rc = ds_pool_encode_opc(&opc);
+	if (rc != 0)
+		goto out_svc;
+	rc = ABT_future_create(unique_ranks->rl_nr, NULL, &future);
+	if (rc != ABT_SUCCESS)
+		D_GOTO(out_svc, rc = dss_abterr2der(rc));
+
+	/*
+	 * Preserve sorted rank order for pool_discard_consume(): each ULT writes
+	 * its fixed results[i] slot, regardless of completion order.
+	 */
+	for (i = 0; i < unique_ranks->rl_nr; i++) {
+		results[i].pdrr_rank     = unique_ranks->rl_ranks[i];
+		args[i].pdma_ctx         = rpc->cr_ctx;
+		args[i].pdma_opc         = opc;
+		args[i].pdma_quiesce_sec = in->pdci_quiesce_sec;
+		args[i].pdma_map_version = map_version;
+		args[i].pdma_result      = &results[i];
+		args[i].pdma_future      = future;
+		uuid_copy(args[i].pdma_uuid, svc->ps_uuid);
+
+		rc = dss_ult_create(pool_tgt_discard_manual_ult, &args[i], DSS_XS_SELF, 0, 0, NULL);
+		if (rc != 0) {
+			results[i].pdrr_status  = rc;
+			results[i].pdrr_outcome = POOL_DISCARD_NOT_SENT;
+			rc                      = ABT_future_set(future, NULL);
+			D_ASSERTF(rc == ABT_SUCCESS, "ABT_future_set failed %d.\n", rc);
+		}
+	}
+
+	rc = ABT_future_wait(future);
+	D_ASSERTF(rc == ABT_SUCCESS, "ABT_future_wait failed %d.\n", rc);
+	ABT_future_free(&future);
+
+	for (i = 0; i < unique_ranks->rl_nr; i++) {
+		DS_POOL_LOG_PRINT(
+		    NOTE, DF_UUID ": manual discard %s on rank %u: quiesce %u sec: " DF_RC "\n",
+		    DP_UUID(svc->ps_uuid), outcomes[results[i].pdrr_outcome], results[i].pdrr_rank,
+		    in->pdci_quiesce_sec, DP_RC(results[i].pdrr_status));
+	}
+	rc                          = 0;
+	out->pdco_results.ca_arrays = results;
+	out->pdco_results.ca_count  = unique_ranks->rl_nr;
+
+out_svc:
+	pool_svc_put_leader(svc);
+out:
+	out->pdco_op.po_rc = rc;
+	D_DEBUG(DB_MD, DF_UUID ": replying rpc: %p " DF_RC "\n", DP_UUID(in->pdci_op.pi_uuid), rpc,
+		DP_RC(rc));
+	crt_reply_send(rpc);
+	D_FREE(args);
+	D_FREE(results);
+	d_rank_list_free(unique_ranks);
+}
+
+struct pool_discard_query_arg {
+	crt_context_t                   pdqa_ctx;
+	crt_opcode_t                    pdqa_opc;
+	uuid_t                          pdqa_uuid;
+	struct pool_discard_rank_state *pdqa_state;
+	ABT_future                      pdqa_future;
+};
+
+static void
+pool_tgt_discard_query_ult(void *data)
+{
+	struct pool_discard_query_arg     *arg   = data;
+	struct pool_discard_rank_state    *state = arg->pdqa_state;
+	struct pool_tgt_discard_query_in  *in;
+	struct pool_tgt_discard_query_out *out;
+	crt_endpoint_t                     ep;
+	crt_rpc_t                         *rpc;
+	int                                rc;
+
+	ep.ep_grp  = NULL;
+	ep.ep_rank = state->pdrs_rank;
+	ep.ep_tag  = 0;
+	rc         = crt_req_create(arg->pdqa_ctx, &ep, arg->pdqa_opc, &rpc);
+	if (rc != 0)
+		goto out;
+
+	in = crt_req_get(rpc);
+	uuid_copy(in->ptdqi_uuid, arg->pdqa_uuid);
+	in->ptdqi_rank = ep.ep_rank;
+	rc             = dss_rpc_send(rpc);
+	if (rc == 0) {
+		out    = crt_reply_get(rpc);
+		*state = out->ptdqo_state;
+	}
+	crt_req_decref(rpc);
+
+out:
+	if (rc != 0)
+		state->pdrs_query_status = rc;
+	ABT_future_set(arg->pdqa_future, NULL);
+}
+
+/*
+ * Handler of POOL_DISCARD_QUERY ("dmg pool query-discard"): collect the
+ * local discard progress of every requested rank via unicast queries.
+ */
+void
+ds_pool_discard_query_handler(crt_rpc_t *rpc)
+{
+	struct pool_discard_query_in   *in  = crt_req_get(rpc);
+	struct pool_discard_query_out  *out = crt_reply_get(rpc);
+	struct pool_svc                *svc;
+	struct pool_discard_rank_state *states       = NULL;
+	struct pool_discard_query_arg  *args         = NULL;
+	d_rank_list_t                  *unique_ranks = NULL;
+	d_rank_list_t                   ranks;
+	ABT_future                      future = ABT_FUTURE_NULL;
+	crt_opcode_t                    opc    = POOL_TGT_DISCARD_QUERY;
+	uint32_t                        i;
+	int                             rc;
+
+	if (in->pdqi_ranks.ca_arrays == NULL || in->pdqi_ranks.ca_count == 0 ||
+	    in->pdqi_ranks.ca_count > UINT32_MAX)
+		D_GOTO(out, rc = -DER_INVAL);
+	ranks.rl_nr    = in->pdqi_ranks.ca_count;
+	ranks.rl_ranks = in->pdqi_ranks.ca_arrays;
+
+	rc = pool_svc_lookup_leader(in->pdqi_op.pi_uuid, &svc, &out->pdqo_op.po_hint);
+	if (rc != 0)
+		goto out;
+
+	rc = d_rank_list_dup_sort_uniq(&unique_ranks, &ranks);
+	if (rc != 0)
+		goto out_svc;
+
+	D_ALLOC_ARRAY(states, unique_ranks->rl_nr);
+	if (states == NULL)
+		D_GOTO(out_svc, rc = -DER_NOMEM);
+
+	D_ALLOC_ARRAY(args, unique_ranks->rl_nr);
+	if (args == NULL)
+		D_GOTO(out_svc, rc = -DER_NOMEM);
+
+	rc = ds_pool_encode_opc(&opc);
+	if (rc != 0)
+		goto out_svc;
+
+	rc = ABT_future_create(unique_ranks->rl_nr, NULL, &future);
+	if (rc != ABT_SUCCESS)
+		D_GOTO(out_svc, rc = dss_abterr2der(rc));
+
+	/*
+	 * Preserve sorted rank order for pool_discard_query_consume(): each ULT writes
+	 * its fixed states[i] slot, regardless of completion order.
+	 */
+	for (i = 0; i < unique_ranks->rl_nr; i++) {
+		states[i].pdrs_rank  = unique_ranks->rl_ranks[i];
+		states[i].pdrs_phase = DS_POOL_DISCARD_NEVER;
+		args[i].pdqa_ctx     = rpc->cr_ctx;
+		args[i].pdqa_opc     = opc;
+		args[i].pdqa_state   = &states[i];
+		args[i].pdqa_future  = future;
+		uuid_copy(args[i].pdqa_uuid, svc->ps_uuid);
+
+		rc = dss_ult_create(pool_tgt_discard_query_ult, &args[i], DSS_XS_SELF, 0, 0, NULL);
+		if (rc != 0) {
+			states[i].pdrs_query_status = rc;
+			ABT_future_set(future, NULL);
+		}
+	}
+
+	rc = ABT_future_wait(future);
+	D_ASSERTF(rc == ABT_SUCCESS, "ABT_future_wait failed %d.\n", rc);
+	ABT_future_free(&future);
+
+	rc                         = 0;
+	out->pdqo_states.ca_arrays = states;
+	out->pdqo_states.ca_count  = unique_ranks->rl_nr;
+
+out_svc:
+	pool_svc_put_leader(svc);
+out:
+	out->pdqo_op.po_rc = rc;
+	D_DEBUG(DB_MD, DF_UUID ": replying rpc: %p " DF_RC "\n", DP_UUID(in->pdqi_op.pi_uuid), rpc,
+		DP_RC(rc));
+	crt_reply_send(rpc);
+	D_FREE(args);
+	D_FREE(states);
+	d_rank_list_free(unique_ranks);
 }
 
 void
@@ -9113,7 +9607,7 @@ ds_pool_rebuild_start(uuid_t pool_uuid, struct rsvc_hint *hint)
 	if (rc != 0)
 		return rc;
 
-	rc = ds_rebuild_admin_start(svc->ps_pool);
+	rc = ds_rebuild_admin_start(svc->ps_pool, true /* resume */);
 
 	if (hint != NULL)
 		ds_rsvc_set_hint(&svc->ps_rsvc, hint);
@@ -9495,7 +9989,7 @@ out:
 
 /* Update pool map version for current xstream. */
 int
-ds_pool_child_map_refresh_sync(struct ds_pool_child *dpc)
+ds_pool_map_refresh_sync(struct ds_pool *pool)
 {
 	struct pool_map_refresh_ult_arg	arg;
 	ABT_eventual			eventual;
@@ -9506,8 +10000,8 @@ ds_pool_child_map_refresh_sync(struct ds_pool_child *dpc)
 	if (rc != ABT_SUCCESS)
 		return dss_abterr2der(rc);
 
-	arg.iua_pool_version = dpc->spc_map_version;
-	uuid_copy(arg.iua_pool_uuid, dpc->spc_uuid);
+	arg.iua_pool_version = pool->sp_map_version;
+	uuid_copy(arg.iua_pool_uuid, pool->sp_uuid);
 	arg.iua_eventual = eventual;
 
 	rc = dss_ult_create(ds_pool_map_refresh_ult, &arg, DSS_XS_SYS,

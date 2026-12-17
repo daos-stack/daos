@@ -12,6 +12,7 @@
 
 #include "crt_internal.h"
 
+#include <ctype.h>
 #include <sys/epoll.h>
 
 static inline int
@@ -627,25 +628,28 @@ static int
 crt_get_opx_info_string(char *provider, char *domain, char *ip,
 			char **string, int start_port, int ctx_idx)
 {
-	int	rc = 0;
-	int	hfi = -1;
-	int	delimiter;
-	char	*hfi_str = NULL;
-	char	domain_name[10];
+	int           rc = 0;
+	int           hfi;
+	char         *end;
+	unsigned long val;
 
-	/* Current support for the following domains: ib<hfi> or opx<hfi> */
-	if (strncmp(domain, "ib", 2) == 0)
-		delimiter = 1;
-	else if (strncmp(domain, "opx", 3) == 0)
-		delimiter = 2;
-	else {
-		D_ERROR("Invalid OPX domain name.\n");
+	/*
+	 * The only supported domain form is hfi1_<hfi>, the libfabric device name of the
+	 * card (e.g. hfi1_0), which is what the DAOS control plane derives for an OPX
+	 * fabric interface.
+	 */
+	if (strncmp(domain, "hfi1_", 5) != 0 || !isdigit((unsigned char)domain[5])) {
+		D_ERROR("Invalid OPX domain name '%s', expected hfi1_<hfi>.\n", domain);
 		D_GOTO(out, rc = -DER_INVAL);
 	}
 
-	strncpy(domain_name, domain, sizeof(domain_name) - 1);
-	strtok_r(domain_name, &domain[delimiter], &hfi_str);
-	hfi = (unsigned int)strtoul(hfi_str, NULL, 10);
+	errno = 0;
+	val   = strtoul(domain + 5, &end, 10);
+	if (errno != 0 || *end != '\0' || val > INT_MAX) {
+		D_ERROR("Invalid OPX domain name '%s', expected hfi1_<hfi>.\n", domain);
+		D_GOTO(out, rc = -DER_INVAL);
+	}
+	hfi = (int)val;
 
 	if (ip == NULL)
 		D_ASPRINTF(*string, "%s://%s:%d:%d",
@@ -927,6 +931,12 @@ retry:
 		D_GOTO(out, rc);
 	}
 
+	if (HG_Class_set_data(hg_class, prov_data, NULL) != HG_SUCCESS) {
+		D_ERROR("Failed to associate provider data with Mercury class\n");
+		HG_Finalize(hg_class);
+		D_GOTO(out, rc = -DER_HG);
+	}
+
 out:
 	if (rc == 0)
 		*ret_hg_class = hg_class;
@@ -1038,8 +1048,10 @@ crt_hg_ctx_init(struct crt_hg_context *hg_ctx, crt_provider_t provider, int idx,
 	hg_ctx->chc_provider    = provider;
 
 	hg_ctx->chc_shared_hg_class = crt_provider_is_sep(true, provider);
-	hg_ctx->chc_thread_mode_single =
-	    (!hg_ctx->chc_shared_hg_class && crt_is_service()) || crt_gdata.cg_thread_mode_single;
+	/* Forwarded bulks can access either provider from another progress thread. */
+	hg_ctx->chc_thread_mode_single = (!hg_ctx->chc_shared_hg_class && crt_is_service() &&
+					  crt_gdata.cg_num_secondary_provs == 0) ||
+					 crt_gdata.cg_thread_mode_single;
 
 	/* In SEP mode all contexts share same hg_class*/
 	if (hg_ctx->chc_shared_hg_class) {
@@ -2191,8 +2203,9 @@ out:
 }
 
 int
-crt_hg_bulk_transfer(struct crt_bulk_desc *bulk_desc, crt_bulk_cb_t verify_cb,
-		     crt_bulk_cb_t complete_cb, void *arg, crt_bulk_opid_t *opid, bool bind)
+crt_hg_bulk_transfer(crt_context_t crt_ctx, struct crt_bulk_desc *bulk_desc,
+		     crt_bulk_cb_t verify_cb, crt_bulk_cb_t complete_cb, void *arg,
+		     crt_bulk_opid_t *opid, bool bind)
 {
 	struct crt_context		*ctx;
 	struct crt_hg_context		*hg_ctx;
@@ -2212,7 +2225,7 @@ crt_hg_bulk_transfer(struct crt_bulk_desc *bulk_desc, crt_bulk_cb_t verify_cb,
 		 bulk_desc->bd_bulk_op == CRT_BULK_GET);
 	D_ASSERT(bulk_desc->bd_rpc != NULL);
 
-	ctx = bulk_desc->bd_rpc->cr_ctx;
+	ctx    = crt_ctx;
 	hg_ctx = &ctx->cc_hg_ctx;
 
 	crt_local_bulk  = ((struct crt_bulk *)(bulk_desc->bd_local_hdl));
@@ -2296,8 +2309,8 @@ char *
 crt_rpc_priv_get_origin_addr(struct crt_rpc_priv *rpc_priv)
 {
 	const struct hg_info *hg_info;
-	char                  addr[48];
-	hg_size_t             addr_size = 48;
+	char                  addr[CRT_ADDR_STR_MAX_LEN];
+	hg_size_t             addr_size = CRT_ADDR_STR_MAX_LEN;
 	int                   rc;
 
 	if (rpc_priv->crp_orig_uri != NULL)

@@ -395,6 +395,8 @@ class DmgCommandBase(YamlCommand):
                 self.sub_command_class = self.DeleteAclSubCommand()
             elif self.sub_command.value == "destroy":
                 self.sub_command_class = self.DestroySubCommand()
+            elif self.sub_command.value == "discard":
+                self.sub_command_class = self.DiscardSubCommand()
             elif self.sub_command.value == "drain":
                 self.sub_command_class = self.DrainSubCommand()
             elif self.sub_command.value == "evict":
@@ -413,6 +415,8 @@ class DmgCommandBase(YamlCommand):
                 self.sub_command_class = self.OverwriteAclSubCommand()
             elif self.sub_command.value == "query":
                 self.sub_command_class = self.QuerySubCommand()
+            elif self.sub_command.value == "query-discard":
+                self.sub_command_class = self.QueryDiscardSubCommand()
             elif self.sub_command.value == "query-targets":
                 self.sub_command_class = self.QueryTargetsSubCommand()
             elif self.sub_command.value == "rebuild":
@@ -467,6 +471,16 @@ class DmgCommandBase(YamlCommand):
                 self.pool = BasicParameter(None, position=1)
                 self.force = FormattedParameter("--force", False)
                 self.recursive = FormattedParameter("--recursive", False)
+
+        class DiscardSubCommand(CommandWithParameters):
+            """Defines an object for the dmg pool discard command."""
+
+            def __init__(self):
+                """Create a dmg pool discard command object."""
+                super().__init__("/run/dmg/pool/discard/*", "discard")
+                self.pool = BasicParameter(None, position=1)
+                self.ranks = FormattedParameter("--ranks={}", None)
+                self.quiesce_sec = FormattedParameter("--quiesce-sec={}", None)
 
         class DrainSubCommand(CommandWithParameters):
             """Defines an object for the dmg pool drain command."""
@@ -556,6 +570,15 @@ class DmgCommandBase(YamlCommand):
                 self.pool = BasicParameter(None, position=1)
                 self.show_enabled = FormattedParameter("--show-enabled", False)
                 self.health_only = FormattedParameter("--health-only", False)
+
+        class QueryDiscardSubCommand(CommandWithParameters):
+            """Defines an object for the dmg pool query-discard command."""
+
+            def __init__(self):
+                """Create a dmg pool query-discard command object."""
+                super().__init__("/run/dmg/pool/query-discard/*", "query-discard")
+                self.pool = BasicParameter(None, position=1)
+                self.ranks = FormattedParameter("--ranks={}", None)
 
         class QueryTargetsSubCommand(CommandWithParameters):
             """Defines an object for the dmg pool query-targets command."""
@@ -891,8 +914,12 @@ class DmgCommandBase(YamlCommand):
                 self.sub_command_class = self.EraseSubCommand()
             elif self.sub_command.value == "exclude":
                 self.sub_command_class = self.ExcludeSubCommand()
+            elif self.sub_command.value == "extend":
+                self.sub_command_class = self.ExtendSubCommand()
             elif self.sub_command.value == "get-prop":
                 self.sub_command_class = self.GetPropSubCommand()
+            elif self.sub_command.value == "initialize":
+                self.sub_command_class = self.InitializeSubCommand()
             elif self.sub_command.value == "leader-query":
                 self.sub_command_class = self.LeaderQuerySubCommand()
             elif self.sub_command.value == "list-pools":
@@ -957,6 +984,15 @@ class DmgCommandBase(YamlCommand):
                 self.ranks = FormattedParameter("--ranks={}")
                 self.rank_hosts = FormattedParameter("--rank-hosts={}")
 
+        class ExtendSubCommand(CommandWithParameters):
+            """Defines an object for the dmg system extend command."""
+
+            def __init__(self):
+                """Create a dmg system extend command object."""
+                super().__init__("/run/dmg/system/extend/*", "extend")
+                self.host_list = FormattedParameter("--host-list={}", None)
+                self.timeout = FormattedParameter("--timeout={}", None)
+
         class GetPropSubCommand(CommandWithParameters):
             """Defines an object for the dmg system get-prop command."""
 
@@ -964,6 +1000,15 @@ class DmgCommandBase(YamlCommand):
                 """Create a dmg system get-prop command object."""
                 super().__init__("/run/dmg/system/get-prop/*", "get-prop")
                 self.properties = BasicParameter(None, position=1)
+
+        class InitializeSubCommand(CommandWithParameters):
+            """Defines an object for the dmg system initialize command."""
+
+            def __init__(self):
+                """Create a dmg system initialize command object."""
+                super().__init__("/run/dmg/system/initialize/*", "initialize")
+                self.host_list = FormattedParameter("--host-list={}", None)
+                self.timeout = FormattedParameter("--timeout={}", None)
 
         class LeaderQuerySubCommand(CommandWithParameters):
             """Defines an object for the dmg system leader-query command."""

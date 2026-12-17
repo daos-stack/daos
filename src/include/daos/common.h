@@ -832,7 +832,9 @@ enum {
 #define DAOS_REBUILD_ADMIN_STOP_RECLAIM   (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2b)
 /** Fail to defer the checksum verification of a fetch reply (client side) */
 #define DAOS_CSUM_VERIFY_DEFER_FAIL       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2c)
+#define DAOS_REBUILD_EC_PAUSE_HANG        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2d)
 
+#define DAOS_DTX_DELAY_ABORT              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2e)
 #define DAOS_DTX_LEADER_SWITCH            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x2f)
 #define DAOS_DTX_COMMIT_SYNC		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x30)
 #define DAOS_DTX_LEADER_ERROR		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x31)
@@ -877,6 +879,11 @@ enum {
 #define DAOS_NVME_WAL_TX_LOST		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x54)
 /* bio_copy_prep() yields with both buffers held, fail value: for how long, in microseconds */
 #define DAOS_NVME_COPY_YIELD              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x55)
+
+/** Fail the pool map update which completes a rebuild (PS leader) */
+#define DAOS_REBUILD_FINISH_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x56)
+/** Fail the pool map update which reverts a failed rebuild (PS leader) */
+#define DAOS_REBUILD_REVERT_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x57)
 
 #define DAOS_POOL_CREATE_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x60)
 #define DAOS_POOL_DESTROY_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x61)
@@ -956,7 +963,6 @@ enum {
 #define DAOS_POOL_RFCHECK_FAIL		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa1)
 #define DAOS_POOL_REINT_SLOW            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa2)
 #define DAOS_CONT_DESTROY_FAIL_POST        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa3)
-#define DAOS_CONT_DESTROY_AFTER_FORK       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa4)
 #define DAOS_POOL_TGT_UPDATE_SKIP_RF_CHECK (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa5)
 /** Delay a replicated service replica creation (RSVC_START handler) by the fail value in ms */
 #define DAOS_RSVC_CREATE_SLOW              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xa6)

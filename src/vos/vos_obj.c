@@ -590,14 +590,18 @@ reset:
 
 	rc = vos_tx_end(cont, dth, NULL, NULL, tx_started, NULL, rc);
 	if (dtx_is_valid_handle(dth)) {
-		if (rc == 0)
+		/*
+		 * If the DTX is aborted by race after the local TX being committed, then the
+		 * DTXs in the CoS list have been committed with such local TX, not rollback.
+		 */
+		if (rc == 0 || dth->dth_delay_aborted)
 			dth->dth_cos_done = 1;
 		else
 			dth->dth_cos_done = 0;
 
 		if (daes != NULL)
 			vos_dtx_post_handle(cont, daes, cmts, dth->dth_dti_cos_count, false,
-					    rc != 0, false);
+					    !dth->dth_cos_done, false);
 	}
 
 	if (obj != NULL)
@@ -1157,7 +1161,8 @@ key_iter_fetch(struct vos_obj_iter *oiter, vos_iter_entry_t *ent,
 			feats = dbtree_feats_get(&krec->kr_btr);
 		else
 			feats = evt_feats_get(&krec->kr_evt);
-		if (!vos_feats_agg_time_get(feats, &desc.id_agg_write)) {
+		if ((oiter->it_flags & VOS_IT_AGG_LAST_WRITE) ||
+		    !vos_feats_agg_time_get(feats, &desc.id_agg_write)) {
 			if (desc.id_type == VOS_ITER_DKEY)
 				ts_type = VOS_TS_TYPE_DKEY;
 			else
@@ -1870,6 +1875,22 @@ recx_iter_fini(struct vos_obj_iter *oiter)
  */
 static int vos_obj_iter_fini(struct vos_iterator *vitr);
 
+/*
+ * Only the DKEY iterator (direct or nested) holds the object, so the per-object
+ * reservation for aggregation/discard is taken and released at this level only.
+ */
+static inline uint64_t
+oiter_reserve_flags(struct vos_obj_iter *oiter, vos_iter_type_t type)
+{
+	if (type != VOS_ITER_DKEY)
+		return 0;
+	if (oiter->it_iter.it_for_discard)
+		return VOS_OBJ_DISCARD;
+	if (oiter->it_iter.it_for_agg)
+		return VOS_OBJ_AGGREGATE;
+	return 0;
+}
+
 /** prepare an object content iterator */
 int
 vos_obj_iter_prep(vos_iter_type_t type, vos_iter_param_t *param,
@@ -1881,6 +1902,7 @@ vos_obj_iter_prep(vos_iter_type_t type, vos_iter_param_t *param,
 	bool			 is_sysdb = false;
 	struct dtx_handle	*dth = NULL;
 	daos_epoch_t		 bound;
+	uint64_t                 flags;
 	int			 rc;
 
 	D_ALLOC_PTR(oiter);
@@ -1936,10 +1958,15 @@ vos_obj_iter_prep(vos_iter_type_t type, vos_iter_param_t *param,
 	 * the object/key if it's punched more than once. However, rebuild
 	 * system should guarantee this will never happen.
 	 */
-	rc = vos_obj_hold(cont, param->ip_oid, &oiter->it_epr, oiter->it_iter.it_bound,
-			  (oiter->it_flags & VOS_IT_PUNCHED) ? 0 :
-			  VOS_OBJ_VISIBLE, vos_iter_intent(&oiter->it_iter),
-			  &oiter->it_obj, ts_set);
+	flags = (oiter->it_flags & VOS_IT_PUNCHED) ? 0 : VOS_OBJ_VISIBLE;
+	/*
+	 * Object discard (vos_discard() with an oid) starts here with a direct DKEY
+	 * iterator, not via dkey_nested_iter_init(), so reserve the object here to
+	 * exclude concurrent aggregation on it. Released in vos_obj_iter_fini().
+	 */
+	flags |= oiter_reserve_flags(oiter, type);
+	rc = vos_obj_hold(cont, param->ip_oid, &oiter->it_epr, oiter->it_iter.it_bound, flags,
+			  vos_iter_intent(&oiter->it_iter), &oiter->it_obj, ts_set);
 	if (rc != 0) {
 		VOS_TX_LOG_FAIL(rc, "Could not hold object to iterate: "DF_RC
 				"\n", DP_RC(rc));
@@ -2083,10 +2110,7 @@ dkey_nested_iter_init(struct vos_obj_iter *oiter, struct vos_iter_info *info)
 
 	if ((oiter->it_flags & VOS_IT_PUNCHED) == 0)
 		flags |= VOS_OBJ_VISIBLE;
-	if (oiter->it_iter.it_for_agg)
-		flags |= VOS_OBJ_AGGREGATE;
-	if (oiter->it_iter.it_for_discard)
-		flags |= VOS_OBJ_DISCARD;
+	flags |= oiter_reserve_flags(oiter, VOS_ITER_DKEY);
 
 	/* XXX the condition epoch ranges could cover multiple versions of
 	 * the object/key if it's punched more than once. However, rebuild
@@ -2155,6 +2179,8 @@ nested_prep_common_init(struct vos_container *cont, struct vos_obj_iter **oiterp
 		oiter->it_iter.it_for_purge = 1;
 	if (info->ii_flags & VOS_IT_FOR_DISCARD)
 		oiter->it_iter.it_for_discard = 1;
+	if (info->ii_flags & VOS_IT_FOR_AGG)
+		oiter->it_iter.it_for_agg = 1;
 	if (info->ii_flags & VOS_IT_FOR_MIGRATION)
 		oiter->it_iter.it_for_migration = 1;
 	if (cont->vc_pool->vp_sysdb)
@@ -2400,8 +2426,7 @@ vos_obj_iter_fini(struct vos_iterator *iter)
 {
 	struct vos_obj_iter	*oiter = vos_iter2oiter(iter);
 	int			 rc;
-	struct vos_object	*object;
-	uint64_t                 flags = 0;
+	struct vos_object       *object;
 
 	if (daos_handle_is_inval(oiter->it_hdl))
 		D_GOTO(out, rc = -DER_NO_HDL);
@@ -2439,15 +2464,8 @@ vos_obj_iter_fini(struct vos_iterator *iter)
 	 */
 	object = oiter->it_obj;
 	if (oiter->it_flags != VOS_IT_KEY_TREE && object != NULL &&
-	    (iter->it_type == VOS_ITER_DKEY || !iter->it_from_parent)) {
-		if (iter->it_type == VOS_ITER_DKEY) {
-			if (iter->it_for_discard)
-				flags = VOS_OBJ_DISCARD;
-			else if (iter->it_for_agg)
-				flags = VOS_OBJ_AGGREGATE;
-		}
-		vos_obj_release(object, flags, false);
-	}
+	    (iter->it_type == VOS_ITER_DKEY || !iter->it_from_parent))
+		vos_obj_release(object, oiter_reserve_flags(oiter, iter->it_type), false);
 
 	vos_ilog_fetch_finish(&oiter->it_ilog_info);
 	D_FREE(oiter);

@@ -83,7 +83,7 @@ On the other hand, efficiency is another non-ignorable factor, especially for th
 
 ## 3.1 Goals
 
-- **Search and recover (if possible) orphan DTX**
+- **Search and mark orphan DTX**
 
     CHK engines will scan all active targets, find out orphan DTX entries. Mark it as `ORPHAN` or `CORRUPTED` if related redundancy is broken.
 
@@ -93,7 +93,7 @@ On the other hand, efficiency is another non-ignorable factor, especially for th
 
 - **Detect data global inconsistency**
 
-    CHK engine will be able to find out data global inconsistency and report the trouble component (object shard, dkey, akey, or SV/EV record).
+    CHK engine will be able to find out data global inconsistency and report the trouble component (object shard, dkey, akey, or SV/EV record). Consider release-3.0 timeline, EC object data consistency will be handled in future release.
 
 ## 3.2 Non-Goals
 
@@ -182,7 +182,7 @@ It is the lower layer helper for `dmg check stop` after CHK engine scan moving t
 
 During user data global consistency verification with checksum enabled, server side workload may be high because all user data in the system (including all redundancy) will be loaded at least once. Workload distribution is therefore an important factor for CR efficiency.
 
-For a normal client-sponsored fetch, the server returns data together with checksum , and the client verifies the checksum locally. That model is acceptable because clients usually have more available resources than storage servers.
+For a normal client-sponsored fetch, the server returns data together with checksum, and the client verifies the checksum locally. That model is acceptable because clients usually have more available resources than storage servers.
 
 For CHK usage, the situation is different. The fetch is sponsored by one server, while the data and checksums are returned by other servers. If all checksum verification is performed by the sponsor, the workload may become significantly unbalanced.
 
@@ -300,7 +300,7 @@ VOS aggregation may merge some EV records. That is per target based local asynch
 
 **NOTE**: Each replica is loaded and transferred only once, no repeated verification.
 
-**4.3.3.2 Verify EC object**
+**4.3.3.2 Verify EC object (out of release-3.0 scope)**
 
 EC shards cannot be compared directly in the same way as replicated shards, because data shards and parity shards are not bytewise equivalent. For EC objects, consistency is defined as agreement between direct data access and the payload implied by the stripe&rsquo;s erasure-coding relationship. The verification flow is as follows:
 
@@ -325,7 +325,7 @@ EC shards cannot be compared directly in the same way as replicated shards, beca
 
 **NOTE**: This approach validates whether each data shard is consistent with the rest of the redundancy group. It does not require direct equivalence between data shard and parity shard. Instead, it checks whether the content returned by a direct fetch matches the content implied by reconstruction from the other shard members. There maybe repeated data loading and transferring.
 
-**4.3.3.3 Handle repeated EC inconsistency reports**
+**4.3.3.3 Handle repeated EC inconsistency reports (out of release-3.0 scope)**
 
 It is difficult to avoid repeated data verification in EC redundancy group, because:
 
@@ -404,7 +404,7 @@ Current existing `dmg check` commands are used to control CR scan, no new interf
 
 # 8 Testing &amp; Validation
 
-- **Unit Tests**:
+- **Unit Tests (EC object related tests are out of 3.0 scope)**:
 
   - CR scan with orphan DTX &ndash; partial committed.
   - CR scans with orphan DTX &ndash; partial aborted.
@@ -419,7 +419,7 @@ Current existing `dmg check` commands are used to control CR scan, no new interf
   - EC parity shard lost parity code.
   - EC object has bad replica extent.
   - EC object has bad parity code.
-- **Pressure and Performance Tests**:
+- **Pressure and Performance Tests (EC object related tests are out of 3.0 scope)**:
 
   - CR scans single container with 100M EC_16P3G1 objects + checksum enabled.
   - CR scans single container with 600M RP_3G1 objects + checksum enabled.

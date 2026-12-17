@@ -40,6 +40,8 @@ type PoolCmd struct {
 	Exclude      poolExcludeCmd      `command:"exclude" description:"Exclude targets from a set of ranks"`
 	Drain        poolDrainCmd        `command:"drain" description:"Drain targets from a set of ranks"`
 	Reintegrate  poolReintegrateCmd  `command:"reintegrate" alias:"reint" description:"Reintegrate targets for a set of rank"`
+	Discard      poolDiscardCmd      `command:"discard" description:"Discard data of DOWN/DOWNOUT ranks before their reintegration (async; see query-discard)"`
+	QueryDiscard poolQueryDiscardCmd `command:"query-discard" description:"Query the per-rank progress of a pool discard"`
 	Query        poolQueryCmd        `command:"query" description:"Query a DAOS pool"`
 	QueryTargets poolQueryTargetsCmd `command:"query-targets" description:"Query pool target info"`
 	QueryObjBkts poolQueryObjBktsCmd `command:"query-obj-bkts" description:"Query memory buckets used by an object (MD-on-SSD phase 2)"`
@@ -757,6 +759,83 @@ func (cmd *poolReintegrateCmd) Execute(args []string) error {
 	cmd.Info(out.String())
 
 	return resp.Errors()
+}
+
+// poolDiscardCmd discards the data of DOWN/DOWNOUT ranks, a preparation step
+// before their reintegration: the massive unmaps and the in-device NVMe
+// garbage collection they trigger are waited out (quiesce) before the ranks
+// are brought back, so that the reintegration itself stays I/O-smooth.
+// Early reintegration skips the remaining (quiesce) wait, not the cleanup.
+// The discard always covers all targets of each selected rank.
+type poolDiscardCmd struct {
+	poolCmd
+	RankList   ui.RankSetFlag `long:"ranks" required:"1" description:"Comma-separated list of rank-range strings to operate on for a single pool"`
+	QuiesceSec uint32         `long:"quiesce-sec" default:"180" description:"Seconds each rank waits after its discard for NVMe garbage collection (0 disables, maximum 1800; early reintegration skips the remaining wait)"`
+}
+
+// Execute is run when poolDiscardCmd subcommand is activated
+func (cmd *poolDiscardCmd) Execute(args []string) error {
+	req := &control.PoolDiscardReq{
+		ID:         cmd.PoolID().String(),
+		Ranks:      cmd.RankList.Ranks(),
+		QuiesceSec: cmd.QuiesceSec,
+	}
+
+	resp, err := control.PoolDiscard(cmd.MustLogCtx(), cmd.ctlInvoker, req)
+	if err == nil {
+		err = resp.Errors()
+	}
+	if cmd.JSONOutputEnabled() {
+		return cmd.OutputJSON(resp, err)
+	}
+	if resp == nil {
+		return err
+	}
+
+	var out strings.Builder
+	printErr := pretty.PrintPoolDiscardResp(&out, resp)
+	if out.Len() > 0 {
+		cmd.Info(out.String())
+	}
+	if err == nil {
+		err = printErr
+	}
+	return err
+}
+
+// poolQueryDiscardCmd reports the per-rank progress of a pool discard.
+type poolQueryDiscardCmd struct {
+	poolCmd
+	RankList ui.RankSetFlag `long:"ranks" required:"1" description:"Comma-separated list of rank-range strings to operate on for a single pool"`
+}
+
+// Execute is run when poolQueryDiscardCmd subcommand is activated
+func (cmd *poolQueryDiscardCmd) Execute(args []string) error {
+	req := &control.PoolDiscardQueryReq{
+		ID:    cmd.PoolID().String(),
+		Ranks: cmd.RankList.Ranks(),
+	}
+
+	resp, err := control.PoolDiscardQuery(cmd.MustLogCtx(), cmd.ctlInvoker, req)
+	if err == nil {
+		err = resp.Errors()
+	}
+	if cmd.JSONOutputEnabled() {
+		return cmd.OutputJSON(resp, err)
+	}
+	if resp == nil {
+		return err
+	}
+
+	var out strings.Builder
+	printErr := pretty.PrintPoolDiscardQueryResp(&out, resp)
+	if out.Len() > 0 {
+		cmd.Info(out.String())
+	}
+	if err == nil {
+		err = printErr
+	}
+	return err
 }
 
 // poolQueryCmd is the struct representing the command to query a DAOS pool.

@@ -2723,8 +2723,7 @@ co_rf_simple(void **state)
 	FAULT_INJECTION_REQUIRED();
 
 	/* needs 3 alive nodes after excluding 3 */
-	if (!test_runable(arg0, 6))
-		skip();
+	test_runnable_or_skip(arg0, 6);
 
 	print_message("create container with properties, and query/verify.\n");
 	rc = test_setup((void **)&arg, SETUP_POOL_CONNECT, arg0->multi_rank,
@@ -3138,8 +3137,7 @@ co_redun_lvl(void **state)
 
 	FAULT_INJECTION_REQUIRED();
 
-	if (!test_runable(arg0, 8))
-		skip();
+	test_runnable_or_skip(arg0, 8);
 
 	print_message("create container with properties, and query/verify.\n");
 	rc = test_setup((void **)&arg, SETUP_POOL_CONNECT, arg0->multi_rank,
@@ -4000,7 +3998,7 @@ co_op_dup_timing(void **state)
 	cprop->dpp_entries[0].dpe_val  = 8191;
 
 	/* Reduce engine logging since we're about to start timing operations. */
-	rc = dmg_server_set_logmasks(arg->dmg_config, "ERR" /* masks */, NULL /* streams */,
+	rc = ctl_server_set_logmasks(arg->dmg_config, "ERR" /* masks */, NULL /* streams */,
 				     NULL /* subsystems */);
 	assert_success(rc);
 
@@ -4141,7 +4139,7 @@ co_op_dup_timing(void **state)
 		      ((double)t_fp_loop[2] / (double)t_fp_loop[0] - 1.0) * 100.0);
 
 	/* Restore engine logging after timing operations have concluded. */
-	rc = dmg_server_set_logmasks(arg->dmg_config, NULL /* masks */, NULL /* streams */,
+	rc = ctl_server_set_logmasks(arg->dmg_config, NULL /* masks */, NULL /* streams */,
 				     NULL /* subsystems */);
 	assert_success(rc);
 

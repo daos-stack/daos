@@ -914,6 +914,17 @@ vos_obj_hold(struct vos_container *cont, daos_unit_oid_t oid, daos_epoch_range_t
 	if (rc)
 		goto failed;
 
+	/*
+	 * vos_obj_pin() may yield on md-on-ssd phase2 bucket loading, during which another ULT
+	 * can pass the check above and reserve the object, so check again before reserving it.
+	 * Update request will retry with -DER_UPDATE_AGAIN.
+	 */
+	if (check_discard(obj, flags)) {
+		obj_release(occ, obj, false);
+		rc = create ? -DER_UPDATE_AGAIN : -DER_BUSY;
+		goto fail_log;
+	}
+
 	if (unlikely(intent == DAOS_INTENT_MARK))
 		goto out;
 
