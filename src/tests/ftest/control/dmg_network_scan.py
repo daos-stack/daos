@@ -32,7 +32,8 @@ class DmgNetworkScanTest(TestWithServers):
         """
         server_provider = self.server_managers[0].get_config_value("provider")
         info = get_network_information(
-            self.log, self.hostlist_servers, SUPPORTED_PROVIDERS, hg_info_args="-v " + "'" + server_provider + "'")
+            self.log, self.hostlist_servers, SUPPORTED_PROVIDERS,
+            hg_info_args="-v " + "'" + server_provider + "'")
         sys_info = []
         for entry in info:
             entry.device = None
