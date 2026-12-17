@@ -1199,6 +1199,9 @@ out:
  * Compare the link count of every GIT inode with the number of its names. Names inside orphaned
  * directories are counted unless "remove" punches those directories. With DFS_CHECK_FIX_HL, the
  * link count is set to the number of names, which is only reached after a complete namespace walk.
+ * With "remove", the count is lowered before the sweep punches the orphaned directories. If the run
+ * stops in between, rerunning with the same flags finishes the job; a later "relink" instead brings
+ * those names back with a link count that is too low, reported until a DFS_CHECK_FIX_HL run.
  */
 static int
 git_check_names(daos_handle_t git_oh, struct dfs_oit_args *args)
@@ -2325,6 +2328,18 @@ dfs_cont_check(daos_handle_t poh, const char *cont, uint64_t flags, const char *
 			struct dfs_entry  entry = {0};
 			enum daos_otype_t otype = daos_obj_id2type(oids[i]);
 			char              oid_name[DFS_MAX_NAME + 1];
+			struct git_node  *node = git_find(oit_args, oids[i]);
+			struct git_miss  *miss = miss_find(oit_args, oids[i]);
+
+			/*
+			 * A name of a hardlinked file two or more levels below an orphaned
+			 * directory can be missed by Pass 1. It is reachable through the relinked
+			 * directory, so a new entry here would be an extra name, not counted in
+			 * the link count.
+			 */
+			if ((node && node->nref + node->nref_orphan > 0) ||
+			    (miss && miss->nref + miss->nref_orphan > 0))
+				continue;
 
 			if (flags & DFS_CHECK_PRINT)
 				D_PRINT("oid[" DF_U64 "]: " DF_OID "\n", unmarked_entries,

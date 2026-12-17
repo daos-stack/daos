@@ -4429,6 +4429,115 @@ dfs_test_checker_hardlink_orphan_fix(void **state)
 	rc = dfs_fini();
 	assert_int_equal(rc, 0);
 }
+
+#define CHK_NESTED_NR 128
+
+/*
+ * Hardlinked files two levels below an orphaned directory: D1/Dk/f and D1/Dk/f_l2. Pass 1 marks the
+ * entries of each orphaned directory it lists, but skips a directory already marked through its
+ * parent, so a file can reach Pass 2. Many directories make that listing order likely. "relink"
+ * must not add a second, plain entry for such a file: lost+found holds D1 only, and a second run
+ * finds the link counts right.
+ */
+static void
+dfs_test_checker_hardlink_nested_orphan(void **state)
+{
+	test_arg_t   *arg = *state;
+	dfs_t        *dfs;
+	dfs_obj_t    *root, *d1, *dir, *file;
+	daos_obj_id_t root_oid;
+	daos_handle_t coh;
+	daos_anchor_t anchor = {0};
+	struct dirent ents[4];
+	uint32_t      nr, total = 0;
+	d_sg_list_t   sgl;
+	d_iov_t       iov;
+	char          data[64];
+	char          name[16];
+	char         *cname = "cont_chkr_nested";
+	int           i;
+	int           rc;
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_CREAT | O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_lookup(dfs, "/", O_RDWR, &root, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_obj2id(root, &root_oid);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(root);
+	assert_int_equal(rc, 0);
+
+	memset(data, 'n', sizeof(data));
+	d_iov_set(&iov, data, sizeof(data));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+
+	rc = dfs_open(dfs, NULL, "D1", S_IFDIR | S_IRWXU, O_RDWR | O_CREAT, 0, 0, NULL, &d1);
+	assert_int_equal(rc, 0);
+	for (i = 0; i < CHK_NESTED_NR; i++) {
+		sprintf(name, "D%d", i + 2);
+		rc = dfs_open(dfs, d1, name, S_IFDIR | S_IRWXU, O_RDWR | O_CREAT, 0, 0, NULL, &dir);
+		assert_int_equal(rc, 0);
+		rc = dfs_open(dfs, dir, "f", S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT, 0, 0,
+			      NULL, &file);
+		assert_int_equal(rc, 0);
+		rc = dfs_write(dfs, file, &sgl, 0, NULL);
+		assert_int_equal(rc, 0);
+		rc = dfs_link(dfs, file, dir, "f_l2", NULL, NULL);
+		assert_int_equal(rc, 0);
+		rc = dfs_release(file);
+		assert_int_equal(rc, 0);
+		rc = dfs_release(dir);
+		assert_int_equal(rc, 0);
+	}
+	rc = dfs_release(d1);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** have to call fini to release the cached container handle for the checker to work */
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+
+	print_message("checker with relink on hardlinks two levels below an orphaned directory\n");
+	rc = daos_cont_open(arg->pool.poh, cname, DAOS_COO_RW, &coh, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	entry_punch(coh, root_oid, "D1");
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = dfs_cont_check(arg->pool.poh, cname, DFS_CHECK_PRINT | DFS_CHECK_RELINK, "tlf");
+	assert_int_equal(rc, 0);
+	/** an extra plain entry would be a name that the link count does not count */
+	chk_run(arg, cname, DFS_CHECK_PRINT, 0);
+
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, cname, O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_lookup(dfs, "/lost+found/tlf", O_RDONLY, &dir, NULL, NULL);
+	assert_int_equal(rc, 0);
+	while (!daos_anchor_is_eof(&anchor)) {
+		nr = ARRAY_SIZE(ents);
+		rc = dfs_readdir(dfs, dir, &anchor, &nr, ents);
+		assert_int_equal(rc, 0);
+		total += nr;
+	}
+	/** D1 only */
+	assert_int_equal(total, 1);
+	rc = dfs_release(dir);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, cname, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
+}
 static void
 mwc_sb_root_test(void **state, const char *cname, bool sb_test)
 {
@@ -7857,6 +7966,8 @@ static const struct CMUnitTest dfs_unit_tests[] = {
      dfs_test_checker_hardlink_noname, async_disable, test_case_teardown},
     {"DFS_UNIT_TEST46: dfs MWC container checker repair of orphaned hardlink names",
      dfs_test_checker_hardlink_orphan_fix, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST47: dfs MWC container checker relink of hardlinks below nested orphaned dirs",
+     dfs_test_checker_hardlink_nested_orphan, async_disable, test_case_teardown},
 };
 
 static int
