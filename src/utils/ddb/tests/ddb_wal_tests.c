@@ -251,7 +251,7 @@ dw_open_pmem_test(void **state)
 	assert_null(mc);
 }
 
-/** A WAL session opens on a healthy MD-on-SSD pool, gives the WAL header and closes. */
+/** A WAL session opens on a healthy MD-on-SSD pool, gives and dumps the WAL header and closes. */
 static void
 dw_session_test(void **state)
 {
@@ -278,6 +278,12 @@ dw_session_test(void **state)
 	/* The pool is never check-pointed: the transactions of the fixture are still in the WAL */
 	assert_true(hdr.dwh_used_blks > 0 && hdr.dwh_used_blks <= hdr.dwh_tot_blks);
 	assert_true(hdr.dwh_commit_id < hdr.dwh_unused_id);
+
+	/* The command prints the header of the session held by the ddb context */
+	ctx.dc_wal_mc = mc;
+	assert_success(ddb_run_wal_dump_hdr(&ctx));
+	assert_printed_contains("Pool UUID: " WAL_TEST_POOL_UUID "\n");
+	assert_printed_contains("Target ID: 0\n");
 
 	assert_success(dw_close(mc));
 }
