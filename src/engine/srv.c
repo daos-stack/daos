@@ -1229,11 +1229,22 @@ dss_start_xs_id(int tag, int xs_id, struct core_assignment *ca)
 			} else if (xs_type == DSS_XS_VOS) {
 				/** Split I/O targets evenly among numa nodes */
 				ninfo = &dss_numa[tgt / dss_tgt_per_numa_nr];
-			} else if (xs_type == DSS_XS_IOFW || xs_type == DSS_XS_OFFLOAD ||
-				   xs_type == DSS_XS_SEC) {
-				/** Split helper & secondary xstreams evenly among numa nodes */
-				tgt   = xs_id - dss_sys_xs_nr - dss_tgt_nr;
-				ninfo = &dss_numa[tgt / dss_offload_per_numa_nr];
+			} else if (xs_type == DSS_XS_IOFW || xs_type == DSS_XS_OFFLOAD) {
+				/* Helper IDs may be interleaved with VOS IDs. */
+				int helper = ca->ca_sub_nr[DSS_XS_IOFW];
+
+				ninfo = &dss_numa[helper / dss_offload_per_numa_nr];
+			} else if (xs_type == DSS_XS_SEC) {
+				int node = ca->ca_sub_nr[DSS_XS_SEC] % dss_numa_nr;
+				int i;
+
+				/* System streams may have consumed the last core on this node. */
+				for (i = 0; i < dss_numa_nr; i++) {
+					if (!hwloc_bitmap_iszero(dss_numa[node].ni_coremap))
+						break;
+					node = (node + 1) % dss_numa_nr;
+				}
+				ninfo = &dss_numa[node];
 			} else {
 				D_ASSERTF(0, "Invalid XS type %u\n", xs_type);
 			}

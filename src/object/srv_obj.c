@@ -255,6 +255,7 @@ obj_bulk_args_fini(struct obj_bulk_args *args)
 
 	ABT_eventual_free(&args->eventual);
 	ABT_mutex_free(&args->lock);
+	args->inited = false;
 
 	return rc;
 }
@@ -304,9 +305,10 @@ rpc2orig_ctx(crt_rpc_t *rpc, bool *is_primary)
 }
 
 static void
-obj_bulk_inflights(struct obj_bulk_args *args, crt_rpc_t *rpc, int val)
+obj_bulk_inflights(struct obj_bulk_args *args, crt_rpc_t *rpc, int val, int rc)
 {
 	bool is_primary;
+	bool last;
 
 	D_ASSERT(val == 1 || val == -1);
 	rpc2orig_ctx(rpc, &is_primary);
@@ -315,12 +317,16 @@ obj_bulk_inflights(struct obj_bulk_args *args, crt_rpc_t *rpc, int val)
 		ABT_mutex_lock(args->lock);
 
 	D_ASSERT(args->bulks_inflight > 0);
+	if (args->result == 0)
+		args->result = rc;
 	args->bulks_inflight += val;
+	last = args->bulks_inflight == 0;
 
 	if (!is_primary)
 		ABT_mutex_unlock(args->lock);
 
-	if (args->bulks_inflight == 0)
+	/* Only the last reference may touch args after unlocking. */
+	if (last)
 		ABT_eventual_set(args->eventual, &args->result, sizeof(args->result));
 }
 
@@ -337,14 +343,7 @@ obj_bulk_comp_cb(const struct crt_bulk_cb_info *cb_info)
 	bulk_desc = cb_info->bci_bulk_desc;
 	rpc = bulk_desc->bd_rpc;
 	arg = (struct obj_bulk_args *)cb_info->bci_arg;
-	/**
-	 * Note: only one thread will access arg.result, so
-	 * it should be safe here.
-	 **/
-	if (arg->result == 0)
-		arg->result = cb_info->bci_rc;
-
-	obj_bulk_inflights(arg, rpc, -1);
+	obj_bulk_inflights(arg, rpc, -1, cb_info->bci_rc);
 
 	crt_req_decref(rpc);
 	return cb_info->bci_rc;
@@ -598,7 +597,7 @@ again:
 		bulk_desc.bd_remote_off	= remote_off;
 		bulk_desc.bd_local_off	= local_off;
 
-		obj_bulk_inflights(p_arg, rpc, 1);
+		obj_bulk_inflights(p_arg, rpc, 1, 0);
 		p_arg->bulk_size += length;
 		if (bulk_bind)
 			rc = crt_bulk_bind_transfer(&bulk_desc,
@@ -610,7 +609,7 @@ again:
 				&bulk_opid);
 		if (rc < 0) {
 			D_ERROR("crt_bulk_transfer %d error " DF_RC "\n", sgl_idx, DP_RC(rc));
-			obj_bulk_inflights(p_arg, rpc, -1);
+			obj_bulk_inflights(p_arg, rpc, -1, 0);
 			if (!cached_bulk)
 				crt_bulk_free(local_bulk);
 			crt_req_decref(rpc);
@@ -637,7 +636,7 @@ obj_bulk_transfer(crt_rpc_t *rpc, crt_bulk_op_t bulk_op, bool bulk_bind, crt_bul
 		  int sgl_nr, int bulk_nr, struct obj_bulk_args *p_arg)
 {
 	struct obj_bulk_args	arg = { 0 };
-	int                     i, rc;
+	int                     i, rc, ret;
 	int			skip_nr = 0;
 	bool			async = true;
 	uint64_t		time = daos_get_ntime();
@@ -731,21 +730,18 @@ obj_bulk_transfer(crt_rpc_t *rpc, crt_bulk_op_t bulk_op, bool bulk_bind, crt_bul
 			  skip_nr, sgl_nr, bulk_nr);
 
 done:
-	if (rc)
-		p_arg->result = rc;
-	obj_bulk_inflights(p_arg, rpc, -1);
+	obj_bulk_inflights(p_arg, rpc, -1, rc);
 
 	if (async)
 		return rc;
 
-	rc = obj_bulk_args_fini(p_arg);
+	ret = obj_bulk_args_fini(p_arg);
+	if (rc == 0)
+		rc = ret;
 
 	if (rc == 0)
 		obj_update_latency(opc_get(rpc->cr_opc), BULK_LATENCY, daos_get_ntime() - time,
 				   arg.bulk_size);
-
-	if (rc == 0 && p_arg->result != 0)
-		rc = p_arg->result;
 
 	return rc;
 }
@@ -5502,10 +5498,6 @@ out:
 					continue;
 
 				obj_bulk_args_fini(&bulks[i]);
-				if (bulks[i].eventual != ABT_EVENTUAL_NULL) {
-					ABT_eventual_wait(bulks[i].eventual, NULL);
-					ABT_eventual_free(&bulks[i].eventual);
-				}
 			}
 		}
 
