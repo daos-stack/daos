@@ -51,6 +51,16 @@ This command manages a WAL session, not a pool: it does not accept the
 top-level --vos_path/--db_path when given as a single bare command (see the
 WAL INSPECTION section of the man page or 'ddb --help' for details).`
 
+// walContentCmdHelpNote is appended to WAL-content commands' LongHelp (see
+// walContentCommands in main.go). The same groff constraint applies.
+const walContentCmdHelpNote = `
+
+This command acts on an open WAL session: given as a single bare command, it
+requires the top-level --wal --vos_path (and optionally --db_path) to pre-open
+the session. In interactive mode or from a -f command file, the session can
+also be opened with wal_open (see 'ddb --help' or the WAL INSPECTION section
+of the man page for details).`
+
 func addAppCommands(app *grumble.App, ctx *DdbContext) {
 	// Command: ls
 	app.AddCommand(&grumble.Command{
@@ -539,8 +549,8 @@ opened, so the WAL content is left untouched and can be inspected as it is on th
 path <path> has the same format as for 'open' ([/db_path/]<pool-uuid>/(vos-N|rdb-pool)); the
 VOS file itself does not need to exist. A WAL session is exclusive with an opened pool: 'open'
 and 'wal_open' cannot be used at the same time, so 'wal_open' is refused when the top-level
---vos_path/--db_path have pre-opened a pool. The '-w' option allows the WAL modifying
-commands.` + walLifecycleCmdHelpNote,
+--vos_path/--db_path have pre-opened a pool or, with --wal, the WAL session itself. The '-w'
+option allows the WAL modifying commands.` + walLifecycleCmdHelpNote,
 		HelpGroup: "wal",
 		Flags: func(f *grumble.Flags) {
 			f.Bool("w", "write_mode", false, "Open the WAL in write mode.")
@@ -556,13 +566,30 @@ commands.` + walLifecycleCmdHelpNote,
 	})
 	// Command: wal_close
 	app.AddCommand(&grumble.Command{
-		Name:      "wal_close",
-		Aliases:   nil,
-		Help:      "Close the currently opened WAL session",
-		LongHelp:  "Close the WAL session opened with 'wal_open'." + walLifecycleCmdHelpNote,
+		Name:    "wal_close",
+		Aliases: nil,
+		Help:    "Close the currently opened WAL session",
+		LongHelp: "Close the WAL session opened with 'wal_open' or pre-opened with the " +
+			"top-level --wal." + walLifecycleCmdHelpNote,
 		HelpGroup: "wal",
 		Run: func(c *grumble.Context) error {
 			return ctx.WalClose()
+		},
+		Completer: nil,
+	})
+	// Command: wal_dump_hdr
+	app.AddCommand(&grumble.Command{
+		Name:    "wal_dump_hdr",
+		Aliases: nil,
+		Help:    "Dump the header of the currently opened WAL",
+		LongHelp: `Dump the header of the WAL opened with 'wal_open' or the top-level --wal: magic,
+version, generation, flags, pool UUID and target ID, block size, total, used and free blocks, last
+check-pointed and last committed transactions, next unused transaction ID and checksum. A
+transaction ID is also printed as a sequence number and a block offset. The header was verified
+when the WAL session was opened.` + walContentCmdHelpNote,
+		HelpGroup: "wal",
+		Run: func(c *grumble.Context) error {
+			return ctx.WalDumpHdr()
 		},
 		Completer: nil,
 	})

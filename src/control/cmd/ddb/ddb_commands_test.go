@@ -141,6 +141,10 @@ func TestDdb_HelpCmds(t *testing.T) {
 			cmdStr:     "wal_close",
 			helpSubStr: "Usage:\n  wal_close [flags]\n",
 		},
+		"help for 'wal_dump_hdr' command": {
+			cmdStr:     "wal_dump_hdr",
+			helpSubStr: "Usage:\n  wal_dump_hdr [flags]\n",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := newTestContext(t)
@@ -295,8 +299,13 @@ func TestDdb_Cmds(t *testing.T) {
 		}
 	}
 
+	// A WAL-content command needs --wal to run as a single command: the command-line variant
+	// of its rows gets the top-level options of a pre-opened WAL session.
+	walCliArgs := []string{"--wal", "-s", "/foo/vos-0"}
+
 	for name, tc := range map[string]struct {
 		args      []string
+		cliArgs   []string
 		setup     func(*testing.T)
 		expStdout []string
 		expErr    error
@@ -1009,6 +1018,34 @@ func TestDdb_Cmds(t *testing.T) {
 			},
 			expErr: ddbTestErr("DER_UNKNOWN"),
 		},
+
+		// --- wal_dump_hdr command ---
+		"wal_dump_hdr": {
+			args:    []string{"wal_dump_hdr"},
+			cliArgs: walCliArgs,
+			setup: func(t *testing.T) {
+				ddb_run_wal_dump_hdr_Fn = func() error {
+					fmt.Println("wal_dump_hdr called")
+					return nil
+				}
+			},
+			expStdout: []string{"wal_dump_hdr called"},
+		},
+		"wal_dump_hdr invalid options": {
+			args:    []string{"wal_dump_hdr", "--bar"},
+			cliArgs: walCliArgs,
+			expErr:  ddbTestErr("invalid flag: --bar"),
+		},
+		"wal_dump_hdr error": {
+			args:    []string{"wal_dump_hdr"},
+			cliArgs: walCliArgs,
+			setup: func(t *testing.T) {
+				ddb_run_wal_dump_hdr_Fn = func() error {
+					return fmt.Errorf("simulated wal_dump_hdr failure")
+				}
+			},
+			expErr: ddbTestErr("DER_UNKNOWN"),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			checkCmd := func(t *testing.T, stdout string, err error) {
@@ -1029,7 +1066,7 @@ func TestDdb_Cmds(t *testing.T) {
 					tc.setup(t)
 				}
 				stdout, err := captureStdout(func() error {
-					return runDdb(ctx, tc.args)
+					return runDdb(ctx, test.JoinArgs(tc.cliArgs, tc.args...))
 				})
 				checkCmd(t, stdout, err)
 			})
@@ -1068,6 +1105,8 @@ func TestDdb_ManPage(t *testing.T) {
 		".B open\n",
 		".B wal_open\n",
 		".B wal_close\n",
+		".B wal_dump_hdr\n",
+		".SS Pre-opening a WAL session\n",
 	}
 
 	// manpage to stdout: must contain all section headers and known commands.
