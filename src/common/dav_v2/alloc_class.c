@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* Copyright 2016-2024, Intel Corporation */
-/* (C) Copyright 2025 Hewlett Packard Enterprise Development LP */
+/*
+ * Copyright 2016-2024 Intel Corporation.
+ */
+/* (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP */
 
 /*
  * alloc_class.c -- implementation of allocation classes
@@ -190,6 +192,8 @@ alloc_class_new(int id, struct alloc_class_collection *ac,
 	c->unit_size = unit_size;
 	c->header_type = htype;
 	c->type = type;
+	c->alt_ids     = NULL;
+	c->alt_cnt     = 0;
 	c->flags = (uint16_t)
 		(header_type_to_flag[c->header_type] |
 		(alignment ? CHUNK_FLAG_ALIGNED : 0)) |
@@ -261,6 +265,7 @@ alloc_class_delete(struct alloc_class_collection *ac,
 	DAV_DBG("alloc_class_delete: %d\n", c->id);
 
 	ac->aclasses[c->id] = NULL;
+	D_FREE(c->alt_ids);
 	D_FREE(c);
 }
 
@@ -647,4 +652,93 @@ alloc_class_calc_size_idx(struct alloc_class *c, size_t size)
 	}
 
 	return size_idx;
+}
+
+struct alt_class_cand {
+	uint32_t waste;
+	uint16_t units;
+	uint8_t  id;
+};
+D_CASSERT(MAX_MEMORY_BLOCK_SIZE <= UINT32_MAX);
+D_CASSERT(RUN_UNIT_MAX <= UINT16_MAX);
+
+static int
+alt_class_cand_cmp(const void *a, const void *b)
+{
+	const struct alt_class_cand *ca = a;
+	const struct alt_class_cand *cb = b;
+
+	if (ca->waste != cb->waste)
+		return (ca->waste > cb->waste) ? 1 : -1;
+	if (ca->units != cb->units)
+		return (ca->units > cb->units) ? 1 : -1;
+	return 0;
+}
+
+/*
+ * alloc_class_build_alt_list -- (internal) lists the run classes, other than
+ *	'class_id', that can hold 'size', in order of least wastage.
+ */
+static int
+alloc_class_build_alt_list(struct alloc_class_collection *ac, size_t size, uint8_t class_id,
+			   uint8_t *out_ids)
+{
+	struct alt_class_cand cand[MAX_ALLOCATION_CLASSES];
+	int                   cnt = 0;
+	int                   i;
+
+	for (i = 0; i < MAX_ALLOCATION_CLASSES; i++) {
+		struct alloc_class *c = ac->aclasses[i];
+		ssize_t             sidx;
+
+		if (c == NULL || c == ACLASS_RESERVED || c->type != CLASS_RUN || c->id == class_id)
+			continue;
+
+		sidx = alloc_class_calc_size_idx(c, size);
+		if (sidx < 0)
+			continue;
+
+		cand[cnt].waste = (uint32_t)((uint64_t)sidx * c->unit_size - size);
+		cand[cnt].units = (uint16_t)sidx;
+		cand[cnt].id    = c->id;
+		cnt++;
+	}
+
+	qsort(cand, cnt, sizeof(cand[0]), alt_class_cand_cmp);
+
+	for (i = 0; i < cnt; i++)
+		out_ids[i] = cand[i].id;
+
+	return cnt;
+}
+
+/*
+ * alloc_class_get_alt_list -- returns the alternate classes for a 'class_id'
+ *	request of 'size' bytes. Lists of HEADER_NONE classes are cached.
+ */
+int
+alloc_class_get_alt_list(struct alloc_class_collection *ac, size_t size, uint8_t class_id,
+			 uint8_t *buf, const uint8_t **ids)
+{
+	struct alloc_class *c = ac->aclasses[class_id];
+	bool cacheable        = c != NULL && c != ACLASS_RESERVED && c->header_type == HEADER_NONE;
+	int  n;
+
+	if (cacheable && c->alt_ids != NULL) {
+		*ids = c->alt_ids;
+		return c->alt_cnt;
+	}
+
+	n    = alloc_class_build_alt_list(ac, cacheable ? c->unit_size : size, class_id, buf);
+	*ids = buf;
+
+	if (cacheable) {
+		/* also cache an empty list */
+		D_ALLOC_ARRAY(c->alt_ids, n > 0 ? n : 1);
+		if (c->alt_ids != NULL) {
+			memcpy(c->alt_ids, buf, n);
+			c->alt_cnt = (uint8_t)n;
+		}
+	}
+	return n;
 }
