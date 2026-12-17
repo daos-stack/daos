@@ -247,7 +247,8 @@ def get_interface_device_name(logger, hosts, interface, verbose=True):
     return device_names
 
 
-def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose=True):
+def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose=True,
+                hg_info_args=None):
     """Get the HG provider information from the specified hosts.
 
     Args:
@@ -256,6 +257,8 @@ def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose
         filter_provider (list, optional): list of providers to be included. Defaults to None.
         filter_device (list, optional): list of devices to be included. Defaults to None.
         verbose (bool, optional): display command details. Defaults to True.
+        hg_info_args (str, optional): additional arguments to pass to the hg_info command.
+            Defaults to None.
 
     Returns:
         dict: a dictionary of interface keys with a dictionary value of a comma-separated string of
@@ -263,6 +266,8 @@ def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose
     """
     # pylint: disable=too-many-nested-blocks
     command = "hg_info"
+    if hg_info_args:
+        command += f" {hg_info_args}"
     result = run_remote(logger, hosts, command, verbose=verbose, stderr=True)
     providers = {}
     if result.passed:
@@ -290,8 +295,8 @@ def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose
                     _protocol = protocol.split("_")
                     if _protocol[0] in ("dc", "rc", "ud") and _protocol[1] in ("mlx5",):
                         # Add ucx synonyms, e.g. convert ud_mlx5 => ud_mlx5, ud_x, ud
-                        for synonym in (f"_{_protocol[1]}", "_x", ""):
-                            _class_protocols.append(f"{_class}+{_protocol[0]}{synonym}")
+                        for synonym in (f"{_protocol}", f"{_protocol[0]}_x", f"{_protocol[0]}"):
+                            _class_protocols.append(f"{_class}+{synonym}")
                 else:
                     _class_protocols.append(f"{_class}+{protocol}")
 
@@ -473,7 +478,7 @@ def get_common_provider(logger, hosts, interface, supported=None, verbose=True):
     return list(common_providers)
 
 
-def get_network_information(logger, hosts, supported=None, verbose=True):
+def get_network_information(logger, hosts, supported=None, verbose=True, hg_info_args=None):
     """Get the network device information on the hosts specified.
 
     Args:
@@ -482,14 +487,24 @@ def get_network_information(logger, hosts, supported=None, verbose=True):
         supported (list, optional): list of supported providers when if provided will limit the
             inclusion to only those providers specified. Defaults to None.
         verbose (bool, optional): display command details. Defaults to True.
+        hg_info_args (str, optional): additional arguments to pass to the hg_info command.
+            Defaults to None.
 
     Returns:
         list: a list of NetworkDevice objects identifying the network devices on each host
     """
     network_devices = []
 
-    ofi_info = get_hg_info(logger, hosts, filter_provider=supported, verbose=verbose)
+    ofi_info = get_hg_info(
+        logger, hosts, filter_provider=supported, verbose=verbose, hg_info_args=hg_info_args)
     ucx_info = get_ucx_info(logger, hosts, supported, verbose)
+
+    logger.debug("OFI Info:")
+    for host, info in ofi_info.items():
+        logger.debug("  %s: %s", host, info)
+    logger.debug("UCX Info:")
+    for host, info in ucx_info.items():
+        logger.debug("  %s: %s", host, info)
 
     interfaces = get_active_network_interfaces(logger, hosts, verbose)
     for host in hosts:
@@ -502,11 +517,13 @@ def get_network_information(logger, hosts, supported=None, verbose=True):
                 "provider": get_interface_providers(interface, ofi_info),
                 "numa": get_interface_numa_node(logger, node_set, interface, verbose),
             }
+            logger.debug("Data gather for host %s, interface %s: %s", host, interface, data_gather)
             for dev_name in data_gather["device"]:
                 for add_on in ([], ["1"]):
                     device = ":".join([dev_name] + add_on)
                     data_gather["provider"].update(get_interface_providers(device, ofi_info))
                     data_gather["provider"].update(get_interface_providers(device, ucx_info))
+            logger.debug("Data gather for host %s, interface %s: %s", host, interface, data_gather)
             for key, data in data_gather.items():
                 kwargs[key] = []
                 for item, item_node_set in data.items():
