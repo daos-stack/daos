@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2017-2023 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -21,6 +22,10 @@
 
 /* Maximum value for rsvc_client.sc_leader_aliveness */
 #define LEADER_ALIVENESS_MAX 1
+
+/* Number of replicas rsvc_client.sc_failed can track */
+#define RSVC_FAILED_BITS     64
+D_CASSERT(RSVC_FAILED_BITS <= sizeof(((struct rsvc_client *)0)->sc_failed) * 8);
 
 static inline void
 rsvc_client_reset_leader(struct rsvc_client *client)
@@ -54,6 +59,32 @@ rsvc_client_init(struct rsvc_client *client, const d_rank_list_t *ranks)
 	}
 	rsvc_client_reset_leader(client);
 	client->sc_next = -1;
+	client->sc_failed = 0;
+	return 0;
+}
+
+/**
+ * Replace the replicas of \a client with \a ranks, and start the search for the leader
+ * from scratch. If this fails, \a client is not changed.
+ *
+ * \param[in,out]	client	client state
+ * \param[in]		ranks	ranks of (potential) service replicas
+ */
+int
+rsvc_client_refresh(struct rsvc_client *client, const d_rank_list_t *ranks)
+{
+	d_rank_list_t *new_ranks;
+	int            rc;
+
+	rc = daos_rank_list_dup_sort_uniq(&new_ranks, ranks);
+	if (rc != 0)
+		return rc;
+
+	d_rank_list_free(client->sc_ranks);
+	client->sc_ranks = new_ranks;
+	rsvc_client_reset_leader(client);
+	client->sc_next   = -1;
+	client->sc_failed = 0;
 	return 0;
 }
 
@@ -111,6 +142,14 @@ rsvc_client_delete_rank_at(struct rsvc_client *client, int index)
 		client->sc_ranks->rl_ranks[index], DP_CLI(client));
 
 	d_rank_list_del_at(client->sc_ranks, index);
+
+	/* Delete the bit at index from sc_failed. */
+	if (index < RSVC_FAILED_BITS) {
+		uint64_t low  = client->sc_failed & ((1ULL << index) - 1);
+		uint64_t high = index + 1 < RSVC_FAILED_BITS ? client->sc_failed >> (index + 1) : 0;
+
+		client->sc_failed = low | (high << index);
+	}
 
 	if (client->sc_leader_known) {
 		if (client->sc_leader_index == index)
@@ -240,22 +279,40 @@ rsvc_client_process_hint(struct rsvc_client *client,
 }
 
 /**
- * Complete an RPC of \a client. Callers shall call this right after the RPC
- * completes (e.g., at the beginning of the RPC completion callback or an early
- * task completion callback).
+ * Whether the replica list of \a client may be stale: every replica in it has failed to lead
+ * to a leader since the last reply of a leader or the last new leadership hint. That is
+ * normal while a leader is being elected, but it is also what a client sees forever when the
+ * service has moved to other ranks and the ones it knows only reply NOTLEADER without a hint
+ * (a removed replica whose database is still there) or do not reply. A caller with another
+ * source of the replicas (e.g., the MS) shall refresh the list then, see
+ * rsvc_client_refresh().
+ *
+ * This is reported only once for each such round: a new round starts with it, and all the
+ * replicas have to fail again before the next report. Otherwise a caller whose refresh
+ * fails, or gets the same replicas, would ask its source again for every RPC it retries,
+ * instead of trying the replicas it has. It is a separate call for now, so that the other
+ * users of rsvc_client_choose() keep their behavior.
  *
  * \param[in,out]	client	client state
- * \param[in]		ep	crt_endpoint_t of the RPC
- * \param[in]		rc_crt	rc from crt
- * \param[in]		rc_svc	rc from service (only read if rc_crt is zero)
- * \param[in]		hint	leadership hint (only read if rc_crt is zero)
- *
- * \retval	RSVC_CLIENT_PROCEED	see definition
- * \retval	RSVC_CLIENT_RECHOOSE	see definition
  */
-int
-rsvc_client_complete_rpc(struct rsvc_client *client, const crt_endpoint_t *ep,
-			 int rc_crt, int rc_svc, const struct rsvc_hint *hint)
+bool
+rsvc_client_stale(struct rsvc_client *client)
+{
+	uint32_t nr = min(client->sc_ranks->rl_nr, RSVC_FAILED_BITS);
+	uint64_t all;
+
+	if (nr == 0)
+		return false;
+	all = nr == RSVC_FAILED_BITS ? ~0ULL : (1ULL << nr) - 1;
+	if ((client->sc_failed & all) != all)
+		return false;
+	client->sc_failed = 0;
+	return true;
+}
+
+static int
+rsvc_client_complete_rpc_internal(struct rsvc_client *client, const crt_endpoint_t *ep, int rc_crt,
+				  int rc_svc, const struct rsvc_hint *hint)
 {
 	D_DEBUG(DB_MD, DF_CLI"\n", DP_CLI(client));
 	/*
@@ -315,6 +372,41 @@ rsvc_client_complete_rpc(struct rsvc_client *client, const crt_endpoint_t *ep,
 					 ep);
 		return RSVC_CLIENT_PROCEED;
 	}
+}
+
+/**
+ * Complete an RPC of \a client. Callers shall call this right after the RPC
+ * completes (e.g., at the beginning of the RPC completion callback or an early
+ * task completion callback).
+ *
+ * \param[in,out]	client	client state
+ * \param[in]		ep	crt_endpoint_t of the RPC
+ * \param[in]		rc_crt	rc from crt
+ * \param[in]		rc_svc	rc from service (only read if rc_crt is zero)
+ * \param[in]		hint	leadership hint (only read if rc_crt is zero)
+ *
+ * \retval	RSVC_CLIENT_PROCEED	see definition
+ * \retval	RSVC_CLIENT_RECHOOSE	see definition
+ */
+int
+rsvc_client_complete_rpc(struct rsvc_client *client, const crt_endpoint_t *ep, int rc_crt,
+			 int rc_svc, const struct rsvc_hint *hint)
+{
+	bool     known = client->sc_leader_known;
+	uint64_t term  = client->sc_leader_term;
+	int      idx;
+	int      rc;
+
+	rc = rsvc_client_complete_rpc_internal(client, ep, rc_crt, rc_svc, hint);
+	if (rc == RSVC_CLIENT_PROCEED ||
+	    (client->sc_leader_known && (!known || client->sc_leader_term != term))) {
+		client->sc_failed = 0;
+	} else if (d_rank_list_find(client->sc_ranks, ep->ep_rank, &idx) &&
+		   idx < RSVC_FAILED_BITS) {
+		/* Not if the rank was deleted above; the same rank counts once. */
+		client->sc_failed |= 1ULL << idx;
+	}
+	return rc;
 }
 
 /**
@@ -439,5 +531,6 @@ rsvc_client_decode(void *buf, size_t len, struct rsvc_client *client)
 	client->sc_leader_term = p->scb_leader_term;
 	client->sc_leader_index = p->scb_leader_index;
 	client->sc_next = p->scb_next;
+	client->sc_failed           = 0;
 	return sizeof(*p) + sizeof(*p->scb_ranks) * p->scb_nranks;
 }

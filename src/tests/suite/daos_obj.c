@@ -4402,6 +4402,86 @@ io_tx_convert_restart(void **state)
 	assert_rc_equal(rc, 0);
 }
 
+static int
+tx_per_akey_update(test_arg_t *arg, daos_handle_t oh, daos_key_t *dkey, unsigned int nr,
+		   daos_iod_t *iods, d_sg_list_t *sgls)
+{
+	daos_handle_t th;
+	int           rc;
+
+	rc = daos_tx_open(arg->coh, &th, 0, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = daos_obj_update(oh, th, DAOS_COND_PER_AKEY, dkey, nr, iods, sgls, NULL);
+	if (rc == 0)
+		rc = daos_tx_commit(th, NULL);
+	else
+		assert_rc_equal(daos_tx_abort(th, NULL), 0);
+
+	assert_rc_equal(daos_tx_close(th, NULL), 0);
+
+	return rc;
+}
+
+static void
+io_tx_per_akey_cond(void **state)
+{
+	test_arg_t   *arg = *state;
+	daos_obj_id_t oid;
+	daos_handle_t oh;
+	daos_key_t    dkey;
+	daos_iod_t    iods[2] = {0};
+	d_sg_list_t   sgls[2];
+	d_iov_t       sg_iovs[2];
+	char          bufs[2][32];
+	char          fbuf[32];
+	int           i;
+	int           rc;
+
+	oid = daos_test_oid_gen(arg->coh, dts_obj_class, 0, 0, arg->myrank);
+	rc  = daos_obj_open(arg->coh, oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+
+	d_iov_set(&dkey, "dkey", strlen("dkey"));
+	for (i = 0; i < 2; i++) {
+		dts_buf_render(bufs[i], sizeof(bufs[i]));
+		d_iov_set(&sg_iovs[i], bufs[i], sizeof(bufs[i]));
+		sgls[i].sg_nr     = 1;
+		sgls[i].sg_nr_out = 0;
+		sgls[i].sg_iovs   = &sg_iovs[i];
+		iods[i].iod_nr    = 1;
+		iods[i].iod_size  = sizeof(bufs[i]);
+		iods[i].iod_type  = DAOS_IOD_SINGLE;
+	}
+
+	print_message("per-akey cond insert for non-existent akey in explicit TX\n");
+	d_iov_set(&iods[0].iod_name, "akey0", strlen("akey0"));
+	iods[0].iod_flags = DAOS_COND_AKEY_INSERT;
+	rc                = tx_per_akey_update(arg, oh, &dkey, 1, iods, sgls);
+	assert_rc_equal(rc, 0);
+
+	print_message("per-akey cond insert for existing akey in explicit TX\n");
+	rc = tx_per_akey_update(arg, oh, &dkey, 1, iods, sgls);
+	assert_rc_equal(rc, -DER_EXIST);
+
+	print_message("per-akey mixed cond flags for multiple akeys in explicit TX\n");
+	iods[0].iod_flags = 0;
+	d_iov_set(&iods[1].iod_name, "akey1", strlen("akey1"));
+	iods[1].iod_flags = DAOS_COND_AKEY_INSERT;
+	rc                = tx_per_akey_update(arg, oh, &dkey, 2, iods, sgls);
+	assert_rc_equal(rc, 0);
+
+	print_message("verify the akey inserted in explicit TX\n");
+	d_iov_set(&sg_iovs[0], fbuf, sizeof(fbuf));
+	iods[1].iod_flags = 0;
+	rc = daos_obj_fetch(oh, DAOS_TX_NONE, 0, &dkey, 1, &iods[1], &sgls[0], NULL, NULL);
+	assert_rc_equal(rc, 0);
+	assert_memory_equal(fbuf, bufs[1], sizeof(fbuf));
+
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
 static void
 obj_open_perf(void **state)
 {
@@ -5035,6 +5115,8 @@ static const struct CMUnitTest io_tests[] = {
     {"IO57: collective object query with rank_0 excluded", io_57, rebuild_sub_rf1_setup,
      test_teardown},
     {"IO58: tx convert restart with conditional update", io_tx_convert_restart, async_disable,
+     test_case_teardown},
+    {"IO59: per-akey conditional update in explicit TX", io_tx_per_akey_cond, async_disable,
      test_case_teardown},
 };
 /* clang-format on */

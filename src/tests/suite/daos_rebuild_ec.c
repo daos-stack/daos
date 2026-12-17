@@ -2471,6 +2471,7 @@ rebuild_ec_global_agg_pause(void **state)
 	int              i;
 	int              rc;
 
+	FAULT_INJECTION_REQUIRED();
 	test_runnable_or_skip(arg, 8);
 
 	for (i = 0; i < EC_PAUSE_OBJ_NR; i++)

@@ -1320,35 +1320,14 @@ out:
 }
 
 /*
- * Fetch the record data of a single checksum-verification segment (a whole single value, or
- * one recx/epoch segment of an array value) into a newly allocated buffer in \a sgl.
+ * Check that the data behind a checksum is not empty, \a data_size being its size in bytes.
  *
- * On success, the caller owns sgl->sg_iovs[0].iov_buf and must release it with D_FREE().
- * On failure, no buffer is left allocated.
- *
- * Returns -DER_CSUM if the checksummed value has no data behind it.
+ * Returns -DER_CSUM if the checksummed value or extent has no data behind it.
  */
 static int
-fetch_check_value(daos_handle_t coh, daos_unit_oid_t *oid, daos_key_t *dkey, daos_iod_t *iod,
-		  daos_epoch_t epoch, d_sg_list_t *sgl)
+csum_data_size_check(daos_unit_oid_t *oid, daos_key_t *dkey, daos_key_t *akey, daos_epoch_t epoch,
+		     size_t data_size)
 {
-	daos_key_t *akey = &iod->iod_name;
-	size_t      data_size;
-	int         rc;
-
-	iod->iod_size = 0;
-	rc            = vos_obj_fetch(coh, *oid, epoch, 0, dkey, 1, iod, NULL);
-	if (!SUCCESS(rc)) {
-		D_ERROR("vos_obj_fetch (size) for csum check of " DF_CSUM_LOC " failed: " DF_RC
-			"\n",
-			DP_CSUM_LOC(oid, dkey, akey), DP_RC(rc));
-		return rc;
-	}
-
-	data_size = iod->iod_size;
-	if (iod->iod_type == DAOS_IOD_ARRAY)
-		data_size *= iod->iod_recxs[0].rx_nr;
-
 	/* fault injection: forge a checksummed value without data behind it */
 	if (DAOS_FAIL_CHECK(DDB_CSUM_NO_DATA_INJECT))
 		data_size = 0;
@@ -1360,20 +1339,7 @@ fetch_check_value(daos_handle_t coh, daos_unit_oid_t *oid, daos_key_t *dkey, dao
 		return -DER_CSUM;
 	}
 
-	D_ALLOC(sgl->sg_iovs[0].iov_buf, data_size);
-	if (sgl->sg_iovs[0].iov_buf == NULL)
-		return -DER_NOMEM;
-	sgl->sg_iovs[0].iov_buf_len = data_size;
-
-	rc = vos_obj_fetch(coh, *oid, epoch, 0, dkey, 1, iod, sgl);
-	if (!SUCCESS(rc)) {
-		D_ERROR("vos_obj_fetch (data) for csum check of " DF_CSUM_LOC " failed: " DF_RC
-			"\n",
-			DP_CSUM_LOC(oid, dkey, akey), DP_RC(rc));
-		D_FREE(sgl->sg_iovs[0].iov_buf);
-	}
-
-	return rc;
+	return 0;
 }
 
 /*
@@ -1406,39 +1372,32 @@ snapshot_csum_info(struct dcs_csum_info *src, struct dcs_csum_info **snapshot)
 }
 
 /*
- * Verify that the checksum of the data currently stored for one segment matches \a ci.
+ * Verify that the checksum of the data in \a sgl matches \a ci. \a iod describes the data: a whole
+ * single value or a whole extent (all its chunks) of an array value, held in the single buffer of
+ * \a sgl.
  *
  * Returns:
  *   0           The checksums match.
- *   -DER_CSUM   The checksums differ, or no data is stored behind \a ci. On a mismatch,
- *               *got_csum is set to a copy of the recomputed checksum, which the caller must
- *               release with D_FREE(). It stays NULL if the copy could not be allocated.
- *   other < 0   I/O or system error. *got_csum is NULL.
+ *   -DER_CSUM   The checksums differ. *got_csum is set to a copy of the recomputed checksum,
+ *               which the caller must release with D_FREE(). It stays NULL if the copy could not
+ *               be allocated.
+ *   other < 0   System error. *got_csum is NULL.
  */
 static int
-verify_segment_csum(daos_handle_t coh, daos_key_t *dkey, daos_unit_oid_t *oid, daos_iod_t *iod,
-		    daos_epoch_t epoch, struct dcs_csum_info *ci, struct dcs_csum_info **got_csum)
+verify_data_csum(daos_unit_oid_t *oid, daos_key_t *dkey, daos_iod_t *iod, d_sg_list_t *sgl,
+		 struct dcs_csum_info *ci, struct dcs_csum_info **got_csum)
 {
 	struct daos_csummer  *csummer       = NULL;
 	struct dcs_iod_csums *got_iod_csums = NULL;
-	d_sg_list_t           sgl           = {0};
 	daos_key_t           *akey          = &iod->iod_name;
 	int                   rc;
 
 	*got_csum = NULL;
 
-	rc = d_sgl_init(&sgl, 1);
-	if (!SUCCESS(rc))
-		goto out;
-
-	rc = fetch_check_value(coh, oid, dkey, iod, epoch, &sgl);
-	if (!SUCCESS(rc))
-		goto out_sgl;
-
 	rc = daos_csummer_init_with_type(&csummer, ci->cs_type, ci->cs_chunksize, 0);
 	if (!SUCCESS(rc)) {
 		D_ERROR("daos_csummer_init_with_type failed: " DF_RC "\n", DP_RC(rc));
-		goto out_sgl;
+		return rc;
 	}
 	/* csummer is local to this call and destroyed below, so no save/restore is needed.
 	 * Only dcs_skip_key_calc is set: it's the only flag daos_csummer_calc_iods() (below)
@@ -1446,7 +1405,7 @@ verify_segment_csum(daos_handle_t coh, daos_key_t *dkey, daos_unit_oid_t *oid, d
 	 * helpers. */
 	csummer->dcs_skip_key_calc = true;
 
-	rc = daos_csummer_calc_iods(csummer, &sgl, iod, NULL, 1, false, NULL, 0, &got_iod_csums);
+	rc = daos_csummer_calc_iods(csummer, sgl, iod, NULL, 1, false, NULL, 0, &got_iod_csums);
 	if (!SUCCESS(rc)) {
 		D_ERROR("daos_csummer_calc_iods failed: " DF_RC "\n", DP_RC(rc));
 		goto out_csummer;
@@ -1465,9 +1424,122 @@ verify_segment_csum(daos_handle_t coh, daos_key_t *dkey, daos_unit_oid_t *oid, d
 	daos_csummer_free_ic(csummer, &got_iod_csums);
 out_csummer:
 	daos_csummer_destroy(&csummer);
-out_sgl:
-	d_sgl_fini(&sgl, true);
+	return rc;
+}
+
+/*
+ * Verify that the checksum of the single value stored at \a epoch matches \a ci.
+ *
+ * Returns:
+ *   0           The checksums match.
+ *   -DER_CSUM   The checksums differ, or no data is stored behind \a ci. On a mismatch,
+ *               *got_csum is set to a copy of the recomputed checksum, which the caller must
+ *               release with D_FREE(). It stays NULL if the copy could not be allocated.
+ *   other < 0   I/O or system error. *got_csum is NULL.
+ */
+static int
+verify_sv_csum(daos_handle_t coh, daos_key_t *dkey, daos_unit_oid_t *oid, daos_iod_t *iod,
+	       daos_epoch_t epoch, struct dcs_csum_info *ci, struct dcs_csum_info **got_csum)
+{
+	d_sg_list_t sgl  = {0};
+	daos_key_t *akey = &iod->iod_name;
+	int         rc;
+
+	D_ASSERT(iod->iod_type == DAOS_IOD_SINGLE);
+
+	*got_csum = NULL;
+
+	rc = d_sgl_init(&sgl, 1);
+	if (!SUCCESS(rc))
+		return rc;
+
+	iod->iod_size = 0;
+	rc            = vos_obj_fetch(coh, *oid, epoch, 0, dkey, 1, iod, NULL);
+	if (!SUCCESS(rc)) {
+		D_ERROR("vos_obj_fetch (size) for csum check of " DF_CSUM_LOC " failed: " DF_RC
+			"\n",
+			DP_CSUM_LOC(oid, dkey, akey), DP_RC(rc));
+		goto out;
+	}
+
+	rc = csum_data_size_check(oid, dkey, akey, epoch, iod->iod_size);
+	if (!SUCCESS(rc))
+		goto out;
+
+	D_ALLOC(sgl.sg_iovs[0].iov_buf, iod->iod_size);
+	if (sgl.sg_iovs[0].iov_buf == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+	sgl.sg_iovs[0].iov_buf_len = iod->iod_size;
+
+	rc = vos_obj_fetch(coh, *oid, epoch, 0, dkey, 1, iod, &sgl);
+	if (!SUCCESS(rc)) {
+		D_ERROR("vos_obj_fetch (data) for csum check of " DF_CSUM_LOC " failed: " DF_RC
+			"\n",
+			DP_CSUM_LOC(oid, dkey, akey), DP_RC(rc));
+		goto out;
+	}
+
+	rc = verify_data_csum(oid, dkey, iod, &sgl, ci, got_csum);
 out:
+	d_sgl_fini(&sgl, true);
+	return rc;
+}
+
+/*
+ * Verify that the checksum of the extent listed at index \a idx of the checksum-only fetch \a ioh
+ * matches \a ci, the checksum info listed at the same index. \a rep is the entry of the recx list.
+ *
+ * Returns:
+ *   0           The checksums match.
+ *   -DER_CSUM   The checksums differ, or no data is stored behind \a ci. On a mismatch,
+ *               *got_csum is set to a copy of the recomputed checksum, which the caller must
+ *               release with D_FREE(). It stays NULL if the copy could not be allocated.
+ *   other < 0   I/O or system error. *got_csum is NULL.
+ */
+static int
+verify_extent_csum(daos_handle_t ioh, unsigned int idx, daos_key_t *dkey, daos_unit_oid_t *oid,
+		   daos_iod_t *iod, struct daos_recx_ep *rep, struct dcs_csum_info *ci,
+		   struct dcs_csum_info **got_csum)
+{
+	daos_iod_t  seg_iod = *iod;
+	d_sg_list_t sgl     = {0};
+	size_t      data_size;
+	int         rc;
+
+	D_ASSERT(iod->iod_type == DAOS_IOD_ARRAY);
+
+	*got_csum = NULL;
+
+	seg_iod.iod_recxs = &rep->re_recx;
+	seg_iod.iod_size  = rep->re_rec_size;
+	data_size         = rep->re_recx.rx_nr * rep->re_rec_size;
+
+	rc = csum_data_size_check(oid, dkey, &iod->iod_name, rep->re_ep, data_size);
+	if (!SUCCESS(rc))
+		return rc;
+
+	rc = d_sgl_init(&sgl, 1);
+	if (!SUCCESS(rc))
+		return rc;
+
+	D_ALLOC(sgl.sg_iovs[0].iov_buf, data_size);
+	if (sgl.sg_iovs[0].iov_buf == NULL)
+		D_GOTO(out, rc = -DER_NOMEM);
+	sgl.sg_iovs[0].iov_buf_len = data_size;
+
+	/* Copy the extent as stored, hidden chunks included: a fetch by epoch and range cannot
+	 * tell apart extents written at the same major epoch, as in a distributed transaction. */
+	rc = vos_ioh_recx_copy(ioh, idx, &sgl.sg_iovs[0]);
+	if (!SUCCESS(rc)) {
+		D_ERROR("vos_ioh_recx_copy for csum check of " DF_CSUM_LOC " " DF_RECX
+			" failed: " DF_RC "\n",
+			DP_CSUM_LOC(oid, dkey, &iod->iod_name), DP_RECX(rep->re_recx), DP_RC(rc));
+		goto out;
+	}
+
+	rc = verify_data_csum(oid, dkey, &seg_iod, &sgl, ci, got_csum);
+out:
+	d_sgl_fini(&sgl, true);
 	return rc;
 }
 
@@ -1534,7 +1606,7 @@ check_csum_sv(daos_handle_t coh, daos_key_t *dkey, daos_unit_oid_t *oid, daos_io
 	if (!SUCCESS(rc))
 		goto out_fetch_end;
 
-	rc = verify_segment_csum(coh, dkey, oid, iod, sv_epoch, ci, &got_csum);
+	rc = verify_sv_csum(coh, dkey, oid, iod, sv_epoch, ci, &got_csum);
 	if (rc == -DER_CSUM) {
 		D_DEBUG(DB_IO, "Checksum mismatch of " DF_CSUM_LOC "\n",
 			DP_CSUM_LOC(oid, dkey, akey));
@@ -1638,7 +1710,6 @@ check_csum_recx(daos_handle_t coh, daos_key_t *dkey, daos_unit_oid_t *oid, daos_
 	for (i = 0; i < csum_nr; i++) {
 		struct dcs_csum_info *ci;
 		struct daos_recx_ep  *rep;
-		daos_iod_t            seg_iod;
 
 		rep = &rel->re_items[i];
 		ci  = dcs_csum_info_get(cil, i);
@@ -1650,10 +1721,7 @@ check_csum_recx(daos_handle_t coh, daos_key_t *dkey, daos_unit_oid_t *oid, daos_
 		if (!SUCCESS(rc))
 			goto out_got_csums;
 
-		seg_iod           = *iod;
-		seg_iod.iod_recxs = &rep->re_recx;
-
-		rc = verify_segment_csum(coh, dkey, oid, &seg_iod, rep->re_ep, ci, &got_csums[i]);
+		rc = verify_extent_csum(ioh, i, dkey, oid, iod, rep, ci, &got_csums[i]);
 		if (rc == -DER_CSUM) {
 			D_DEBUG(DB_IO, "Checksum mismatch of " DF_CSUM_LOC " " DF_RECX "\n",
 				DP_CSUM_LOC(oid, dkey, akey), DP_RECX(rep->re_recx));

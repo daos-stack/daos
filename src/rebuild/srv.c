@@ -24,6 +24,7 @@
 #include <daos_mgmt.h>
 #include "rpc.h"
 #include "rebuild_internal.h"
+#include "rebuild_queue.h"
 
 #define RBLD_CHECK_INTV	 2000	/* milliseconds interval to check*/
 #define RBLD_LOG_INTV     300    /* seconds interval to print logs */
@@ -875,6 +876,12 @@ ds_rebuild_query(uuid_t pool_uuid, struct daos_rebuild_status *status)
 	} else {
 		memcpy(status, &rgt->rgt_status, sizeof(*status));
 		status->rs_version = rgt->rgt_rebuild_ver;
+		/* Report a stop without turning successful migration into a failure. */
+		if (rgt->rgt_finish == RB_FINISH_PAUSED) {
+			status->rs_state = DRS_NOT_STARTED;
+			status->rs_errno = -DER_OP_CANCELED;
+			status->rs_flags &= ~DAOS_RSF_FINISH_RETRY;
+		}
 		rgt_put(rgt);
 	}
 
@@ -958,6 +965,14 @@ enum {
 static bool
 rebuild_is_stoppable(struct rebuild_global_pool_tracker *rgt, bool force, int *rcp)
 {
+	/* NAK once the targets are being completed or reverted in the pool map: the rebuild is
+	 * effectively over, like for Reclaim.
+	 */
+	if (rgt->rgt_finish != RB_FINISH_NONE || rgt->rgt_reverting) {
+		*rcp = -DER_BUSY;
+		return false;
+	}
+
 	/* NAK if another rebuild is queued for the same pool (it would run after this one stopped)
 	 */
 	if (!d_list_empty(&rebuild_gst.rg_queue_list)) {
@@ -1019,11 +1034,19 @@ ds_rebuild_admin_stop(struct ds_pool *pool, uint32_t force)
 	/* look up the running rebuild and mark it as aborted (and by the administrator) */
 	rgt = rebuild_global_pool_tracker_lookup(pool->sp_uuid, -1 /* ver */, -1 /* gen */);
 
-	/* admin stop command only for specific cases (and force option for failing op:Fail_reclaim)
-	 */
 	if (rgt == NULL) {
 		D_INFO(DF_UUID ": nothing found to stop\n", DP_UUID(pool->sp_uuid));
 		return -DER_NONEXIST;
+	}
+	/* A pause keeps the running task in front of any queued work. Never acknowledge
+	 * a pause during a map transaction: it may already have committed.
+	 */
+	if (force &&
+	    (rgt->rgt_finish == RB_FINISH_BACKOFF || rgt->rgt_finish == RB_FINISH_PAUSED)) {
+		rgt->rgt_finish = RB_FINISH_PAUSED;
+		D_INFO(DF_RB ": paused pool map completion\n", DP_RB_RGT(rgt));
+		rgt_put(rgt);
+		return 0;
 	}
 	if (rebuild_is_stoppable(rgt, force, &rc)) {
 		D_INFO(DF_RB ": stopping rebuild force=%u opc %u(%s)\n", DP_RB_RGT(rgt), force,
@@ -1038,7 +1061,8 @@ ds_rebuild_admin_stop(struct ds_pool *pool, uint32_t force)
 	/* Only remember the admin-stop (to suppress retry of the original op:Rebuild) when the
 	 * stop was actually honored. A rejected stop (rc != 0, e.g. -DER_NO_PERM because another
 	 * rebuild is queued) must NOT latch rgt_stop_admin. */
-	if (rgt->rgt_abort || (rgt->rgt_opc == RB_OP_FAIL_RECLAIM && rc == 0))
+	if (rgt->rgt_finish == RB_FINISH_NONE && !rgt->rgt_reverting &&
+	    (rgt->rgt_abort || (rgt->rgt_opc == RB_OP_FAIL_RECLAIM && rc == 0)))
 		rgt->rgt_stop_admin = 1;
 	rgt_put(rgt);
 	return rc;
@@ -1705,14 +1729,13 @@ rebuild_try_merge_tgts(struct ds_pool *pool, uint32_t map_ver, daos_rebuild_opc_
 		       daos_epoch_t reclaim_eph, struct pool_target_id_list *tgts,
 		       uint64_t delay_sec)
 {
-	struct rebuild_task *task;
-	struct rebuild_task *merge_pre_task = NULL;
-	struct rebuild_task *merge_post_task = NULL;
-	struct rebuild_task *merge_task = NULL;
-	int rc;
+	struct rebuild_task *prev;
+	struct rebuild_task *next;
+	struct rebuild_task *merge_task;
+	int                  rc;
 
-	/* Loop over all queued tasks, and evaluate whether this task can safely
-	 * join to the queued task.
+	/* Merge the request into a neighbor of its queue position with the same operation,
+	 * see rebuild_queue_merge_target().
 	 *
 	 * Specifically, a task isn't safe to merge to if another operation of
 	 * a different type (with higher pool map version) has been scheduled
@@ -1721,49 +1744,9 @@ rebuild_try_merge_tgts(struct ds_pool *pool, uint32_t map_ver, daos_rebuild_opc_
 	 * rebuild version is set to the task map version after rebuild is
 	 * complete.
 	 */
-	d_list_for_each_entry(task, &rebuild_gst.rg_queue_list, dst_list) {
-		if (uuid_compare(task->dst_pool_uuid, pool->sp_uuid) != 0) {
-			if (merge_pre_task == NULL)
-				continue;
-			break;
-		}
-
-		if (merge_pre_task == NULL)
-			merge_pre_task = task;
-
-		if (task->dst_map_ver <= map_ver) {
-			if (merge_pre_task->dst_map_ver < task->dst_map_ver)
-				merge_pre_task = task;
-		} else {
-			merge_post_task = task;
-			break;
-		}
-	}
-
-	if (merge_pre_task != NULL && merge_pre_task->dst_rebuild_op == rebuild_op) {
-		if (merge_pre_task->dst_schedule_time == (uint64_t)(-1) ||
-		    delay_sec != (uint64_t)(-1)) {
-			merge_task = merge_pre_task;
-			/* So newer non-delay rebuild job arrive, mostly from other pool operation,
-			 * then merge the delay rebuild targets with the new job anyway, so those
-			 * delay rebuild targets will be rebuilt anyway.
-			 */
-			if (delay_sec != (uint64_t)(-1))
-				merge_task->dst_schedule_time = daos_gettime_coarse() + delay_sec;
-		}
-		/* For the case of new rebuild task in queue, and then rebuild stop's fail reclaim
-		 * complete and re-scheduled the original rebuild task with delay -1.
-		 */
-		if (merge_pre_task->dst_schedule_time != (uint64_t)(-1) &&
-		    delay_sec == (uint64_t)(-1))
-			merge_task = merge_pre_task;
-	} else if (merge_post_task != NULL && merge_post_task->dst_rebuild_op == rebuild_op) {
-		if ((merge_post_task->dst_schedule_time == (uint64_t)(-1) &&
-		     delay_sec == (uint64_t)(-1)) ||
-		    (merge_post_task->dst_schedule_time != (uint64_t)(-1) &&
-		     delay_sec != (uint64_t)(-1)))
-			merge_task = merge_post_task;
-	}
+	rebuild_queue_pos(&rebuild_gst.rg_queue_list, pool->sp_uuid, map_ver, rebuild_op, &prev,
+			  &next);
+	merge_task = rebuild_queue_merge_target(prev, next, rebuild_op);
 
 	/* Did not find a suitable target. The task will be added to the @rg_queue_list. */
 	if (merge_task == NULL)
@@ -1784,18 +1767,22 @@ rebuild_try_merge_tgts(struct ds_pool *pool, uint32_t map_ver, daos_rebuild_opc_
 		merge_task->dst_map_ver = map_ver;
 	}
 
-	merge_task->dst_schedule_time = max(merge_task->dst_schedule_time,
-					    daos_gettime_coarse() + delay_sec);
+	/* So newer non-delay rebuild job arrive, mostly from other pool operation,
+	 * then merge the delay rebuild targets with the new job anyway, so those
+	 * delay rebuild targets will be rebuilt anyway.
+	 */
+	merge_task->dst_schedule_time = rebuild_queue_merge_time(merge_task, merge_task == prev,
+								 daos_gettime_coarse(), delay_sec);
 	merge_task->dst_reclaim_eph   = max(merge_task->dst_reclaim_eph, reclaim_eph);
 	/* dst_reclaim_ver is the minimum version of all targets in the task (as set for a new task
 	 * in ds_rebuild_schedule()). Merging in targets with a higher version must not raise it.
 	 */
 	merge_task->dst_reclaim_ver =
 	    min(merge_task->dst_reclaim_ver, rebuild_task_get_min_version(pool->sp_map, tgts));
-	D_PRINT("%s [%s] ("DF_UUID" ver=%u/%u) id %u\n",
-		RB_OP_STR(rebuild_op), merge_task->dst_schedule_time == -1 ?
-		"queued/delayed" : "queued", DP_UUID(pool->sp_uuid), map_ver,
-		merge_task->dst_reclaim_ver, tgts->pti_ids[0].pti_id);
+	D_PRINT("%s [%s] (" DF_UUID " ver=%u/%u) id %u\n", RB_OP_STR(rebuild_op),
+		merge_task->dst_schedule_time == REBUILD_SCHED_PARKED ? "queued/delayed" : "queued",
+		DP_UUID(pool->sp_uuid), map_ver, merge_task->dst_reclaim_ver,
+		tgts->pti_ids[0].pti_id);
 
 	/* Print out the current queue to the debug log */
 	rebuild_debug_print_queue();
@@ -1895,78 +1882,46 @@ rebuild_retryable_err(int error)
 		error == -DER_REBUILD_DELAY || rebuild_transient_err(error));
 }
 
+/* Errors telling that this engine is not to go on with the rebuild tasks of the pool. */
 static bool
-rebuild_tgt_in_list(struct pool_target_id_list *tgts, uint32_t tgt_id)
+rebuild_err_handover(int rc)
 {
-	int i;
-
-	for (i = 0; tgts != NULL && i < tgts->pti_number; i++) {
-		if (tgts->pti_ids[i].pti_id == tgt_id)
-			return true;
-	}
-
-	return false;
+	return rc == -DER_NOTLEADER || rc == -DER_NOTREPLICA || rc == -DER_NO_SERVICE ||
+	       rc == -DER_SHUTDOWN;
 }
 
-static void
-rebuild_log_finish_scope(struct ds_pool *pool, struct rebuild_task *task,
-			 struct rebuild_global_pool_tracker *rgt)
+/* The rebuild was taken away from this leader. Not rgt_abort: that is also set when the
+ * migration fails, which the leader still has to revert and clean up.
+ */
+static bool
+rebuild_handed_over(struct ds_pool *pool, struct rebuild_global_pool_tracker *rgt)
 {
-	struct pool_target *tgts;
-	unsigned int        tgts_nr;
-	unsigned int        i;
-
-	D_DEBUG(DB_REBUILD, DF_RB " finish scope check: task_ver=%u dst_tgts=%d pool_map_ver=%u",
-		DP_RB_RGT(rgt), task->dst_map_ver, task->dst_tgts.pti_number, pool->sp_map_version);
-
-	ABT_rwlock_rdlock(pool->sp_lock);
-
-	for (i = 0; i < task->dst_tgts.pti_number; i++) {
-		struct pool_target *target = NULL;
-		int                 rc;
-
-		rc = pool_map_find_target(pool->sp_map, task->dst_tgts.pti_ids[i].pti_id, &target);
-		if (rc == 1 && target != NULL)
-			D_DEBUG(DB_REBUILD, DF_RB " finish dst_tgt " DF_TARGET, DP_RB_RGT(rgt),
-				DP_TARGET(target));
-		else
-			D_ERROR(DF_RB " finish dst_tgt id %u not found in pool map", DP_RB_RGT(rgt),
-				task->dst_tgts.pti_ids[i].pti_id);
-	}
-
-	tgts    = pool_map_targets(pool->sp_map);
-	tgts_nr = pool_map_target_nr(pool->sp_map);
-	for (i = 0; i < tgts_nr; i++) {
-		struct pool_target *target = &tgts[i];
-
-		if (target->ta_comp.co_status != PO_COMP_ST_DOWN &&
-		    target->ta_comp.co_status != PO_COMP_ST_DRAIN)
-			continue;
-		if (target->ta_comp.co_fseq == 0 || target->ta_comp.co_fseq > task->dst_map_ver)
-			continue;
-		if (rebuild_tgt_in_list(&task->dst_tgts, target->ta_comp.co_id))
-			continue;
-
-		D_WARN(DF_RB " covered DOWN/DRAIN target not in finish dst_tgts: " DF_TARGET,
-		       DP_RB_RGT(rgt), DP_TARGET(target));
-	}
-
-	ABT_rwlock_unlock(pool->sp_lock);
+	return rgt->rgt_leader_cancel || pool->sp_stopping || rebuild_gst.rg_abort;
 }
 
-static void
-retry_rebuild_task(struct rebuild_task *task, struct rebuild_global_pool_tracker *rgt,
-		   daos_rebuild_opc_t *opc)
+/**
+ * Decide how a failed task is retried (\a opc), reverting the pool map if it is not retried
+ * as it is.
+ *
+ * \return	true if the task was handed over, see rebuild_handed_over(): the caller must not
+ *		schedule anything for it, neither a Fail_reclaim nor a retry.
+ */
+static bool
+retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
+		   struct rebuild_global_pool_tracker *rgt, daos_rebuild_opc_t *opc)
 {
-	int rc;
-	int error = rgt->rgt_status.rs_errno;
+	struct pool_target_id_list retry_tgts = {0};
+	uint32_t                   down_ver   = 0;
+	int                        rc;
+	int                        i;
+	int                        error = rgt->rgt_status.rs_errno;
 
 	/* Only called if task failed. Whether to log is also based on do_map_revert argument */
 
 	/* Do not retry if the administrator manually stopped the rebuild */
 	if (rgt->rgt_stop_admin) {
 		*opc = RB_OP_NONE;
-		return;
+		return false;
 	}
 
 	/* retry with network error, since the pool map will be changed accordingly, so
@@ -1976,7 +1931,7 @@ retry_rebuild_task(struct rebuild_task *task, struct rebuild_global_pool_tracker
 		DL_CDEBUG(error, DLOG_ERR, DLOG_INFO, error, DF_UUID " opc %u/%u retry",
 			  DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op, task->dst_map_ver);
 		*opc = task->dst_rebuild_op;
-		return;
+		return false;
 	}
 
 	/* Reclaim and exclude task needs to retry indefinitely */
@@ -1985,7 +1940,7 @@ retry_rebuild_task(struct rebuild_task *task, struct rebuild_global_pool_tracker
 		DL_CDEBUG(error, DLOG_ERR, DLOG_INFO, error, DF_UUID " opc %u/%u retry",
 			  DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op, task->dst_map_ver);
 		*opc = task->dst_rebuild_op;
-		return;
+		return false;
 	}
 
 	/* Do not need retry for upgrade */
@@ -1993,15 +1948,69 @@ retry_rebuild_task(struct rebuild_task *task, struct rebuild_global_pool_tracker
 		DL_CDEBUG(error, DLOG_ERR, DLOG_INFO, error, DF_UUID " opc %u/%u, no need to retry",
 			  DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op, task->dst_map_ver);
 		*opc = RB_OP_NONE;
-		return;
+		return false;
 	}
 
 	DL_CDEBUG(error, DLOG_ERR, DLOG_INFO, error, DF_UUID " opc %u/%u, revert pool map",
 		  DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op, task->dst_map_ver);
 
-	rc = ds_pool_tgt_revert_rebuild(task->dst_pool_uuid, &task->dst_tgts);
+	/* Revert the DRAIN and UP targets covered by the rebuild version, in the task list or
+	 * not. An admin stop is refused from here on: one arriving between two tries would be
+	 * acknowledged although the targets are reverted anyway.
+	 */
+	rgt->rgt_reverting = 1;
+	for (i = 0;; i++) {
+		if (rebuild_handed_over(pool, rgt)) {
+			rc = -DER_NOTLEADER;
+			break;
+		}
+		if (DAOS_FAIL_CHECK(DAOS_REBUILD_REVERT_FAIL))
+			rc = -DER_NOMEM;
+		else
+			rc = ds_pool_rebuild_revert(task->dst_pool_uuid, rgt->rgt_leader_term,
+						    task->dst_map_ver, &task->dst_tgts, &retry_tgts,
+						    &down_ver);
+		if (rc == 0 || rebuild_err_handover(rc) || i >= REBUILD_PREPARE_RETRY_MAX)
+			break;
+		DL_ERROR(rc, DF_UUID " revert pool map, retry %d", DP_UUID(task->dst_pool_uuid), i);
+		dss_sleep(REBUILD_PREPARE_RETRY_INTV * 1000);
+	}
+	if (rebuild_err_handover(rc)) {
+		DL_INFO(rc, DF_UUID " opc %u/%u is handed over, not reverted",
+			DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op, task->dst_map_ver);
+		return true;
+	}
+	/* not reverted: the retry fails the same way and comes back here */
 	if (rc < 0)
 		D_ERROR(DF_UUID " revert pool map status: %d\n", DP_UUID(task->dst_pool_uuid), rc);
+
+	/* The revert returned the targets for the retry: the task list plus the DOWN targets
+	 * covered by the rebuild version. Those still need a rebuild, and the retry only starts
+	 * for targets of its list, see rebuild_prepare(). Not all are in the list: e.g. a
+	 * target excluded while rebuild was disabled, or one reintegrated while DOWN and
+	 * reverted to DOWN. Nothing else would rebuild them.
+	 */
+	if (retry_tgts.pti_number > 0) {
+		uint32_t nr = task->dst_tgts.pti_number;
+
+		pool_target_id_list_free(&task->dst_tgts);
+		task->dst_tgts = retry_tgts;
+
+		/* The Fail_reclaim runs at the version before the first event of the task
+		 * targets, see rebuild_task_complete_schedule(), and the exclusion of an added
+		 * target may be older than the events of the list. The version is from the
+		 * pool map of the revert: a target excluded again since has a newer one,
+		 * which belongs to a newer rebuild.
+		 */
+		if (down_ver > 0)
+			task->dst_reclaim_ver = min(task->dst_reclaim_ver, down_ver);
+
+		if (task->dst_tgts.pti_number > nr)
+			D_INFO(DF_UUID " opc %u/%u/%u, %u DOWN targets added for the retry\n",
+			       DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op,
+			       task->dst_map_ver, task->dst_reclaim_ver,
+			       task->dst_tgts.pti_number - nr);
+	}
 
 	/* Though there might be DOWN targets in the list needs to retry anyway,
 	 * NB: those drain/extend/reintegration targets have been revert to UPIN
@@ -2011,6 +2020,90 @@ retry_rebuild_task(struct rebuild_task *task, struct rebuild_global_pool_tracker
 	DL_CDEBUG(error, DLOG_ERR, DLOG_INFO, error, DF_UUID " opc %u/%u, retry.",
 		  DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op, task->dst_map_ver);
 	*opc = RB_OP_REBUILD;
+	return false;
+}
+
+/* Retry interval (milliseconds) of the completion of a rebuild in the pool map: min and max. */
+#define REBUILD_FINISH_RETRY_INTV     1000
+#define REBUILD_FINISH_RETRY_INTV_MAX 30000
+
+/**
+ * The migration succeeded: complete the targets in the pool map, retrying until that works.
+ *
+ * Meanwhile the task neither schedules its Reclaim nor fails, as the migrated data must be
+ * neither reclaimed around nor discarded. It stays in rg_running_list, so no other task of the
+ * pool runs, but gives back its rg_inflight slot while waiting so that other pools go on.
+ *
+ * \return	0 if the targets are completed; a negative error if the task was handed over,
+ *		see rebuild_handed_over(): nothing must be scheduled for it then.
+ */
+static int
+rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
+		    struct rebuild_global_pool_tracker *rgt, uint32_t *reclaim_ver)
+{
+	uint64_t intv = REBUILD_FINISH_RETRY_INTV;
+	uint64_t slept;
+	int      fails = 0;
+	int      rc;
+
+	while (1) {
+		if (rebuild_handed_over(pool, rgt)) {
+			rc = -DER_NOTLEADER;
+			break;
+		}
+
+		if (rgt->rgt_finish == RB_FINISH_PAUSED) {
+			uint64_t term;
+
+			/* No finish call to detect a change of leader while paused. */
+			rc = ds_pool_svc_term_get(pool->sp_uuid, &term);
+			if (rebuild_err_handover(rc) || (rc == 0 && term != rgt->rgt_leader_term)) {
+				rc = -DER_NOTLEADER;
+				break;
+			}
+			dss_sleep(REBUILD_FINISH_RETRY_INTV);
+			continue;
+		}
+
+		rgt->rgt_finish = RB_FINISH_ACTIVE;
+		if (DAOS_FAIL_CHECK(DAOS_REBUILD_FINISH_FAIL))
+			rc = -DER_NOMEM;
+		else
+			rc =
+			    ds_pool_rebuild_finish(pool->sp_uuid, rgt->rgt_leader_term,
+						   task->dst_map_ver, &task->dst_tgts, reclaim_ver);
+		if (rc == 0 || rebuild_err_handover(rc))
+			break;
+
+		/* Keep reporting the retry while the next map update is in flight. */
+		rgt->rgt_status.rs_flags |= DAOS_RSF_FINISH_RETRY;
+		fails++;
+		if (fails == 1 || fails % 10 == 0)
+			DL_ERROR(rc,
+				 DF_RB
+				 " migration is done, targets not completed, retry %d; "
+				 "use 'dmg pool rebuild stop --force' between attempts to pause",
+				 DP_RB_RGT(rgt), fails);
+		if (!task->dst_slot_released) {
+			task->dst_slot_released = true;
+			rebuild_gst.rg_inflight--;
+		}
+		/* Sleep in slices: rgt_leader_abort(), on the scan of a new leader or a pool
+		 * stop, waits for this ULT.
+		 */
+		rgt->rgt_finish = RB_FINISH_BACKOFF;
+		for (slept = 0; slept < intv && rgt->rgt_finish == RB_FINISH_BACKOFF &&
+				!rebuild_handed_over(pool, rgt);
+		     slept += REBUILD_FINISH_RETRY_INTV)
+			dss_sleep(REBUILD_FINISH_RETRY_INTV);
+		intv = min(intv * 2, (uint64_t)REBUILD_FINISH_RETRY_INTV_MAX);
+	}
+
+	rgt->rgt_status.rs_flags &= ~DAOS_RSF_FINISH_RETRY;
+	if (rc != 0)
+		DL_INFO(rc, DF_RB " is handed over, targets not completed", DP_RB_RGT(rgt));
+
+	return rc;
 }
 
 static int
@@ -2109,7 +2202,8 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 
 			/* revert pool map and defer scheduling a retry until Fail_reclaim is done
 			 */
-			retry_rebuild_task(task, rgt, &retry_opc);
+			if (retry_rebuild_task(task, pool, rgt, &retry_opc))
+				return 0;
 
 			rc = ds_rebuild_schedule(
 			    pool, task->dst_reclaim_ver - 1 /* map_ver */, rgt->rgt_stable_epoch,
@@ -2124,7 +2218,8 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 		}
 
 		/* Determine if original rebuild needs a retry, and if so revert pool map. */
-		retry_rebuild_task(task, rgt, &retry_opc);
+		if (retry_rebuild_task(task, pool, rgt, &retry_opc))
+			return 0;
 
 		/* Schedule a retry if needed (NB: possibly deferred until after a Fail_reclaim is
 		 * done) */
@@ -2355,10 +2450,13 @@ done:
 		if (task->dst_tgts.pti_number <= 0 || task->dst_rebuild_op == RB_OP_UPGRADE)
 			goto iv_stop;
 
+		/* Complete the targets covered by the rebuild version, in the task list or
+		 * not, and the DOWN and DRAIN targets of the list.
+		 */
 		if (task->dst_rebuild_op == RB_OP_REBUILD) {
-			rebuild_log_finish_scope(pool, task, rgt);
-			rc = ds_pool_tgt_finish_rebuild(pool->sp_uuid, &task->dst_tgts,
-							&obj_reclaim_ver);
+			rc = rebuild_finish_wait(pool, task, rgt, &obj_reclaim_ver);
+			if (rc != 0)
+				D_GOTO(out_pool, rc);
 		}
 		DL_INFO(rc, DF_RB " finish rebuild %d", DP_RB_RGT(rgt),
 			task->dst_tgts.pti_ids[0].pti_id);
@@ -2410,8 +2508,9 @@ out_pool:
 	}
 
 out_task:
+	if (!task->dst_slot_released)
+		rebuild_gst.rg_inflight--;
 	rebuild_task_destroy(task);
-	rebuild_gst.rg_inflight--;
 
 	return;
 }
@@ -2553,6 +2652,7 @@ rgt_leader_abort(struct rebuild_global_pool_tracker *rgt)
 	rgt_get(rgt);
 	D_DEBUG(DB_REBUILD, DF_RB " begin rebuild abort\n", DP_RB_RGT(rgt));
 	rgt->rgt_abort = 1;
+	rgt->rgt_leader_cancel = 1;
 
 	/* Remove it from the rgt list to avoid aborting rgt multiple times */
 	d_list_del_init(&rgt->rgt_list);
@@ -2655,8 +2755,7 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim
 		    uint32_t retry_map_ver, bool stop_admin, void *cur_taskp, uint64_t delay_sec)
 {
 	struct rebuild_task     *cur_task = cur_taskp;
-	struct rebuild_task	*new_task;
-	struct rebuild_task	*task;
+	struct rebuild_task     *new_task;
 	d_list_t		*inserted_pos;
 	int			rc = 0;
 	uint64_t		cur_ts = 0;
@@ -2777,28 +2876,14 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim
 						rebuild_task_get_min_version(pool->sp_map, tgts));
 	}
 	/* Insert the task into the queue by order to make sure the rebuild
-	 * task with smaller version are being executed first.
+	 * task with smaller version are being executed first. Reclaim task
+	 * should always be put to the first, i.e. executed before any other
+	 * tasks with same version. The tasks of a pool are kept together,
+	 * see rebuild_queue_pos().
 	 */
-	inserted_pos = &rebuild_gst.rg_queue_list;
-	d_list_for_each_entry(task, &rebuild_gst.rg_queue_list, dst_list) {
-		if (uuid_compare(task->dst_pool_uuid,
-				 new_task->dst_pool_uuid) != 0)
-			continue;
-
-		if (new_task->dst_map_ver > task->dst_map_ver)
-			continue;
-
-		/* Reclaim task should always be put to the first, i.e. executed
-		 * before any other tasks with same version.
-		 */
-		if (new_task->dst_rebuild_op != RB_OP_RECLAIM &&
-		    new_task->dst_rebuild_op != RB_OP_FAIL_RECLAIM &&
-		    new_task->dst_map_ver == task->dst_map_ver)
-			continue;
-
-		inserted_pos = &task->dst_list;
-		break;
-	}
+	inserted_pos =
+	    rebuild_queue_pos(&rebuild_gst.rg_queue_list, new_task->dst_pool_uuid,
+			      new_task->dst_map_ver, new_task->dst_rebuild_op, NULL, NULL);
 	d_list_add_tail(&new_task->dst_list, inserted_pos);
 
 	/* Print out the current queue to the debug log */
@@ -2965,12 +3050,27 @@ ds_rebuild_regenerate_task(struct ds_pool *pool, daos_prop_t *prop, uint64_t sys
 
 /* administrator (via dmg command) asks to start/resume rebuild for pool */
 int
-ds_rebuild_admin_start(struct ds_pool *pool)
+ds_rebuild_admin_start(struct ds_pool *pool, bool resume)
 {
 	daos_prop_t prop = {0};
 	int         rc;
 
 	D_INFO(DF_UUID ": resume/start rebuild\n", DP_UUID(pool->sp_uuid));
+
+	if (resume) {
+		struct rebuild_global_pool_tracker *rgt;
+
+		rgt = rebuild_global_pool_tracker_lookup(pool->sp_uuid, -1, -1);
+		if (rgt != NULL) {
+			if (rgt->rgt_finish == RB_FINISH_PAUSED) {
+				rgt->rgt_finish = RB_FINISH_ACTIVE;
+				D_INFO(DF_RB ": resuming pool map completion\n", DP_RB_RGT(rgt));
+				rgt_put(rgt);
+				return 0;
+			}
+			rgt_put(rgt);
+		}
+	}
 
 	rc = ds_pool_iv_prop_fetch(pool, &prop);
 	if (rc) {
