@@ -217,6 +217,42 @@ struct pool_target_addr_list {
 	struct pool_target_addr	*pta_addrs;
 };
 
+enum pool_discard_outcome {
+	POOL_DISCARD_UNKNOWN = 0,
+	POOL_DISCARD_ACCEPTED,
+	POOL_DISCARD_REUSED,
+	POOL_DISCARD_REJECTED,
+	POOL_DISCARD_NOT_SENT,
+};
+
+struct pool_discard_rank_result {
+	d_rank_t pdrr_rank;
+	int32_t  pdrr_status;
+	uint32_t pdrr_outcome;
+};
+
+/*
+ * Per-rank state of the last local pool discard (manual or automatic), as
+ * returned by POOL_DISCARD_QUERY / POOL_TGT_DISCARD_QUERY.
+ */
+struct pool_discard_rank_state {
+	d_rank_t pdrs_rank;
+	int32_t  pdrs_query_status;
+	/**
+	 * enum ds_pool_discard_phase: 0 never (since engine start),
+	 * 1 discarding, 2 quiescing, 3 done, 4 failed
+	 */
+	uint32_t pdrs_phase;
+	/** seconds since the completion; only meaningful when phase is done */
+	uint64_t pdrs_done_age_sec;
+	/** error of the last discard; only meaningful when phase is failed */
+	int32_t  pdrs_status;
+	/** manual: leader validation version; automatic: local snapshot; 0: unknown */
+	uint32_t pdrs_map_version;
+	/** enum ds_pool_discard_source; retained after the discard finishes for later queries */
+	uint32_t pdrs_source;
+};
+
 int
 pool_target_addr_list_alloc(unsigned int num,
 			    struct pool_target_addr_list *list);
