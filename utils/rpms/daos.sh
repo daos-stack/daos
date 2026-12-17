@@ -6,7 +6,6 @@
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 #
 set -eEuo pipefail
-set -x
 root="$(realpath "$(dirname "${BASH_SOURCE[0]}")")"
 . "${root}/fpm_common.sh"
 
@@ -390,7 +389,8 @@ clean_bin "${files[@]}"
 append_install_list "${files[@]}"
 
 TARGET_PATH="${libdir}"
-list_files files "${SL_PREFIX}/lib64/libdaos_tests.so" \
+list_files files "${SL_PREFIX}/lib64/libdaos_control.so" \
+                 "${SL_PREFIX}/lib64/libdaos_tests.so" \
                  "${SL_PREFIX}/lib64/libdpar.so"
 clean_bin "${files[@]}"
 append_install_list "${files[@]}"
@@ -483,3 +483,10 @@ DEPENDS=("daos-tests = ${VERSION}-${RELEASE}")
 DEPENDS+=("daos-client-tests-openmpi = ${VERSION}-${RELEASE}")
 DEPENDS+=("daos-serialize = ${VERSION}-${RELEASE}")
 build_package "daos-tests-internal"
+
+# A shim to bridge MOFED's openmpi to distribution dependency tags
+EXTERNAL_DEPENDS=("libmpi.so.40()(64bit)")
+PROVIDES=("libmpi.so.40()(64bit)(openmpi-x86_64)")
+PROVIDES+=("libmpi_cxx.so.40()(64bit)")
+PROVIDES+=("libmpi_cxx.so.40()(64bit)(openmpi-x86_64)")
+build_package "daos-mofed-shim"

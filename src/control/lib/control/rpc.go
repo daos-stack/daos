@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2020-2023 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -24,6 +25,7 @@ import (
 	"github.com/daos-stack/daos/src/control/fault"
 	"github.com/daos-stack/daos/src/control/fault/code"
 	"github.com/daos-stack/daos/src/control/lib/hostlist"
+	"github.com/daos-stack/daos/src/control/logging"
 	"github.com/daos-stack/daos/src/control/security"
 	"github.com/daos-stack/daos/src/control/system"
 )
@@ -125,7 +127,7 @@ type (
 	// API methods to invoke RPCs.
 	Client struct {
 		config    *Config
-		log       debugLogger
+		log       logging.Logger
 		component build.Component
 	}
 
@@ -140,8 +142,8 @@ func WithClientComponent(comp build.Component) ClientOption {
 	}
 }
 
-// WithClientLogger sets the client's debugLogger.
-func WithClientLogger(log debugLogger) ClientOption {
+// WithClientLogger sets the client's logger.
+func WithClientLogger(log logging.Logger) ClientOption {
 	return func(c *Client) {
 		c.log = log
 	}
@@ -218,7 +220,7 @@ func (c *Client) dialOptions() ([]grpc.DialOption, error) {
 		grpc.FailOnNonTempDialError(true),
 	}
 
-	creds, err := security.DialOptionForTransportConfig(c.config.TransportConfig)
+	creds, err := security.DialOptionForTransportConfig(c.log, c.config.TransportConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -229,9 +231,9 @@ func (c *Client) dialOptions() ([]grpc.DialOption, error) {
 
 // setDeadlineIfUnset sets a deadline on the context unless there is already
 // one set. If the request does not define a specific deadline, then the
-// default timeout is used.
+// default timeout is used unless the request has opted out of a deadline.
 func setDeadlineIfUnset(parent context.Context, req UnaryRequest) (context.Context, context.CancelFunc) {
-	if _, hasDeadline := parent.Deadline(); hasDeadline {
+	if _, hasDeadline := parent.Deadline(); hasDeadline || req.noDeadline() {
 		return parent, func() {}
 	}
 
@@ -473,6 +475,13 @@ func invokeUnaryRPC(parentCtx context.Context, log debugLogger, c UnaryInvoker, 
 			// the error should give us the list of replicas to try.
 			// One of them should be the current leader and will
 			// service the request.
+			if len(e.Replicas) > 0 {
+				req.SetHostList(e.Replicas)
+			}
+		case *system.ErrReplicaNoEngine:
+			// The replica has indicated that it does not have a running
+			// engine to service the request. We can retry the request on
+			// one of the other replicas.
 			if len(e.Replicas) > 0 {
 				req.SetHostList(e.Replicas)
 			}

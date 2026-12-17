@@ -391,6 +391,47 @@ ds_pool_svc_rdb_path(const uuid_t pool_uuid)
 	return pool_svc_rdb_path_common(pool_uuid, "");
 }
 
+/* Write a byteval pool prop entry to RDB, deleting the key when the value
+ * is NULL or empty.
+ */
+static int
+pool_prop_write_byteval(struct rdb_tx *tx, const rdb_path_t *kvs, d_iov_t *key,
+			const struct daos_prop_entry *entry)
+{
+	struct daos_prop_byteval *bv = entry->dpe_val_ptr;
+	d_iov_t                   value;
+	int                       rc;
+
+	if (bv != NULL && bv->dpb_len > 0) {
+		d_iov_set(&value, bv->dpb_data, bv->dpb_len);
+		rc = rdb_tx_update(tx, kvs, key, &value);
+	} else {
+		rc = rdb_tx_delete(tx, kvs, key);
+	}
+	return rc;
+}
+
+static int
+pool_prop_read_byteval(struct rdb_tx *tx, const rdb_path_t *root, d_iov_t *key,
+		       struct daos_prop_entry *entry, uint32_t type)
+{
+	d_iov_t value;
+	int     rc;
+
+	entry->dpe_type    = type;
+	entry->dpe_val_ptr = NULL;
+	d_iov_set(&value, NULL, 0);
+	rc = rdb_tx_lookup(tx, root, key, &value);
+	if (rc != 0)
+		return rc;
+	if (value.iov_len == 0 || value.iov_len > DAOS_PROP_BYTEVAL_MAX_LEN) {
+		D_ERROR("bad byteval prop %u length %zu\n", type, value.iov_len);
+		return -DER_IO;
+	}
+
+	return daos_prop_entry_set_byteval(entry, value.iov_buf, value.iov_len);
+}
+
 /* copy \a prop to \a prop_def (duplicated default prop) */
 static int
 pool_prop_default_copy(daos_prop_t *prop_def, daos_prop_t *prop)
@@ -413,6 +454,12 @@ pool_prop_default_copy(daos_prop_t *prop_def, daos_prop_t *prop)
 		entry_def = daos_prop_entry_get(prop_def, entry->dpe_type);
 		D_ASSERTF(entry_def != NULL, "type %d not found in "
 			  "default prop.\n", entry->dpe_type);
+		if (daos_prop_has_byteval(entry)) {
+			rc = daos_prop_entry_copy(entry, entry_def);
+			if (rc)
+				return rc;
+			continue;
+		}
 		switch (entry->dpe_type) {
 		case DAOS_PROP_PO_LABEL:
 			D_FREE(entry_def->dpe_str);
@@ -746,6 +793,16 @@ pool_prop_write(struct rdb_tx *tx, const rdb_path_t *kvs, daos_prop_t *prop)
 			val32 = entry->dpe_val;
 			d_iov_set(&value, &val32, sizeof(val32));
 			rc = rdb_tx_update(tx, kvs, &ds_pool_prop_svc_ops_age, &value);
+			if (rc)
+				return rc;
+			break;
+		case DAOS_PROP_PO_CA_CERT:
+			rc = pool_prop_write_byteval(tx, kvs, &ds_pool_prop_ca_cert, entry);
+			if (rc)
+				return rc;
+			break;
+		case DAOS_PROP_PO_CERT_WATERMARKS:
+			rc = pool_prop_write_byteval(tx, kvs, &ds_pool_prop_cert_watermarks, entry);
 			if (rc)
 				return rc;
 			break;
@@ -3217,8 +3274,7 @@ pool_prop_read(struct rdb_tx *tx, const struct pool_svc *svc, uint64_t bits,
 	uint32_t	 idx = 0, nr = 0, val32 = 0, global_ver;
 	int		 rc;
 
-	for (bit = DAOS_PO_QUERY_PROP_BIT_START;
-	     bit <= DAOS_PO_QUERY_PROP_BIT_END; bit++) {
+	for (bit = DAOS_PO_QUERY_PROP_BIT_START; bit <= DAOS_PO_QUERY_PROP_BIT_END; bit++) {
 		if (bits & (1L << bit))
 			nr++;
 	}
@@ -3683,6 +3739,26 @@ pool_prop_read(struct rdb_tx *tx, const struct pool_svc *svc, uint64_t bits,
 		D_ASSERT(idx < nr);
 		prop->dpp_entries[idx].dpe_type = DAOS_PROP_PO_SVC_OPS_ENTRY_AGE;
 		prop->dpp_entries[idx].dpe_val  = val32;
+		idx++;
+	}
+	if (bits & DAOS_PO_QUERY_PROP_CA_CERT) {
+		D_ASSERT(idx < nr);
+		rc = pool_prop_read_byteval(tx, &svc->ps_root, &ds_pool_prop_ca_cert,
+					    &prop->dpp_entries[idx], DAOS_PROP_PO_CA_CERT);
+		if (rc == -DER_NONEXIST)
+			rc = 0;
+		if (rc != 0)
+			D_GOTO(out_prop, rc);
+		idx++;
+	}
+	if (bits & DAOS_PO_QUERY_PROP_CERT_WATERMARKS) {
+		D_ASSERT(idx < nr);
+		rc = pool_prop_read_byteval(tx, &svc->ps_root, &ds_pool_prop_cert_watermarks,
+					    &prop->dpp_entries[idx], DAOS_PROP_PO_CERT_WATERMARKS);
+		if (rc == -DER_NONEXIST)
+			rc = 0;
+		if (rc != 0)
+			D_GOTO(out_prop, rc);
 		idx++;
 	}
 
@@ -5210,7 +5286,7 @@ pool_list_cont_handler(crt_rpc_t *rpc, int handler_version)
 	}
 
 	/* Call container service to get the list */
-	rc = ds_cont_list(in->plci_op.pi_uuid, true /* include_destroying */, &cont_buf, &ncont);
+	rc = ds_cont_list(in->plci_op.pi_uuid, false /* include_destroying */, &cont_buf, &ncont);
 	if (rc != 0) {
 		D_GOTO(out_svc, rc);
 	} else if ((ncont_in > 0) && (ncont > ncont_in)) {
@@ -5491,6 +5567,9 @@ pool_query_handler(crt_rpc_t *rpc, int handler_version)
 
 		for (i = 0; i < prop->dpp_nr; i++) {
 			entry = &prop->dpp_entries[i];
+			/* Byteval props are not in the IV bundle. */
+			if (daos_prop_has_byteval(entry))
+				continue;
 			iv_entry = daos_prop_entry_get(iv_prop,
 						       entry->dpe_type);
 			D_ASSERT(iv_entry != NULL);
@@ -5593,10 +5672,8 @@ out_lock:
 
 	/* See comment above, rebuild doesn't connect the pool */
 	if (query_bits & DAOS_PO_QUERY_SPACE) {
-		uint64_t *mem_file_bytes = handler_version >= 7 ? &out->pqo_mem_file_bytes : NULL;
-
 		rc = pool_space_query_bcast(rpc->cr_ctx, svc, in->pqi_op.pi_hdl, &out->pqo_space,
-					    mem_file_bytes);
+					    &out->pqo_mem_file_bytes);
 		if (unlikely(rc))
 			goto out_svc;
 
@@ -5618,12 +5695,6 @@ out:
 	crt_reply_send(rpc);
 	if (prop)
 		daos_prop_free(prop);
-}
-
-void
-ds_pool_query_handler_v6(crt_rpc_t *rpc)
-{
-	pool_query_handler(rpc, 6);
 }
 
 void
@@ -5742,10 +5813,8 @@ pool_query_info_handler(crt_rpc_t *rpc, int handler_version)
 	ABT_rwlock_unlock(svc->ps_pool->sp_lock);
 
 	if (tgt_state == PO_COMP_ST_UPIN) {
-		uint64_t *mem_file_bytes = handler_version >= 7 ? &out->pqio_mem_file_bytes : NULL;
-
 		rc = pool_query_tgt_space(rpc->cr_ctx, svc, in->pqii_op.pi_hdl, rank, tgt,
-					  &out->pqio_space, mem_file_bytes);
+					  &out->pqio_space, &out->pqio_mem_file_bytes);
 		if (rc)
 			DL_ERROR(rc, DF_UUID ": Failed to query rank:%u, tgt:%d",
 				 DP_UUID(in->pqii_op.pi_uuid), rank, tgt);
@@ -5763,12 +5832,6 @@ out:
 	D_DEBUG(DB_MD, DF_UUID ": replying rpc: %p " DF_RC "\n", DP_UUID(in->pqii_op.pi_uuid), rpc,
 		DP_RC(rc));
 	crt_reply_send(rpc);
-}
-
-void
-ds_pool_query_info_handler_v6(crt_rpc_t *rpc)
-{
-	pool_query_info_handler(rpc, 6);
 }
 
 void
@@ -5847,6 +5910,13 @@ ds_pool_prop_set_handler(crt_rpc_t *rpc)
 
 	D_DEBUG(DB_MD, DF_UUID": processing rpc %p\n",
 		DP_UUID(in->psi_op.pi_uuid), rpc);
+
+	/* Properties are set through the management service, never by clients. */
+	if (daos_rpc_from_client(rpc)) {
+		D_ERROR(DF_UUID ": pool properties may only be set via the management service\n",
+			DP_UUID(in->psi_op.pi_uuid));
+		D_GOTO(out, rc = -DER_NO_PERM);
+	}
 
 	pool_prop_set_in_get_data(rpc, &prop_in);
 
@@ -8024,7 +8094,8 @@ out:
  *   those are the ones about to be reintegrated and whose stale data needs discarding.
  * - For EXTEND, only targets currently in PO_COMP_ST_NEW are kept (or targets that are
  *   not part of the pool map yet at all, i.e. brand new ranks/targets being added, which
- *   can't hold any pool data yet and are therefore always safe to discard).
+ *   can't hold any pool data yet and are therefore always safe to discard). If some
+ *   ranks are new but others are already in the pool, -DER_EXIST is returned.
  *
  * \a valid_list is allocated by this function and must be freed by the caller with
  * pool_target_addr_list_free(), regardless of the return value.
@@ -8035,6 +8106,8 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 {
 	struct pool_map *map;
 	uint32_t         wanted_status, disallow_status;
+	const char      *op_str       = reint ? "reintegrate" : "extend";
+	d_rank_t         in_pool_rank = CRT_NO_RANK;
 	int              i;
 	int              rc = 0;
 
@@ -8055,10 +8128,12 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 		    pool_map_find_target_by_rank_idx(map, addr->pta_rank, addr->pta_target, &tgts);
 		if (tgt_nr <= 0) {
 			if (reint) {
-				D_INFO(DF_UUID ": discard skip rank %u target %u: not in pool map.",
-				       DP_UUID(svc->ps_pool->sp_uuid), addr->pta_rank,
-				       addr->pta_target);
-				continue;
+				rc = -DER_NONEXIST;
+				DL_ERROR(rc,
+					 DF_UUID ": %s rank %u target %u: not in pool map %u: %d",
+					 DP_UUID(svc->ps_pool->sp_uuid), op_str, addr->pta_rank,
+					 addr->pta_target, pool_map_get_version(map), tgt_nr);
+				goto out;
 			}
 
 			/* Brand new rank/target not part of the pool map yet, i.e. this
@@ -8075,17 +8150,21 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 
 			if (tgts[j].ta_comp.co_status & disallow_status) {
 				rc = -DER_BUSY;
-				DL_ERROR(rc, DF_UUID ": Can't %s rank %u target %u: status %u.",
-					 reint ? "REINT" : "EXTEND", DP_UUID(svc->ps_pool->sp_uuid),
-					 addr->pta_rank, tgts[j].ta_comp.co_id,
-					 tgts[j].ta_comp.co_status);
+				DL_ERROR(rc,
+					 DF_UUID ": %s rank %u target %u: status %u in pool map %u",
+					 DP_UUID(svc->ps_pool->sp_uuid), op_str, addr->pta_rank,
+					 tgts[j].ta_comp.co_id, tgts[j].ta_comp.co_status,
+					 pool_map_get_version(map));
 				goto out;
 			}
 
 			if (!(tgts[j].ta_comp.co_status & wanted_status)) {
-				D_INFO(DF_UUID ": discard skip rank %u target %u: status %u.",
-				       DP_UUID(svc->ps_pool->sp_uuid), addr->pta_rank,
-				       tgts[j].ta_comp.co_id, tgts[j].ta_comp.co_status);
+				D_INFO(DF_UUID
+				       ": %s rank %u target %u: skip: status %u in pool map %u\n",
+				       DP_UUID(svc->ps_pool->sp_uuid), op_str, addr->pta_rank,
+				       tgts[j].ta_comp.co_id, tgts[j].ta_comp.co_status,
+				       pool_map_get_version(map));
+				in_pool_rank = addr->pta_rank;
 				continue;
 			}
 
@@ -8096,6 +8175,17 @@ pool_discard_filter_tgts(struct pool_svc *svc, struct pool_target_addr_list *lis
 			if (rc != 0)
 				goto out;
 		}
+	}
+
+	/*
+	 * Extending with only ranks already in the pool is a no-op, but mixing them with new
+	 * ranks is not supported.
+	 */
+	if (!reint && in_pool_rank != CRT_NO_RANK && valid_list->pta_number > 0) {
+		rc = -DER_EXIST;
+		DL_ERROR(rc, DF_UUID ": %s: rank %u (and maybe others) already in pool map %u",
+			 DP_UUID(svc->ps_pool->sp_uuid), op_str, in_pool_rank,
+			 pool_map_get_version(map));
 	}
 out:
 	ABT_rwlock_unlock(svc->ps_pool->sp_lock);
@@ -8196,7 +8286,7 @@ pool_join_pre(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
 
 	rc = pool_discard_filter_tgts(svc, list, reint, &valid_list);
 	if (rc != 0)
-		goto out;
+		goto out_valid_list;
 
 	if (valid_list.pta_number == 0) {
 		D_INFO(DF_UUID ": no valid target to join\n", DP_UUID(svc->ps_uuid));
@@ -8219,7 +8309,6 @@ pool_join_pre(crt_context_t ctx, struct pool_svc *svc, crt_opcode_t opc,
 
 out_valid_list:
 	pool_target_addr_list_free(&valid_list);
-out:
 	return rc;
 }
 
@@ -9417,7 +9506,7 @@ out:
 
 /* Update pool map version for current xstream. */
 int
-ds_pool_child_map_refresh_sync(struct ds_pool_child *dpc)
+ds_pool_map_refresh_sync(struct ds_pool *pool)
 {
 	struct pool_map_refresh_ult_arg	arg;
 	ABT_eventual			eventual;
@@ -9428,8 +9517,8 @@ ds_pool_child_map_refresh_sync(struct ds_pool_child *dpc)
 	if (rc != ABT_SUCCESS)
 		return dss_abterr2der(rc);
 
-	arg.iua_pool_version = dpc->spc_map_version;
-	uuid_copy(arg.iua_pool_uuid, dpc->spc_uuid);
+	arg.iua_pool_version = pool->sp_map_version;
+	uuid_copy(arg.iua_pool_uuid, pool->sp_uuid);
 	arg.iua_eventual = eventual;
 
 	rc = dss_ult_create(ds_pool_map_refresh_ult, &arg, DSS_XS_SYS,
@@ -9560,6 +9649,35 @@ ds_pool_target_status(struct ds_pool *pool, uint32_t id)
 		return rc == 0 ? -DER_NONEXIST : rc;
 
 	return (int)target->ta_comp.co_status;
+}
+
+/*
+ * Check if the target has been excluded (DOWN/DOWNOUT) in the current pool
+ * map. If \a tgt_idx is -1, check if all the targets of \a rank have been
+ * excluded.
+ */
+bool
+ds_pool_tgt_excluded(struct ds_pool *pool, d_rank_t rank, int tgt_idx)
+{
+	struct pool_target *tgts     = NULL;
+	bool                excluded = false;
+	int                 nr;
+	int                 i;
+
+	ABT_rwlock_rdlock(pool->sp_lock);
+	if (unlikely(pool->sp_map == NULL))
+		goto out;
+	nr = pool_map_find_target_by_rank_idx(pool->sp_map, rank, tgt_idx, &tgts);
+	for (i = 0; i < nr; i++) {
+		excluded = tgts[i].ta_comp.co_status == PO_COMP_ST_DOWN ||
+			   tgts[i].ta_comp.co_status == PO_COMP_ST_DOWNOUT;
+		if (!excluded)
+			break;
+	}
+out:
+	ABT_rwlock_unlock(pool->sp_lock);
+
+	return excluded;
 }
 
 /* Check if the target(by id) matched the status */

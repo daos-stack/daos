@@ -93,6 +93,17 @@ func TestControl_PoolDestroy(t *testing.T) {
 				},
 			},
 		},
+		"-DER_HG is retried": {
+			req: &PoolDestroyReq{
+				ID: test.MockUUID(),
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponseSet: []*UnaryResponse{
+					MockMSResponse("host1", daos.MercuryError, nil),
+					MockMSResponse("host1", nil, &mgmtpb.PoolDestroyResp{}),
+				},
+			},
+		},
 		"ErrPoolNotFound on first try is not retried": {
 			req: &PoolDestroyReq{
 				ID: test.MockUUID(),
@@ -931,6 +942,43 @@ func TestControl_PoolEvict(t *testing.T) {
 			if tc.expErr != nil {
 				return
 			}
+		})
+	}
+}
+
+func TestControl_PoolExtend(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mic    *MockInvokerConfig
+		expErr error
+	}{
+		"ranks already in pool": {
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", daos.Exists, nil),
+			},
+			expErr: errors.New("some ranks are already in the pool, specify only new ranks"),
+		},
+		"other failure": {
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", daos.InvalidInput, nil),
+			},
+			expErr: daos.InvalidInput,
+		},
+		"success": {
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolExtendResp{}),
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			req := &PoolExtendReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{0, 1},
+			}
+			gotErr := PoolExtend(test.Context(t), NewMockInvoker(log, tc.mic), req)
+			test.CmpErr(t, tc.expErr, gotErr)
 		})
 	}
 }

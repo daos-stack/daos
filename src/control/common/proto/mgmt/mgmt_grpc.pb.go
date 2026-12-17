@@ -29,6 +29,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	MgmtSvc_Join_FullMethodName                     = "/mgmt.MgmtSvc/Join"
+	MgmtSvc_EnginePreflight_FullMethodName          = "/mgmt.MgmtSvc/EnginePreflight"
 	MgmtSvc_ClusterEvent_FullMethodName             = "/mgmt.MgmtSvc/ClusterEvent"
 	MgmtSvc_LeaderQuery_FullMethodName              = "/mgmt.MgmtSvc/LeaderQuery"
 	MgmtSvc_PoolCreate_FullMethodName               = "/mgmt.MgmtSvc/PoolCreate"
@@ -42,6 +43,11 @@ const (
 	MgmtSvc_PoolQueryTarget_FullMethodName          = "/mgmt.MgmtSvc/PoolQueryTarget"
 	MgmtSvc_PoolSetProp_FullMethodName              = "/mgmt.MgmtSvc/PoolSetProp"
 	MgmtSvc_PoolGetProp_FullMethodName              = "/mgmt.MgmtSvc/PoolGetProp"
+	MgmtSvc_PoolGetCA_FullMethodName                = "/mgmt.MgmtSvc/PoolGetCA"
+	MgmtSvc_PoolAddCA_FullMethodName                = "/mgmt.MgmtSvc/PoolAddCA"
+	MgmtSvc_PoolRemoveCA_FullMethodName             = "/mgmt.MgmtSvc/PoolRemoveCA"
+	MgmtSvc_PoolGetCertWatermarks_FullMethodName    = "/mgmt.MgmtSvc/PoolGetCertWatermarks"
+	MgmtSvc_PoolRevokeClient_FullMethodName         = "/mgmt.MgmtSvc/PoolRevokeClient"
 	MgmtSvc_PoolGetACL_FullMethodName               = "/mgmt.MgmtSvc/PoolGetACL"
 	MgmtSvc_PoolOverwriteACL_FullMethodName         = "/mgmt.MgmtSvc/PoolOverwriteACL"
 	MgmtSvc_PoolUpdateACL_FullMethodName            = "/mgmt.MgmtSvc/PoolUpdateACL"
@@ -57,6 +63,8 @@ const (
 	MgmtSvc_SystemQuery_FullMethodName              = "/mgmt.MgmtSvc/SystemQuery"
 	MgmtSvc_SystemStop_FullMethodName               = "/mgmt.MgmtSvc/SystemStop"
 	MgmtSvc_SystemStart_FullMethodName              = "/mgmt.MgmtSvc/SystemStart"
+	MgmtSvc_SystemInitialize_FullMethodName         = "/mgmt.MgmtSvc/SystemInitialize"
+	MgmtSvc_SystemExtend_FullMethodName             = "/mgmt.MgmtSvc/SystemExtend"
 	MgmtSvc_SystemExclude_FullMethodName            = "/mgmt.MgmtSvc/SystemExclude"
 	MgmtSvc_SystemDrain_FullMethodName              = "/mgmt.MgmtSvc/SystemDrain"
 	MgmtSvc_SystemRebuildManage_FullMethodName      = "/mgmt.MgmtSvc/SystemRebuildManage"
@@ -97,6 +105,8 @@ const (
 type MgmtSvcClient interface {
 	// Join the server described by JoinReq to the system.
 	Join(ctx context.Context, in *JoinReq, opts ...grpc.CallOption) (*JoinResp, error)
+	// Report what a server needs to decide whether to start an engine on boot.
+	EnginePreflight(ctx context.Context, in *EnginePreflightReq, opts ...grpc.CallOption) (*EnginePreflightResp, error)
 	// ClusterEvent notify MS of a RAS event in the cluster.
 	ClusterEvent(ctx context.Context, in *shared.ClusterEventReq, opts ...grpc.CallOption) (*shared.ClusterEventResp, error)
 	// LeaderQuery provides a mechanism for clients to discover
@@ -124,6 +134,16 @@ type MgmtSvcClient interface {
 	PoolSetProp(ctx context.Context, in *PoolSetPropReq, opts ...grpc.CallOption) (*PoolSetPropResp, error)
 	// Get a DAOS pool property list.
 	PoolGetProp(ctx context.Context, in *PoolGetPropReq, opts ...grpc.CallOption) (*PoolGetPropResp, error)
+	// Read the pool's CA bundle.
+	PoolGetCA(ctx context.Context, in *PoolGetCAReq, opts ...grpc.CallOption) (*PoolGetCAResp, error)
+	// Append a CA certificate to the pool's CA bundle.
+	PoolAddCA(ctx context.Context, in *PoolAddCAReq, opts ...grpc.CallOption) (*PoolAddCAResp, error)
+	// Remove one or all CA certificates from the pool's CA bundle.
+	PoolRemoveCA(ctx context.Context, in *PoolRemoveCAReq, opts ...grpc.CallOption) (*PoolRemoveCAResp, error)
+	// Read the per-CN revocation watermarks for the pool.
+	PoolGetCertWatermarks(ctx context.Context, in *PoolGetCertWatermarksReq, opts ...grpc.CallOption) (*PoolGetCertWatermarksResp, error)
+	// Advance the cert revocation watermark for a given CN.
+	PoolRevokeClient(ctx context.Context, in *PoolRevokeClientReq, opts ...grpc.CallOption) (*PoolRevokeClientResp, error)
 	// Fetch the Access Control List for a DAOS pool.
 	PoolGetACL(ctx context.Context, in *GetACLReq, opts ...grpc.CallOption) (*ACLResp, error)
 	// Overwrite the Access Control List for a DAOS pool with a new one.
@@ -154,6 +174,10 @@ type MgmtSvcClient interface {
 	SystemStop(ctx context.Context, in *SystemStopReq, opts ...grpc.CallOption) (*SystemStopResp, error)
 	// Start DAOS system (restart data-plane instances)
 	SystemStart(ctx context.Context, in *SystemStartReq, opts ...grpc.CallOption) (*SystemStartResp, error)
+	// Start engines on formatted hosts to form a new DAOS system
+	SystemInitialize(ctx context.Context, in *SystemInitializeReq, opts ...grpc.CallOption) (*SystemInitializeResp, error)
+	// Start engines on formatted hosts to join an existing DAOS system
+	SystemExtend(ctx context.Context, in *SystemExtendReq, opts ...grpc.CallOption) (*SystemExtendResp, error)
 	// Exclude DAOS ranks
 	SystemExclude(ctx context.Context, in *SystemExcludeReq, opts ...grpc.CallOption) (*SystemExcludeResp, error)
 	// Drain or reintegrate DAOS ranks from all pools
@@ -218,6 +242,16 @@ func (c *mgmtSvcClient) Join(ctx context.Context, in *JoinReq, opts ...grpc.Call
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(JoinResp)
 	err := c.cc.Invoke(ctx, MgmtSvc_Join_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *mgmtSvcClient) EnginePreflight(ctx context.Context, in *EnginePreflightReq, opts ...grpc.CallOption) (*EnginePreflightResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EnginePreflightResp)
+	err := c.cc.Invoke(ctx, MgmtSvc_EnginePreflight_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -348,6 +382,56 @@ func (c *mgmtSvcClient) PoolGetProp(ctx context.Context, in *PoolGetPropReq, opt
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PoolGetPropResp)
 	err := c.cc.Invoke(ctx, MgmtSvc_PoolGetProp_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *mgmtSvcClient) PoolGetCA(ctx context.Context, in *PoolGetCAReq, opts ...grpc.CallOption) (*PoolGetCAResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PoolGetCAResp)
+	err := c.cc.Invoke(ctx, MgmtSvc_PoolGetCA_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *mgmtSvcClient) PoolAddCA(ctx context.Context, in *PoolAddCAReq, opts ...grpc.CallOption) (*PoolAddCAResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PoolAddCAResp)
+	err := c.cc.Invoke(ctx, MgmtSvc_PoolAddCA_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *mgmtSvcClient) PoolRemoveCA(ctx context.Context, in *PoolRemoveCAReq, opts ...grpc.CallOption) (*PoolRemoveCAResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PoolRemoveCAResp)
+	err := c.cc.Invoke(ctx, MgmtSvc_PoolRemoveCA_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *mgmtSvcClient) PoolGetCertWatermarks(ctx context.Context, in *PoolGetCertWatermarksReq, opts ...grpc.CallOption) (*PoolGetCertWatermarksResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PoolGetCertWatermarksResp)
+	err := c.cc.Invoke(ctx, MgmtSvc_PoolGetCertWatermarks_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *mgmtSvcClient) PoolRevokeClient(ctx context.Context, in *PoolRevokeClientReq, opts ...grpc.CallOption) (*PoolRevokeClientResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PoolRevokeClientResp)
+	err := c.cc.Invoke(ctx, MgmtSvc_PoolRevokeClient_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -498,6 +582,26 @@ func (c *mgmtSvcClient) SystemStart(ctx context.Context, in *SystemStartReq, opt
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SystemStartResp)
 	err := c.cc.Invoke(ctx, MgmtSvc_SystemStart_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *mgmtSvcClient) SystemInitialize(ctx context.Context, in *SystemInitializeReq, opts ...grpc.CallOption) (*SystemInitializeResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SystemInitializeResp)
+	err := c.cc.Invoke(ctx, MgmtSvc_SystemInitialize_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *mgmtSvcClient) SystemExtend(ctx context.Context, in *SystemExtendReq, opts ...grpc.CallOption) (*SystemExtendResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SystemExtendResp)
+	err := c.cc.Invoke(ctx, MgmtSvc_SystemExtend_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -767,6 +871,8 @@ func (c *mgmtSvcClient) FaultInjectMgmtPoolFault(ctx context.Context, in *chk.Fa
 type MgmtSvcServer interface {
 	// Join the server described by JoinReq to the system.
 	Join(context.Context, *JoinReq) (*JoinResp, error)
+	// Report what a server needs to decide whether to start an engine on boot.
+	EnginePreflight(context.Context, *EnginePreflightReq) (*EnginePreflightResp, error)
 	// ClusterEvent notify MS of a RAS event in the cluster.
 	ClusterEvent(context.Context, *shared.ClusterEventReq) (*shared.ClusterEventResp, error)
 	// LeaderQuery provides a mechanism for clients to discover
@@ -794,6 +900,16 @@ type MgmtSvcServer interface {
 	PoolSetProp(context.Context, *PoolSetPropReq) (*PoolSetPropResp, error)
 	// Get a DAOS pool property list.
 	PoolGetProp(context.Context, *PoolGetPropReq) (*PoolGetPropResp, error)
+	// Read the pool's CA bundle.
+	PoolGetCA(context.Context, *PoolGetCAReq) (*PoolGetCAResp, error)
+	// Append a CA certificate to the pool's CA bundle.
+	PoolAddCA(context.Context, *PoolAddCAReq) (*PoolAddCAResp, error)
+	// Remove one or all CA certificates from the pool's CA bundle.
+	PoolRemoveCA(context.Context, *PoolRemoveCAReq) (*PoolRemoveCAResp, error)
+	// Read the per-CN revocation watermarks for the pool.
+	PoolGetCertWatermarks(context.Context, *PoolGetCertWatermarksReq) (*PoolGetCertWatermarksResp, error)
+	// Advance the cert revocation watermark for a given CN.
+	PoolRevokeClient(context.Context, *PoolRevokeClientReq) (*PoolRevokeClientResp, error)
 	// Fetch the Access Control List for a DAOS pool.
 	PoolGetACL(context.Context, *GetACLReq) (*ACLResp, error)
 	// Overwrite the Access Control List for a DAOS pool with a new one.
@@ -824,6 +940,10 @@ type MgmtSvcServer interface {
 	SystemStop(context.Context, *SystemStopReq) (*SystemStopResp, error)
 	// Start DAOS system (restart data-plane instances)
 	SystemStart(context.Context, *SystemStartReq) (*SystemStartResp, error)
+	// Start engines on formatted hosts to form a new DAOS system
+	SystemInitialize(context.Context, *SystemInitializeReq) (*SystemInitializeResp, error)
+	// Start engines on formatted hosts to join an existing DAOS system
+	SystemExtend(context.Context, *SystemExtendReq) (*SystemExtendResp, error)
 	// Exclude DAOS ranks
 	SystemExclude(context.Context, *SystemExcludeReq) (*SystemExcludeResp, error)
 	// Drain or reintegrate DAOS ranks from all pools
@@ -887,6 +1007,9 @@ type UnimplementedMgmtSvcServer struct{}
 func (UnimplementedMgmtSvcServer) Join(context.Context, *JoinReq) (*JoinResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method Join not implemented")
 }
+func (UnimplementedMgmtSvcServer) EnginePreflight(context.Context, *EnginePreflightReq) (*EnginePreflightResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method EnginePreflight not implemented")
+}
 func (UnimplementedMgmtSvcServer) ClusterEvent(context.Context, *shared.ClusterEventReq) (*shared.ClusterEventResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method ClusterEvent not implemented")
 }
@@ -925,6 +1048,21 @@ func (UnimplementedMgmtSvcServer) PoolSetProp(context.Context, *PoolSetPropReq) 
 }
 func (UnimplementedMgmtSvcServer) PoolGetProp(context.Context, *PoolGetPropReq) (*PoolGetPropResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method PoolGetProp not implemented")
+}
+func (UnimplementedMgmtSvcServer) PoolGetCA(context.Context, *PoolGetCAReq) (*PoolGetCAResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method PoolGetCA not implemented")
+}
+func (UnimplementedMgmtSvcServer) PoolAddCA(context.Context, *PoolAddCAReq) (*PoolAddCAResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method PoolAddCA not implemented")
+}
+func (UnimplementedMgmtSvcServer) PoolRemoveCA(context.Context, *PoolRemoveCAReq) (*PoolRemoveCAResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method PoolRemoveCA not implemented")
+}
+func (UnimplementedMgmtSvcServer) PoolGetCertWatermarks(context.Context, *PoolGetCertWatermarksReq) (*PoolGetCertWatermarksResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method PoolGetCertWatermarks not implemented")
+}
+func (UnimplementedMgmtSvcServer) PoolRevokeClient(context.Context, *PoolRevokeClientReq) (*PoolRevokeClientResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method PoolRevokeClient not implemented")
 }
 func (UnimplementedMgmtSvcServer) PoolGetACL(context.Context, *GetACLReq) (*ACLResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method PoolGetACL not implemented")
@@ -970,6 +1108,12 @@ func (UnimplementedMgmtSvcServer) SystemStop(context.Context, *SystemStopReq) (*
 }
 func (UnimplementedMgmtSvcServer) SystemStart(context.Context, *SystemStartReq) (*SystemStartResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method SystemStart not implemented")
+}
+func (UnimplementedMgmtSvcServer) SystemInitialize(context.Context, *SystemInitializeReq) (*SystemInitializeResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method SystemInitialize not implemented")
+}
+func (UnimplementedMgmtSvcServer) SystemExtend(context.Context, *SystemExtendReq) (*SystemExtendResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method SystemExtend not implemented")
 }
 func (UnimplementedMgmtSvcServer) SystemExclude(context.Context, *SystemExcludeReq) (*SystemExcludeResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method SystemExclude not implemented")
@@ -1081,6 +1225,24 @@ func _MgmtSvc_Join_Handler(srv interface{}, ctx context.Context, dec func(interf
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(MgmtSvcServer).Join(ctx, req.(*JoinReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MgmtSvc_EnginePreflight_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EnginePreflightReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MgmtSvcServer).EnginePreflight(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MgmtSvc_EnginePreflight_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MgmtSvcServer).EnginePreflight(ctx, req.(*EnginePreflightReq))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1315,6 +1477,96 @@ func _MgmtSvc_PoolGetProp_Handler(srv interface{}, ctx context.Context, dec func
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(MgmtSvcServer).PoolGetProp(ctx, req.(*PoolGetPropReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MgmtSvc_PoolGetCA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PoolGetCAReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MgmtSvcServer).PoolGetCA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MgmtSvc_PoolGetCA_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MgmtSvcServer).PoolGetCA(ctx, req.(*PoolGetCAReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MgmtSvc_PoolAddCA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PoolAddCAReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MgmtSvcServer).PoolAddCA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MgmtSvc_PoolAddCA_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MgmtSvcServer).PoolAddCA(ctx, req.(*PoolAddCAReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MgmtSvc_PoolRemoveCA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PoolRemoveCAReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MgmtSvcServer).PoolRemoveCA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MgmtSvc_PoolRemoveCA_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MgmtSvcServer).PoolRemoveCA(ctx, req.(*PoolRemoveCAReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MgmtSvc_PoolGetCertWatermarks_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PoolGetCertWatermarksReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MgmtSvcServer).PoolGetCertWatermarks(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MgmtSvc_PoolGetCertWatermarks_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MgmtSvcServer).PoolGetCertWatermarks(ctx, req.(*PoolGetCertWatermarksReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MgmtSvc_PoolRevokeClient_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PoolRevokeClientReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MgmtSvcServer).PoolRevokeClient(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MgmtSvc_PoolRevokeClient_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MgmtSvcServer).PoolRevokeClient(ctx, req.(*PoolRevokeClientReq))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1585,6 +1837,42 @@ func _MgmtSvc_SystemStart_Handler(srv interface{}, ctx context.Context, dec func
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(MgmtSvcServer).SystemStart(ctx, req.(*SystemStartReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MgmtSvc_SystemInitialize_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SystemInitializeReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MgmtSvcServer).SystemInitialize(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MgmtSvc_SystemInitialize_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MgmtSvcServer).SystemInitialize(ctx, req.(*SystemInitializeReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MgmtSvc_SystemExtend_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SystemExtendReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MgmtSvcServer).SystemExtend(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MgmtSvc_SystemExtend_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MgmtSvcServer).SystemExtend(ctx, req.(*SystemExtendReq))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2051,6 +2339,10 @@ var MgmtSvc_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _MgmtSvc_Join_Handler,
 		},
 		{
+			MethodName: "EnginePreflight",
+			Handler:    _MgmtSvc_EnginePreflight_Handler,
+		},
+		{
 			MethodName: "ClusterEvent",
 			Handler:    _MgmtSvc_ClusterEvent_Handler,
 		},
@@ -2101,6 +2393,26 @@ var MgmtSvc_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "PoolGetProp",
 			Handler:    _MgmtSvc_PoolGetProp_Handler,
+		},
+		{
+			MethodName: "PoolGetCA",
+			Handler:    _MgmtSvc_PoolGetCA_Handler,
+		},
+		{
+			MethodName: "PoolAddCA",
+			Handler:    _MgmtSvc_PoolAddCA_Handler,
+		},
+		{
+			MethodName: "PoolRemoveCA",
+			Handler:    _MgmtSvc_PoolRemoveCA_Handler,
+		},
+		{
+			MethodName: "PoolGetCertWatermarks",
+			Handler:    _MgmtSvc_PoolGetCertWatermarks_Handler,
+		},
+		{
+			MethodName: "PoolRevokeClient",
+			Handler:    _MgmtSvc_PoolRevokeClient_Handler,
 		},
 		{
 			MethodName: "PoolGetACL",
@@ -2161,6 +2473,14 @@ var MgmtSvc_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SystemStart",
 			Handler:    _MgmtSvc_SystemStart_Handler,
+		},
+		{
+			MethodName: "SystemInitialize",
+			Handler:    _MgmtSvc_SystemInitialize_Handler,
+		},
+		{
+			MethodName: "SystemExtend",
+			Handler:    _MgmtSvc_SystemExtend_Handler,
 		},
 		{
 			MethodName: "SystemExclude",

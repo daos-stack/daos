@@ -67,12 +67,13 @@ severity, message, description, and cause.
 | system\_stop\_failed| INFO\_ONLY| ERROR| System shutdown failed during <action\> action, <errors\>  | Indicates that a user initiated controlled shutdown failed. <action\> identifies the failing shutdown action and <errors\> shows which ranks failed.| Ranks failed to stop.|
 | device\_set\_faulty| INFO\_ONLY| NOTICE or ERROR| Device: <uuid\> set faulty / Device: <uuid\> set faulty failed: <rc\> / Device: <uuid\> auto faulty detect / Device: <uuid\> auto faulty detect failed: <rc\> | Indicates that a device has either been explicitly automatically set as faulty. Device UUID specified in event data. | Either DMG set nvme-faulty command was used to explicitly set device as faulty or an error threshold was reached on a device which has triggered an auto faulty reaction. |
 | device\_media\_error| INFO\_ONLY| ERROR| Device: <uuid\> <error-type\> error logged from tgt\_id:<idx\> | Indicates that a device media error has been detected for a specific target. The error type could be unmap, write, read or checksum (csum). Device UUID and target ID specified in event data. | Media error occurred on backing device. |
-| device\_unplugged| INFO\_ONLY| NOTICE| Device: <uuid\> unplugged | Indicates device was physically removed from host. | NVMe SSD physically removed from host. |
+| device\_unplugged| INFO\_ONLY| NOTICE or ERROR| Device: <uuid\> unplugged / Device: <uuid\> [model:<model\>, serial:<serial\>] for target:<idx\> type:<type\> is unplugged | Indicates device was physically removed from host. The ERROR variant is raised at engine start-up when the device assigned to a target is not found, after which the engine aborts its start-up and exits. If a device unknown to SMD is present, device\_smd\_stale is raised as well. | NVMe SSD physically removed from host. |
 | device\_plugged| INFO\_ONLY| NOTICE| Detected hot plugged device: <bdev-name\> | Indicates device was physically inserted into host. | NVMe SSD physically added to host. |
 | device\_replace| INFO\_ONLY| NOTICE or ERROR| Replaced device: <uuid\> with device: <uuid\> [failed: <rc\>] | Indicates that a faulty device was replaced with a new device and if the operation failed. The old and new device IDs as well as any non-zero return code are specified in the event data. | Device was replaced using DMG nvme replace command. |
 | system\_fabric\_provider\_changed| INFO\_ONLY| NOTICE| System fabric provider has changed: <old-provider\> -> <new-provider\>| Indicates that the system-wide fabric provider has been updated. No other specific information is included in event data.| A system-wide fabric provider change has been intentionally applied to all joined ranks.|
 | device\_link\_speed\_changed| INFO\_ONLY| NOTICE or WARNING| NVMe PCIe device at <pci-address\> port-<idx\>: link speed changed to <transfer-rate\> (max <transfer-rate\>)| Indicates that an NVMe device link speed has changed. The negotiated and maximum device link speeds are indicated in the event message field and the severity is set to warning if the negotiated speed is not at maximum capability (and notice level severity if at maximum). No other specific information is included in the event data.| Either device link speed was previously downgraded and has returned to maximum or link speed has downgraded to a value that is less than its maximum capability.|
 | device\_link\_width\_changed| INFO\_ONLY| NOTICE or WARNING| NVMe PCIe device at <pci-address\> port-<idx\>: link width changed to <pcie-link-lanes\> (max <pcie-link-lanes\>)| Indicates that an NVMe device link width has changed. The negotiated and maximum device link widths are indicated in the event message field and the severity is set to warning if the negotiated width is not at maximum capability (and notice level severity if at maximum). No other specific information is included in the event data.| Either device link width was previously downgraded and has returned to maximum or link width has downgraded to a value that is less than its maximum capability.|
+| device\_smd\_stale| INFO\_ONLY| ERROR| SMD stale: dev <uuid\> (tgt:<idx\> type:<type\>) replaced by <uuid\> / SMD stale: dev <uuid\> (tgt:<idx\> type:<type\>), <count\> unassigned devices present | Indicates that at engine start-up the device assigned to target <idx\> in SMD (first UUID) is missing while devices unknown to SMD are present, so the SMD entry is likely stale. The unknown device (second UUID) is named only when there is one; otherwise their <count\> is given. <type\> is 0 (data), 1 (meta) or 2 (WAL). Raised together with device\_unplugged, before the engine exits. | NVMe SSD was replaced (or the engine's configured SSDs were changed) while the engine was not running, without updating the engine's SMD. |
 | device\_led\_set| INFO\_ONLY| NOTICE| LED on device <device\> set to state <state\>| Indicates that the LED state has been changed on a device. Device identifier and LED state are specified in the event message.| LED control command was issued to change device LED state for visual identification or fault indication.|
 
 ## System Logging
@@ -575,6 +576,15 @@ boro-11
 
 #### Exclusion and Hotplug
 
+!!! note
+    **SysXS Device Failure**: A SysXS device is a special NVMe SSD region that
+    contains critical system metadata for a DAOS engine. If a SysXS device fails,
+    the engine will terminate immediately. Unlike regular NVMe device faults that
+    can be addressed using online hotplug, SysXS device failures require
+    **offline** device replacement using `dmg storage format --replace`. See
+    [SysXS Device Failure Recovery](#sysxs-device-failure-recovery) for detailed
+    procedures.
+
 - Automatic exclusion of an NVMe SSD:
 
 Automatic exclusion based on faulty criteria is the default behavior in DAOS
@@ -599,7 +609,7 @@ following `daos_server` log entries to indicate the parameters are written to
 the engine's NVMe config:
 
 ```bash
-DEBUG 13:59:29.229795 provider.go:592: BdevWriteConfigRequest: &{ForwardableRequest:{Forwarded:false} ConfigOutputPath:/mnt/daos0/daos_nvme.conf OwnerUID:10695475 OwnerGID:10695475 TierProps:[{Class:nvme DeviceList:0000:5e:00.0 DeviceFileSize:0 Tier:1 DeviceRoles:{OptionBits:0}}] HotplugEnabled:false HotplugBusidBegin:0 HotplugBusidEnd:0 Hostname:wolf-310.wolf.example.com AccelProps:{Engine: Options:0} SpdkRpcSrvProps:{Enable:false SockAddr:} AutoFaultyProps:{Enable:true MaxIoErrs:1 MaxCsumErrs:2} VMDEnabled:false ScannedBdevs:}
+DEBUG 13:59:29.229795 provider.go:592: BdevWriteConfigRequest: &{ForwardableRequest:{Forwarded:false} ConfigOutputPath:/mnt/daos0/daos_nvme.conf OwnerUID:10695475 OwnerGID:10695475 TierProps:[{Class:nvme DeviceList:0000:5e:00.0 DeviceFileSize:0 Tier:1 DeviceRoles:{OptionBits:0}}] HotplugEnabled:false HotplugRanges:[] Hostname:wolf-310.wolf.example.com AccelProps:{Engine: Options:0} SpdkRpcSrvProps:{Enable:false SockAddr:} AutoFaultyProps:{Enable:true MaxIoErrs:1 MaxCsumErrs:2} VMDEnabled:false ScannedBdevs:}
 Writing NVMe config file for engine instance 0 to "/mnt/daos0/daos_nvme.conf"
 ```
 
@@ -719,6 +729,19 @@ dev-replace operation performed successfully on the following host: boro-11:1000
 The FAULTY device will transition from an "EVICTED" state back to a "NORMAL" state,
 and will again be available for use with DAOS. The use case of this command will mainly
 be for testing or for accidental device eviction.
+
+- Restricting hotplug to a PCI domain/bus-ID range:
+
+When hotplug is enabled, each engine only reacts to hotplug events on NVMe SSDs whose PCI
+domain and bus-ID fall within one of a set of ranges that are derived automatically from the
+combined `bdev_list` of all of the engine's nvme-class storage tiers; this matches exactly the
+devices the engine was formatted with (up to a fixed limit of 64 filter entries per engine),
+including on multi-PCI-segment platforms where a single engine's SSDs span more than one
+non-zero PCI domain. If Volume Management Devices (VMD) are enabled, no PCI-domain/bus-ID
+filtering is applied at all, since VMD backing device addresses are unrelated to the owning
+NUMA node's PCI domain.
+
+This filter is not intended to be configured manually, and admins should not need to set it.
 
 #### Identification
 
@@ -1008,6 +1031,38 @@ specified on the command line:
 If the ranks were excluded from pools (e.g., unclean shutdown), they will need to
 be reintegrated. Please see the pool operation section for more information.
 
+### Engine Startup
+
+After the first `dmg storage format`, engines wait for
+`dmg system initialize` (or `dmg system extend` for hosts added later). When
+`daos_server` restarts, it restarts the engines whose ranks are members of the
+system, including ranks that were stopped with `dmg system stop`. A rank
+excluded with `dmg system exclude` is not restarted.
+
+- Initialize a System:
+
+```bash
+$ dmg system initialize -l ${storage_nodes} [--timeout=<duration>]
+```
+
+Starts the engines on the listed hosts (or the hosts in the dmg configuration
+file) and waits for them to join. With `--timeout`, hosts whose engines had
+not joined when it expired are named in the output and the command may be
+rerun once they are fixed; without it, the command waits until interrupted.
+A host that has not been formatted is reported as an error
+(`N engines awaiting format`) and the other hosts proceed.
+
+- Extend a System:
+
+```bash
+$ dmg system extend -l ${new_storage_nodes} [--timeout=<duration>]
+```
+
+The same operation for hosts added to a system that already has pools.
+
+`dmg storage format --replace` starts the engine it formats, so the rank it
+replaces rejoins without a further command.
+
 ### Engine Auto-Restart
 
 DAOS automatically restarts engines that self-terminate after being excluded from
@@ -1139,6 +1194,28 @@ or after an SSD failure in MD-on-SSD mode, storage for that rank will need to be
 metadata regenerated. If other hardware on the storage server has not changed, the old rank can be
 "reused" by formatting using the `dmg storage format --replace` option.
 
+#### Selecting the Rank to Replace
+
+By default, `dmg storage format --replace` auto-detects which excluded rank to reuse by matching
+the joining engine's control address, fabric URIs/contexts, and fault domain against the existing
+system membership. A specific rank may instead be supplied explicitly with `--rank`:
+
+```bash
+$ dmg storage format -l storage-server-16 --replace --rank 2
+```
+
+- `--rank` is only valid in combination with `--replace`; it is rejected otherwise.
+- When `--rank` is supplied, the Management Service verifies the given rank is excluded from all
+  pools it belongs to and that the joining engine's UUID differs from the existing member's (i.e.
+  this is a genuine replacement, not a duplicate join).
+- When `--rank` is omitted, the same validation is performed against whichever member is found to
+  match the joining engine's connection details; if no unique match can be found, the join is
+  rejected.
+- As a safety check, if the engine's on-disk superblock already has a valid rank assigned, the
+  replace request is refused with `cannot replace: superblock already has valid rank <N>
+  (reformat required)` rather than silently reusing or overwriting it. This guards against
+  accidentally running `--replace` against an engine that was never actually reset.
+
 #### PMem (DCPM) Failure Recovery Workflow
 
 An example workflow for PMem failure would be:
@@ -1168,11 +1245,15 @@ including superblocks separately from the data/meta/wal SSDs used for pool stora
     `dmg storage format --replace` workflow when hot-plug or online replacement is not available or
     not suitable for the failure scenario.
 
-**Key Improvement**: The `dmg storage format --replace` command now safely handles control metadata
-formatting in MD-on-SSD mode. When an engine's data/meta/wal SSD fails and is replaced offline,
-the administrator must manually remove the engine's superblock before restarting the server to 
-trigger a format request. The command then selectively removes only the failed engine's 
-control_metadata subdirectory, preserving healthy engines' metadata on the same host.
+`dmg storage format` (with or without `--replace`) safely handles control metadata formatting in
+MD-on-SSD mode. When an engine's data/meta/wal SSD fails and is replaced offline, the administrator
+must manually remove the engine's superblock before restarting the server to trigger a format
+request. The command then selectively reformats only the affected engine's control_metadata
+subdirectory, preserving healthy engines' metadata on the same host; `--replace` is only required if
+the engine should rejoin using its previous rank rather than a newly-assigned one. Reusing the
+previous rank is the common case (e.g. after swapping a failed SSD on the same hardware); a new rank
+is appropriate when the replacement should not inherit the old rank's identity, for example when
+permanently decommissioning that engine slot in favor of different hardware.
 
 An example workflow for SSD failure in MD-on-SSD mode would be:
 
@@ -1207,16 +1288,11 @@ An example workflow for SSD failure in MD-on-SSD mode would be:
 - **Before starting the server, administrator manually removes engine 0's superblock**: 
   `rm /path/to/control_metadata/daos_control/engine0/superblock`
 - Start `daos_server` and engine 0 detects missing superblock and prompts for format
-- Attempting to format without `--replace` flag will fail:
-  ```bash
-  $ dmg storage format -l storage-server-16
-  ERROR: Errors:
-    Hosts              Error
-    -----              -----
-    storage-server-16  engine metadata directories or superblocks are missing for engines [0]; 
-                       running format with missing subdirectories or superblocks is not supported
-  ```
-- `dmg storage format --replace` will succeed:
+- Formatting without `--replace` will succeed, but engine 0 will rejoin with a **new** rank rather
+  than reusing rank 2 (missing per-engine `control_metadata` subdirectories/superblocks are always
+  tolerated and recreated as needed, regardless of `--replace`; e.g. this is also the case
+  following a `dmg system erase`, which deliberately preserves the shared `control_metadata` root
+  while removing per-engine subdirectories). To reuse the old rank, use `--replace`:
   ```bash
   $ dmg storage format -l storage-server-16 --replace
   Format Summary:
@@ -1255,13 +1331,15 @@ An example workflow for SSD failure in MD-on-SSD mode would be:
     This path can be on any persistent local storage (dedicated SSD, shared device, or any mounted
     filesystem) and is separate from the data/meta/wal SSDs used for pool storage. When an engine's
     data/meta/wal SSD fails and is replaced offline, the administrator must manually remove the
-    failed engine's superblock **before restarting the server** to trigger a format request. This 
-    manual step allows `dmg storage format --replace` to reinitialize that engine's metadata and 
-    restore it with the old rank. If only a data/meta/wal SSD fails, the control_metadata path 
-    remains intact and the command will selectively remove only the subdirectories for engines with 
-    missing superblocks (i.e., only those where the administrator removed the superblock before 
-    server restart). If the control_metadata storage path itself becomes inaccessible, all engine 
-    metadata is lost and must be recreated during format replace.
+    failed engine's superblock **before restarting the server** to trigger a format request. Any
+    engine whose `control_metadata` subdirectory or superblock is found missing has its
+    subdirectory (re)created automatically, whether or not `--replace` is supplied; `--replace`
+    additionally causes the engine to rejoin with its previous rank instead of being assigned a
+    new one. If only a data/meta/wal SSD fails, the control_metadata path remains intact and the
+    command will selectively reformat only the subdirectories for engines with missing
+    superblocks (i.e., only those where the administrator removed the superblock before server
+    restart). If the control_metadata storage path itself becomes inaccessible, all engine
+    metadata is lost and must be recreated during format.
 
 !!! note
     `dmg storage format --replace` can not be used to replace a rank in `AdminExcluded` state. An
@@ -1278,15 +1356,147 @@ An example workflow for SSD failure in MD-on-SSD mode would be:
     or run `dmg storage format` without `--replace` to create a new rank with a different fabric
     URI (for example).
 
+#### SysXS Device Failure Recovery
+
+SysXS is a special region on NVMe SSDs that stores critical system metadata for DAOS engines.
+In MD-on-SSD mode, each engine will contain a "special" SysXS target on one of it's SSDs.
+Unlike regular NVMe device failures that can often be handled online using hotplug procedures,
+a SysXS device failure causes the engine to terminate immediately.
+
+The command `dmg storage query list-devices` can be used to identify which device is
+running the SysXS target on a given engine/rank. The output will show "SysXS" in each device that
+contains either a meta or wal role AND hosts target-0 as illustrated in the following example:
+
+```bash
+$ dmg storage query list-devices
+--------
+daos-16
+--------
+  Devices
+    UUID:440a7ce9-849f-440c-befe-017d1cc2072b [TrAddr:0000:5e:00.0 NSID:1]
+      Roles:data,meta,wal SysXS Targets:[0 2 4 6 8 10 12 14] Rank:3 State:NORMAL LED:NA
+    UUID:9ee24bbf-6cd9-40c0-94f3-776056e9ea69 [TrAddr:0000:5f:00.0 NSID:1]
+      Roles:data,meta,wal Targets:[1 3 5 7 9 11 13 15] Rank:3 State:NORMAL LED:NA
+    UUID:67ad6337-c14b-497b-a37d-521e604d17be [TrAddr:0000:8e:00.0 NSID:1]
+      Roles:data,meta,wal SysXS Targets:[0 2 4 6 8 10 12 14] Rank:4 State:NORMAL LED:NA
+    UUID:5a81ca73-c33e-49f2-a31b-fd86ea48669a [TrAddr:0000:8f:00.0 NSID:1]
+      Roles:data,meta,wal Targets:[1 3 5 7 9 11 13 15] Rank:4 State:NORMAL LED:NA
+```
+
+**Key Characteristics of SysXS Failure:**
+- The engine will **exit unexpectedly** when the SysXS device fails and `engine_died` RAS event
+will be emitted
+- Engine will transition to "Errored" or "Excluded" state and engine logs show SysXS related
+errors at failure point
+- Online hotplug procedures (see [Exclusion and Hotplug](#exclusion-and-hotplug)) do not apply
+- The engine cannot self-exclude and restart; manual intervention is required
+- The failed SSD must be replaced when `daos_server` process is stopped
+- Recovery requires `dmg storage format --replace` to reuse the engine's "old" rank once fixed
+
+**Example Scenario: Engine with SysXS on Data/WAL/Meta SSD**
+
+If a server is configured with engines where a single SSD carries the data, WAL, and meta roles
+(including the SysXS system metadata), and that SSD fails:
+
+1. The engine immediately terminates with an `engine_died` RAS event
+2. The engine becomes excluded from the system
+3. The failed SSD must be physically replaced
+4. `dmg storage format --replace` is used to recover the engine with it's original rank
+5. `dmg system reintegrate -r <rank>` is used to reintegrate rank into it's pools
+
+**Recovery Workflow for SysXS Device Failure:**
+
+1. Verify Failure
+When an engine terminates because of SysXS device failure the following will be logged by the
+engine:
+```bash
+2026/06/25 16:55:18.107687 daos-75 DAOS[12274/0/243] pool ERR  src/pool/srv_util.c:1835 nvme_reaction() SYS target SSD is failed, kill the engine...
+```
+To verify:
+```bash
+dmg system query -v  # Look for "Errored" state
+dmg storage query list-devices  # Confirm failure is on SysXS device
+grep -i "SYS target SSD is failed" /var/log/daos/daos_engine.0.log  # Check for SysXS-related errors
+```
+
+2. Stop Server
+```bash
+systemctl stop daos_server
+systemctl disable daos_server
+```
+
+3. Physical Replacement (either online or offline)
+- Replace the faulty SSD
+
+4. Prepare To Trigger Format Request By Removing Superblock
+```bash
+# Example for engine 0
+rm /mnt/control_metadata/daos_control/engine0/superblock
+```
+
+5. Restart Server
+```bash
+systemctl enable daos_server
+systemctl start daos_server
+```
+
+6. Format with Replace
+```bash
+dmg storage format --replace -l <storage-server-hostname>
+```
+
+7. Verify Recovery
+After waiting for storage format command to complete and engine to start/join.
+```bash
+dmg system query -v  # Check engine is "Joined"
+dmg storage query list-devices --health  # Verify new device health
+```
+
+8. Reintegrate Rank Into Pools
+Reintegrate the replaced rank into it's pools (retrieve rank identifier from
+'dmg system query' output).
+```bash
+dmg system reintegrate -r <engine_rank>
+```
+
+**Differences from Online Hotplug:**
+
+| Aspect | Online Hotplug (Regular NVMe) | Offline Replacement (SysXS) |
+|--------|------|------|
+| Engine Behavior | Engine may report IO and media errors | Engine terminates immediately |
+| Data Availability | System continues running | Engine goes offline |
+| Procedure | `dmg storage set nvme-faulty` + `dmg storage replace nvme` | Stop `daos_server` + hardware replacement + remove superblock + Start `daos_server` + `dmg storage format --replace` |
+| Timing | Can be performed while system is running | Requires DAOS service stop/start on affected host |
+| Recovery Time | Minutes (online) | Hours (includes downtime) |
+
+**Common Mistakes to AVOID:**
+
+1. **❌ Do NOT use online hotplug commands for SysXS failures**
+   - `dmg storage set nvme-faulty` - Won't work, engine already died
+   - `dmg storage replace nvme` - Requires online hotplug support, command will fail
+
+2. **❌ Do NOT restart daos_server without removing superblock**
+   - Engine won't trigger format request
+   - May use wrong rank assignment
+
+3. **❌ Do NOT remove control_metadata for multi-engine hosts**
+   - Only remove the failed engine's superblock
+   - Preserve other engines' metadata
+
+4. **❌ Do NOT use dmg storage format without --replace flag**
+   - Will create a NEW rank instead of reusing the old one
+   - Orphaned ranks are generally considered undesirable
+
 ### System Erase
 
-To erase the DAOS sorage configuration, the `dmg system erase`
+To erase the DAOS storage configuration, the `dmg system erase`
 command can be used. Before doing this, the affected engines need to be
 stopped by running `dmg system stop` (if necessary with the `--force` flag).
 The erase operation will destroy any pools that may still exist, and will
 unconfigure the storage. It will not stop the daos\_server process, so
 the `dmg` command can still be used. For example, the system can be
-formatted again by running `dmg storage format`.
+formatted again by running `dmg storage format`, followed by
+`dmg system initialize` to start the engines.
 
 !!! note
     Note that `dmg system erase` does not currently reset the SCM.
@@ -1296,6 +1506,78 @@ formatted again by running `dmg storage format`.
     `daos_server scm reset` which will completely reset the PMem.
     A reboot will be required to finalize the change of the PMem
     allocation goals.
+
+#### Manual Recovery if System Erase Fails
+
+If `dmg system erase` fails, times out, or is interrupted (for example, a host
+becomes unreachable mid-operation), the system may be left in a mixed state,
+with some ranks already erased and awaiting format and others still joined or
+stopped with their old storage configuration intact. Run `dmg system query -v`
+to identify which ranks have not yet reached the `AwaitFormat` state, then
+complete the following steps by hand on their hosts. This mirrors the "start
+from scratch" procedure described above under
+[Storage Reformat](#storage-reformat), bringing the affected hosts to the same
+end state a successful `dmg system erase` would have produced.
+
+1. Ensure `daos_server` is stopped on every affected host:
+
+   ```bash
+   $ systemctl stop daos_server
+   ```
+
+2. Wipe the storage holding the engine superblocks and, on Management Service
+   (MS) replica hosts, the system raft database, according to the configured
+   storage tier:
+
+    - **PMem (DCPM) mode** (no `control_metadata` path configured): unmount and
+      wipe the filesystem signature from each SCM device listed under
+      `scm_mount` in the host's `daos_server.yml`:
+
+      ```bash
+      $ umount /mnt/daos0
+      $ wipefs -a /dev/pmem0
+      ```
+
+      !!! note
+          This also removes the system raft database on MS replica hosts,
+          which is stored in a `control_raft/` subdirectory on the first
+          configured SCM mount.
+
+    - **MD-on-SSD mode** (`control_metadata.path` configured): remove the
+      entire control metadata directory, which holds both the per-engine
+      superblocks and, on MS replica hosts, the system raft database:
+
+      ```bash
+      $ rm -rf /path/to/control_metadata/daos_control
+      ```
+
+      !!! warning
+          Do not remove only part of this directory on a multi-engine host
+          unless intentionally preserving some engines' metadata; see
+          [Storage Format Replace](#storage-format-replace) for selective
+          recovery instead.
+
+3. Restart `daos_server` on each affected host:
+
+   ```bash
+   $ systemctl start daos_server
+   ```
+
+   Each engine should come up reporting "SCM format required" (`AwaitFormat`
+   state). Confirm with `dmg system query -v`.
+
+4. Once every rank reports `AwaitFormat`, reformat the system as normal:
+
+   ```bash
+   $ dmg storage format
+   ```
+
+!!! note
+    These steps perform by hand the same storage reset that `dmg system erase`
+    otherwise automates: stopping engines, wiping superblocks and the
+    control-plane metadata/raft database, and restarting into a state ready
+    for reformat. As with `dmg system erase` itself, this is destructive and
+    irreversible -- no pool or container data recovery is possible afterward.
 
 ### System Extension
 
@@ -1309,19 +1591,20 @@ To add a new server to an existing DAOS system, one should install:
 
 The daos\_control.yml file should also be updated to include the new DAOS server.
 
-Then start the daos\_server via systemd and format the new server via
-dmg as follows:
+Then start the daos\_server via systemd, format the new server and start its
+engines via dmg as follows:
 
 ```
 $ dmg storage format -l ${new_storage_node}
+$ dmg system extend -l ${new_storage_node}
 ```
 
 `new_storage_node` should be replaced with the hostname or the IP address of the
 new storage node (comma separated list or range of hosts for multiple nodes)
 to be added.
 
-Upon completion of the format operation, the new storage nodes will join
-the system (this can be checked with `dmg system query -v`).
+`dmg system extend` returns once the new storage nodes have joined the system
+(this can be checked with `dmg system query -v`).
 
 !!! note
     New pools created after the extension will automatically use the newly added

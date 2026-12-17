@@ -21,6 +21,7 @@
 #include "ddb_parse.h"
 #include "ddb.h"
 #include "ddb_vos.h"
+#include "ddb_wal.h"
 #include "ddb_printer.h"
 #include "ddb_tree_path.h"
 
@@ -43,13 +44,19 @@
 		}                                                                                  \
 	} while (0)
 
-bool
-vmd_wa_can_proceed(struct ddb_ctx *ctx, const char *db_path);
-
-#define DDB_CAN_PROCEED(ctx, db_path)                                                              \
+#define DDB_WAL_SHOULD_OPEN(ctx)                                                                   \
 	do {                                                                                       \
-		if (!vmd_wa_can_proceed(ctx, db_path)) {                                           \
-			return -DER_NO_SERVICE;                                                    \
+		if ((ctx)->dc_wal_mc == NULL) {                                                    \
+			ddb_error(ctx, "No WAL session is open. Run 'wal_open' first.\n");         \
+			return -DER_NO_HDL;                                                        \
+		}                                                                                  \
+	} while (0)
+
+#define DDB_WAL_SHOULD_CLOSE(ctx)                                                                  \
+	do {                                                                                       \
+		if ((ctx)->dc_wal_mc != NULL) {                                                    \
+			ddb_error(ctx, "A WAL session is open. Run 'wal_close' first.\n");         \
+			return -DER_BUSY;                                                          \
 		}                                                                                  \
 	} while (0)
 
@@ -70,14 +77,20 @@ ddb_pool_is_open(struct ddb_ctx *ctx)
 	return daos_handle_is_valid(ctx->dc_poh);
 }
 
+bool
+ddb_wal_is_open(struct ddb_ctx *ctx)
+{
+	return ctx->dc_wal_mc != NULL;
+}
+
 int
 ddb_run_open(struct ddb_ctx *ctx, struct open_options *opt)
 {
 	DDB_POOL_SHOULD_CLOSE(ctx);
+	DDB_WAL_SHOULD_CLOSE(ctx);
 
 	ctx->dc_write_mode = opt->write_mode;
-	DDB_CAN_PROCEED(ctx, opt->db_path);
-	return dv_pool_open(opt->path, opt->db_path, &ctx->dc_poh, 0, opt->write_mode);
+	return dv_pool_open(opt->path, opt->db_path, ctx, &ctx->dc_poh, 0, opt->write_mode);
 }
 
 int
@@ -1093,6 +1106,7 @@ ddb_run_smd_sync(struct ddb_ctx *ctx, struct smd_sync_options *opt)
 	int	rc;
 
 	DDB_POOL_SHOULD_CLOSE(ctx);
+	DDB_WAL_SHOULD_CLOSE(ctx);
 
 	if (opt->nvme_conf != NULL) {
 		if (strlen(opt->nvme_conf) == 0 || strlen(opt->nvme_conf) >= DDB_PATH_MAX) {
@@ -1109,10 +1123,8 @@ ddb_run_smd_sync(struct ddb_ctx *ctx, struct smd_sync_options *opt)
 		strncpy(db_path, opt->db_path, ARRAY_SIZE(db_path) - 1);
 	}
 
-	DDB_CAN_PROCEED(ctx, db_path);
-
 	ddb_printf(ctx, "Using nvme config file: '%s' and smd db path: '%s'\n", nvme_conf, db_path);
-	rc = dv_sync_smd(nvme_conf, db_path, sync_smd_cb, ctx);
+	rc = dv_sync_smd(nvme_conf, db_path, ctx, sync_smd_cb, ctx);
 	ddb_printf(ctx, "Done: "DF_RC"\n", DP_RC(rc));
 	return rc;
 }
@@ -1392,23 +1404,19 @@ ddb_run_feature(struct ddb_ctx *ctx, struct feature_options *opt)
 	if (ddb_pool_is_open(ctx)) {
 		if (feature_write_action(opt) && !ctx->dc_write_mode)
 			return -DER_NO_PERM;
-		goto skip;
+	} else {
+		DDB_WAL_SHOULD_CLOSE(ctx);
+
+		ctx->dc_write_mode = feature_write_action(opt);
+		rc                 = dv_pool_open(opt->path, opt->db_path, ctx, &ctx->dc_poh,
+						  VOS_POF_FOR_FEATURE_FLAG, ctx->dc_write_mode);
+		if (rc) {
+			ddb_errorf(ctx, "Unable to open VOS pool '%s'\n", opt->path);
+			return rc;
+		}
+		close = true;
 	}
 
-	ctx->dc_write_mode = feature_write_action(opt);
-	if (feature_write_action(opt) && !ctx->dc_write_mode)
-		return -DER_NO_PERM;
-
-	DDB_CAN_PROCEED(ctx, opt->db_path);
-	rc = dv_pool_open(opt->path, opt->db_path, &ctx->dc_poh, VOS_POF_FOR_FEATURE_FLAG,
-			  ctx->dc_write_mode);
-	if (rc) {
-		ddb_errorf(ctx, "Unable to open VOS pool '%s'\n", opt->path);
-		return rc;
-	}
-	close = true;
-
-skip:
 	rc = dv_pool_get_flags(ctx->dc_poh, &new_compat_flags, &new_incompat_flags);
 	if (rc) {
 		ddb_error(ctx, "Error with pool superblock");
@@ -1450,6 +1458,7 @@ int
 ddb_run_rm_pool(struct ddb_ctx *ctx, struct rm_pool_options *opt)
 {
 	DDB_POOL_SHOULD_CLOSE(ctx);
+	DDB_WAL_SHOULD_CLOSE(ctx);
 
 	return dv_pool_destroy(opt->path, opt->db_path, ctx);
 }
@@ -1531,6 +1540,7 @@ ddb_run_dev_list(struct ddb_ctx *ctx, struct dev_list_options *opt)
 	int                  rc, dev_cnt = 0;
 
 	DDB_POOL_SHOULD_CLOSE(ctx);
+	DDB_WAL_SHOULD_CLOSE(ctx);
 
 	if (opt->db_path != NULL) {
 		if (strlen(opt->db_path) == 0 || strlen(opt->db_path) >= DDB_PATH_MAX) {
@@ -1540,11 +1550,9 @@ ddb_run_dev_list(struct ddb_ctx *ctx, struct dev_list_options *opt)
 		strncpy(db_path, opt->db_path, ARRAY_SIZE(db_path) - 1);
 	}
 
-	DDB_CAN_PROCEED(ctx, db_path);
-
 	ddb_printf(ctx, "List devices, db_path='%s'\n", db_path);
 	D_INIT_LIST_HEAD(&dev_list);
-	rc = dv_dev_list(db_path, &dev_list, &dev_cnt);
+	rc = dv_dev_list(db_path, ctx, &dev_list, &dev_cnt);
 	if (rc) {
 		ddb_errorf(ctx, "List device failed. " DF_RC "\n", DP_RC(rc));
 		return rc;
@@ -1573,6 +1581,7 @@ ddb_run_dev_replace(struct ddb_ctx *ctx, struct dev_replace_options *opt)
 	int    rc;
 
 	DDB_POOL_SHOULD_CLOSE(ctx);
+	DDB_WAL_SHOULD_CLOSE(ctx);
 
 	if (opt->db_path != NULL) {
 		if (strlen(opt->db_path) == 0 || strlen(opt->db_path) >= DDB_PATH_MAX) {
@@ -1581,8 +1590,6 @@ ddb_run_dev_replace(struct ddb_ctx *ctx, struct dev_replace_options *opt)
 		}
 		strncpy(db_path, opt->db_path, ARRAY_SIZE(db_path) - 1);
 	}
-
-	DDB_CAN_PROCEED(ctx, db_path);
 
 	if (opt->old_devid == NULL || opt->new_devid == NULL) {
 		ddb_error(ctx, "Must specify both old and new device ID\n");
@@ -1610,7 +1617,7 @@ ddb_run_dev_replace(struct ddb_ctx *ctx, struct dev_replace_options *opt)
 		   "Replace old device " DF_UUID " with new device " DF_UUID ", db_path='%s'\n",
 		   DP_UUID(old_devid), DP_UUID(new_devid), db_path);
 
-	rc = dv_dev_replace(db_path, old_devid, new_devid);
+	rc = dv_dev_replace(db_path, ctx, old_devid, new_devid);
 	if (rc)
 		ddb_errorf(ctx, "Device replacing failed. " DF_RC "\n", DP_RC(rc));
 	else
@@ -2098,6 +2105,7 @@ ddb_run_prov_mem(struct ddb_ctx *ctx, struct prov_mem_options *opt)
 	int rc = 0;
 
 	DDB_POOL_SHOULD_CLOSE(ctx);
+	DDB_WAL_SHOULD_CLOSE(ctx);
 
 	if (opt->db_path == NULL || strlen(opt->db_path) == 0 ||
 	    strlen(opt->db_path) >= DDB_PATH_MAX) {
@@ -2105,8 +2113,6 @@ ddb_run_prov_mem(struct ddb_ctx *ctx, struct prov_mem_options *opt)
 			   opt->db_path, DDB_PATH_MAX);
 		return -DER_INVAL;
 	}
-
-	DDB_CAN_PROCEED(ctx, opt->db_path);
 
 	if (opt->tmpfs_mount == NULL || strlen(opt->tmpfs_mount) == 0 ||
 	    strlen(opt->tmpfs_mount) >= DDB_PATH_MAX) {
@@ -2116,12 +2122,99 @@ ddb_run_prov_mem(struct ddb_ctx *ctx, struct prov_mem_options *opt)
 	}
 
 	/** setup tmpfs and prepare the vos file on tmpfs_mount */
-	rc = dv_run_prov_mem(opt->db_path, opt->tmpfs_mount, opt->tmpfs_mount_size);
+	rc = dv_run_prov_mem(opt->db_path, ctx, opt->tmpfs_mount, opt->tmpfs_mount_size);
 	if (rc) {
 		ddb_errorf(ctx, "Failed to prepare memory environment. " DF_RC "\n", DP_RC(rc));
 	} else {
 		ddb_printf(ctx, "Prepare the environment on '%s' Success.\n", opt->tmpfs_mount);
 	}
+
+	return rc;
+}
+
+int
+ddb_run_wal_open(struct ddb_ctx *ctx, struct wal_open_options *opt)
+{
+	int rc;
+
+	DDB_POOL_SHOULD_CLOSE(ctx);
+	DDB_WAL_SHOULD_CLOSE(ctx);
+
+	if (opt->path == NULL || opt->path[0] == '\0') {
+		ddb_error(ctx, "A VOS target path ([/db_path/]<pool-uuid>/(vos-N|rdb-pool)) is "
+			       "required\n");
+		return -DER_INVAL;
+	}
+
+	rc = dw_open(opt->path, opt->db_path, ctx, &ctx->dc_wal_mc);
+	switch (rc) {
+	case 0:
+		ctx->dc_write_mode = opt->write_mode;
+		ddb_printf(ctx, "WAL of '%s' opened (no replay)%s\n", opt->path,
+			   opt->write_mode ? " in write mode" : "");
+		break;
+	case -DER_NOTSUPPORTED:
+		ddb_errorf(ctx, "'%s' is not a MD-on-SSD target: no WAL to open.\n", opt->path);
+		break;
+	case -DER_NONEXIST:
+		ddb_errorf(ctx, "No meta/WAL blob found for '%s' in the system DB.\n", opt->path);
+		break;
+	case -DER_UNINIT:
+		ddb_errorf(ctx,
+			   "Invalid meta or WAL header for '%s' (bad magic). The header may be "
+			   "repaired with 'wal_repair_hdr' (not available yet).\n",
+			   opt->path);
+		break;
+	case -DER_DF_INCOMPT:
+		ddb_errorf(
+		    ctx,
+		    "Invalid meta or WAL header for '%s' (unsupported version). The header may be "
+		    "repaired with 'wal_repair_hdr' (not available yet).\n",
+		    opt->path);
+		break;
+	case -DER_CSUM:
+		ddb_errorf(ctx,
+			   "Invalid meta or WAL header for '%s' (bad checksum). The header may be "
+			   "repaired with 'wal_repair_hdr' (not available yet).\n",
+			   opt->path);
+		break;
+	case -DER_DF_INVAL:
+		ddb_errorf(
+		    ctx,
+		    "Inconsistent meta or WAL header for '%s' (details in the DAOS log). "
+		    "The header may be repaired with 'wal_repair_hdr' (not available yet).\n",
+		    opt->path);
+		break;
+	case -DER_NO_SERVICE:
+		ddb_errorf(ctx,
+			   "Failed to open the WAL of '%s': VOS could not be initialized (see the "
+			   "DAOS log for details).\n",
+			   opt->path);
+		break;
+	case -DER_ALREADY:
+		/* dwa_can_proceed() already reported the SPDK re-initialization limitation */
+		break;
+	default:
+		ddb_errorf(ctx, "Failed to open the WAL of '%s': " DF_RC "\n", opt->path,
+			   DP_RC(rc));
+		break;
+	}
+
+	return rc;
+}
+
+int
+ddb_run_wal_close(struct ddb_ctx *ctx)
+{
+	int rc;
+
+	DDB_WAL_SHOULD_OPEN(ctx);
+
+	rc                 = dw_close(ctx->dc_wal_mc);
+	ctx->dc_wal_mc     = NULL;
+	ctx->dc_write_mode = false;
+	if (rc)
+		ddb_errorf(ctx, "Failed to close the WAL session: " DF_RC "\n", DP_RC(rc));
 
 	return rc;
 }

@@ -12,8 +12,9 @@ After `daos_server` instances have been started on each storage node for the
 first time, `daos_server scm prepare` will set PMem storage into the necessary
 state for use with DAOS when run on each host.
 Then `dmg storage format` formats persistent storage devices (specified in the
-server configuration file) on the storage nodes and writes necessary metadata
-before starting DAOS I/O engine processes that will operate across the fabric.
+server configuration file) on the storage nodes and writes necessary metadata,
+and `dmg system initialize` starts the DAOS I/O engine processes that will
+operate across the fabric.
 
 To sum up, the typical workflow of a DAOS system deployment consists of the
 following steps:
@@ -24,6 +25,8 @@ following steps:
   dmg utility.
 
 - [Format](#storage-formatting) the DAOS system
+
+- [Initialize](#system-initialization) the DAOS system
 
 - [Set up and start the agent](#agent-setup) on the client nodes
 
@@ -298,6 +301,8 @@ Help Options:
                                             MD-on-SSD config
       -f, --fabric-ports=                   Allow custom fabric interface ports to be specified for each engine
                                             config section. Comma separated port numbers, one per engine
+      -n, --allow-numa-imbalance            Distribute NVMe devices equally across engines regardless of NUMA
+                                            affinity (may result in suboptimal performance due to cross-NUMA access)
           --skip-prep                       Skip preparation of devices during scan.
 ```
 
@@ -344,6 +349,8 @@ Help Options:
                                             MD-on-SSD config
       -f, --fabric-ports=                   Allow custom fabric interface ports to be specified for each engine
                                             config section. Comma separated port numbers, one per engine
+      -n, --allow-numa-imbalance            Distribute NVMe devices equally across engines regardless of NUMA
+                                            affinity (may result in suboptimal performance due to cross-NUMA access)
 ```
 
 The `daos_server` service must be running on the remote storage servers and as such a minimal
@@ -377,7 +384,13 @@ Management Service for the DAOS system across the cluster).
 If not set explicitly on the commandline, default is the number of NUMA nodes detected on the host.
 Each generated engine section will specify a SCM storage tier (PMem or tmpfs) in addition to one or
 more NVMe storage tiers. All hardware components specified in an engine config section should be
-bound to the same NUMA node (PMem bdev, SSDs and host fabric interface).
+bound to the same NUMA node (PMem bdev, SSDs and host fabric interface). When fewer engines are
+requested than there are NUMA nodes with suitable storage and fabric hardware, the NUMA node(s)
+selected for the generated engine(s) are chosen primarily by fabric interface priority (as reported
+by network device class detection); the number of SSDs available on each candidate NUMA node is
+only used as a tie-breaker when multiple NUMA nodes have equally-prioritized fabric interfaces. This
+means a NUMA node with fewer SSDs may still be selected over one with more SSDs if its fabric
+interface has a higher priority.
 
 - `--scm-only` requests that a config without NVMe should be generated. This flag will override the
 command's normal behavior and should be used only in circumstances where NVMe SSDs are unavailable
@@ -403,6 +416,21 @@ this option is set then a MD-on-SSD config will be generated.
 
 - `--fabric-ports` enables custom port numbers to be assigned to each engine's fabric settings.
 Comma separated list must contain enough numbers to cover all engines generated in config.
+
+- `--allow-numa-imbalance` allows the generation of a server config with NVMe devices distributed
+equally across engines regardless of NUMA affinity. By default, config generation respects NUMA
+affinity and balances the number of SSDs assigned to each engine by limiting all engines to use
+only the lowest common number of SSDs across NUMA nodes. When this flag is set, all available SSDs
+are collected and distributed equally across all engines, ignoring NUMA node boundaries. If the total
+number of SSDs is not evenly divisible by the number of engines, only the maximum divisible number
+of SSDs are used (e.g., 7 SSDs / 2 engines = 3 per engine, 1 SSD unused). For systems with VMD
+enabled, SSDs are first converted to VMD domain addresses (the logical VMD domains themselves, not
+the underlying backing devices). When distributing VMD domains across engines, note that VMD domains
+may contain different numbers of backing devices. This means the resulting per-engine device count
+may still appear imbalanced if VMD domains themselves are heterogeneous. This maximizes device
+utilization in heterogeneous environments but **may result in suboptimal performance** due to
+cross-NUMA memory access. The generated config will include `allow_numa_imbalance: true` to allow
+the server to start with this configuration.
 
 The text generated by the command and output to stdout can be copied and used as the server config
 file on relevant hosts (normally by copying to `/etc/daos/daos_server.yml` and (re)starting service).
@@ -526,12 +554,11 @@ SCM format required on instance 1
 The `daos_server start --auto-format` option has now been added to allow automatic formatting on
 startup in the event that externally triggered format is not desirable. When using this option
 the storage format will occur on `daos_server` startup without any user intervention assuming the
-supplied config file is valid.
+supplied config file is valid. The engines still wait for `dmg system initialize`.
 
 To manually format the storage and start the engine processes, we run the following on a separate
-terminal window and verify that engine processes (ranks) have registered with the system.
-Note the subsequent system query command may not show ranks started immediately after the storage
-format command returns so it is recommended to leave a short delay (~5s) before invoking.
+terminal window. `dmg system initialize` returns once the engine processes (ranks) have registered
+with the system or, with `--timeout`, reports the hosts whose engines did not.
 
 ```bash
 $ dmg storage format -i
@@ -539,13 +566,13 @@ Format Summary:
   Hosts     SCM Devices NVMe Devices
   -----     ----------- ------------
   localhost 2           16
+$ dmg system initialize -i
+2 engines joined on 1 host
 $ dmg system query -i
 Rank  State
 ----  -----
 [0-1] Joined
 ```
-
-Engine I/O processes will be launched by the `daos_server` service following storage format.
 
 ```bash
 Instance 0: starting format of nvme block devices 0000:2b:00.0,0000:2c:00.0,0000:2d:00.0,0000:2e:00.0,0000:63:00.0,0000:64:00.0,0000:65:00.0,0000:66:00.0
@@ -1559,11 +1586,8 @@ the host for use with DAOS using the parameters defined in the server config fil
 node specifying a hostlist (`-l <host>[,...]`) of storage nodes with SCM/PMem
 modules and NVMe SSDs installed and prepared.
 
-Upon successful format, DAOS Control Servers will start DAOS I/O engines that
-have been specified in the server config file.
-
-Successful start-up is indicated by the following on stdout:
-`DAOS I/O Engine (v2.0.1) process 433456 started on rank 1 with 8 target, 2 helper XS, firstcore 0, host wolf-72.domain.`
+Upon successful format, the DAOS Control Servers hold the DAOS I/O engines
+specified in the server config file until the system is initialized.
 
 ### SCM Format
 
@@ -1607,9 +1631,21 @@ After the `storage format` command is run, the path specified by the server
 configuration file `scm_mount` parameter should be mounted and should contain
 the necessary DAOS metadata indicating that the server has been formatted.
 
-When starting, `daos_server` will skip `maintenance mode` and attempt to start
-I/O engines if valid DAOS metadata is found in `scm_mount`.
+When starting, `daos_server` will skip `maintenance mode` if valid DAOS metadata
+is found in `scm_mount`, and will restart the I/O engines whose ranks are already
+members of the system. Engines that have never joined wait for
+`dmg system initialize` (see [Engine Startup](administration.md#engine-startup)).
 
+## System Initialization
+
+`dmg -l <host>[,...] system initialize` starts the I/O engines on the formatted
+storage nodes and waits for them to join the system. It is run after the first
+format, and may be rerun to pick up hosts that did not join, until the first
+pool is created. After that, format new storage nodes and run
+`dmg -l <host>[,...] system extend` instead.
+
+`daos_server` logs each successful engine start-up on its storage node:
+`DAOS I/O Engine (v3.0.0) process 433456 started on rank 1 with 8 target, 2 helper XS, firstcore 0, host wolf-72.domain.`
 
 ## Agent Setup
 

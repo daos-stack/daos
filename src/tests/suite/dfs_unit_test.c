@@ -201,6 +201,7 @@ dfs_test_modes(void **state)
 	daos_handle_t		coh;
 	dfs_attr_t		attr = {0};
 	dfs_t			*dfs;
+	daos_epoch_t             epoch;
 	int			rc;
 
 	if (arg->myrank != 0)
@@ -244,16 +245,31 @@ dfs_test_modes(void **state)
 	uuid_unparse(cuuid, str);
 	rc = daos_cont_open(arg->pool.poh, str, DAOS_COO_RW, &coh, &co_info, NULL);
 	assert_success(rc);
-	/** mount in Relaxed mode should fail with EPERM */
-	rc = dfs_mount(arg->pool.poh, coh, O_RDWR | DFS_RELAXED, &dfs);
-	assert_int_equal(rc, EPERM);
-	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY | DFS_RELAXED, &dfs);
-	assert_int_equal(rc, EPERM);
-	/** mount in default mode should fail with EPERM */
+	/** mount without the balanced flag should succeed and use balanced mode */
 	rc = dfs_mount(arg->pool.poh, coh, O_RDWR, &dfs);
-	assert_int_equal(rc, EPERM);
+	assert_int_equal(rc, 0);
+	rc = dfs_mkdir(dfs, NULL, "d", S_IFDIR | 0755, 0);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs, NULL, "d", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
 	/** mount in Balanced mode should succeed */
+	rc = dfs_mount(arg->pool.poh, coh, O_RDWR | DFS_BALANCED, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
 	rc = dfs_mount(arg->pool.poh, coh, O_RDONLY | DFS_BALANCED, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_umount(dfs);
+	assert_int_equal(rc, 0);
+	rc = daos_cont_create_snap(coh, &epoch, NULL, NULL);
+	assert_success(rc);
+	rc = dfs_mount_snap(arg->pool.poh, coh, O_RDONLY, epoch, NULL, &dfs);
 	assert_int_equal(rc, 0);
 	rc = dfs_umount(dfs);
 	assert_int_equal(rc, 0);
@@ -262,6 +278,39 @@ dfs_test_modes(void **state)
 	assert_success(rc);
 	rc = daos_cont_destroy(arg->pool.poh, str, 0, NULL);
 	assert_success(rc);
+
+	/** dfs_connect on a balanced container, with and without the balanced flag */
+	rc = dfs_init();
+	assert_int_equal(rc, 0);
+	attr.da_mode = DFS_BALANCED;
+	rc = dfs_cont_create_with_label(arg->pool.poh, "bal_cont", &attr, NULL, NULL, NULL);
+	assert_int_equal(rc, 0);
+	/** first connect has no cached container handle and mounts through the retry loop */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	/** the container handle is now cached */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR, NULL, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_RDWR | DFS_BALANCED, NULL,
+			 &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, "bal_cont", 0, NULL);
+	assert_int_equal(rc, 0);
+	/** dfs_connect creating a balanced container */
+	rc = dfs_connect(arg->pool.pool_str, arg->group, "bal_cont", O_CREAT | O_RDWR, &attr, &dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_disconnect(dfs);
+	assert_int_equal(rc, 0);
+	rc = dfs_destroy(arg->pool.pool_str, arg->group, "bal_cont", 0, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_fini();
+	assert_int_equal(rc, 0);
 
 	/** create a DFS container with no mode specified */
 	rc = dfs_cont_create(arg->pool.poh, &cuuid, NULL, NULL, NULL);
@@ -336,6 +385,7 @@ dfs_test_lookup(void **state)
 	char			*path_sym1 = "/sym1";
 	char			*filename_sym2 = "sym2";
 	char			*path_sym2 = "/dir1/sym2";
+	char                     long_name[DFS_MAX_NAME + 2];
 	mode_t			create_mode = S_IWUSR | S_IRUSR;
 	struct stat		stbuf;
 	int			create_flags = O_RDWR | O_CREAT | O_EXCL;
@@ -437,6 +487,12 @@ dfs_test_lookup(void **state)
 	/** Close dir1 */
 	rc = dfs_release(dir);
 	assert_int_equal(rc, 0);
+
+	/** Lookup with a name exceeding the max allowed length */
+	memset(long_name, 'a', sizeof(long_name) - 1);
+	long_name[sizeof(long_name) - 1] = '\0';
+	rc = dfs_lookup_rel(dfs_mt, NULL, long_name, O_RDWR, &obj, NULL, NULL);
+	assert_int_equal(rc, ENAMETOOLONG);
 }
 
 static void
@@ -610,6 +666,106 @@ dfs_test_syml_follow(void **state)
 	print_message("dfs_test_syml_follow_eloop_rel(\"%s\") = %d\n",
 		      name_sym_to_self, rc);
 	assert_int_equal(rc, ELOOP);
+}
+
+/* dfs has no notion of the process root, so a symlink with an absolute value cannot be followed
+ * and is rejected with EINVAL wherever the link sits, in the container root or below. The link
+ * itself is still returned with O_NOFOLLOW, and a relative link that walks the same way works.
+ */
+static void
+dfs_test_syml_abs(void **state)
+{
+	test_arg_t *arg = *state;
+	dfs_obj_t  *dir;
+	dfs_obj_t  *obj;
+	mode_t      mode;
+	char        value[64];
+	daos_size_t value_len;
+	int         rc;
+
+	if (arg->myrank != 0)
+		return;
+
+	/** /abs_dir/target, /abs_root -> /abs_dir/target, /abs_dir/abs_deep -> /abs_dir/target */
+	rc = dfs_open(dfs_mt, NULL, "abs_dir", S_IFDIR | S_IWUSR | S_IRUSR | S_IXUSR,
+		      O_RDWR | O_CREAT | O_EXCL, 0, 0, NULL, &dir);
+	assert_int_equal(rc, 0);
+	rc = dfs_open(dfs_mt, dir, "target", S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT | O_EXCL,
+		      0, 0, NULL, &obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_open(dfs_mt, NULL, "abs_root", S_IFLNK, O_RDWR | O_CREAT | O_EXCL, 0, 0,
+		      "/abs_dir/target", &obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_open(dfs_mt, dir, "abs_deep", S_IFLNK, O_RDWR | O_CREAT | O_EXCL, 0, 0,
+		      "/abs_dir/target", &obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	/** /abs_dir/rel_deep -> ../abs_dir/target, the same target reached relatively */
+	rc = dfs_open(dfs_mt, dir, "rel_deep", S_IFLNK, O_RDWR | O_CREAT | O_EXCL, 0, 0,
+		      "../abs_dir/target", &obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+
+	/** following an absolute value fails the same way at both depths */
+	rc = dfs_lookup(dfs_mt, "/abs_root", O_RDONLY, &obj, &mode, NULL);
+	assert_int_equal(rc, EINVAL);
+	rc = dfs_lookup(dfs_mt, "/abs_dir/abs_deep", O_RDONLY, &obj, &mode, NULL);
+	assert_int_equal(rc, EINVAL);
+	rc = dfs_lookup_rel(dfs_mt, NULL, "abs_root", O_RDONLY, &obj, &mode, NULL);
+	assert_int_equal(rc, EINVAL);
+	rc = dfs_lookup_rel(dfs_mt, dir, "abs_deep", O_RDONLY, &obj, &mode, NULL);
+	assert_int_equal(rc, EINVAL);
+	rc = dfs_access(dfs_mt, NULL, "abs_root", R_OK);
+	assert_int_equal(rc, EINVAL);
+	rc = dfs_access(dfs_mt, dir, "abs_deep", R_OK);
+	assert_int_equal(rc, EINVAL);
+	/** and in the middle of a path */
+	rc = dfs_lookup(dfs_mt, "/abs_root/x", O_RDONLY, &obj, &mode, NULL);
+	assert_int_equal(rc, EINVAL);
+
+	/** the link itself is still accessible */
+	rc = dfs_lookup(dfs_mt, "/abs_root", O_RDONLY | O_NOFOLLOW, &obj, &mode, NULL);
+	assert_int_equal(rc, 0);
+	assert_true(S_ISLNK(mode));
+	value_len = sizeof(value);
+	rc        = dfs_get_symlink_value(obj, value, &value_len);
+	assert_int_equal(rc, 0);
+	assert_string_equal(value, "/abs_dir/target");
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_lookup_rel(dfs_mt, dir, "abs_deep", O_RDONLY | O_NOFOLLOW, &obj, &mode, NULL);
+	assert_int_equal(rc, 0);
+	assert_true(S_ISLNK(mode));
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_chown(dfs_mt, dir, "abs_deep", geteuid(), getegid(), O_NOFOLLOW);
+	assert_int_equal(rc, 0);
+
+	/** a relative value reaching the same target is followed */
+	rc = dfs_lookup_rel(dfs_mt, dir, "rel_deep", O_RDONLY, &obj, &mode, NULL);
+	assert_int_equal(rc, 0);
+	assert_true(S_ISREG(mode));
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_remove(dfs_mt, dir, "rel_deep", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, dir, "abs_deep", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, dir, "target", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(dir);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, "abs_root", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, "abs_dir", false, NULL);
+	assert_int_equal(rc, 0);
 }
 
 static int
@@ -2253,7 +2409,7 @@ dfs_test_readdir(void **state)
 
 	print_message("Running readdir test with OC_SX dir..\n");
 	dfs_test_readdir_internal(state, OC_SX);
-	if (test_runable(arg, 3)) {
+	if (test_runnable(arg, 3)) {
 		print_message("Running readdir test with OC_RP_3GX dir..\n");
 		dfs_test_readdir_internal(state, OC_RP_3GX);
 	}
@@ -2659,12 +2815,12 @@ dfs_test_multiple_pools(void **state)
 	char			str1[37], str2[37];
 	int			rc;
 
-	rc = dmg_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
+	rc = ctl_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
 			     128 * 1024 * 1024, 0, NULL, arg->pool.svc, uuid1);
 	assert_rc_equal(rc, 0);
 	uuid_unparse_lower(uuid1, str1);
 
-	rc = dmg_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
+	rc = ctl_pool_create(dmg_config_file, geteuid(), getegid(), arg->group, NULL,
 			     128 * 1024 * 1024, 0, NULL, arg->pool.svc, uuid2);
 	assert_rc_equal(rc, 0);
 	uuid_unparse_lower(uuid2, str2);
@@ -2706,9 +2862,9 @@ dfs_test_multiple_pools(void **state)
 	rc = dfs_fini();
 	assert_int_equal(rc, 0);
 
-	rc = dmg_pool_destroy(dmg_config_file, uuid1, arg->group, 1);
+	rc = ctl_pool_destroy(dmg_config_file, uuid1, arg->group, 1);
 	assert_rc_equal(rc, 0);
-	rc = dmg_pool_destroy(dmg_config_file, uuid2, arg->group, 1);
+	rc = ctl_pool_destroy(dmg_config_file, uuid2, arg->group, 1);
 	assert_rc_equal(rc, 0);
 }
 
@@ -3485,6 +3641,7 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 	mode_t		create_mode = S_IWUSR | S_IRUSR;
 	int		create_flags = O_RDWR | O_CREAT | O_EXCL;
 	char		*dirname = "pipeline_dir";
+	uint64_t         expected_matched = 0;
 	int		rc;
 
 	d_getenv_bool("DAOS_PIPELINE", &pipeline_enabled);
@@ -3503,6 +3660,8 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 			sprintf(name, "dir.%d", i);
 			rc = dfs_mkdir(dfs_mt, dir1, name, create_mode | S_IFDIR, 0);
 			assert_int_equal(rc, 0);
+			/** directories are always returned so the tree can be traversed */
+			expected_matched++;
 		} else {
 			daos_obj_id_t oid;
 
@@ -3516,6 +3675,10 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 
 			rc = dfs_release(f1);
 			assert_int_equal(rc, 0);
+
+			/** files match if created after the timestamp and the name contains ".6" */
+			if (i > NUM_ENTRIES / 2 && strstr(name, ".6") != NULL)
+				expected_matched++;
 		}
 
 		if (i == NUM_ENTRIES / 2) {
@@ -3525,8 +3688,11 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 		}
 	}
 
-	/** sleep to avoid DER_INPROGRESS errors since pipeline currently does not retry */
-	sleep(10);
+	/**
+	 * sleep past DTX_COMMIT_THRESHOLD_AGE to avoid DER_INPROGRESS errors since pipeline
+	 * currently does not retry.
+	 */
+	sleep(15);
 
 	dfs_predicate_t pred = {0};
 	dfs_pipeline_t *dpipe = NULL;
@@ -3567,24 +3733,8 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 			nr = NR_ENUM;
 			rc = dfs_readdir_with_filter(dfs_mt, dir1, dpipe, anchor, &nr, dents, oids,
 						     csizes, &nr_scanned);
-			/*
-			 * It is still possible to get INPROGRESS even with the sleep, so let's just
-			 * skip the test in this case.
-			 */
-			if (rc == -DER_INPROGRESS) {
-				print_message("dfs_readdir_with_filter() returned -DER_INPROGRESS; "
-					      "skipping test!\n");
-				free(dents);
-				free(anchors);
-				free(oids);
-				free(csizes);
-				dfs_pipeline_destroy(dpipe);
-				rc = dfs_release(dir1);
-				assert_int_equal(rc, 0);
-				rc = dfs_remove(dfs_mt, NULL, dirname, true, NULL);
-				assert_int_equal(rc, 0);
-				skip();
-			}
+			if (rc == EINPROGRESS)
+				goto skip_inprogress;
 			assert_int_equal(rc, 0);
 
 			nr_total += nr_scanned;
@@ -3606,6 +3756,30 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 
 	print_message("total entries scanned = %"PRIu64"\n", nr_total);
 	print_message("total entries matched = %"PRIu64"\n", nr_matched);
+	/** every entry must be scanned exactly once across all splits */
+	assert_int_equal(nr_total, NUM_ENTRIES);
+	assert_int_equal(nr_matched, expected_matched);
+
+	/** same with a single (non-split) anchor walking all shards */
+	daos_anchor_t full_anchor = {0};
+
+	nr_total   = 0;
+	nr_matched = 0;
+	while (!daos_anchor_is_eof(&full_anchor)) {
+		uint32_t nr = NR_ENUM;
+
+		rc = dfs_readdir_with_filter(dfs_mt, dir1, dpipe, &full_anchor, &nr, dents, oids,
+					     csizes, &nr_scanned);
+		if (rc == EINPROGRESS)
+			goto skip_inprogress;
+		assert_int_equal(rc, 0);
+		nr_total += nr_scanned;
+		nr_matched += nr;
+	}
+	print_message("full enumeration: scanned = %" PRIu64 ", matched = %" PRIu64 "\n", nr_total,
+		      nr_matched);
+	assert_int_equal(nr_total, NUM_ENTRIES);
+	assert_int_equal(nr_matched, expected_matched);
 
 	free(dents);
 	free(anchors);
@@ -3618,6 +3792,24 @@ test_pipeline_find(void **state, daos_oclass_id_t dir_oclass)
 	assert_int_equal(rc, 0);
 	rc = dfs_remove(dfs_mt, NULL, dirname, true, NULL);
 	assert_int_equal(rc, 0);
+	return;
+
+skip_inprogress:
+	/*
+	 * It is still possible to get INPROGRESS even with the sleep, so let's just skip the test
+	 * in this case.
+	 */
+	print_message("dfs_readdir_with_filter() returned EINPROGRESS; skipping test!\n");
+	free(dents);
+	free(anchors);
+	free(oids);
+	free(csizes);
+	dfs_pipeline_destroy(dpipe);
+	rc = dfs_release(dir1);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, dirname, true, NULL);
+	assert_int_equal(rc, 0);
+	skip();
 }
 
 static void
@@ -3632,62 +3824,47 @@ dfs_test_pipeline_find(void **state)
 }
 
 static const struct CMUnitTest dfs_unit_tests[] = {
-	{ "DFS_UNIT_TEST1: DFS mount / umount",
-	  dfs_test_mount, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST2: DFS container modes",
-	  dfs_test_modes, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST3: DFS lookup / lookup_rel",
-	  dfs_test_lookup, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST4: Simple Symlinks",
-	  dfs_test_syml, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST5: Symlinks with / without O_NOFOLLOW",
-	  dfs_test_syml_follow, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST6: multi-threads read shared file",
-	  dfs_test_read_shared_file, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST7: DFS lookupx",
-	  dfs_test_lookupx, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST8: DFS IO sync error code",
-	  dfs_test_io_error_code, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST9: DFS IO async error code",
-	  dfs_test_io_error_code, async_enable, test_case_teardown},
-	{ "DFS_UNIT_TEST10: multi-threads mkdir same dir",
-	  dfs_test_mt_mkdir, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST11: Simple rename",
-	  dfs_test_rename, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST12: DFS API compat",
-	  dfs_test_compat, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST13: DFS l2g/g2l_all",
-	  dfs_test_handles, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST14: multi-threads connect to same container",
-	  dfs_test_mt_connect, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST15: DFS chown",
-	  dfs_test_chown, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST16: DFS stat mtime",
-	  dfs_test_mtime, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST17: multi-threads async IO",
-	  dfs_test_async_io_th, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST18: async IO",
-	  dfs_test_async_io, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST19: DFS readdir",
-	  dfs_test_readdir, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST20: dfs oclass hints",
-	  dfs_test_oclass_hints, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST21: dfs multiple pools",
-	  dfs_test_multiple_pools, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST22: dfs extended attributes",
-	  dfs_test_xattrs, test_case_teardown},
-	{ "DFS_UNIT_TEST23: dfs MWC container checker",
-	  dfs_test_checker, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST24: dfs MWC SB fix",
-	  dfs_test_fix_sb, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST25: dfs MWC root fix",
-	  dfs_test_relink_root, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST26: dfs MWC chunk size fix",
-	  dfs_test_fix_chunk_size, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST27: dfs pipeline find",
-	  dfs_test_pipeline_find, async_disable, test_case_teardown},
-	{ "DFS_UNIT_TEST28: dfs open/lookup flags",
-	  dfs_test_oflags, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST1: DFS mount / umount", dfs_test_mount, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST2: DFS container modes", dfs_test_modes, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST3: DFS lookup / lookup_rel", dfs_test_lookup, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST4: Simple Symlinks", dfs_test_syml, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST5: Symlinks with / without O_NOFOLLOW", dfs_test_syml_follow, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST6: multi-threads read shared file", dfs_test_read_shared_file, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST7: DFS lookupx", dfs_test_lookupx, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST8: DFS IO sync error code", dfs_test_io_error_code, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST9: DFS IO async error code", dfs_test_io_error_code, async_enable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST10: multi-threads mkdir same dir", dfs_test_mt_mkdir, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST11: Simple rename", dfs_test_rename, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST12: DFS API compat", dfs_test_compat, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST13: DFS l2g/g2l_all", dfs_test_handles, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST14: multi-threads connect to same container", dfs_test_mt_connect, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST15: DFS chown", dfs_test_chown, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST16: DFS stat mtime", dfs_test_mtime, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST17: multi-threads async IO", dfs_test_async_io_th, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST18: async IO", dfs_test_async_io, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST19: DFS readdir", dfs_test_readdir, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST20: dfs oclass hints", dfs_test_oclass_hints, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST21: dfs multiple pools", dfs_test_multiple_pools, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST22: dfs extended attributes", dfs_test_xattrs, test_case_teardown},
+    {"DFS_UNIT_TEST23: dfs MWC container checker", dfs_test_checker, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST24: dfs MWC SB fix", dfs_test_fix_sb, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST25: dfs MWC root fix", dfs_test_relink_root, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST26: dfs MWC chunk size fix", dfs_test_fix_chunk_size, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST27: dfs pipeline find", dfs_test_pipeline_find, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST28: dfs open/lookup flags", dfs_test_oflags, async_disable, test_case_teardown},
+    {"DFS_UNIT_TEST29: Symlinks with an absolute value", dfs_test_syml_abs, async_disable,
+     test_case_teardown},
 };
 
 static int

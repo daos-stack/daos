@@ -30,6 +30,8 @@ import "chk/faults.proto";
 service MgmtSvc {
 	// Join the server described by JoinReq to the system.
 	rpc Join(JoinReq) returns (JoinResp) {}
+	// Report what a server needs to decide whether to start an engine on boot.
+	rpc EnginePreflight(EnginePreflightReq) returns (EnginePreflightResp) {}
 	// ClusterEvent notify MS of a RAS event in the cluster.
 	rpc ClusterEvent(shared.ClusterEventReq) returns (shared.ClusterEventResp) {}
 	// LeaderQuery provides a mechanism for clients to discover
@@ -57,6 +59,16 @@ service MgmtSvc {
 	rpc PoolSetProp(PoolSetPropReq) returns (PoolSetPropResp) {}
 	// Get a DAOS pool property list.
 	rpc PoolGetProp(PoolGetPropReq) returns (PoolGetPropResp) {}
+	// Read the pool's CA bundle.
+	rpc PoolGetCA(PoolGetCAReq) returns (PoolGetCAResp) {}
+	// Append a CA certificate to the pool's CA bundle.
+	rpc PoolAddCA(PoolAddCAReq) returns (PoolAddCAResp) {}
+	// Remove one or all CA certificates from the pool's CA bundle.
+	rpc PoolRemoveCA(PoolRemoveCAReq) returns (PoolRemoveCAResp) {}
+	// Read the per-CN revocation watermarks for the pool.
+	rpc PoolGetCertWatermarks(PoolGetCertWatermarksReq) returns (PoolGetCertWatermarksResp) {}
+	// Advance the cert revocation watermark for a given CN.
+	rpc PoolRevokeClient(PoolRevokeClientReq) returns (PoolRevokeClientResp) {}
 	// Fetch the Access Control List for a DAOS pool.
 	rpc PoolGetACL(GetACLReq) returns (ACLResp) {}
 	// Overwrite the Access Control List for a DAOS pool with a new one.
@@ -87,6 +99,10 @@ service MgmtSvc {
 	rpc SystemStop(SystemStopReq) returns (SystemStopResp) {}
 	// Start DAOS system (restart data-plane instances)
 	rpc SystemStart(SystemStartReq) returns (SystemStartResp) {}
+	// Start engines on formatted hosts to form a new DAOS system
+	rpc SystemInitialize(SystemInitializeReq) returns (SystemInitializeResp) {}
+	// Start engines on formatted hosts to join an existing DAOS system
+	rpc SystemExtend(SystemExtendReq) returns (SystemExtendResp) {}
 	// Exclude DAOS ranks
 	rpc SystemExclude(SystemExcludeReq) returns (SystemExcludeResp) {}
 	// Drain or reintegrate DAOS ranks from all pools

@@ -49,6 +49,24 @@ cont2req(struct ds_cont_child *cont, bool vos_agg)
 	return vos_agg ? cont->sc_agg_req : cont->sc_ec_agg_req;
 }
 
+/*
+ * An excluded (DOWN/DOWNOUT) target may still be alive and hold stale shards.
+ * It must not run EC aggregation: it could become the "parity leader" for those
+ * stale shards, encode parity from stale replicas, and ask the peers (the new
+ * owners of the shards) to remove their replicas, which corrupts the real data.
+ */
+static bool
+cont_tgt_excluded(struct ds_cont_child *cont)
+{
+	if (!ds_pool_tgt_excluded(cont->sc_pool->spc_pool, dss_self_rank(),
+				  dss_get_module_info()->dmi_tgt_id))
+		return false;
+
+	D_DEBUG(DB_EPC, DF_CONT ": skip EC aggregation on excluded target.\n",
+		DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid));
+	return true;
+}
+
 int
 agg_rate_ctl(void *arg)
 {
@@ -214,6 +232,9 @@ cont_aggregate_runnable(struct ds_cont_child *cont, struct sched_request *req,
 		return false;
 	}
 
+	if (!vos_agg && cont_tgt_excluded(cont))
+		return false;
+
 	if (vos_agg) {
 		if (!cont->sc_vos_agg_active)
 			D_DEBUG(DB_EPC, DF_CONT": resume VOS aggregation after reintegration.\n",
@@ -366,6 +387,8 @@ cont_child_aggregate(struct ds_cont_child *cont, cont_aggregate_cb_t agg_cb,
 		return 0;
 
 	adjust_upper_bound(cont, param->ap_vos_agg, &epoch_max);
+	if (!param->ap_vos_agg && DAOS_FAIL_CHECK(DAOS_CONT_EC_AGG_EPOCH_MAX))
+		epoch_max = min(epoch_max, daos_fail_value_get());
 
 	if (epoch_min >= epoch_max) {
 		D_DEBUG(DB_EPC, "epoch min "DF_X64" >= max "DF_X64"\n", epoch_min, epoch_max);
@@ -668,6 +691,14 @@ cont_child_alloc_ref(void *co_uuid, unsigned int ksize, void *po_uuid,
 	if (cont == NULL)
 		return -DER_NOMEM;
 
+	/* What was written before is not known, e.g. after a restart: it is older than now, so EC
+	 * aggregation is not idle until its epoch passes this time. The same for what was written
+	 * without DTX: the write timestamp cache of the keys can be older than this container
+	 * child, it belongs to the xstream.
+	 */
+	cont->sc_ec_update_timestamp = d_hlc_get();
+	cont->sc_ec_nontx_timestamp  = cont->sc_ec_update_timestamp;
+
 	rc = ABT_mutex_create(&cont->sc_open_mutex);
 	if (rc != ABT_SUCCESS) {
 		rc = dss_abterr2der(rc);
@@ -734,6 +765,7 @@ cont_child_alloc_ref(void *co_uuid, unsigned int ksize, void *po_uuid,
 	D_INIT_LIST_HEAD(&cont->sc_dtx_cos_list);
 	D_INIT_LIST_HEAD(&cont->sc_dtx_coll_list);
 	D_INIT_LIST_HEAD(&cont->sc_dtx_batched_list);
+	D_INIT_LIST_HEAD(&cont->sc_dtx_resync_pending);
 
 	rc = cont_tgt_track_eph_init(cont);
 	if (rc != 0) {
@@ -767,6 +799,14 @@ cont_child_free_ref(struct daos_llink *llink)
 
 	D_DEBUG(DB_MD, DF_CONT": freeing\n",
 		DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid));
+
+	if (unlikely(!d_list_empty(&cont->sc_dtx_resync_pending))) {
+		struct dtx_resync_entry *dre;
+
+		while ((dre = d_list_pop_entry(&cont->sc_dtx_resync_pending,
+					       struct dtx_resync_entry, dre_link)) != NULL)
+			dtx_dre_release(dre);
+	}
 
 	cont_tgt_track_eph_fini(cont);
 	vos_cont_close(cont->sc_hdl);
@@ -964,11 +1004,11 @@ ds_cont_child_reset_ec_agg_eph_all(struct ds_pool_child *pool_child)
 
 #define WAIT_EC_PAUSE_MAX 600
 
-void
+int
 ds_cont_child_wait_ec_agg_pause(struct ds_pool_child *pool_child, int wait_timeout)
 {
 	uint64_t start_time = daos_wallclock_secs();
-	int      wait_intv  = 10;
+	int      wait_intv  = 1;
 	int      waited     = 0;
 
 	D_DEBUG(DB_MD, DF_UUID "[%d]: wait for pausing EC aggregation\n",
@@ -981,9 +1021,8 @@ ds_cont_child_wait_ec_agg_pause(struct ds_pool_child *pool_child, int wait_timeo
 		struct ds_cont_child *coc;
 		bool                  paused = true;
 
-		/* Wait for pausing aggregation
-		 * XXX: There is no global barrier so we always wait for at least 10 seconds to
-		 * lower the chance that remote targets are still running EC aggregation.
+		/* Wait for pausing aggregation on local targets, the global barrier is done by
+		 * the caller (rebuild).
 		 */
 		if (wait_intv > wait_timeout - waited)
 			wait_intv = wait_timeout - waited;
@@ -997,12 +1036,12 @@ ds_cont_child_wait_ec_agg_pause(struct ds_pool_child *pool_child, int wait_timeo
 			}
 		}
 		if (paused)
-			return;
+			return 0;
 
 		waited = daos_wallclock_secs() - start_time;
 		if (waited >= wait_timeout) {
 			D_WARN("can't pause EC aggregation after %d seconds\n", waited);
-			return; /* XXX what can I do? */
+			return -DER_TIMEDOUT;
 		}
 
 		if (waited % 60 == 0) {
@@ -1071,6 +1110,9 @@ cont_child_start(struct ds_pool_child *pool_child, const uuid_t co_uuid,
 		ds_cont_child_get(cont_child);
 		if (started)
 			*started = true;
+
+		vos_set_dtx_resync_version(cont_child->sc_hdl,
+					   pool_child->spc_pool->sp_dtx_resync_version, false);
 	}
 
 	if (!rc && cont_out != NULL) {
@@ -1629,22 +1671,6 @@ ds_cont_child_put(struct ds_cont_child *cont)
 	cont_child_put(tls->dt_cont_cache, cont);
 }
 
-static void
-ds_dtx_resync(void *arg)
-{
-	struct ds_cont_child *cont = arg;
-	int                   rc;
-
-	rc = dtx_resync(cont->sc_pool->spc_hdl, cont, cont->sc_pool->spc_map_version, false);
-	if (rc != 0)
-		D_WARN("Fail to resync some DTX(s) for the pool/cont " DF_UUID "/" DF_UUID
-		       " that may affect subsequent "
-		       "operations: rc = " DF_RC "\n",
-		       DP_UUID(cont->sc_pool_uuid), DP_UUID(cont->sc_uuid), DP_RC(rc));
-
-	ds_cont_child_put(cont);
-}
-
 int
 ds_cont_child_open_create(uuid_t pool_uuid, uuid_t cont_uuid, bool locked,
 			  struct ds_cont_child **cont)
@@ -1797,33 +1823,6 @@ ds_cont_local_open(uuid_t pool_uuid, uuid_t cont_hdl_uuid, uuid_t cont_uuid,
 
 	added = true;
 
-	/* It is possible to sync DTX status before destroy the CoS for close
-	 * the container. But that may be not enough. Because the server may
-	 * crashed before closing the container. Then the DTXs' status in the
-	 * CoS cache will be lost. So we need to re-sync the DTXs status when
-	 * open the container for the first time (not for cached open handle).
-	 *
-	 * On the other hand, even if we skip the DTX sync before destroy the
-	 * CoS cache when close the container, resync DTX when open container
-	 * is enough to guarantee related data records' visibility. That also
-	 * simplify the DTX logic.
-	 *
-	 * XXX: The logic is related with DAOS server re-intergration, but we
-	 *	do not support that currently. Then resync DTX when container
-	 *	open will be used as temporary solution for DTX related logic.
-	 *
-	 * We do not trigger dtx_resync() when start the server. Because:
-	 * 1. Currently, we do not support server re-integrate after restart.
-	 * 2. A server may has multiple pools and each pool may has multiple
-	 *    containers. These containers may not related with one another.
-	 *    Make all the DTXs resync together during the server start will
-	 *    cause the DTX resync time to be much longer than resync against
-	 *    single container just when use (open) it. On the other hand, if
-	 *    some servers are ready for dtx_resync, but others may not start
-	 *    yet, then the ready ones may have to wait or failed dtx_resync.
-	 *    Both cases are not expected.
-	 */
-
 	cont->sc_open++;
 	if (cont->sc_open > 1)
 		goto opened;
@@ -1844,13 +1843,6 @@ ds_cont_local_open(uuid_t pool_uuid, uuid_t cont_hdl_uuid, uuid_t cont_uuid,
 			  DP_UUID(cont_uuid), cont->sc_open);
 		cont->sc_open--;
 		D_GOTO(err_cont, rc);
-	}
-
-	ds_cont_child_get(cont);
-	rc = dss_ult_create(ds_dtx_resync, cont, DSS_XS_SELF, 0, 0, NULL);
-	if (rc != 0) {
-		ds_cont_child_put(cont);
-		D_GOTO(err_dtx, rc);
 	}
 
 	rc = ds_cont_csummer_init(cont);
@@ -2202,13 +2194,15 @@ cont_snap_update_one(void *vin)
 	struct ds_cont_child	*cont;
 	int			 rc;
 
-	/* The container should be exist on the system at this point, if non-exist on this target
-	 * it should be the case of reintegrate the container was destroyed ahead, so just
-	 * open_create the container here.
-	 */
-	rc = ds_cont_child_open_create(args->pool_uuid, args->cont_uuid, false, &cont);
-	if (rc != 0)
+	rc = ds_cont_child_lookup(args->pool_uuid, args->cont_uuid, &cont);
+	if (rc != 0) {
+		if (rc == -DER_CONT_NONEXIST || rc == -DER_CONT_DESTROYING) {
+			D_DEBUG(DB_MD, DF_CONT ": skip: " DF_RC "\n",
+				DP_CONT(args->pool_uuid, args->cont_uuid), DP_RC(rc));
+			rc = 0;
+		}
 		return rc;
+	}
 
 	if (args->snap_count == 0) {
 		if (cont->sc_snapshots != NULL) {
@@ -2839,19 +2833,24 @@ ds_cont_eph_report(struct ds_pool *pool)
 		}
 
 		/* if aggregation enabled, make sure to report ec_agg_eph at the start phase
-		 * when min_ec_agg_eph and cte_last_ec_agg_epoch are both zero.
+		 * when min_ec_agg_eph and cte_last_ec_agg_epoch are both zero. Also report a
+		 * zero min_ec_agg_eph after a target of this rank is reintegrated, so that the
+		 * leader knows some target waits for the boundary.
 		 */
 		if (min_ec_agg_eph == DAOS_EPOCH_MAX || min_stable_eph == DAOS_EPOCH_MAX ||
-		    (ec_eph->cte_last_ec_agg_epoch != 0 &&
+		    (min_ec_agg_eph != 0 && ec_eph->cte_last_ec_agg_epoch != 0 &&
 		     min_ec_agg_eph <= ec_eph->cte_last_ec_agg_epoch &&
 		     min_stable_eph <= ec_eph->cte_last_stable_epoch)) {
+			/* The EC aggregation epoch of a target can go back: a scan finds a replica
+			 * to be visited again below it, or a forced scan reports its ranges one by
+			 * one. Only the stable epoch is not expected to.
+			 */
 			if (min_ec_agg_eph > 0 && min_stable_eph > 0 &&
-			    (min_ec_agg_eph < ec_eph->cte_last_ec_agg_epoch ||
-			     min_stable_eph < ec_eph->cte_last_stable_epoch))
-				D_ERROR("ignore for now, min_ec_agg_eph " DF_X64 " < " DF_X64 ", "
-					"or min_stable_eph " DF_X64 " < " DF_X64 ", " DF_UUID "\n",
-					min_ec_agg_eph, ec_eph->cte_last_ec_agg_epoch,
+			    min_stable_eph < ec_eph->cte_last_stable_epoch)
+				D_ERROR("ignore for now, min_stable_eph " DF_X64 " < " DF_X64 ", "
+					"min_ec_agg_eph " DF_X64 "/" DF_X64 ", " DF_UUID "\n",
 					min_stable_eph, ec_eph->cte_last_stable_epoch,
+					min_ec_agg_eph, ec_eph->cte_last_ec_agg_epoch,
 					DP_UUID(ec_eph->cte_cont_uuid));
 			else
 				D_DEBUG(DB_MD,
@@ -2880,6 +2879,12 @@ ds_cont_eph_report(struct ds_pool *pool)
 				  rc, DF_CONT ": Failed to update EC agg report IV.",
 				  DP_CONT(pool->sp_uuid, ec_eph->cte_cont_uuid));
 		}
+
+		/* The IV update is handled locally without yield on the IV master (PS leader),
+		 * yield explicitly to not monopolize the xstream when there are many containers.
+		 */
+		if (cont_num % 10 == 0)
+			dss_sleep(0);
 	}
 	D_FREE(failed_tgts);
 
@@ -2975,4 +2980,11 @@ void
 ds_cont_ec_timestamp_update(struct ds_cont_child *cont)
 {
 	cont->sc_ec_update_timestamp = d_hlc_get();
+}
+
+void
+ds_cont_ec_nontx_timestamp_update(struct ds_cont_child *cont)
+{
+	cont->sc_ec_update_timestamp = d_hlc_get();
+	cont->sc_ec_nontx_timestamp  = cont->sc_ec_update_timestamp;
 }

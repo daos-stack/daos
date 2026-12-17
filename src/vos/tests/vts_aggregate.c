@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2019-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -14,6 +14,7 @@
 #include "vts_io.h"
 #include <vos_internal.h>
 #include <daos_srv/container.h>
+#include <daos_api.h>
 
 #define VERBOSE_MSG(...)			\
 {						\
@@ -1936,6 +1937,151 @@ aggregate_37(void **state)
 	cleanup();
 }
 
+struct agg_enum_arg {
+	daos_recx_t ea_recxs[32];
+	int         ea_nr;
+	int         ea_stop_at; /* stop (return 1) after this many entries */
+};
+
+static int
+agg_enum_cb(daos_handle_t ih, vos_iter_entry_t *entry, vos_iter_type_t type,
+	    vos_iter_param_t *param, void *cb_arg, unsigned int *acts)
+{
+	struct agg_enum_arg *ea = cb_arg;
+
+	assert_int_equal(type, VOS_ITER_RECX);
+	/* Mimic ds_obj_enum_pack(): buffer is full, leave this entry for the next batch */
+	if (ea->ea_stop_at > 0 && ea->ea_nr >= ea->ea_stop_at)
+		return 1;
+
+	assert_true(ea->ea_nr < ARRAY_SIZE(ea->ea_recxs));
+	ea->ea_recxs[ea->ea_nr++] = entry->ie_recx;
+	return 0;
+}
+
+static void
+agg_enum_visible(struct io_test_args *arg, daos_unit_oid_t oid, char *dkey, char *akey,
+		 daos_epoch_t epoch, struct vos_iter_anchors *anchors, struct agg_enum_arg *ea)
+{
+	vos_iter_param_t param = {0};
+	daos_key_t       dkey_iov, akey_iov;
+	int              rc;
+
+	d_iov_set(&dkey_iov, dkey, strlen(dkey));
+	d_iov_set(&akey_iov, akey, strlen(akey));
+
+	param.ip_hdl        = arg->ctx.tc_co_hdl;
+	param.ip_oid        = oid;
+	param.ip_dkey       = dkey_iov;
+	param.ip_akey       = akey_iov;
+	param.ip_epr.epr_lo = 0;
+	param.ip_epr.epr_hi = epoch;
+	param.ip_epc_expr   = VOS_IT_EPC_RR;
+	param.ip_flags      = VOS_IT_RECX_VISIBLE;
+
+	rc = vos_iterate(&param, VOS_ITER_RECX, false, anchors, agg_enum_cb, NULL, ea, NULL);
+	assert_true(rc >= 0);
+}
+
+/*
+ * Enumeration anchor vs. aggregation.  A recx enumeration (as used by rebuild
+ * migration) stops with the recx anchor pointing at the first unpacked visible
+ * extent.  Before the enumeration is resumed, aggregation (running above the
+ * enumeration epoch) splits the physical extent under the anchor at a merge
+ * window boundary, so the anchor extent now overlaps several visible extents.
+ * The resumed enumeration must continue from the lowest one, otherwise the
+ * extents between anchor.lo and the probed entry are silently lost.
+ */
+static void
+aggregate_38(void **state)
+{
+	struct io_test_args    *arg     = *state;
+	struct vos_iter_anchors anchors = {0};
+	struct agg_enum_arg     ea      = {0};
+	daos_unit_oid_t         oid;
+	daos_epoch_range_t      epr_a;
+	daos_recx_t             recx;
+	char                    dkey[UPDATE_DKEY_SIZE] = {0};
+	char                    akey[UPDATE_AKEY_SIZE] = {0};
+	const daos_epoch_t      enum_eph               = 10;
+	const uint64_t          total                  = 1000;
+	char                   *buf;
+	bool                    covered[1000];
+	uint64_t                i, lo, hi;
+	int                     rc;
+
+	FAULT_INJECTION_REQUIRED();
+
+	oid = dts_unit_oid_gen(0, 0);
+	dts_key_gen(dkey, UPDATE_DKEY_SIZE, UPDATE_DKEY);
+	dts_key_gen(akey, UPDATE_AKEY_SIZE, UPDATE_AKEY);
+
+	D_ALLOC(buf, total);
+	assert_non_null(buf);
+
+	/* P: [0, 1000) @1 */
+	recx.rx_idx = 0;
+	recx.rx_nr  = total;
+	update_value(arg, oid, 1, 0, dkey, akey, DAOS_IOD_ARRAY, 1, &recx, buf);
+	/* Q: [0, 100) @2, so P's first visible fragment starts at 100 */
+	recx.rx_idx = 0;
+	recx.rx_nr  = 100;
+	update_value(arg, oid, 2, 0, dkey, akey, DAOS_IOD_ARRAY, 1, &recx, buf);
+	/* W: [600, 700) @20, above the enumeration epoch, splits P for aggregation only */
+	recx.rx_idx = 600;
+	recx.rx_nr  = 100;
+	update_value(arg, oid, 20, 0, dkey, akey, DAOS_IOD_ARRAY, 1, &recx, buf);
+
+	/* Batch 1 at epoch 10: pack [0,100)@2, stop with anchor on [100,1000)@1 */
+	ea.ea_stop_at = 1;
+	agg_enum_visible(arg, oid, dkey, akey, enum_eph, &anchors, &ea);
+	assert_int_equal(ea.ea_nr, 1);
+	assert_int_equal(ea.ea_recxs[0].rx_idx, 0);
+	assert_int_equal(ea.ea_recxs[0].rx_nr, 100);
+	assert_false(daos_anchor_is_eof(&anchors.ia_ev));
+
+	/*
+	 * Aggregate [0, 20] with a tiny merge window so that the window is flushed
+	 * at every visible fragment boundary; P is truncated into [100,600)@1 and
+	 * [600,1000)@1 (later [700,1000)@1), i.e. the anchor extent [100,1000) now
+	 * overlaps two visible extents at epoch 10.
+	 */
+	epr_a.epr_lo = 0;
+	epr_a.epr_hi = 20;
+	daos_fail_loc_set(DAOS_VOS_AGG_MW_THRESH | DAOS_FAIL_ALWAYS);
+	daos_fail_value_set(300);
+	rc = vos_aggregate(arg->ctx.tc_co_hdl, &epr_a, NULL, NULL, 0);
+	assert_rc_equal(rc, 0);
+	daos_fail_loc_set(0);
+
+	/* Batch 2: resume with the anchors left by batch 1 */
+	ea.ea_stop_at = 0;
+	agg_enum_visible(arg, oid, dkey, akey, enum_eph, &anchors, &ea);
+	assert_true(daos_anchor_is_eof(&anchors.ia_ev));
+
+	/* Everything visible at epoch 10 ([0,600) and [700,1000)) must have been listed */
+	memset(covered, 0, sizeof(covered));
+	for (i = 0; i < ea.ea_nr; i++) {
+		lo = ea.ea_recxs[i].rx_idx;
+		hi = lo + ea.ea_recxs[i].rx_nr;
+		print_message("listed recx [" DF_U64 ", " DF_U64 ")\n", lo, hi);
+		assert_true(hi <= total);
+		for (; lo < hi; lo++)
+			covered[lo] = true;
+	}
+	for (i = 0; i < total; i++) {
+		if (i >= 600 && i < 700)
+			continue;
+		if (!covered[i])
+			fail_msg("record " DF_U64 " visible at epoch " DF_U64
+				 " was lost by the resumed enumeration",
+				 i, enum_eph);
+	}
+
+	D_FREE(buf);
+	cleanup();
+}
+
 static void
 print_space_info(vos_pool_info_t *pi, char *desc)
 {
@@ -2976,6 +3122,355 @@ aggregate_35(void **state)
 	assert_int_equal(feats & INIT_FEATS, INIT_FEATS);
 }
 
+#define BIO_COPY_ULT_NR   4 /* one for the retry of a copy, three concurrent ones */
+#define BIO_COPY_EXT_NR   (BIO_COPY_ULT_NR * 2)
+#define BIO_COPY_SIZE     (8UL << 20) /* a whole DMA chunk */
+#define BIO_COPY_HOLD_MAX 1024
+#define BIO_COPY_WAIT_SEC 10
+#define BIO_COPY_LOAD_US  500000 /* simulated load of the source, longer than a real one here */
+#define BIO_COPY_LAG_US   100000 /* a copy starts this long after the previous one */
+
+struct bio_copy_ult_arg {
+	struct bio_io_context *ca_ioctxt;
+	struct umem_instance  *ca_umem;
+	bio_addr_t             ca_src;
+	bio_addr_t             ca_dst;
+	bool                   ca_done;
+	int                    ca_rc;
+};
+
+struct bio_copy_tst {
+	struct bio_io_context  *ct_ioctxt;
+	struct umem_instance   *ct_umem;
+	ABT_pool                ct_abt_pool;
+	/* IODs holding a DMA chunk each */
+	struct bio_desc       **ct_holders;
+	int                     ct_hold_nr;
+	/* The copies */
+	struct bio_copy_ult_arg ct_ca[BIO_COPY_ULT_NR];
+	ABT_thread              ct_ults[BIO_COPY_ULT_NR];
+	int                     ct_ult_nr;
+	bio_addr_t              ct_addrs[BIO_COPY_EXT_NR];
+	/* Errors, checked once everything is cleaned up */
+	int                     ct_failed;
+};
+
+static void
+bio_copy_ult(void *data)
+{
+	struct bio_copy_ult_arg *ca = data;
+	struct bio_copy_desc    *desc;
+	struct bio_sglist        bsgl_src;
+	struct bio_sglist        bsgl_dst;
+	int                      rc;
+
+	rc = bio_sgl_init(&bsgl_src, 1);
+	D_ASSERT(rc == 0);
+	rc = bio_sgl_init(&bsgl_dst, 1);
+	D_ASSERT(rc == 0);
+	bio_iov_set(&bsgl_src.bs_iovs[0], ca->ca_src, BIO_COPY_SIZE);
+	bio_iov_set(&bsgl_dst.bs_iovs[0], ca->ca_dst, BIO_COPY_SIZE);
+	bsgl_src.bs_nr_out = 1;
+	bsgl_dst.bs_nr_out = 1;
+
+	rc = bio_copy_prep(ca->ca_ioctxt, ca->ca_umem, &bsgl_src, &bsgl_dst, &desc);
+	/* Got both buffers, that's all the test needs: don't write the destination */
+	if (rc == 0)
+		bio_copy_post(desc, -DER_CANCELED);
+
+	bio_sgl_fini(&bsgl_src);
+	bio_sgl_fini(&bsgl_dst);
+	ca->ca_rc   = rc;
+	ca->ca_done = true;
+}
+
+/* Hold a DMA chunk without waiting, returns -DER_AGAIN when there is none */
+static int
+bio_copy_hold(struct bio_copy_tst *tst)
+{
+	struct bio_desc   *biod;
+	struct bio_sglist *bsgl;
+	int                rc;
+
+	if (tst->ct_hold_nr >= BIO_COPY_HOLD_MAX)
+		return -DER_OVERFLOW;
+
+	biod = bio_iod_alloc(tst->ct_ioctxt, tst->ct_umem, 1, BIO_IOD_TYPE_UPDATE);
+	if (biod == NULL)
+		return -DER_NOMEM;
+
+	bsgl = bio_iod_sgl(biod, 0);
+	rc   = bio_sgl_init(bsgl, 1);
+	if (rc == 0) {
+		bio_iov_set(&bsgl->bs_iovs[0], tst->ct_addrs[0], BIO_COPY_SIZE);
+		bsgl->bs_nr_out = 1;
+		rc              = bio_iod_try_prep(biod, BIO_CHK_TYPE_LOCAL, NULL, 0);
+	}
+	if (rc != 0) {
+		bio_iod_free(biod);
+		return rc;
+	}
+	tst->ct_holders[tst->ct_hold_nr++] = biod;
+	return 0;
+}
+
+/* Release @nr held DMA chunks, which wakes up the IOD waiting for DMA buffer */
+static void
+bio_copy_release(struct bio_copy_tst *tst, int nr)
+{
+	int rc;
+
+	while (nr-- > 0 && tst->ct_hold_nr > 0) {
+		tst->ct_hold_nr--;
+		rc = bio_iod_post(tst->ct_holders[tst->ct_hold_nr], -DER_CANCELED);
+		if (rc != -DER_CANCELED) {
+			print_message("release DMA chunk: " DF_RC "\n", DP_RC(rc));
+			tst->ct_failed++;
+		}
+		bio_iod_free(tst->ct_holders[tst->ct_hold_nr]);
+	}
+}
+
+static int
+bio_copy_start(struct bio_copy_tst *tst)
+{
+	int idx = tst->ct_ult_nr;
+	int rc;
+
+	D_ASSERT(idx < BIO_COPY_ULT_NR);
+	tst->ct_ca[idx].ca_ioctxt = tst->ct_ioctxt;
+	tst->ct_ca[idx].ca_umem   = tst->ct_umem;
+	tst->ct_ca[idx].ca_src    = tst->ct_addrs[idx * 2];
+	tst->ct_ca[idx].ca_dst    = tst->ct_addrs[idx * 2 + 1];
+	rc = ABT_thread_create(tst->ct_abt_pool, bio_copy_ult, &tst->ct_ca[idx],
+			       ABT_THREAD_ATTR_NULL, &tst->ct_ults[idx]);
+	if (rc != ABT_SUCCESS) {
+		print_message("create copy ULT %d: %d\n", idx, rc);
+		tst->ct_failed++;
+		return rc;
+	}
+	tst->ct_ult_nr++;
+	return 0;
+}
+
+/* Run the copies [@first, @first + @nr) for at most @msec, returns how many completed */
+static int
+copy_tst_run(struct bio_copy_tst *tst, int first, int nr, uint64_t msec)
+{
+	uint64_t start = daos_getmtime_coarse();
+	int      done_nr, i;
+
+	do {
+		ABT_thread_yield();
+		for (i = first, done_nr = 0; i < first + nr; i++)
+			done_nr += tst->ct_ca[i].ca_done ? 1 : 0;
+		if (done_nr == nr)
+			break;
+		usleep(1000);
+	} while (daos_getmtime_coarse() < start + msec);
+
+	return done_nr;
+}
+
+/*
+ * A copy needs a DMA chunk for the destination and one for the source. With a single chunk
+ * available it gets the buffer of the destination only: it must release it and wait, then get
+ * both buffers once a second chunk is available.
+ */
+static void
+bio_copy_tst_retry(struct bio_copy_tst *tst)
+{
+	int done_nr, rc;
+
+	bio_copy_release(tst, 1);
+	if (bio_copy_start(tst) != 0)
+		return;
+
+	done_nr = copy_tst_run(tst, 0, 1, 200);
+	print_message("copy with one DMA chunk: %s\n", done_nr ? "completed" : "waiting");
+	if (done_nr != 0) {
+		tst->ct_failed++;
+		return;
+	}
+
+	/* The copy waits without any buffer: the chunk is available to another IOD */
+	rc = bio_copy_hold(tst);
+	print_message("hold the DMA chunk while the copy waits: " DF_RC "\n", DP_RC(rc));
+	if (rc != 0)
+		tst->ct_failed++;
+	else
+		bio_copy_release(tst, 1);
+
+	bio_copy_release(tst, 1);
+	done_nr = copy_tst_run(tst, 0, 1, BIO_COPY_WAIT_SEC * 1000);
+	print_message("copy with two DMA chunks: %s\n", done_nr ? "completed" : "waiting");
+	if (done_nr != 1)
+		tst->ct_failed++;
+}
+
+/*
+ * Two chunks are available, enough for one copy at a time, and three copies are started one
+ * after the other. They only depend on each other, so they must all complete while the test
+ * holds the other chunks:
+ * - if two copies keep the buffer of the source while waiting for the buffer of the destination,
+ *   none of them ever completes (deadlock);
+ * - if a copy releases its buffer to wait and the buffer is taken as first buffer by the next
+ *   copy, while another copy is still loading its source, they can go on like this forever
+ *   (livelock).
+ */
+static void
+bio_copy_tst_concurrent(struct bio_copy_tst *tst)
+{
+	int first = tst->ct_ult_nr;
+	int nr    = BIO_COPY_ULT_NR - first;
+	int done_nr, i;
+
+	/* When a copy is done loading its source, the next one is still loading */
+	daos_fail_value_set(BIO_COPY_LOAD_US);
+	daos_fail_loc_set(DAOS_NVME_COPY_YIELD | DAOS_FAIL_ALWAYS);
+	for (i = 0; i < nr; i++) {
+		if (bio_copy_start(tst) != 0)
+			return;
+		ABT_thread_yield();
+		usleep(BIO_COPY_LAG_US);
+	}
+
+	done_nr = copy_tst_run(tst, first, nr, BIO_COPY_WAIT_SEC * 1000);
+	print_message("%d of %d copies completed while the other DMA chunks are held\n", done_nr,
+		      nr);
+	if (done_nr != nr)
+		tst->ct_failed++;
+}
+
+/*
+ * Concurrent bio_copy_prep() (VOS aggregation of different containers on the same xstream) must
+ * make progress when the DMA buffer is short and can't grow: all the DMA chunks but the ones
+ * the copies are supposed to use are held by the test.
+ */
+static void
+aggregate_39(void **state)
+{
+	struct io_test_args   *arg = *state;
+	struct vos_pool       *pool;
+	struct bio_copy_tst   *tst;
+	vos_pool_info_t        pool_info;
+	struct vos_pool_space *vps = &pool_info.pif_space;
+	struct bio_sglist     *bsgl;
+	ABT_xstream            xstream;
+	daos_handle_t          iohs[BIO_COPY_EXT_NR];
+	daos_unit_oid_t        oid;
+	char                   dkey[UPDATE_DKEY_SIZE] = {0};
+	char                   akeys[BIO_COPY_EXT_NR][UPDATE_AKEY_SIZE];
+	daos_key_t             dkey_iov;
+	daos_iod_t             iod;
+	daos_recx_t            recx;
+	int                    ioh_nr = 0;
+	int                    rc, i, failed;
+
+	/* The copies don't interleave without DAOS_NVME_COPY_YIELD */
+	FAULT_INJECTION_REQUIRED();
+
+	rc = vos_pool_query(arg->ctx.tc_po_hdl, &pool_info);
+	assert_rc_equal(rc, 0);
+	if (NVME_TOTAL(vps) == 0) {
+		print_message("NVMe isn't enabled, skip test\n");
+		skip();
+	}
+
+	D_ALLOC_PTR(tst);
+	assert_non_null(tst);
+	D_ALLOC_ARRAY(tst->ct_holders, BIO_COPY_HOLD_MAX);
+	assert_non_null(tst->ct_holders);
+	pool           = vos_hdl2pool(arg->ctx.tc_po_hdl);
+	tst->ct_ioctxt = vos_data_ioctxt(pool);
+	tst->ct_umem   = vos_pool2umm(pool);
+
+	/* Nothing below asserts before the cleanup: the ULTs use what is set up here */
+	rc = ABT_xstream_self(&xstream);
+	if (rc == ABT_SUCCESS)
+		rc = ABT_xstream_get_main_pools(xstream, 1, &tst->ct_abt_pool);
+	if (rc != ABT_SUCCESS) {
+		print_message("get the ABT pool: %d\n", rc);
+		tst->ct_failed++;
+		goto out;
+	}
+
+	/* Reserve the NVMe extents used as source and destination of the copies */
+	oid = dts_unit_oid_gen(0, 0);
+	dts_key_gen(dkey, UPDATE_DKEY_SIZE, UPDATE_DKEY);
+	d_iov_set(&dkey_iov, dkey, strlen(dkey));
+	recx.rx_idx = 0;
+	recx.rx_nr  = BIO_COPY_SIZE;
+	for (i = 0; i < BIO_COPY_EXT_NR; i++) {
+		memset(&iod, 0, sizeof(iod));
+		memset(akeys[i], 0, UPDATE_AKEY_SIZE);
+		dts_key_gen(akeys[i], UPDATE_AKEY_SIZE, UPDATE_AKEY);
+		d_iov_set(&iod.iod_name, akeys[i], strlen(akeys[i]));
+		iod.iod_type  = DAOS_IOD_ARRAY;
+		iod.iod_size  = 1;
+		iod.iod_nr    = 1;
+		iod.iod_recxs = &recx;
+
+		rc = vos_update_begin(arg->ctx.tc_co_hdl, oid, i + 1, 0, &dkey_iov, 1, &iod, NULL,
+				      0, &iohs[i], NULL);
+		if (rc != 0) {
+			print_message("reserve extent %d: " DF_RC "\n", i, DP_RC(rc));
+			tst->ct_failed++;
+			goto out;
+		}
+		ioh_nr++;
+		bsgl = vos_iod_sgl_at(iohs[i], 0);
+		if (bsgl == NULL || bsgl->bs_nr_out != 1 ||
+		    bio_iov2media(&bsgl->bs_iovs[0]) != DAOS_MEDIA_NVME) {
+			print_message("extent %d isn't a single NVMe extent\n", i);
+			tst->ct_failed++;
+			goto out;
+		}
+		tst->ct_addrs[i] = bsgl->bs_iovs[0].bi_addr;
+	}
+
+	/* Hold all the DMA chunks */
+	do {
+		rc = bio_copy_hold(tst);
+	} while (rc == 0);
+	print_message("%d DMA chunks held: " DF_RC "\n", tst->ct_hold_nr, DP_RC(rc));
+	if (rc != -DER_AGAIN || tst->ct_hold_nr < 3) {
+		tst->ct_failed++;
+		goto out;
+	}
+
+	bio_copy_tst_retry(tst);
+	if (tst->ct_failed == 0)
+		bio_copy_tst_concurrent(tst);
+out:
+	/* Release the held chunks, which also unblocks the copies which didn't complete */
+	bio_copy_release(tst, tst->ct_hold_nr);
+
+	for (i = 0; i < tst->ct_ult_nr; i++) {
+		rc = ABT_thread_free(&tst->ct_ults[i]);
+		if (rc != ABT_SUCCESS || tst->ct_ca[i].ca_rc != 0) {
+			print_message("copy %d: join rc %d, " DF_RC "\n", i, rc,
+				      DP_RC(tst->ct_ca[i].ca_rc));
+			tst->ct_failed++;
+		}
+	}
+	daos_fail_loc_set(0);
+	daos_fail_value_set(0);
+
+	for (i = 0; i < ioh_nr; i++) {
+		rc = vos_update_end(iohs[i], 0, &dkey_iov, -DER_CANCELED, NULL, NULL);
+		if (rc != -DER_CANCELED) {
+			print_message("release extent %d: " DF_RC "\n", i, DP_RC(rc));
+			tst->ct_failed++;
+		}
+	}
+
+	failed = tst->ct_failed;
+	D_FREE(tst->ct_holders);
+	D_FREE(tst);
+	assert_int_equal(failed, 0);
+}
+
 static int
 agg_tst_teardown(void **state)
 {
@@ -3054,6 +3549,8 @@ static const struct CMUnitTest aggregate_tests[] = {
     {"VOS435: Test aggregation timestamp functions", aggregate_35, NULL, NULL},
     {"VOS436: Aggregate SV, multiple objects, flat dkeys", aggregate_36, NULL, agg_tst_teardown},
     {"VOS437: Aggregate EV, multiple objects, flat dkeys", aggregate_37, NULL, agg_tst_teardown},
+    {"VOS438: Enumeration anchor across aggregation split", aggregate_38, NULL, agg_tst_teardown},
+    {"VOS439: Concurrent copies with DMA buffer shortage", aggregate_39, NULL, agg_tst_teardown},
 };
 
 int

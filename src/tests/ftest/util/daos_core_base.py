@@ -6,7 +6,6 @@
 """
 
 import os
-import shutil
 
 from apricot import TestWithServers
 from cmocka_utils import CmockaUtils, get_cmocka_command
@@ -83,6 +82,7 @@ class DaosCoreBase(TestWithServers):
         cmocka_utils = CmockaUtils(
             self.hostlist_clients, self.subtest_name, self.outputdir, self.test_dir, self.log)
         daos_test_env = cmocka_utils.get_cmocka_env()
+        daos_test_env["CMOCKA_TEST_ABORT"] = "1"
         daos_test_env["D_LOG_FILE"] = get_log_file(self.client_log)
         daos_test_env["D_LOG_MASK"] = self.get_test_param("test_log_mask", "DEBUG")
         daos_test_env["DD_MASK"] = "mgmt,io,md,epc,rebuild,test"
@@ -112,13 +112,3 @@ class DaosCoreBase(TestWithServers):
                         rank, ["Stopped", "Excluded"])
 
         cmocka_utils.run_cmocka_test(self, job)
-
-        try:
-            tmp_log_path = "/tmp/suite_dmg.log"
-            log_path = os.path.join(self.outputdir, f"{self.subtest_name}_dmg.log")
-            shutil.move(tmp_log_path, log_path)
-        except FileNotFoundError:
-            # if dmg wasn't called, there will not be a dmg log file
-            self.log.info("dmg log file not found")
-        except IOError as error:
-            self.log.error("unable to move dmg log: %s", error)

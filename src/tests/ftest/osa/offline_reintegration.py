@@ -6,7 +6,6 @@
 """
 from nvme_utils import ServerFillUp
 from osa_utils import OSAUtils
-from test_utils_pool import add_pool
 from write_host_file import write_host_file
 
 
@@ -60,7 +59,7 @@ class OSAOfflineReintegration(OSAUtils, ServerFillUp):
             oclass = self.ior_cmd.dfs_oclass.value
         self.log.info("==> Creating %s pools with oclass: %s", num_pool, oclass)
         for index in range(0, num_pool):
-            pools.append(add_pool(self, connect=False))
+            pools.append(self.get_pool(connect=False))
             self.pool = pools[-1]
             self.pool.set_property("reclaim", "disabled")
             test_seq = self.ior_test_sequence[0]
@@ -160,12 +159,13 @@ class OSAOfflineReintegration(OSAUtils, ServerFillUp):
                 free_space_after_reintegration = self.pool.get_total_free_space(refresh=True)
                 pver_reint = self.pool.get_version(True)
                 self.log.info("Pool Version after reintegrate %d", pver_reint)
-                if not pver_reint > pver_exclude:
-                    self.fail(f"Pool version after reintegrate: {pver_reint} !> {pver_exclude}")
-                if not free_space_after_reintegration > free_space_after_exclude:
-                    self.fail(
-                        "Expected free space after reintegrate: "
-                        f"{free_space_after_reintegration} !> {free_space_after_exclude}")
+                self.assertGreater(
+                    pver_reint, pver_exclude,
+                    f"Pool version after reintegrate: {pver_reint} !> {pver_exclude}")
+                self.assertGreater(
+                    free_space_after_reintegration, free_space_after_exclude,
+                    f"Expected free space after reintegrate: {free_space_after_reintegration} "
+                    f"!> {free_space_after_exclude}")
 
             display_string = f"{str(self.pool)} space at the End"
             self.pool.display_pool_daos_space(display_string)

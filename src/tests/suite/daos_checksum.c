@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2019-2023 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -346,8 +347,8 @@ checksum_disabled(void **state)
 	daos_oclass_id_t	 oc = dts_csum_oc;
 	int			 rc;
 
-	if (csum_ec_enabled() && !test_runable(*state, csum_ec_grp_size()))
-		skip();
+	if (csum_ec_enabled())
+		test_runnable_or_skip(*state, csum_ec_grp_size());
 
 	/**
 	 * Setup
@@ -388,8 +389,8 @@ io_with_server_side_verify(void **state)
 
 	FAULT_INJECTION_REQUIRED();
 
-	if (csum_ec_enabled() && !test_runable(*state, csum_ec_grp_size()))
-		skip();
+	if (csum_ec_enabled())
+		test_runnable_or_skip(*state, csum_ec_grp_size());
 
 	/**
 	 * Setup
@@ -491,8 +492,8 @@ test_fetch_array(void **state)
 
 	FAULT_INJECTION_REQUIRED();
 
-	if (csum_ec_enabled() && !test_runable(*state, csum_ec_grp_size()))
-		skip();
+	if (csum_ec_enabled())
+		test_runnable_or_skip(*state, csum_ec_grp_size());
 
 	/**
 	 * Setup
@@ -577,7 +578,7 @@ test_fetch_array(void **state)
 		node_nr = 2;
 		oc = OC_RP_2GX;
 	}
-	if (test_runable(*state, node_nr)) {
+	if (test_runnable(*state, node_nr)) {
 		/** 5. Replicated object with corruption */
 		cleanup_cont_obj(&ctx);
 		setup_cont_obj(&ctx, dts_csum_prop_type, false, 1024 * 8, oc);
@@ -1309,8 +1310,8 @@ single_value(void **state)
 {
 	FAULT_INJECTION_REQUIRED();
 
-	if (csum_ec_enabled() && !test_runable(*state, csum_ec_grp_size()))
-		skip();
+	if (csum_ec_enabled())
+		test_runnable_or_skip(*state, csum_ec_grp_size());
 
 	print_message("test small single-value\n");
 	single_value_test(state, false);
@@ -1327,8 +1328,8 @@ dtx_with_csum(void **state)
 	daos_oclass_id_t	 oc = dts_csum_oc;
 	int			 rc;
 
-	if (csum_ec_enabled() && !test_runable(arg, csum_ec_grp_size()))
-		skip();
+	if (csum_ec_enabled())
+		test_runnable_or_skip(arg, csum_ec_grp_size());
 
 	setup_from_test_args(&ctx, arg);
 	setup_simple_data(&ctx);
@@ -1796,8 +1797,7 @@ rebuild_test(void **state, int chunksize, int data_len_bytes, int iod_type)
 	d_rank_list_t		*affected_engines = NULL;
 	int			 rc;
 
-	if (!test_runable(*state, 3))
-		skip();
+	test_runnable_or_skip(*state, 3);
 
 	setup_from_test_args(&ctx, *state);
 	setup_cont_obj(&ctx, DAOS_PROP_CO_CSUM_CRC64, false, chunksize,
@@ -1832,8 +1832,8 @@ rebuild_test(void **state, int chunksize, int data_len_bytes, int iod_type)
 	rank_to_exclude = layout1->ol_shards[0]->os_shard_loc[0].sd_rank;
 	print_message("Excluding rank %d\n", rank_to_exclude);
 	disabled_nr = disabled_targets(arg, NULL /* affected_engines */);
-	rc = dmg_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group,
-			      layout1->ol_shards[0]->os_shard_loc[0].sd_rank, -1);
+	rc          = ctl_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group,
+				       layout1->ol_shards[0]->os_shard_loc[0].sd_rank, -1);
 	assert_success(rc);
 	after_disabled_nr = disabled_targets(arg, &affected_engines);
 	assert_true(disabled_nr < after_disabled_nr);
@@ -1869,8 +1869,8 @@ rebuild_test(void **state, int chunksize, int data_len_bytes, int iod_type)
 	daos_fail_loc_reset();
 	daos_fail_num_set(0);
 
-	rc = dmg_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group,
-				  rank_to_exclude, -1);
+	rc = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank_to_exclude,
+				  -1);
 	assert_success(rc);
 	after_disabled_nr = disabled_targets(arg, NULL);
 	assert_int_equal(disabled_nr, after_disabled_nr);
@@ -2524,9 +2524,7 @@ ec_chunk_plus_one(void **state)
 {
 	const uint32_t ec_chunk_plus_one = 1024 * 1024 + 1;
 
-	if (!test_runable(*state, 3))
-		skip();
-
+	test_runnable_or_skip(*state, 3);
 
 	ARRAY_UPDATE_FETCH_TESTCASE(state, {
 		.oclass = OC_EC_2P1G1,
@@ -2546,8 +2544,7 @@ ec_two_chunk_plus_one(void **state)
 {
 	const uint32_t ec_chunk_plus_one = 2 * 1024 * 1024 + 1;
 
-	if (!test_runable(*state, 3))
-		skip();
+	test_runnable_or_skip(*state, 3);
 
 	ARRAY_UPDATE_FETCH_TESTCASE(state, {
 		.oclass = OC_EC_2P1G1,
@@ -2569,17 +2566,16 @@ basic_scrubbing_test(void **state, char *scrub_freq)
 	daos_oclass_id_t	 oc = dts_csum_oc;
 	int			 rc;
 
-	if (csum_ec_enabled() && !test_runable(*state, csum_ec_grp_size()))
-		skip();
+	if (csum_ec_enabled())
+		test_runnable_or_skip(*state, csum_ec_grp_size());
 
 	/**
 	 * Setup
 	 */
 	setup_from_test_args(&ctx, (test_arg_t *)*state);
-	rc = dmg_pool_set_prop(dmg_config_file, "scrub", "timed",
-			       ctx.test_arg->pool.pool_uuid);
+	rc = ctl_pool_set_prop(dmg_config_file, "scrub", "timed", ctx.test_arg->pool.pool_uuid);
 	assert_success(rc);
-	rc = dmg_pool_set_prop(dmg_config_file, "scrub_freq", scrub_freq,
+	rc = ctl_pool_set_prop(dmg_config_file, "scrub_freq", scrub_freq,
 			       ctx.test_arg->pool.pool_uuid);
 	assert_success(rc);
 
@@ -2638,8 +2634,8 @@ multiple_ec_singv_csum(void **state)
 
 	FAULT_INJECTION_REQUIRED();
 
-	if (csum_ec_enabled() && !test_runable(arg, csum_ec_grp_size()))
-		skip();
+	if (csum_ec_enabled())
+		test_runnable_or_skip(arg, csum_ec_grp_size());
 
 	setup_from_test_args(&ctx, *state);
 	setup_cont_obj(&ctx, dts_csum_prop_type, true, 0, oc);
@@ -2715,8 +2711,8 @@ multiple_ec_singv_csum_with_iod_size_0(void **state)
 	size_t               len[3];
 	int                  i, rc;
 
-	if (csum_ec_enabled() && !test_runable(arg, csum_ec_grp_size()))
-		skip();
+	if (csum_ec_enabled())
+		test_runnable_or_skip(arg, csum_ec_grp_size());
 
 	setup_from_test_args(&ctx, *state);
 	setup_cont_obj(&ctx, dts_csum_prop_type, true, 0, oc);

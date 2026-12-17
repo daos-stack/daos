@@ -45,10 +45,8 @@ int
 int ds_cont_filter(uuid_t pool_uuid, daos_pool_cont_filter_t *filt,
 		   struct daos_pool_cont_info2 **conts, uint64_t *ncont);
 int ds_cont_upgrade(uuid_t pool_uuid, struct cont_svc *svc);
-int ds_cont_tgt_close(uuid_t pool_uuid, uuid_t hdl_uuid);
-int ds_cont_tgt_open(uuid_t pool_uuid, uuid_t cont_hdl_uuid,
-		     uuid_t cont_uuid, uint64_t flags, uint64_t sec_capas,
-		     uint32_t status_pm_ver);
+int
+ds_cont_tgt_close(uuid_t pool_uuid, uuid_t hdl_uuid);
 int
 ds_cont_srv_open(uuid_t pool_uuid, uuid_t cont_hdl_uuid);
 void
@@ -85,8 +83,8 @@ struct ds_cont_child {
 	    sc_ec_agg_active : 1,
 	    /* flag of CONT_CAPA_READ_DATA/_WRITE_DATA disabled */
 	    sc_rw_disabled : 1, sc_scrubbing : 1, sc_rebuilding : 1,
-	    /* flag of sc_ec_agg_eph_boundary valid */
-	    sc_ec_agg_eph_valid : 1;
+	    sc_ec_agg_eph_valid : 1 /* flag of sc_ec_agg_eph_boundary valid */, sc_dtx_indexed : 1,
+	    sc_resync_pending : 1;
 	/* Tracks the schedule request for aggregation ULT */
 	struct sched_request	*sc_agg_req;
 
@@ -138,9 +136,15 @@ struct ds_cont_child {
 	uint64_t		*sc_query_stable_eph;
 	/**
 	 * Timestamp of last EC update, which is used by aggregation to check
-	 * if it needs to do EC aggregate.
+	 * if it needs to do EC aggregate. In memory only, starts as the time
+	 * the container child was created.
 	 */
 	uint64_t		sc_ec_update_timestamp;
+	/* Timestamp of the last EC update without DTX (migration), it is not seen by the write
+	 * timestamp cache of the keys. In memory only, starts as the time the container child
+	 * was created.
+	 */
+	uint64_t                 sc_ec_nontx_timestamp;
 
 	/* The objects with committable DTXs in DRAM. */
 	daos_handle_t		 sc_dtx_cos_hdl;
@@ -155,6 +159,16 @@ struct ds_cont_child {
 	/* the pool map version of updating DAOS_PROP_CO_STATUS prop */
 	uint32_t		 sc_status_pm_ver;
 	int                      sc_ec_agg_updates;
+	/* The cache for local stable epoch, stop refreshing if >= the latest rebuild epoch. */
+	daos_epoch_t             sc_local_stable_epoch;
+	/* Last timestamp for delay rebuild operations because of old LSE or rebuild epoch. */
+	uint64_t                 sc_rebuild_delay_ts;
+
+	/*
+	 * If DTX resync logic cannot commit the DTX, then it will be added into the list.
+	 * And then batched commit logic will commit them sometime later.
+	 */
+	d_list_t                 sc_dtx_resync_pending;
 };
 
 struct agg_param {
@@ -228,7 +242,7 @@ ds_cont_child_destroy(uuid_t pool_uuid, uuid_t cont_uuid);
 
 void
 ds_cont_child_reset_ec_agg_eph_all(struct ds_pool_child *pool_child);
-void
+int
      ds_cont_child_wait_ec_agg_pause(struct ds_pool_child *pool_child, int wait_timeout);
 
 /** initialize a csummer based on container properties. Will retrieve the
@@ -297,6 +311,8 @@ int
 void ds_cont_track_eph_free(struct ds_pool *pool);
 
 void ds_cont_ec_timestamp_update(struct ds_cont_child *cont);
+void
+ds_cont_ec_nontx_timestamp_update(struct ds_cont_child *cont);
 
 typedef int(*cont_rdb_iter_cb_t)(uuid_t pool_uuid, uuid_t cont_uuid, struct rdb_tx *tx, void *arg);
 int ds_cont_rdb_iterate(struct cont_svc *svc, cont_rdb_iter_cb_t iter_cb, void *cb_arg);

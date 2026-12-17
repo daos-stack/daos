@@ -11,6 +11,7 @@ from apricot import TestWithServers
 from avocado.core.exceptions import TestFail
 from command_utils_base import CommandFailure
 from general_utils import bytes_to_human
+from test_utils_pool import DEFAULT_POOL_PROPS
 
 
 class PoolCreateAllTestBase(TestWithServers):
@@ -38,41 +39,55 @@ class PoolCreateAllTestBase(TestWithServers):
         """Returns the usable bytes of the tiers storage
 
         Returns a two elements tuple defining the SCM and NVMe storage space which could be used for
-        storing the data of a pool.
+        storing the data of a pool. NVMe capacity is limited by the rank with the least usable
+        space.
 
         Returns:
             tuple: SCM and NVMe usable space.
         """
-        self.log.info("Retrieving available size")
+        self.log_step("Retrieving available size")
         result = self.dmg.storage_query_usage()
 
         scm_engine_bytes = sys.maxsize
-        nvme_engine_bytes = sys.maxsize
+        nvme_rank_bytes = {}
         host_size = 0
         for host_storage in result["response"]["HostStorage"].values():
             host_size += len(host_storage["hosts"].split(','))
 
             scm_bytes = 0
             for scm_device in host_storage["storage"]["scm_namespaces"]:
-                scm_bytes += scm_device["mount"]["usable_bytes"]
+                mount = scm_device["mount"]
+                rank = mount["rank"]
+                self.assertNotIn(
+                    rank, nvme_rank_bytes,
+                    msg=f"Storage scan returned multiple SCM devices for rank {rank}")
+                nvme_rank_bytes[rank] = 0
+                scm_bytes += mount["usable_bytes"]
             scm_engine_bytes = min(scm_engine_bytes, scm_bytes)
 
-            if host_storage["storage"]["nvme_devices"] is None:
-                continue
+            for nvme_device in (host_storage["storage"]["nvme_devices"] or []):
+                for smd_device in (nvme_device["smd_devices"] or []):
+                    roles = smd_device["roles"]
+                    if roles != "NA" and "data" not in roles.split(","):
+                        continue
+                    state = nvme_device["dev_state"]
+                    if state == "NEW":
+                        continue
+                    self.assertEqual(
+                        state, "NORMAL", msg=f"NVMe device for rank {smd_device['rank']}")
+                    rank = smd_device["rank"]
+                    self.assertIn(
+                        rank, nvme_rank_bytes,
+                        msg=f"Storage scan returned NVMe for rank {rank} without SCM")
+                    nvme_rank_bytes[rank] += smd_device["usable_bytes"]
 
-            nvme_bytes = 0
-            for nvme_device in host_storage["storage"]["nvme_devices"]:
-                if nvme_device["dev_state"] == "NORMAL":
-                    for smd_device in (nvme_device["smd_devices"] or []):
-                        nvme_bytes += smd_device["usable_bytes"]
-            nvme_engine_bytes = min(nvme_engine_bytes, nvme_bytes)
+        self.assertTrue(nvme_rank_bytes, msg="Storage scan returned no ranks with SCM")
+        self.assertEqual(
+            len(nvme_rank_bytes), self.engines_count,
+            msg="Storage scan rank count does not match the engine count")
 
-        if scm_engine_bytes == sys.maxsize:
-            scm_engine_bytes = 0
-        if nvme_engine_bytes == sys.maxsize:
-            nvme_engine_bytes = 0
-
-        return host_size * scm_engine_bytes, host_size * nvme_engine_bytes
+        self.log.info("Usable NVMe bytes per rank: %s", nvme_rank_bytes)
+        return host_size * scm_engine_bytes, len(nvme_rank_bytes) * min(nvme_rank_bytes.values())
 
     def find_hosts_low_scm(self, min_ratio):
         """Returns list of hosts with available SCM storage below min_ratio.
@@ -94,6 +109,7 @@ class PoolCreateAllTestBase(TestWithServers):
 
         return hosts
 
+    # pylint: disable=too-many-locals, too-many-statements
     def check_pool_full_storage(self, scm_delta_bytes, nvme_delta_bytes=None, ranks=None):
         """Check the creation of one pool with all the storage capacity.
 
@@ -107,31 +123,34 @@ class PoolCreateAllTestBase(TestWithServers):
             ranks (list, optional): List of rank used for creating pools.  Defaults to None.
         """
         pool_count = 4 if nvme_delta_bytes is None else 5
-        if self.pool is None:
-            self.pool = []
-        self.pool.extend(self.get_pool(create=False) for _ in range(pool_count))
-        pool_idx = len(self.pool) - pool_count
+        pools = []
+        pools.extend(self.get_pool(create=False) for _ in range(pool_count))
+        pool_idx = len(pools) - pool_count
 
-        # pylint: disable-next=logging-format-truncated
-        self.log.info("Creating a pool with all the available storage: size=100%")
-        self.pool[pool_idx].size.update("100%", "pool[{}].size".format(pool_idx))
+        self.log_step("Creating a pool with all the available storage: size=100%")
+        pools[pool_idx].size.update("100%", f"pools[{pool_idx}].size")
         if ranks is not None:
-            self.pool[pool_idx].target_list.update(ranks, "pool[{}].target_list".format(pool_idx))
-        self.pool[pool_idx].create()
-        self.pool[pool_idx].get_info()
-        tier_bytes = self.pool[pool_idx].info.pi_space.ps_space.s_total
+            pools[pool_idx].target_list.update(ranks, f"pools[{pool_idx}].target_list")
+        pools[pool_idx].create()
+        pools[pool_idx].get_info()
+        tier_bytes = pools[pool_idx].info.pi_space.ps_space.s_total
         if ranks is not None:
             wait_ranks = sorted(ranks)
-            data = self.dmg.pool_query(self.pool[pool_idx].identifier, show_enabled=True)
+            data = self.dmg.pool_query(pools[pool_idx].identifier, show_enabled=True)
             got_ranks = sorted(data['response'].get('enabled_ranks'))
             self.assertListEqual(
                 wait_ranks,
                 got_ranks,
-                "Pool with invalid ranks: wait={} got={}".format(wait_ranks, got_ranks))
-        self.log.info("Pool created: scm_size=%d, nvme_size=%d", *tier_bytes)
-        self.pool[pool_idx].destroy()
-        pool_idx += 1
+                f"Pool with invalid ranks: wait={wait_ranks} got={got_ranks}")
+        self.log.info(
+            "%s created successfully: scm_size=%d, nvme_size=%d",
+            pools[pool_idx].identifier, *tier_bytes)
+        self.log_step(f"Verifying {pools[pool_idx].identifier} default attributes")
+        self.__validate_default_pool_properties(pools[pool_idx])
+        self.log_step(f"Destroying {pools[pool_idx].identifier}")
+        pools[pool_idx].destroy()
 
+        pool_idx += 1
         rank_count = len(ranks) if ranks is not None else self.engines_count
         dmg_scm_size = tier_bytes[0] // rank_count
         dmg_nvme_size = tier_bytes[1] // rank_count
@@ -139,77 +158,91 @@ class PoolCreateAllTestBase(TestWithServers):
             dmg_nvme_size == 0,
             nvme_delta_bytes is None,
             "Invalid function call: no NVME delta with usable NVMe storage")
-
-        self.log.info(
-            "Creating a pool with all the available storage: scm_size=%d, nvme_size=%d",
-            dmg_scm_size,
-            dmg_nvme_size)
-        self.pool[pool_idx].scm_size.update(dmg_scm_size, "pool[{}].scm_size", pool_idx)
+        self.log_step(
+            f"Creating a pool with all the available storage: scm_size={dmg_scm_size}, "
+            f"nvme_size={dmg_nvme_size}")
+        pools[pool_idx].scm_size.update(dmg_scm_size, f"pools[{pool_idx}].scm_size")
         if dmg_nvme_size > 0:
-            self.pool[pool_idx].nvme_size.update(dmg_nvme_size, "pool[{}].nvme_size", pool_idx)
+            pools[pool_idx].nvme_size.update(dmg_nvme_size, f"pools[{pool_idx}].nvme_size")
         if ranks is not None:
-            self.pool[pool_idx].target_list.update(ranks, "pool[{}].target_list".format(pool_idx))
-        self.pool[pool_idx].create()
-        self.pool[pool_idx].destroy()
+            pools[pool_idx].target_list.update(ranks, f"pools[{pool_idx}].target_list")
+        pools[pool_idx].create()
+        self.log.info("%s created successfully", pools[pool_idx].identifier)
+        self.log_step(f"Verifying {pools[pool_idx].identifier} default attributes")
+        self.__validate_default_pool_properties(pools[pool_idx])
+        self.log_step(f"Destroying {pools[pool_idx].identifier}")
+        pools[pool_idx].destroy()
+
         pool_idx += 1
-
-        self.log.info(
-            "Creating a pool with SCM oversubscription: scm_size=%d nvme_size=%d",
-            dmg_scm_size + scm_delta_bytes,
-            dmg_nvme_size)
-        self.pool[pool_idx].scm_size.update(
-            dmg_scm_size + scm_delta_bytes,
-            "pool[{}].scm_size".format(pool_idx))
+        __scm_size = dmg_scm_size + scm_delta_bytes
+        self.log_step(
+            f"Creating a pool with SCM oversubscription: scm_size={__scm_size}, "
+            f"nvme_size={dmg_nvme_size}")
+        pools[pool_idx].scm_size.update(__scm_size, f"pools[{pool_idx}].scm_size")
         if dmg_nvme_size > 0:
-            self.pool[pool_idx].nvme_size.update(
-                dmg_nvme_size,
-                "pool[{}].nvme_size".format(pool_idx))
+            pools[pool_idx].nvme_size.update(dmg_nvme_size, f"pools[{pool_idx}].nvme_size")
         if ranks is not None:
-            self.pool[pool_idx].target_list.update(ranks, "pool[{}].target_list".format(pool_idx))
+            pools[pool_idx].target_list.update(ranks, f"pools[{pool_idx}].target_list")
         error_msg = r"Pool should not be created: SCM oversubscription"
         with self.assertRaises(TestFail, msg=error_msg) as context_manager:
-            self.pool[pool_idx].create()
+            pools[pool_idx].create()
         self.assertIn(
             "DER_NOSPACE",
             str(context_manager.exception),
             "Pool creation failed with invalid error message")
-        pool_idx += 1
+        self.log.info("%s creation failed as expected", pools[pool_idx].identifier)
 
         if dmg_nvme_size > 0:
-            self.log.info(
-                "Creating a pool with NVME oversubscription: scm_size=%d, nvme_size=%d",
-                dmg_scm_size,
-                dmg_nvme_size + nvme_delta_bytes)
-            self.pool[pool_idx].scm_size.update(dmg_scm_size, "pool[{}].scm_size".format(pool_idx))
-            self.pool[pool_idx].nvme_size.update(
-                dmg_nvme_size + nvme_delta_bytes,
-                "pool[{}].nvme_size".format(pool_idx))
+            pool_idx += 1
+            __nvme_size = dmg_nvme_size + nvme_delta_bytes
+            self.log_step(
+                f"Creating a pool with NVME oversubscription: scm_size={dmg_scm_size}, "
+                f"nvme_size={__nvme_size}")
+            pools[pool_idx].scm_size.update(dmg_scm_size, f"pools[{pool_idx}].scm_size")
+            pools[pool_idx].nvme_size.update(__nvme_size, f"pools[{pool_idx}].nvme_size")
             if ranks is not None:
-                self.pool[pool_idx].target_list.update(
-                    ranks,
-                    "pool[{}].target_list".format(pool_idx))
+                pools[pool_idx].target_list.update(ranks, f"pools[{pool_idx}].target_list")
             error_msg = r"Pool should not be created: NVME oversubscription"
             with self.assertRaises(TestFail, msg=error_msg) as context_manager:
-                self.pool[pool_idx].create()
+                pools[pool_idx].create()
             self.assertIn(
                 "DER_NOSPACE",
                 str(context_manager.exception),
                 "Pool creation failed with invalid error message")
-            pool_idx += 1
+            self.log.info("%s creation failed as expected", pools[pool_idx].identifier)
 
-        self.log.info(
-            "Creating a pool with 100%% of the available storage: scm_size=%d, nvme_size=%d",
-            dmg_scm_size,
-            dmg_nvme_size)
-        self.pool[pool_idx].scm_size.update(dmg_scm_size, "pool[{}].scm_size".format(pool_idx))
+        pool_idx += 1
+        self.log_step(
+            f"Creating a pool with 100%% of the available storage: scm_size={dmg_scm_size}, "
+            f"nvme_size={dmg_nvme_size}")
+        pools[pool_idx].scm_size.update(dmg_scm_size, f"pool[{pool_idx}].scm_size")
         if dmg_nvme_size > 0:
-            self.pool[pool_idx].nvme_size.update(
-                dmg_nvme_size,
-                "pool[{}].nvme_size".format(pool_idx))
+            pools[pool_idx].nvme_size.update(dmg_nvme_size, f"pool[{pool_idx}].nvme_size")
         if ranks is not None:
-            self.pool[pool_idx].target_list.update(ranks, "pool[{}].target_list".format(pool_idx))
-        self.pool[pool_idx].create()
-        self.pool[pool_idx].destroy()
+            pools[pool_idx].target_list.update(ranks, f"pool[{pool_idx}].target_list")
+        pools[pool_idx].create()
+        self.log.info("%s created successfully", pools[pool_idx].identifier)
+        self.log_step(f"Verifying {pools[pool_idx].identifier} default attributes")
+        self.__validate_default_pool_properties(pools[pool_idx])
+        self.log_step(f"Destroying {pools[pool_idx].identifier}")
+        pools[pool_idx].destroy()
+
+    def __validate_default_pool_properties(self, pool):
+        """Validate the properties of a pool against the default properties.
+
+        Args:
+            pool (TestPool): The pool object to validate.
+
+        Raises:
+            AssertionError: If any property does not match the expected value.
+        """
+        default_props = DEFAULT_POOL_PROPS.copy()
+        fault_domains = pool.get_fault_domains(self.server_managers[0].ranks)
+        self.log.debug("Fault domains for %s: %s", pool.identifier, fault_domains)
+        default_props["rd_fac"] = min(default_props["rd_fac"], len(fault_domains) - 1)
+        default_props["label"] = pool.label.value
+        default_props["svc_list"] = pool.svc_ranks
+        pool.validate_properties(pool.get_prop(), default_props)
 
     def check_pool_recycling(self, pool_count, scm_delta_bytes, nvme_delta_bytes=None):
         """Check the pool creation and destruction.
@@ -223,23 +256,23 @@ class PoolCreateAllTestBase(TestWithServers):
             nvme_delta_bytes (int, optional): Allowed difference of the NVMe pool storage.  Defaults
                 to None.
         """
-        if self.pool is None:
-            self.pool = []
-        self.pool.extend(
+        pools = []
+        pools.extend(
             self.get_pool(namespace="/run/pool/*", create=False) for _ in range(pool_count))
 
         first_pool_size = None
         for index in range(pool_count):
-            self.log.info("Creating pool %d with all the available storage: size=100%%", index)
-            self.pool[index].size.update("100%", "pool[0].size")
-            self.pool[index].create()
-            self.pool[index].get_info()
-            s_total = self.pool[index].info.pi_space.ps_space.s_total
+            self.log_step(f"Creating pool {index} with all the available storage: size=100%%")
+            pools[index].size.update("100%", f"pool[{index}].size")
+            pools[index].create()
+            pools[index].get_info()
+            s_total = pools[index].info.pi_space.ps_space.s_total
             pool_size = int(s_total[0]), int(s_total[1])
             self.log.info(
-                "Pool %d created: scm_size=%d, nvme_size=%d", index, *pool_size)
-            self.pool[index].destroy()
-
+                "%d created successfully: scm_size=%d, nvme_size=%d",
+                pools[index].identifier, *pool_size)
+            self.log_step(f"Destroying {pools[index].identifier}")
+            pools[index].destroy()
             # Creating a pool immediately after destroy intermittently causes an error during the
             # create. Wait for a few seconds and check that the pool was destroyed.
             count = 0
@@ -247,15 +280,16 @@ class PoolCreateAllTestBase(TestWithServers):
                 self.log.info("Wait for a few seconds for the pool to be destroyed...")
                 time.sleep(5)
                 try:
-                    self.dmg.pool_query(pool=self.pool[index].identifier)
+                    self.dmg.pool_query(pool=pools[index].identifier)
                     self.log.info(
                         "Pool query worked. Pool hasn't been destroyed. Try again. %d", count)
                     count += 1
                 except CommandFailure as error:
-                    self.log.info("Pool query failed. Pool should have been destroyed. %s", error)
+                    self.log.info("Pool query failed: %s", error)
+                    self.log.info("%s destroyed successfully", pools[index].identifier)
                     break
 
-            self.log.info("Checking SCM available storage")
+            self.log_step("Checking SCM available storage")
             timeout = 3
             while timeout > 0:
                 hosts = self.find_hosts_low_scm(90)
@@ -270,7 +304,7 @@ class PoolCreateAllTestBase(TestWithServers):
                 timeout -= 1
             self.assertNotEqual(
                 0, timeout,
-                "Destroying pool did not restore available SCM storage space")
+                f"Destroying {pools[index].identifier} did not restore available SCM storage space")
 
             if first_pool_size is None:
                 first_pool_size = pool_size
@@ -288,7 +322,7 @@ class PoolCreateAllTestBase(TestWithServers):
                 pool_size[0],
                 first_pool_size[0],
                 delta=scm_delta_bytes,
-                msg="Pool {} with invalid SCM size".format(index))
+                msg=f"{pools[index].identifier} with invalid SCM size")
 
             if nvme_delta_bytes is None:
                 continue
@@ -297,7 +331,7 @@ class PoolCreateAllTestBase(TestWithServers):
                 pool_size[1],
                 first_pool_size[1],
                 delta=nvme_delta_bytes,
-                msg="Pool {} with invalid NVMe size".format(index))
+                msg=f"{pools[index].identifier} with invalid NVMe size")
 
     def check_pool_distribution(self, scm_delta_bytes, nvme_delta_bytes=None):
         """Check if the storage used on each host is more or less uniform.
@@ -310,7 +344,7 @@ class PoolCreateAllTestBase(TestWithServers):
             nvme_delta_bytes (int, optional): Allowed difference of NVMe storage size used on each
                 engine.  Defaults to None.
         """
-        self.log.info("Retrieving available size")
+        self.log_step("Verifying storage used on each host is more or less uniform")
         result = self.dmg.storage_query_usage()
 
         scm_used_bytes = [sys.maxsize, 0]
@@ -364,21 +398,21 @@ class PoolCreateAllTestBase(TestWithServers):
             scm_delta_bytes (int): Allowed difference of the SCM pool storage.
             nvme_delta_bytes (int): Allowed difference of the NVMe pool storage.
         """
-        if self.pool is None:
-            self.pool = []
-        self.pool.append(self.get_pool(namespace="/run/pool/*", create=False))
+        pools = []
+        pools.append(self.get_pool(namespace="/run/pool/*", create=False))
 
         usable_bytes = self.get_usable_bytes()
         self.log.info("Usable bytes: scm_size=%d, nvme_size=%d", *usable_bytes)
 
         # pylint: disable-next=logging-format-truncated
-        self.log.info("Creating pool with half of the available storage: size=50%")
-        self.pool[0].size.update("50%")
-        self.pool[0].create()
-        self.pool[0].get_info()
-        s_total = self.pool[0].info.pi_space.ps_space.s_total
+        self.log_step("Creating pool with half of the available storage: size=50%")
+        pools[0].size.update("50%")
+        pools[0].create()
+        pools[0].get_info()
+        s_total = pools[0].info.pi_space.ps_space.s_total
         pool_size = (int(s_total[0]), int(s_total[1]))
-        self.log.info("Pool created: scm_size=%d, nvme_size=%d", *pool_size)
+        self.log.info(
+            "%s created successfully: scm_size=%d, nvme_size=%d", pools[0].identifier, *pool_size)
 
         self.assertAlmostEqual(
             usable_bytes[0] // 2,
@@ -389,8 +423,9 @@ class PoolCreateAllTestBase(TestWithServers):
         if nvme_delta_bytes is None:
             return
 
+        nvme_bytes_per_rank = usable_bytes[1] // self.engines_count
         self.assertAlmostEqual(
-            usable_bytes[1] // 2,
+            (nvme_bytes_per_rank // 2) * self.engines_count,
             pool_size[1],
             delta=nvme_delta_bytes,
             msg="Pool with invalid NVME size")
