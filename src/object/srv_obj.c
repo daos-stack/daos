@@ -2181,12 +2181,12 @@ obj_local_rw(crt_rpc_t *rpc, struct obj_io_context *ioc, struct dtx_handle *dth)
 	uint32_t               opc   = opc_get(rpc->cr_opc);
 	int                    rc;
 
-	/* Test only: the pool map version was checked, nothing is stored yet */
-	while (obj_rpc_is_update(rpc) && DAOS_FAIL_CHECK(DAOS_OBJ_UPDATE_HANG))
-		dss_sleep(100);
-
 again:
 	rc = obj_local_rw_internal_wrap(rpc, ioc, dth);
+	/* Test only: the update is stored, its DTX is not committed */
+	while (rc == 0 && dth != NULL && obj_rpc_is_update(rpc) &&
+	       DAOS_FAIL_CHECK(DAOS_OBJ_UPDATE_HANG))
+		dss_sleep(100);
 	if (dth != NULL && obj_dtx_need_refresh(dth, rc)) {
 		if (opc == DAOS_OBJ_RPC_FETCH && DAOS_FAIL_CHECK(DAOS_DTX_NOSPACE_NOREFRESH))
 			return -DER_NONEXIST;
@@ -3135,18 +3135,9 @@ ds_obj_tgt_update_handler(crt_rpc_t *rpc)
 		       orw->orw_map_ver, &orw->orw_oid,
 		       orw->orw_dti_cos.ca_arrays,
 		       orw->orw_dti_cos.ca_count, dtx_flags, mbs, &dth);
-	/* Test only: the result for the DTX that was held. */
-	if (unlikely(attach_held))
-		D_INFO(DF_UOID " " DF_DTI ": the DTX which was held starts with epoch " DF_X64
-			       ", pool map version %u: " DF_RC "\n",
-		       DP_UOID(orw->orw_oid), DP_DTI(&orw->orw_dti), orw->orw_epoch,
-		       orw->orw_map_ver, DP_RC(rc));
 	if (rc != 0) {
 		D_ERROR(DF_UOID ": Failed to start DTX for update " DF_RC "\n",
 			DP_UOID(orw->orw_oid), DP_RC(rc));
-		/* Test only: report the rejection by the modification fence. */
-		if (unlikely(attach_held && rc == -DER_STALE))
-			rc = -DER_NOTREPLICA;
 		D_GOTO(out, rc);
 	}
 
@@ -3166,6 +3157,15 @@ ds_obj_tgt_update_handler(crt_rpc_t *rpc)
 			 (orw->orw_api_flags & (DAOS_COND_DKEY_UPDATE | DAOS_COND_AKEY_UPDATE))),
 		    DB_IO, DLOG_ERR, rc, "tgt_update " DF_UOID " with TX " DF_DTI,
 		    DP_UOID(orw->orw_oid), DP_DTI(&orw->orw_dti));
+	/* Test only: the result of the update that was held, the rejection by the fence. */
+	if (unlikely(attach_held)) {
+		D_INFO(DF_UOID " " DF_DTI ": the update which was held is done with epoch " DF_X64
+			       ", pool map version %u: " DF_RC "\n",
+		       DP_UOID(orw->orw_oid), DP_DTI(&orw->orw_dti), orw->orw_epoch,
+		       orw->orw_map_ver, DP_RC(rc));
+		if (rc == -DER_STALE)
+			rc = -DER_NOTREPLICA;
+	}
 
 out:
 	if (dth != NULL)

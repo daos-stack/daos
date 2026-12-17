@@ -2534,7 +2534,7 @@ rebuild_ec_fi_teardown(void **state)
  * was done, and which is stored only later. It is the first update of its object, so the
  * reclaim scan cannot see the object before. The test runs twice, for an update which is
  * held on the spare:
- * - after its DTX has started: reclaim has to wait for it;
+ * - after it is stored, before its DTX is committed: reclaim has to wait for it;
  * - before its DTX starts: it has to be rejected after the reclaim scan.
  *
  * Only the timing is controlled: DAOS_REBUILD_TGT_REBUILD_HANG holds the rebuild back while
@@ -2548,7 +2548,7 @@ rebuild_ec_fi_teardown(void **state)
  *   alone does not prove that the reclaim removed the copy in that run.
  * - The second part passes only if the held update is rejected for its pool map version
  *   (-DER_NOTREPLICA). When it fails because the update succeeded, check the spare's engine
- *   log for "the DTX which was held starts": only DER_SUCCESS there, for the DTX ID of
+ *   log for "the update which was held is done": only DER_SUCCESS there, for the DTX ID of
  *   "held before the DTX starts", means the held update was accepted. An error means it
  *   was retried later, and the run did not get the timing.
  */
@@ -2937,7 +2937,7 @@ rebuild_ec_reclaim_stale_copy(void **state)
 	if (arg->rank_size > 1)
 		skip();
 
-	print_message("part 1: an update is held on the spare after its DTX has started\n");
+	print_message("part 1: an update is held on the spare before its DTX is committed\n");
 	rsb_stale_copy(arg, false);
 	print_message("part 2: an update is held on the spare before its DTX starts\n");
 	rsb_stale_copy(arg, true);

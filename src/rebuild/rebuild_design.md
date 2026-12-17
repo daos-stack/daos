@@ -140,14 +140,12 @@ preceding rebuild has completed, so it is also above that rebuild's stable epoch
 >
 > - **Modification fence.** `reclaim_eph_init()` sets the modification fence of
 >   the VOS pool to `obj_reclaim_ver` (`vos_pool_mod_fence_set()`) in the same
->   step as it takes the bound. VOS then rejects a DTX with an older pool map:
->   - when it is added to the active DTX table (`vos_dtx_alloc()`). This covers
->     an update that passed the map-version check but has not started its DTX,
->     and a DTX leader retrying with a new epoch;
->   - when it is in the table and renews its epoch (solo DTX), which would put it
->     above the bound. It is marked at that point (`vos_dtx_renew_epoch()`,
->     `dth_fence_rejected`) and fails before its local transaction starts
->     (`vos_tx_begin()`), or at the local commit (`vos_dtx_prepared()`).
+>   step as it takes the bound. VOS then rejects a DTX with an older pool map
+>   when it starts its local transaction (`vos_tx_begin()`), the only entry of
+>   the local modifications of a DTX. This covers an update that passed the
+>   map-version check but has not stored anything yet (it has not started its
+>   DTX, or it waits for a bulk transfer), and a solo DTX which renewed its epoch
+>   to one above the bound.
 >
 >   The error is `-DER_STALE`, or `-DER_TX_RESTART` for a distributed
 >   transaction, as for the map-version check. The fence is generic VOS state:
@@ -155,8 +153,9 @@ preceding rebuild has completed, so it is also above that rebuild's stable epoch
 >   only user.
 > - **Drain.** `rebuild_container_scan_cb()` waits until the DTXs which were in
 >   the active DTX table of the container when the fence was set are committed
->   or aborted (`vos_dtx_fence_busy()`). Those with an older pool map are among
->   them, as none is added behind the fence. The table is strictly in the order
+>   or aborted (`vos_dtx_fence_busy()`). Those with an older pool map whose
+>   local transaction started before the fence are among them: a DTX is added to
+>   the table before it modifies anything. The table is strictly in the order
 >   the entries were added, and each entry has a sequence number
 >   (`dae_seq`, zero for one re-indexed from disk) which the fence records
 >   (`vp_mod_fence_seq`), so only the head of the table is checked (after the

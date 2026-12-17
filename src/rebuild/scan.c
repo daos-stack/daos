@@ -1329,11 +1329,11 @@ is_rebuild_scanning_tgt(struct rebuild_tgt_pool_tracker *rpt)
  * and the scan does not see it. This is handled without waiting for the local stable epoch,
  * which takes at least vos_agg_gap seconds:
  * - Together with the bound, the VOS modification fence is set to the pool map version of
- *   this reclaim, see vos_pool_mod_fence_set(). VOS then rejects a new DTX with an older
- *   pool map, and such a DTX which renews its epoch (solo DTX) to one above the bound.
+ *   this reclaim, see vos_pool_mod_fence_set(). VOS then rejects a DTX with an older pool
+ *   map when it starts its local modification.
  * - The scan of a container waits until the DTXs which were in its active table when the
  *   fence was set are resolved, see rebuild_container_scan_cb(): those with an older pool
- *   map are among them, as none is added behind the fence. The table is in the order the
+ *   map which have modified something are among them. The table is in the order the
  *   entries were added, so only its head is checked (vos_dtx_fence_busy()). Normally there
  *   is no such DTX, and the reclaim does not wait.
  *

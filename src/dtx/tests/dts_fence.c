@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 /**
- * DTX tests for the VOS modification fence, see vos_pool_mod_fence_set()
+ * DTX tests for the VOS modification fence, see vos_pool_mod_fence_set(), and for a DTX
+ * which cannot start
  */
 #define D_LOGFAC DD_FAC(tests)
 
@@ -30,11 +31,11 @@ fence_epoch(struct dtx_epoch *epoch)
 }
 
 /*
- * A DTX with an older pool map cannot start behind the fence. With more than one modification
- * the handle has allocated arrays by then: run with memcheck to see that they are freed.
+ * A DTX with a too old epoch cannot start. With more than one modification the handle has
+ * allocated arrays by then: run with memcheck to see that they are freed.
  */
 static void
-ut_fence_begin(void **state)
+ut_begin_fail(void **state)
 {
 	struct io_test_args      *arg = *state;
 	struct dts_local_args    *la  = arg->custom;
@@ -48,23 +49,19 @@ ut_fence_begin(void **state)
 
 	dts_print_start_message();
 
-	vos_pool_mod_fence_set(arg->ctx.tc_po_hdl, FENCE_VER);
+	fence_epoch(&epoch);
+	rc = vos_cont_set_mod_bound(coh, d_hlc_get());
+	assert_rc_equal(rc, 0);
 
 	for (i = 0; i < 3; i++) {
 		daos_dti_gen_unique(&dti);
-		fence_epoch(&epoch);
 
-		rc = dtx_begin(coh, &dti, &epoch, 2, FENCE_VER_OLD, &la->oid, NULL, 0, 0, NULL,
-			       &dth);
-		assert_rc_equal(rc, -DER_STALE);
-
-		rc = dtx_begin(coh, &dti, &epoch, 2, FENCE_VER_OLD, &la->oid, NULL, 0, DTX_DIST,
-			       NULL, &dth);
+		rc = dtx_begin(coh, &dti, &epoch, 2, FENCE_VER, &la->oid, NULL, 0, 0, NULL, &dth);
 		assert_rc_equal(rc, -DER_TX_RESTART);
 
-		rc = dtx_leader_begin(coh, &dti, &epoch, 2, FENCE_VER_OLD, &la->oid, NULL, 0, NULL,
-				      0, 0, NULL, NULL, &dlh);
-		assert_rc_equal(rc, -DER_STALE);
+		rc = dtx_leader_begin(coh, &dti, &epoch, 2, FENCE_VER, &la->oid, NULL, 0, NULL, 0,
+				      0, NULL, NULL, &dlh);
+		assert_rc_equal(rc, -DER_TX_RESTART);
 
 		assert_true(vts_dtx_act_empty(coh));
 	}
@@ -80,13 +77,13 @@ ut_fence_begin(void **state)
 }
 
 /*
- * A DTX with pool map version \a ver renews its epoch behind the fence (ver + 1): it is
- * rejected and stores nothing, also when its handle is reused. Only a solo DTX renews its
- * epoch for real. The update which succeeds afterwards is never solo here: a solo DTX has to
- * be ended by dtx_leader_end(), which this fixture cannot do. VOS523 covers that.
+ * A DTX with pool map version \a ver is started when the fence is set to ver + 1: its update
+ * is rejected and stores nothing, also when it renewed its epoch as a solo DTX does, and
+ * when its handle is reused. The update which succeeds afterwards is never solo here: a solo
+ * DTX has to be ended by dtx_leader_end(), which this fixture cannot do. VOS523 covers that.
  */
 static void
-fence_renew(void **state, bool solo, uint32_t ver, unsigned int dkey_id)
+fence_active(void **state, bool solo, uint32_t ver, unsigned int dkey_id)
 {
 	struct io_test_args   *arg   = *state;
 	struct dts_local_args *la    = arg->custom;
@@ -109,15 +106,16 @@ fence_renew(void **state, bool solo, uint32_t ver, unsigned int dkey_id)
 	assert_rc_equal(rc, 0);
 
 	vos_pool_mod_fence_set(arg->ctx.tc_po_hdl, ver + 1);
+	assert_true(vos_dtx_fence_busy(coh, NULL));
 
-	fence_epoch(&epoch);
-	dtx_renew_epoch(&epoch, dth);
-	assert_int_equal(dth->dth_epoch, epoch.oe_value);
-	assert_int_equal(dth->dth_fence_rejected, 1);
+	if (solo) {
+		fence_epoch(&epoch);
+		dtx_renew_epoch(&epoch, dth);
+		assert_int_equal(dth->dth_epoch, epoch.oe_value);
+	}
 
 	rc = dtx_handle_reinit(dth);
 	assert_rc_equal(rc, 0);
-	assert_int_equal(dth->dth_fence_rejected, 1);
 
 	rc = dtx_sub_init(dth, &la->oid, 0);
 	assert_rc_equal(rc, 0);
@@ -126,6 +124,7 @@ fence_renew(void **state, bool solo, uint32_t ver, unsigned int dkey_id)
 	assert_rc_equal(rc, -DER_STALE);
 	rc = dtx_end(dth, NULL, rc);
 	assert_rc_equal(rc, -DER_STALE);
+	assert_false(vos_dtx_fence_busy(coh, NULL));
 	assert_true(vts_dtx_act_empty(coh));
 	/* read at an epoch after the rejected update */
 	la->epoch = d_hlc_get();
@@ -136,7 +135,6 @@ fence_renew(void **state, bool solo, uint32_t ver, unsigned int dkey_id)
 	fence_epoch(&epoch);
 	rc = dtx_begin(coh, &dti, &epoch, 1, ver + 1, &la->oid, NULL, 0, 0, NULL, &dth);
 	assert_rc_equal(rc, 0);
-	assert_int_equal(dth->dth_fence_rejected, 0);
 	/* the fetch above set the size to zero */
 	la->iod.iod_size = strlen(buf);
 
@@ -156,16 +154,16 @@ fence_renew(void **state, bool solo, uint32_t ver, unsigned int dkey_id)
 }
 
 static void
-ut_fence_renew(void **state)
+ut_fence_active(void **state)
 {
-	fence_renew(state, false, FENCE_VER_OLD, DKEY_ID0);
+	fence_active(state, false, FENCE_VER_OLD, DKEY_ID0);
 	/* the fence is at FENCE_VER now */
-	fence_renew(state, true, FENCE_VER, DKEY_ID1);
+	fence_active(state, true, FENCE_VER, DKEY_ID1);
 }
 
 static const struct CMUnitTest fence_tests_all[] = {
-    BASIC_UT(700, "DTX is not started behind the modification fence", ut_fence_begin),
-    BASIC_UT(701, "DTX renews its epoch behind the modification fence", ut_fence_renew),
+    BASIC_UT(700, "DTX which cannot start frees its handle", ut_begin_fail),
+    BASIC_UT(701, "DTX started before the modification fence is rejected", ut_fence_active),
 };
 
 int

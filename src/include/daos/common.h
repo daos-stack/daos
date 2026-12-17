@@ -940,8 +940,8 @@ enum {
  */
 #define DAOS_OBJ_EC_SINGV_FETCH_RACE_REPLY (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x86)
 /**
- * An update is held on the target after the check of its pool map version, before anything
- * is stored, as long as this is set.
+ * An update is held on the target after it is stored there, with its DTX not committed, as
+ * long as this is set.
  */
 #define DAOS_OBJ_UPDATE_HANG               (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x87)
 /**
@@ -949,9 +949,9 @@ enum {
  * the pool map version check and before its DTX starts, until a reclaim has scanned its
  * container there. Then the update fails with:
  * - -DER_NOTAPPLICABLE: no such scan in time;
- * - -DER_NOTREPLICA: its DTX was rejected for its pool map version.
- * Otherwise it goes on as usual. Success of the update does not prove that the held DTX was
- * accepted, it may have failed for its epoch and been retried: see the engine log.
+ * - -DER_NOTREPLICA: it was rejected for its pool map version.
+ * Otherwise it goes on as usual. Success of the update does not prove that the held update
+ * was stored, it may have failed for its epoch and been retried: see the engine log.
  */
 #define DAOS_OBJ_ATTACH_HANG               (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x88)
 
