@@ -571,7 +571,7 @@ class ConfigGenerateOutput(TestWithServers):
         # Call dmg config generate with --scm-only=True
         result = dmg.config_generate(
             mgmt_svc_replicas="wolf-a", scm_only=True, net_provider=self.def_provider,
-            allow_numa_imbalance=self.allow_numa_imbalance)
+            allow_numa_imbalance=self.allow_numa_imbalance, use_tmpfs_scm=self.use_tmpfs_scm)
         if result.exit_status != 0:
             errors.append("config generate failed with scm_only = True!")
         generated_yaml = yaml.safe_load(result.stdout)
