@@ -59,7 +59,7 @@ sequenceDiagram
   T->>D: DAOS_OBJ_RPC_MIGRATE (object lists)
   D->>D: ds_obj_migrate_handler -> ds_migrate_object -> migrate_one_ult -> dsc_obj_fetch + vos_obj_update
   T-->>PS: rebuild IV updates (scan_done / pull_done, counters)
-  PS->>PS: done -> ds_pool_tgt_finish_rebuild (map: UP->UPIN, DOWN->DOWNOUT)
+  PS->>PS: done -> ds_pool_rebuild_finish (map: UP->UPIN, DOWN->DOWNOUT)
 ```
 
 1. Trigger: `src/pool/srv_pool.c::pool_svc_update_map` (exclude/drain/reint/extend) calls
@@ -89,10 +89,11 @@ sequenceDiagram
 8. Progress: target status ULT pushes counters and `scan_done`/`pull_done` through
    `src/rebuild/rebuild_iv.c::rebuild_iv_update`; on the leader the IV callback calls
    `src/rebuild/srv.c::rebuild_global_status_update`.
-9. Completion: `rebuild_task_ult` calls `src/pool/srv_pool.c::ds_pool_tgt_finish_rebuild` to update
-   target states; `src/rebuild/srv.c::rebuild_task_complete_schedule` then queues `RB_OP_RECLAIM`
-   on success, or on failure uses `src/rebuild/srv.c::retry_rebuild_task` to decide on a retry
-   (possibly after `RB_OP_FAIL_RECLAIM`); `ds_pool_tgt_revert_rebuild()` reverts map changes.
+9. Completion: `rebuild_task_ult` calls `src/pool/srv_pool.c::ds_pool_rebuild_finish` (through
+   `rebuild_finish_wait()`) to update target states; `src/rebuild/srv.c::rebuild_task_complete_schedule`
+   then queues `RB_OP_RECLAIM` on success, or on failure uses `src/rebuild/srv.c::retry_rebuild_task`
+   to decide on a retry (possibly after `RB_OP_FAIL_RECLAIM`); `ds_pool_rebuild_revert()` reverts
+   map changes.
 
 ## Key structures (`src/rebuild/rebuild_internal.h`)
 
