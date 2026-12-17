@@ -11,8 +11,8 @@ Before searching `src/` broadly, read the relevant files in [docs/kb](../docs/kb
 - [docs/kb/architecture.md](../docs/kb/architecture.md): processes, channels (gRPC / dRPC / CaRT),
   engine xstreams, module index.
 - [docs/kb/concepts.md](../docs/kb/concepts.md): pool, container, object, epoch, DTX, target, ... mapped to code.
-- Module cards in [docs/kb/modules](../docs/kb/modules): vos, dtx, object, pool, rebuild, engine,
-  control (Go control plane).
+- Module cards in [docs/kb/modules](../docs/kb/modules): vos, dtx, object, pool, rsvc, rdb, rebuild,
+  engine, control (Go control plane).
 - Flow traces in [docs/kb/flows](../docs/kb/flows): write path, pool create, rebuild, drive
   replacement, NVMe device states.
 - Generated lookups:
