@@ -716,7 +716,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
             container,
             processes=processes,
             ior_flags=w_flags,
-            transfer_size=transfer_size,
+            transfer_size='10k',    # transfer_size,
             block_size=block_size,
             namespace='/run/ior_perf/*')
         # max_wr_mib_baseline = float(ior_matrix[0][int(IorMetrics.MAX_MIB)])
@@ -851,7 +851,7 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
             container,
             processes=self.processes,
             ior_flags=self.ior_default_flags,
-            transfer_size=self.ior_scm_xfersize,
+            transfer_size="10K",      # self.ior_scm_xfersize,
             block_size=self.calculate_ior_block_size(percentage, 'SCM'),
             namespace='/run/ior_perf/*')
         self.log.info("IOR metrics for container %s: %s", container, ior_metrics)
