@@ -409,7 +409,7 @@ dc_tx_bulk_free(crt_bulk_t *hdl)
 }
 
 static void
-dc_tx_cleanup_one(struct dc_tx *tx, struct daos_cpd_sub_req *dcsr)
+dc_tx_cleanup_one(struct dc_tx *tx, struct daos_cpd_sub_req *dcsr, bool reset)
 {
 	int	i;
 
@@ -494,6 +494,14 @@ dc_tx_cleanup_one(struct dc_tx *tx, struct daos_cpd_sub_req *dcsr)
 	}
 
 	obj_decref(dcsr->dcsr_obj);
+
+	/*
+	 * After TX restart, the slot maybe reused by other operation that will only set
+	 * the fields related with its own opcode. Here let's reset its content to avoid
+	 * being inherited by mistake, that will misguide CPD RPC packing.
+	 */
+	if (reset)
+		memset(dcsr, 0, sizeof(*dcsr));
 }
 
 /* Return the index of the leftmost request in the cache. For write case,
@@ -513,7 +521,7 @@ dc_tx_leftmost_req(struct dc_tx *tx, bool write)
 }
 
 static void
-dc_tx_cleanup(struct dc_tx *tx)
+dc_tx_cleanup(struct dc_tx *tx, bool reset)
 {
 	struct daos_cpd_sub_head	*dcsh;
 	struct daos_cpd_disp_ent	*dcde;
@@ -524,7 +532,7 @@ dc_tx_cleanup(struct dc_tx *tx)
 	from = dc_tx_leftmost_req(tx, false);
 	to = from + tx->tx_read_cnt + tx->tx_write_cnt;
 	for (i = from; i < to; i++)
-		dc_tx_cleanup_one(tx, &tx->tx_req_cache[i]);
+		dc_tx_cleanup_one(tx, &tx->tx_req_cache[i], reset);
 
 	tx->tx_read_cnt = 0;
 	tx->tx_write_cnt = 0;
@@ -1014,7 +1022,7 @@ dc_tx_commit_cb(tse_task_t *task, void *data)
 		uint64_t	*sub_epochs = oco->oco_sub_epochs.ca_arrays;
 
 		tx->tx_status = TX_COMMITTED;
-		dc_tx_cleanup(tx);
+		dc_tx_cleanup(tx, false);
 
 		/* FIXME: currently, we pack one DTX per CPD RPC. */
 
@@ -2670,7 +2678,7 @@ dc_tx_close_internal(struct dc_tx *tx)
 	D_ASSERT(tx->tx_closed == 0);
 
 	tx->tx_closed = 1;
-	dc_tx_cleanup(tx);
+	dc_tx_cleanup(tx, false);
 	dc_tx_hdl_unlink(tx);
 	dc_tx_decref(tx);
 }
@@ -2723,7 +2731,7 @@ dc_tx_restart_begin(struct dc_tx *tx, uint32_t *backoff)
 			tx->tx_status);
 		rc = -DER_NO_PERM;
 	} else {
-		dc_tx_cleanup(tx);
+		dc_tx_cleanup(tx, true);
 
 		if (tx->tx_epoch_task != NULL) {
 			tse_task_decref(tx->tx_epoch_task);
