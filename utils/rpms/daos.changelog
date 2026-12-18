@@ -1,4 +1,7 @@
 %changelog
+* Fri Dec 18 2026 Phillip Henderson <phillip.henderson@hpe.com> 2.8.2-3
+- Third release candidate for 2.8.2
+
 * Fri Dec 11 2026 Phillip Henderson <phillip.henderson@hpe.com> 2.8.2-2
 - Second release candidate for 2.8.2
 
