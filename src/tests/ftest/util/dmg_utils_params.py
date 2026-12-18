@@ -1,5 +1,6 @@
 """
   (C) Copyright 2020-2023 Intel Corporation.
+  (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 """
@@ -53,9 +54,14 @@ class DmgYamlParameters(YamlParameters):
         #       will also be used when connecting to access points if the list
         #       only contains host names.
         #
+        #   - ca_dir: <str>, e.g. "/etc/daos/daosCA"
+        #       Directory holding the DAOS CA files written by gen_certificates.sh. Omitted from
+        #       the yaml when unset, which leaves dmg on its default.
+        #
         self.name = BasicParameter(None, name)
         self.hostlist = BasicParameter(None, "localhost")
         self.port = BasicParameter(None, 10001)
+        self.ca_dir = BasicParameter(None, None)
 
     def _get_new(self):
         """Get a new object based upon this one.
