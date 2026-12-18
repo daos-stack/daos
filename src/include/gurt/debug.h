@@ -352,6 +352,7 @@ d_log_memory(const uint8_t *ptr, size_t size);
 		assert(0);						\
 	} while (0)
 
+/* Report actual and expected values for equality assertions. */
 #define D_ASSERTEQ(x, y)                                                                           \
 	do {                                                                                       \
 		__typeof__(x) _d_asserteq_actual   = (x);                                          \

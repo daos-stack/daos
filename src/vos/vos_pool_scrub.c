@@ -22,6 +22,8 @@
 #define m_inc_counter(m) d_tm_inc_counter((m), 1)
 #define m_reset_counter(m) d_tm_set_counter((m), 0)
 
+static void sc_reset_object_checks(struct scrub_ctx *ctx);
+
 static inline void
 sc_csum_calc_inc(struct scrub_ctx *ctx)
 {
@@ -580,6 +582,8 @@ sc_verify_obj_value(struct scrub_ctx *ctx, struct bio_iov *biov, daos_handle_t i
 	rc = iod->iod_type == DAOS_IOD_ARRAY ?
 	     sc_verify_recx(ctx, &data) :
 	     sc_verify_sv(ctx, &data);
+	if (vos_obj_is_evicted(oiter->it_obj))
+		sc_reset_object_checks(ctx);
 	ctx->sc_cur_biov = NULL;
 	if (rc != 0)
 		D_ERROR("Error while scrubbing: "DF_RC"\n", DP_RC(rc));
@@ -883,13 +887,19 @@ cont_iter_scrub_cb(daos_handle_t ih, vos_iter_entry_t *entry,
 }
 
 static void
-sc_reset_iterator_checks(struct scrub_ctx *ctx)
+sc_reset_object_checks(struct scrub_ctx *ctx)
 {
-	uuid_clear(ctx->sc_cont_uuid);
 	memset(&ctx->sc_cur_oid, 0, sizeof(ctx->sc_cur_oid));
 	memset(&ctx->sc_dkey, 0, sizeof(ctx->sc_dkey));
 	memset(&ctx->sc_iod, 0, sizeof(ctx->sc_iod));
 	sc_obj_value_reset(ctx);
+}
+
+static void
+sc_reset_iterator_checks(struct scrub_ctx *ctx)
+{
+	uuid_clear(ctx->sc_cont_uuid);
+	sc_reset_object_checks(ctx);
 }
 
 static void
