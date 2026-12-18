@@ -1924,6 +1924,129 @@ minor_epoch_punch_rebuild(void **state)
 	d_sgl_fini(&sgl, false);
 }
 
+static int
+tx_update_op(daos_handle_t coh, daos_unit_oid_t oid, struct dtx_handle *dth, uint32_t op_seq,
+	     const char *dkey_str, const char *akey_str, const char *value_str, uint64_t flags)
+{
+	char        dkey_buf[OP_MAX_STRING];
+	char        akey_buf[OP_MAX_STRING];
+	char        value_buf[OP_MAX_STRING];
+	size_t      dkey_len;
+	size_t      akey_len;
+	size_t      value_len;
+	daos_iod_t  iod = {0};
+	d_iov_t     dkey;
+	d_iov_t     iov;
+	d_sg_list_t sgl;
+
+	copy_str(dkey_buf, dkey_str, &dkey_len);
+	d_iov_set(&dkey, dkey_buf, dkey_len);
+	copy_str(akey_buf, akey_str, &akey_len);
+	d_iov_set(&iod.iod_name, akey_buf, akey_len);
+	copy_str(value_buf, value_str, &value_len);
+	d_iov_set(&iov, value_buf, value_len);
+	sgl.sg_iovs   = &iov;
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+
+	iod.iod_type = DAOS_IOD_SINGLE;
+	iod.iod_size = value_len;
+	iod.iod_nr   = 1;
+
+	dth->dth_op_seq = op_seq;
+	return vos_obj_update_ex(coh, oid, 0 /* epoch comes from dth */, 0, flags, &dkey, 1, &iod,
+				 NULL, &sgl, dth);
+}
+
+/*
+ * Punch followed by an update of the same key in one transaction shares a major epoch. The key
+ * must be considered existing by conditional operations, both within the transaction and later.
+ */
+static void
+punch_update_same_epoch_(void **state, bool punch_dkey)
+{
+	struct io_test_args *arg = *state;
+	daos_handle_t        coh;
+	d_sg_list_t          sgl[MAX_SGL] = {0};
+	d_iov_t              iov[MAX_SGL];
+	struct dtx_handle   *dth;
+	struct dtx_id        xid;
+	daos_unit_oid_t      oid;
+	daos_epoch_t         epoch;
+	char                 dkey_buf[OP_MAX_STRING];
+	char                 akey_buf[OP_MAX_STRING];
+	size_t               dkey_len;
+	size_t               akey_len;
+	d_iov_t              dkey;
+	d_iov_t              akey;
+	int                  rc;
+	int                  i;
+
+	test_args_reset(arg, VPOOL_SIZE, 0, VPOOL_SIZE, 0);
+	coh   = arg->ctx.tc_co_hdl;
+	epoch = d_hlc_get() + 1000;
+	oid   = gen_oid(0);
+
+	for (i = 0; i < MAX_SGL; i++) {
+		sgl[i].sg_iovs   = &iov[i];
+		sgl[i].sg_nr     = 1;
+		sgl[i].sg_nr_out = 1;
+	}
+
+	copy_str(dkey_buf, "a", &dkey_len);
+	d_iov_set(&dkey, dkey_buf, dkey_len);
+	copy_str(akey_buf, "b", &akey_len);
+	d_iov_set(&akey, akey_buf, akey_len);
+
+	cond_update_op(state, coh, oid, epoch++, "a", "b", VOS_OF_COND_DKEY_INSERT, 0, sgl, "foo");
+
+	vts_dtx_begin_ex(&oid, coh, epoch++, 0, 0, 3, &dth);
+
+	dth->dth_op_seq = 1;
+	rc = vos_obj_punch(coh, oid, 0 /* epoch comes from dth */, 0, 0, &dkey, punch_dkey ? 0 : 1,
+			   punch_dkey ? NULL : &akey, dth);
+	if (rc != 0)
+		goto tx_end;
+
+	rc = tx_update_op(coh, oid, dth, 2, "a", "b", "bar", 0);
+	if (rc != 0)
+		goto tx_end;
+
+	rc = tx_update_op(coh, oid, dth, 3, "a", "b", "baz",
+			  VOS_OF_COND_DKEY_UPDATE | VOS_OF_COND_AKEY_UPDATE);
+tx_end:
+	xid = dth->dth_xid;
+	vts_dtx_end(dth);
+	assert_rc_equal(rc, 0);
+
+	rc = vos_dtx_commit(coh, &xid, 1, false, NULL);
+	assert_rc_equal(rc, 1);
+
+	cond_update_op(state, coh, oid, epoch++, "a", "b", VOS_OF_COND_DKEY_INSERT, -DER_EXIST, sgl,
+		       "new");
+	cond_update_op(state, coh, oid, epoch++, "a", "b", VOS_OF_COND_AKEY_INSERT, -DER_EXIST, sgl,
+		       "new");
+	cond_fetch_op(state, coh, oid, epoch++, true, "a", "b",
+		      VOS_OF_COND_DKEY_FETCH | VOS_OF_COND_AKEY_FETCH, 0, sgl, "baz", 'x');
+	cond_update_op(state, coh, oid, epoch++, "a", "b",
+		       VOS_OF_COND_DKEY_UPDATE | VOS_OF_COND_AKEY_UPDATE, 0, sgl, "qux");
+	cond_akey_punch_op(state, coh, oid, epoch++, "a", "b", VOS_OF_COND_PUNCH, 0);
+	cond_fetch_op(state, coh, oid, epoch++, true, "a", "b", VOS_OF_COND_AKEY_FETCH,
+		      -DER_NONEXIST, sgl, "xxx", 'x');
+}
+
+static void
+punch_update_same_epoch_akey(void **state)
+{
+	punch_update_same_epoch_(state, false);
+}
+
+static void
+punch_update_same_epoch_dkey(void **state)
+{
+	punch_update_same_epoch_(state, true);
+}
+
 #define NUM_RANKS 100
 #define NUM_KEYS 1000
 #define DKEY_NAME "dkey"
@@ -3023,32 +3146,28 @@ static const struct CMUnitTest punch_model_tests_pmdk[] = {
 };
 
 static const struct CMUnitTest punch_model_tests_all[] = {
-	{ "VOS800: VOS punch model array set/get size",
-	  array_set_get_size, pm_setup, pm_teardown },
-	{ "VOS801: VOS punch model array read/write/punch int32_t",
-	  array_1, pm_setup, pm_teardown },
-	{ "VOS802: VOS punch model array read/write/punch char",
-	  array_2, pm_setup, pm_teardown },
-	{ "VOS803: VOS punch model array read/write/punch int32_t static",
-	  array_3, pm_setup, pm_teardown },
-	{ "VOS804: VOS punch model array read/write/punch char static",
-	  array_4, pm_setup, pm_teardown },
-	{ "VOS805: Simple punch model test", punch_model_test, NULL, NULL},
-	{ "VOS806: Multi update", simple_multi_update, NULL, NULL},
-	{ "VOS807: Array Set/get size, write, punch",
-	  array_size_write, pm_setup, pm_teardown },
-	{ "VOS808: Object punch and fetch",
-	  object_punch_and_fetch, NULL, NULL },
-	{ "VOS809: SGL test", sgl_test, NULL, NULL },
-	{ "VOS810: Small SGL test", small_sgl, NULL, NULL },
-	{ "VOS811: Test vos_obj_array_remove", remove_test, NULL, NULL },
-	{ "VOS812: Minor epoch punch sv", minor_epoch_punch_sv, NULL, NULL },
-	{ "VOS813: Minor epoch punch array", minor_epoch_punch_array, NULL,
-		NULL },
-	{ "VOS814: Minor epoch punch rebuild", minor_epoch_punch_rebuild, NULL,
-		NULL },
-	{ "VOS815: Many keys in one tree", many_keys, NULL, NULL },
-	{ "VOS816: Simulate EC array size", ec_size, NULL, NULL },
+    {"VOS800: VOS punch model array set/get size", array_set_get_size, pm_setup, pm_teardown},
+    {"VOS801: VOS punch model array read/write/punch int32_t", array_1, pm_setup, pm_teardown},
+    {"VOS802: VOS punch model array read/write/punch char", array_2, pm_setup, pm_teardown},
+    {"VOS803: VOS punch model array read/write/punch int32_t static", array_3, pm_setup,
+     pm_teardown},
+    {"VOS804: VOS punch model array read/write/punch char static", array_4, pm_setup, pm_teardown},
+    {"VOS805: Simple punch model test", punch_model_test, NULL, NULL},
+    {"VOS806: Multi update", simple_multi_update, NULL, NULL},
+    {"VOS807: Array Set/get size, write, punch", array_size_write, pm_setup, pm_teardown},
+    {"VOS808: Object punch and fetch", object_punch_and_fetch, NULL, NULL},
+    {"VOS809: SGL test", sgl_test, NULL, NULL},
+    {"VOS810: Small SGL test", small_sgl, NULL, NULL},
+    {"VOS811: Test vos_obj_array_remove", remove_test, NULL, NULL},
+    {"VOS812: Minor epoch punch sv", minor_epoch_punch_sv, NULL, NULL},
+    {"VOS813: Minor epoch punch array", minor_epoch_punch_array, NULL, NULL},
+    {"VOS814: Minor epoch punch rebuild", minor_epoch_punch_rebuild, NULL, NULL},
+    {"VOS815: Many keys in one tree", many_keys, NULL, NULL},
+    {"VOS816: Simulate EC array size", ec_size, NULL, NULL},
+    {"VOS817: Conditional ops after akey punch and update in same epoch",
+     punch_update_same_epoch_akey, NULL, NULL},
+    {"VOS818: Conditional ops after dkey punch and update in same epoch",
+     punch_update_same_epoch_dkey, NULL, NULL},
 };
 
 int

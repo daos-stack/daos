@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2019-2022 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -72,6 +72,8 @@ struct vos_ilog_info {
 	bool			 ii_empty;
 	/** All data is contained within specified epoch range */
 	bool			 ii_full_scan;
+	/** Minor epoch of ii_create */
+	uint16_t                 ii_create_minor;
 };
 
 /** Copies only the parsed information, ii_entries is not touched in
