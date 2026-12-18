@@ -976,12 +976,19 @@ Usage:
       -r, --ranks=      Comma separated ranges or individual system ranks to operate on
           --rank-hosts= Hostlist representing hosts whose managed ranks are to be operated on
           --force       Force stop DAOS system members
+          --timeout=    Time to wait for the command to complete (default: until interrupted)
 ```
 
 The `--ranks` takes a pattern describing rank ranges e.g., 0,5-10,20-100.
 The `--rank-hosts` takes a pattern describing host ranges e.g. storagehost[0,5-10],10.8.1.[20-100].
 
 The output table will indicate action and result.
+
+The command waits until every engine has stopped; without `--timeout`, it waits
+until interrupted. With `--timeout`, the command ends within that time: an
+engine still running is reported as an error, as is one whose server has not
+answered. The last 20 seconds of the timeout are kept for collecting the
+results, and a timeout that leaves no time to wait is rejected.
 
 While the engines are stopped, the DAOS servers will continue to
 operate and listen on the management network.
@@ -1016,6 +1023,7 @@ Usage:
 [start command options]
       -r, --ranks=      Comma separated ranges or individual system ranks to operate on
           --rank-hosts= Hostlist representing hosts whose managed ranks are to be operated on
+          --timeout=    Time to wait for the command to complete (default: until interrupted)
 ```
 
 The `--ranks` takes a pattern describing rank ranges e.g., 0,5-10,20-100.
@@ -1023,7 +1031,11 @@ The `--rank-hosts` takes a pattern describing host ranges e.g. storagehost[0,5-1
 
 The output table will indicate action and result.
 
-DAOS I/O Engines will be started.
+DAOS I/O Engines will be started. The command waits until every engine it
+started has joined the system and is ready, and reports an engine that exits
+during startup as an error. `--timeout` works as it does for
+`dmg system stop`: an engine still starting when the time runs out is reported
+as an error, as is one whose server has not answered.
 
 As for shutdown, a subsection of engines identified by ranks or hostname can be
 specified on the command line:

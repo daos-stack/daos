@@ -215,14 +215,10 @@ struct  _Mgmt__SystemInitializeReq
    * hostset to start engines on
    */
   char *hosts;
-  /*
-   * seconds to wait for engines to join (0: no limit)
-   */
-  uint32_t join_timeout;
 };
 #define MGMT__SYSTEM_INITIALIZE_REQ__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mgmt__system_initialize_req__descriptor) \
-    , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string, 0 }
+    , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string }
 
 
 /*
@@ -256,14 +252,10 @@ struct  _Mgmt__SystemExtendReq
    * hostset to start engines on
    */
   char *hosts;
-  /*
-   * seconds to wait for engines to join (0: no limit)
-   */
-  uint32_t join_timeout;
 };
 #define MGMT__SYSTEM_EXTEND_REQ__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mgmt__system_extend_req__descriptor) \
-    , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string, 0 }
+    , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string }
 
 
 /*

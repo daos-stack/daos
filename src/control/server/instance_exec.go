@@ -202,9 +202,12 @@ func (ei *EngineInstance) finishStartup(ctx context.Context, ready *srvpb.Notify
 }
 
 // createPublishInstanceExitFunc returns onInstanceExitFn which will publish an exit
-// event using the provided publish function.
-func createPublishInstanceExitFunc(publish func(*events.RASEvent), hostname string) onInstanceExitFn {
+// event using the provided publish function, unless the engine was asked to stop.
+func createPublishInstanceExitFunc(ei *EngineInstance, publish func(*events.RASEvent), hostname string) onInstanceExitFn {
 	return func(_ context.Context, engineIdx uint32, rank ranklist.Rank, incarnation uint64, exitErr error, exPid int) error {
+		if ei.stopRequested.Load() {
+			return nil
+		}
 		if exitErr == nil {
 			return errors.New("expected non-nil exit error")
 		}
@@ -326,16 +329,28 @@ func (ei *EngineInstance) startRunner(parent context.Context) (_ chan *engine.Ru
 	return runnerExitChan, nil
 }
 
-// requestStart makes a request to (re-)start the engine, and blocks
-// until the request is received.
-func (ei *EngineInstance) requestStart(ctx context.Context) {
+// requestStart makes a request to (re-)start the engine and does not wait for
+// the run loop to act on it. Until the run it asks for begins, the engine has
+// no outcome to report.
+func (ei *EngineInstance) requestStart() {
+	ei.Lock()
+	ei._startPending = true
+	ei.Unlock()
+
+	// One queued request is enough: the run it starts answers them all.
+	select {
+	case ei.startRequested <- true:
+	default:
+	}
+}
+
+// beginRun marks the start of the run that pending requests asked for. Only
+// the run loop clears the last error, so no earlier exit can follow the clear.
+func (ei *EngineInstance) beginRun() {
 	ei.Lock()
 	ei._lastErr = nil
+	ei._startPending = false
 	ei.Unlock()
-	select {
-	case <-ctx.Done():
-	case ei.startRequested <- true:
-	}
 }
 
 // Run starts the control loop for an EngineInstance. Engine starts are triggered by
@@ -360,6 +375,7 @@ func (ei *EngineInstance) Run(ctx context.Context) {
 					continue
 				}
 
+				ei.beginRun()
 				runnerExitCh, err = ei.startRunner(ctx)
 				if err != nil {
 					var exitErr *exitBeforeReadyError
@@ -376,7 +392,7 @@ func (ei *EngineInstance) Run(ctx context.Context) {
 				ei.handleExit(ctx, runnerExit.PID, runnerExit.Error)
 				runnerExitCh = nil // next runner will reset this
 				if restartRequested {
-					go ei.requestStart(ctx)
+					ei.requestStart()
 					restartRequested = false
 				}
 			}
@@ -384,7 +400,7 @@ func (ei *EngineInstance) Run(ctx context.Context) {
 	}()
 
 	// Start the instance runner.
-	ei.requestStart(ctx)
+	ei.requestStart()
 }
 
 // Stop sends signal to stop EngineInstance runner (nonblocking).

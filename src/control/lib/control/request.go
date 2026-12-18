@@ -59,10 +59,9 @@ type (
 	// completion.
 	deadliner interface {
 		SetTimeout(time.Duration)
-		SetNoDeadline()
 		getDeadline() time.Time
 		getTimeout() time.Duration
-		noDeadline() bool
+		isUnbounded() bool
 	}
 
 	hostResponseReporter interface {
@@ -86,11 +85,10 @@ var (
 // request is an embeddable struct to provide basic functionality
 // common to all request types.
 type request struct {
-	timeout   time.Duration
-	deadline  time.Time
-	unbounded bool
-	Sys       string // DAOS system name
-	HostList  []string
+	timeout  time.Duration
+	deadline time.Time
+	Sys      string // DAOS system name
+	HostList []string
 }
 
 // SetSystem sets the request's system name.
@@ -140,20 +138,19 @@ func (r *request) AddHost(hostAddr string) {
 
 // SetTimeout sets a deadline by which the request must have
 // completed. It is calculated from the supplied time.Duration.
+// A zero timeout clears it.
 func (r *request) SetTimeout(timeout time.Duration) {
 	r.timeout = timeout
-	r.deadline = time.Now().Add(timeout)
+	r.deadline = time.Time{}
+	if timeout != 0 {
+		r.deadline = time.Now().Add(timeout)
+	}
 }
 
-// SetNoDeadline lets the request run until the caller's context is done
-// instead of inheriting the default timeout.
-func (r *request) SetNoDeadline() {
-	r.unbounded = true
-}
-
-// noDeadline returns true if the request has opted out of a deadline.
-func (r *request) noDeadline() bool {
-	return r.unbounded
+// isUnbounded implements part of the deadliner interface,
+// and will always return false for a basic request.
+func (r *request) isUnbounded() bool {
+	return false
 }
 
 // getDeadline retrieves the deadline set for the request, if any.
@@ -211,6 +208,28 @@ type msRequest struct{}
 // isMSRequest implements part of the targetChooser interface,
 // and will always return true for a msRequest.
 func (r *msRequest) isMSRequest() bool {
+	return true
+}
+
+// AnswerGrace is how long before the deadline of an unbounded request its
+// handler stops waiting and answers, for the answer to arrive in time. A
+// handler that waits on the handlers of other hosts leaves each the same.
+const AnswerGrace = 10 * time.Second
+
+// minUnboundedTimeout is the shortest timeout that leaves time to wait once
+// the MS and the servers it calls have each kept their grace.
+const minUnboundedTimeout = 2 * AnswerGrace
+
+// unboundedRequest is an embeddable struct for requests that wait for an
+// operation to finish, however long that takes, so that they have no default
+// timeout. A timeout that the caller sets is a deadline for the request, and
+// the handler answers AnswerGrace ahead of it with what did not finish. A
+// timeout should only be set where the handler does so.
+type unboundedRequest struct{}
+
+// isUnbounded implements part of the deadliner interface,
+// and will always return true for an unboundedRequest.
+func (r *unboundedRequest) isUnbounded() bool {
 	return true
 }
 

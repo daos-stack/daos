@@ -231,14 +231,17 @@ func (c *Client) dialOptions() ([]grpc.DialOption, error) {
 
 // setDeadlineIfUnset sets a deadline on the context unless there is already
 // one set. If the request does not define a specific deadline, then the
-// default timeout is used unless the request has opted out of a deadline.
+// default timeout is used unless the request is unbounded.
 func setDeadlineIfUnset(parent context.Context, req UnaryRequest) (context.Context, context.CancelFunc) {
-	if _, hasDeadline := parent.Deadline(); hasDeadline || req.noDeadline() {
+	if _, hasDeadline := parent.Deadline(); hasDeadline {
 		return parent, func() {}
 	}
 
 	rd := req.getDeadline()
 	if rd.IsZero() {
+		if req.isUnbounded() {
+			return parent, func() {}
+		}
 		req.SetTimeout(defaultRequestTimeout)
 		rd = req.getDeadline()
 	}
@@ -302,11 +305,7 @@ func (c *Client) InvokeUnaryRPCAsync(parent context.Context, req UnaryRequest) (
 					}
 				}
 
-				select {
-				case <-parent.Done():
-					c.Debug("parent context canceled -- tearing down client invoker")
-				case respChan <- &HostResponse{Addr: hostAddr, Error: err, Message: msg}:
-				}
+				respChan <- &HostResponse{Addr: hostAddr, Error: err, Message: msg}
 				wg.Done()
 			}(host)
 		}
@@ -327,12 +326,24 @@ func invokeUnaryRPC(parentCtx context.Context, log debugLogger, c UnaryInvoker, 
 			case <-ctx.Done():
 				return ctx.Err()
 			case hr := <-respChan:
+				// The end of the context fails every host still waiting.
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if hr == nil {
 					return nil
 				}
 				ur.Responses = append(ur.Responses, hr)
 			}
 		}
+	}
+
+	switch timeout := req.getTimeout(); {
+	case timeout < 0:
+		return nil, errors.New("timeout must not be negative")
+	case req.isUnbounded() && timeout != 0 && timeout <= minUnboundedTimeout:
+		return nil, errors.Errorf("timeout must be longer than the %s kept for collecting results",
+			minUnboundedTimeout)
 	}
 
 	// Set a deadline for the request across all retries.

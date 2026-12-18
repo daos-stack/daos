@@ -94,6 +94,15 @@ func (mi *MockInvoker) GetInvokeCount() int {
 	return mi.invokeCount
 }
 
+// GetRequestTimeout returns the timeout that the caller set on a request
+// sent through the invoker, which tests in other packages cannot read.
+func (mi *MockInvoker) GetRequestTimeout(idx int) time.Duration {
+	mi.invokeCountMutex.RLock()
+	defer mi.invokeCountMutex.RUnlock()
+
+	return mi.SentReqs[idx].getTimeout()
+}
+
 func (mi *MockInvoker) Debug(msg string) {
 	mi.log.Debug(msg)
 }
@@ -128,8 +137,6 @@ func (mi *MockInvoker) InvokeUnaryRPCAsync(ctx context.Context, uReq UnaryReques
 		return mi.cfg.HostResponses, mi.cfg.UnaryError
 	}
 
-	responses := make(HostResponseChan)
-
 	ur := mi.cfg.UnaryResponse
 	mi.invokeCountMutex.RLock()
 	if len(mi.cfg.UnaryResponseSet) > mi.invokeCount {
@@ -153,6 +160,7 @@ func (mi *MockInvoker) InvokeUnaryRPCAsync(ctx context.Context, uReq UnaryReques
 	} else {
 		mi.log.Debugf("using configured UnaryResponse")
 	}
+	responses := make(HostResponseChan, len(ur.Responses))
 
 	var invokeCount int
 	mi.invokeCountMutex.Lock()
@@ -175,7 +183,7 @@ func (mi *MockInvoker) InvokeUnaryRPCAsync(ctx context.Context, uReq UnaryReques
 				case <-time.After(delay):
 				case <-ctx.Done():
 					mi.log.Debugf("context canceled on iteration %d (error=%s)", idx, ctx.Err().Error())
-					return
+					hr = &HostResponse{Addr: hr.Addr, Error: ctx.Err()}
 				}
 			}
 			responses <- hr

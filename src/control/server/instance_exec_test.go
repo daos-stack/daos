@@ -48,6 +48,7 @@ func TestIOEngineInstance_exit(t *testing.T) {
 		cleanExit        bool
 		stopRequested    bool
 		expNoEvent       bool
+		expLastErr       error
 		expShouldForward bool
 		expEvtMsg        string
 		expExPid         int
@@ -59,6 +60,11 @@ func TestIOEngineInstance_exit(t *testing.T) {
 			cleanExit:     true,
 			stopRequested: true,
 			expNoEvent:    true,
+		},
+		"killed after a stop request": {
+			stopRequested: true,
+			expNoEvent:    true,
+			expLastErr:    exitErr,
 		},
 		"clean exit without a stop request": {
 			cleanExit: true,
@@ -100,7 +106,7 @@ func TestIOEngineInstance_exit(t *testing.T) {
 			}
 
 			hn, _ := os.Hostname()
-			engine.OnInstanceExit(createPublishInstanceExitFunc(fakePublish, hn))
+			engine.OnInstanceExit(createPublishInstanceExitFunc(engine, fakePublish, hn))
 			engine.stopRequested.Store(tc.stopRequested)
 
 			err := exitErr
@@ -111,7 +117,7 @@ func TestIOEngineInstance_exit(t *testing.T) {
 
 			if tc.expNoEvent {
 				test.AssertEqual(t, 0, len(rxEvts), "unexpected event published")
-				test.AssertEqual(t, nil, engine.lastErr(), "last error")
+				test.CmpErr(t, tc.expLastErr, engine.lastErr())
 				return
 			}
 			test.AssertEqual(t, 1, len(rxEvts),
@@ -319,12 +325,7 @@ func TestServer_EngineInstance_Run_exitBeforeReady(t *testing.T) {
 			}
 		}
 
-		reqCtx, reqCancel := context.WithTimeout(ctx, time.Second)
-		defer reqCancel()
-		ei.requestStart(reqCtx)
-		if reqCtx.Err() != nil {
-			t.Fatal("requestStart blocked: instance wedged")
-		}
+		ei.requestStart()
 		waitFor(t, 2*time.Second, "engine was not started again", func() bool {
 			return atomic.LoadUint32(&starts) == 2
 		})
@@ -373,7 +374,7 @@ func TestServer_EngineInstance_Run_exitBeforeReady(t *testing.T) {
 		// A send on an unbuffered channel cannot be observed; give it time to be pending.
 		time.Sleep(50 * time.Millisecond)
 
-		ei.requestStart(ctx)
+		ei.requestStart()
 		waitFor(t, 2*time.Second, "engine was not started again", func() bool {
 			return atomic.LoadUint32(&starts) == 2
 		})
@@ -426,15 +427,168 @@ func TestServer_EngineInstance_Run_exitBeforeReady(t *testing.T) {
 		test.CmpErr(t, errors.New("killed"), got.err)
 		test.CmpErr(t, errors.New("join failed"), ei.lastErr())
 
-		reqCtx, reqCancel := context.WithTimeout(ctx, time.Second)
-		defer reqCancel()
-		ei.requestStart(reqCtx)
-		if reqCtx.Err() != nil {
-			t.Fatal("requestStart blocked after a failed startup")
-		}
+		ei.requestStart()
 		waitFor(t, 2*time.Second, "engine was not started again", func() bool {
 			return atomic.LoadUint32(&runner.starts) == 2
 		})
+	})
+
+	t.Run("exit handled ahead of a pending start", func(t *testing.T) {
+		log, buf := logging.NewTestLogger(t.Name())
+		defer test.ShowBufferOnFailure(t, buf)
+
+		var starts uint32
+		var runner *engine.TestRunner
+		firstExits := make(chan struct{})
+		runner = engine.NewTestRunner(&engine.TestRunnerConfig{
+			StartCb: func() { atomic.AddUint32(&starts, 1) },
+			RunnerExitInfoCb: func(ctx context.Context) *engine.RunnerExitInfo {
+				if atomic.LoadUint32(&starts) > 1 {
+					return &engine.RunnerExitInfo{Error: errors.New("second"), PID: 2}
+				}
+				select {
+				case <-ctx.Done():
+				case <-firstExits:
+				}
+				// As the real runner: not running before the exit is delivered.
+				runner.GetRunnerConfig().Running.SetFalse()
+				return &engine.RunnerExitInfo{Error: errors.New("first"), PID: 1}
+			},
+		}, runnableEngineConfig("/mnt/test"))
+		ei := newRunnableTestInstance(t, log, runner, nil)
+		exits := recordExits(ei)
+
+		ctx, cancel := context.WithTimeout(test.Context(t), 5*time.Second)
+		defer cancel()
+
+		ei.Run(ctx)
+		waitFor(t, 2*time.Second, "engine was not started", func() bool {
+			return atomic.LoadUint32(&starts) == 1
+		})
+
+		// The run loop is waiting on the first engine, so this request stays pending.
+		ei.requestStart()
+		close(firstExits)
+
+		got := nextExit(t, exits, "first engine's exit was never handled")
+		test.CmpErr(t, errors.New("first"), got.err)
+		got = nextExit(t, exits, "second engine's exit was never handled")
+		test.CmpErr(t, errors.New("second"), got.err)
+		test.CmpErr(t, errors.New("second"), ei.lastErr())
+	})
+
+	t.Run("startup fails after asking for a restart", func(t *testing.T) {
+		log, buf := logging.NewTestLogger(t.Name())
+		defer test.ShowBufferOnFailure(t, buf)
+
+		// A real directory, so the superblock write succeeds and the join is what fails.
+		testDir, cleanup := test.CreateTestDir(t)
+		defer cleanup()
+
+		stop := make(chan struct{})
+		defer close(stop)
+		runner := &killedOnCancelRunner{
+			TestRunner: engine.NewTestRunner(nil, runnableEngineConfig(testDir)),
+			exit:       &engine.RunnerExitInfo{Error: errors.New("killed"), PID: 4321},
+			stop:       stop,
+		}
+
+		var ei *EngineInstance
+		// As a rank that joins in the wrong mode: ask for another start, then fail this one.
+		restartOnJoin := func(context.Context, *control.SystemJoinReq) (*control.SystemJoinResp, error) {
+			if atomic.LoadUint32(&runner.starts) == 1 {
+				ei.requestStart()
+			}
+			return nil, errors.New("join failed")
+		}
+		ei = newRunnableTestInstance(t, log, runner, restartOnJoin)
+		lastErrs := make(chan error, 8)
+		ei.OnInstanceExit(func(context.Context, uint32, ranklist.Rank, uint64, error, int) error {
+			lastErrs <- ei.lastErr()
+			return nil
+		})
+		lastErrAtExit := func(msg string) error {
+			t.Helper()
+			select {
+			case got := <-lastErrs:
+				return got
+			case <-time.After(2 * time.Second):
+				t.Fatal(msg)
+			}
+			return nil
+		}
+
+		ctx, cancel := context.WithTimeout(test.Context(t), 5*time.Second)
+		defer cancel()
+
+		ei.Run(ctx)
+		waitFor(t, 2*time.Second, "engine was not started", func() bool {
+			return atomic.LoadUint32(&runner.starts) == 1
+		})
+		ei.NotifyDrpcReady(getTestNotifyReadyReq(t, "/tmp/instance_test.sock", 0))
+
+		// Neither the failed startup nor the engine killed after it is the restart's error.
+		test.CmpErr(t, nil, lastErrAtExit("failed startup was never handled"))
+		test.CmpErr(t, nil, lastErrAtExit("engine killed after the failed startup was never reaped"))
+
+		waitFor(t, 2*time.Second, "engine was not started again", func() bool {
+			return atomic.LoadUint32(&runner.starts) == 2
+		})
+		ei.NotifyDrpcReady(getTestNotifyReadyReq(t, "/tmp/instance_test.sock", 0))
+		test.CmpErr(t, errors.New("join failed"), lastErrAtExit("restart's failed startup was never handled"))
+	})
+
+	t.Run("start request does not wait for the run loop", func(t *testing.T) {
+		log, buf := logging.NewTestLogger(t.Name())
+		defer test.ShowBufferOnFailure(t, buf)
+
+		ei := NewEngineInstance(log, nil, nil, engine.NewTestRunner(nil, &engine.Config{}), nil)
+		ei.handleExit(test.Context(t), 0, errors.New("boom"))
+		test.CmpErr(t, errors.New("boom"), ei.lastErr())
+
+		// There is no run loop to take these.
+		ei.requestStart()
+		ei.requestStart()
+		test.CmpErr(t, nil, ei.lastErr())
+	})
+
+	t.Run("forced format waits for the killed engine's exit to be handled", func(t *testing.T) {
+		log, buf := logging.NewTestLogger(t.Name())
+		defer test.ShowBufferOnFailure(t, buf)
+
+		var starts uint32
+		killed := make(chan struct{})
+		ei := newRunnableTestInstance(t, log, engine.NewTestRunner(&engine.TestRunnerConfig{
+			StartCb:  func() { atomic.AddUint32(&starts, 1) },
+			SignalCb: func(uint32, os.Signal) { close(killed) },
+			RunnerExitInfoCb: func(ctx context.Context) *engine.RunnerExitInfo {
+				if atomic.LoadUint32(&starts) > 1 {
+					<-ctx.Done() // the engine launched after the kill stays up
+				}
+				select {
+				case <-ctx.Done():
+				case <-killed:
+					// A killed engine takes a moment to go.
+					time.Sleep(50 * time.Millisecond)
+				}
+				return &engine.RunnerExitInfo{Error: errors.New("killed"), PID: 1234}
+			},
+		}, runnableEngineConfig("/mnt/test")), nil)
+		var exitsHandled uint32
+		ei.OnInstanceExit(func(context.Context, uint32, ranklist.Rank, uint64, error, int) error {
+			atomic.AddUint32(&exitsHandled, 1)
+			return nil
+		})
+
+		ctx, cancel := context.WithTimeout(test.Context(t), 5*time.Second)
+		defer cancel()
+
+		// The engine is launched and the run loop awaits its ready notification.
+		ei.Run(ctx)
+		waitFor(t, 2*time.Second, "engine was not started", ei.IsStarted)
+
+		ei.StorageFormatSCM(ctx, true)
+		test.AssertEqual(t, uint32(1), atomic.LoadUint32(&exitsHandled), "exits handled before the format")
 	})
 
 	t.Run("shutdown before ready", func(t *testing.T) {
