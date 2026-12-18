@@ -5,7 +5,7 @@
  */
 
 /*
- * Tests of the ddb WAL API (dw_open()/dw_close(), DAOS-17817) against a real VOS pool.
+ * Tests of the ddb WAL API (dw_open()/dw_close()/dw_hdr_get(), DAOS-17817) against a real VOS pool.
  *
  * Unlike the other ddb_tests groups, these groups initialize VOS once in their group setup and
  * hold that reference until the group teardown. This lets the same tests run against a PMEM VOS
@@ -18,7 +18,7 @@
  * NVMe-backed session of the process proceed, whether it succeeds or not. Each group therefore
  * runs in its own process (ddb_tests --suites f, then --suites g) and holds the one and only
  * NVMe-backed dw_open() attempt of its process:
- * - group 'f' (ddb_wal_tests_run) opens a WAL session on a healthy pool;
+ * - group 'f' (ddb_wal_tests_run) opens a WAL session on a healthy pool and reads its WAL header;
  * - group 'g' (ddb_wal_bad_hdr_tests_run) stages a WAL header which is checksum-valid but
  *   inconsistent on its pool and checks that dw_open() refuses it without aborting.
  */
@@ -251,13 +251,14 @@ dw_open_pmem_test(void **state)
 	assert_null(mc);
 }
 
-/** A WAL session opens and closes on a healthy MD-on-SSD pool. */
+/** A WAL session opens on a healthy MD-on-SSD pool, gives the WAL header and closes. */
 static void
 dw_session_test(void **state)
 {
 	struct wal_test_ctx     *tctx = *state;
 	struct ddb_ctx           ctx;
-	struct bio_meta_context *mc = NULL;
+	struct bio_meta_context *mc  = NULL;
+	struct ddb_wal_hdr       hdr = {0};
 
 	if (!tctx->wt_md_on_ssd) {
 		print_message("Skipping MD-on-SSD-only test in PMEM mode\n");
@@ -268,6 +269,15 @@ dw_session_test(void **state)
 
 	assert_success(dw_open(tctx->wt_vos_path, NULL, &ctx, &mc));
 	assert_non_null(mc);
+
+	dw_hdr_get(mc, &hdr);
+	assert_int_equal(hdr.dwh_magic, BIO_WAL_MAGIC);
+	assert_int_equal(hdr.dwh_version, BIO_WAL_VERSION);
+	assert_uuid_equal(hdr.dwh_pool_id, tctx->wt_pool_uuid);
+	assert_int_equal(hdr.dwh_vos_id, 0);
+	/* The pool is never check-pointed: the transactions of the fixture are still in the WAL */
+	assert_true(hdr.dwh_used_blks > 0 && hdr.dwh_used_blks <= hdr.dwh_tot_blks);
+	assert_true(hdr.dwh_commit_id < hdr.dwh_unused_id);
 
 	assert_success(dw_close(mc));
 }
