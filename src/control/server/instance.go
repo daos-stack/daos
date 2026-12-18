@@ -76,6 +76,7 @@ type EngineInstance struct {
 	_superblock      *Superblock
 	_lastErr         error // populated when harness receives signal
 	_lastHealthStats map[string]*ctlpb.BioHealthResp
+	_memPageSize     uint64
 }
 
 // NewEngineInstance returns an *EngineInstance initialized with its dependencies.
@@ -404,6 +405,22 @@ func (ei *EngineInstance) GetTargetCount() int {
 	defer ei.RUnlock()
 
 	return ei.runner.GetConfig().TargetCount
+}
+
+func (ei *EngineInstance) setMemPageSize(pageSize uint64) {
+	ei.Lock()
+	defer ei.Unlock()
+
+	ei._memPageSize = pageSize
+}
+
+// GetMemPageSize returns the page size, in bytes, of the memory files of the VOS targets, as
+// reported by the engine when it became ready, or zero if it did not.
+func (ei *EngineInstance) GetMemPageSize() uint64 {
+	ei.RLock()
+	defer ei.RUnlock()
+
+	return ei._memPageSize
 }
 
 func (ei *EngineInstance) callSetUp(ctx context.Context) error {
