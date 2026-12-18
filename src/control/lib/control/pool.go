@@ -1163,7 +1163,7 @@ func poolReintegrateRanks(ctx context.Context, rpcClient UnaryInvoker, req *Pool
 	}
 
 	if err == nil {
-		rpcClient.Debugf("Reintegrate DAOS pool-ranks targets response: %+v\n", pbResp)
+		rpcClient.Debugf("Reintegrate DAOS pool-ranks targets response: %+v", pbResp)
 		if daos.Status(pbResp.Status) != daos.Success {
 			err = daos.Status(pbResp.Status)
 		}
