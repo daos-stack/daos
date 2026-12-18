@@ -29,7 +29,7 @@ sequenceDiagram
   T->>D: DAOS_OBJ_RPC_MIGRATE (objects that lost a shard)
   D->>D: fetch from surviving replicas / EC reconstruct -> VOS
   T-->>PS: rebuild IV progress (scan_done, pull_done)
-  PS->>PS: ds_pool_tgt_finish_rebuild: DOWN -> DOWNOUT
+  PS->>PS: ds_pool_rebuild_finish: DOWN -> DOWNOUT
   PS->>T: RB_OP_RECLAIM (scan again, delete stale data)
 ```
 
@@ -98,13 +98,16 @@ Manual path:
 
 ## 4. Completion
 
-10. `rebuild_task_ult` -> `src/pool/srv_pool.c::ds_pool_tgt_finish_rebuild`: `DOWN` -> `DOWNOUT`
-    (map version bump, distributed again).
+10. `rebuild_task_ult` -> `src/rebuild/srv.c::rebuild_finish_wait` ->
+    `src/pool/srv_pool.c::ds_pool_rebuild_finish`: the targets covered by the rebuild's map version
+    leave transition (`DOWN`/`DRAIN` -> `DOWNOUT`, `UP` -> `UPIN`), only if the leader term that ran
+    the rebuild is still current (map version bump, distributed again).
 11. `src/rebuild/srv.c::rebuild_task_complete_schedule` queues `RB_OP_RECLAIM`, which re-scans and
     removes data that no longer belongs on each target. On failure it calls
     `src/rebuild/srv.c::retry_rebuild_task` and may queue `RB_OP_FAIL_RECLAIM` before retrying.
 12. A non-retryable failure of drain, reintegrate or extend reverts the map change instead:
-    `src/pool/srv_pool.c::ds_pool_tgt_revert_rebuild` (`MAP_REVERT_REBUILD` in
+    `src/pool/srv_pool.c::ds_pool_rebuild_revert`, for the `DRAIN` and `UP` targets of that rebuild
+    version (`MAP_REVERT_REBUILD` in
     `src/pool/srv_pool_map.c::update_one_tgt`: `DRAIN` -> `UPIN`; `UP` -> `DOWN`, `DOWNOUT` or
     `NEW`). Excluded targets stay `DOWN`, and retryable failures and admin stop leave the map
     unchanged.

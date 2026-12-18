@@ -29,6 +29,8 @@ find their way around `src/` quickly. Prefer these files over broad searches; fo
 | Module | [modules/dtx.md](modules/dtx.md) | Distributed transactions |
 | Module | [modules/object.md](modules/object.md) | Object client/server I/O, EC, migration |
 | Module | [modules/pool.md](modules/pool.md) | Pool client, pool service, pool map |
+| Module | [modules/rsvc.md](modules/rsvc.md) | Replicated service framework: replica start/stop, leader step-up/down, client leader search |
+| Module | [modules/rdb.md](modules/rdb.md) | Raft-replicated metadata database: KVS data model, transactions, elections, compaction |
 | Module | [modules/rebuild.md](modules/rebuild.md) | Rebuild, reclaim and object migration: task queue and merging, scan (containers, objects) and migration (dkeys, akeys, recx), lifecycle including failure, retry and admin stop/start |
 | Module | [modules/engine.md](modules/engine.md) | `daos_engine` runtime: startup, xstreams, ULTs, scheduler, dRPC server, IV |
 | Module | [modules/control.md](modules/control.md) | Go control plane: `daos_server`, MS, `dmg`, `daos`, `daos_agent` |

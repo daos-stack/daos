@@ -172,6 +172,10 @@ Defined in `src/pool/rpc.h`
 | `POOL_REBUILD_START` | server->server | `ds_pool_rebuild_start_handler` | `src/pool/srv_pool.c` |  |
 | `POOL_EVAL_SELF_HEAL` | server->server | `ds_pool_eval_self_heal_handler` | `src/pool/srv_pool.c` |  |
 | `POOL_RECOV_CONT` | server->server | `ds_pool_recov_cont_handler` | `src/pool/srv_target.c` |  |
+| `POOL_DISCARD` | server->server | `ds_pool_discard_handler` | `src/pool/srv_pool.c` |  |
+| `POOL_DISCARD_QUERY` | server->server | `ds_pool_discard_query_handler` | `src/pool/srv_pool.c` |  |
+| `POOL_TGT_DISCARD_MANUAL` | server->server | `ds_pool_tgt_discard_manual_handler` | `src/pool/srv_target.c` |  |
+| `POOL_TGT_DISCARD_QUERY` | server->server | `ds_pool_tgt_discard_query_handler` | `src/pool/srv_target.c` |  |
 
 ## rdb
 
