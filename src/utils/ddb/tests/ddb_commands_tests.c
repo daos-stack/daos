@@ -1230,6 +1230,238 @@ write_csum_recx_minor_tests(void **state)
 }
 
 /*
+ * Build the "- Record Indexes: ..." line csum_check prints for an extent, without its newline.
+ *
+ * Arguments:
+ * - line:      buffer the line is built in.
+ * - line_size: size of line.
+ * - recx:      extent of records of size 1 (rx_idx = first index, rx_nr = count).
+ * - epoch:     epoch the extent was written at.
+ * - ci:        checksum info whose checksums are printed after the epoch, NULL for none.
+ * - state:     "OK" or "NOK", printed as ", State: <state>", NULL for none.
+ */
+static void
+csum_test_recx_check_line_init(char *line, size_t line_size, const daos_recx_t *recx,
+			       daos_epoch_t epoch, struct dcs_csum_info *ci, const char *state)
+{
+	size_t line_len;
+	size_t len;
+
+	csum_test_recx_line_init(line, line_size, recx, epoch, ci);
+	line_len = strnlen(line, line_size);
+	assert_true(line_len > 0 && line_len < line_size && line[line_len - 1] == '\n');
+	line[--line_len] = '\0';
+
+	if (state == NULL)
+		return;
+
+	len = snprintf(line + line_len, line_size - line_len, ", State: %s", state);
+	assert_true(len > 0 && len < line_size - line_len);
+}
+
+static void
+csum_check_error_tests(void **state)
+{
+	char                     *path_invalid = "foo";
+	struct dt_vos_pool_ctx   *tctx         = *state;
+	struct ddb_ctx            ctx          = {0};
+	struct csum_check_options opt          = {0};
+	char                      path[128];
+	int                       rc;
+
+	ctx.dc_poh                     = tctx->dvt_poh;
+	ctx.dc_io_ft.ddb_print_error   = dvt_fake_print;
+	ctx.dc_io_ft.ddb_print_message = dvt_fake_print;
+	ctx.dc_write_mode              = false;
+
+	/* no path */
+	rc = ddb_run_csum_check(&ctx, &opt);
+	assert_rc_equal(-DER_INVAL, rc);
+	assert_string_contains(dvt_fake_print_buffer, "A VOS path to check is required.");
+	dvt_fake_print_reset();
+
+	/* invalid path */
+	opt.path = &path_invalid[0];
+	rc       = ddb_run_csum_check(&ctx, &opt);
+	assert_rc_equal(-DER_INVAL, rc);
+	assert_string_contains(dvt_fake_print_buffer, "Container is invalid");
+	dvt_fake_print_reset();
+
+	/* array akey without extent: incomplete path */
+	opt.path = path;
+	csum_test_sv_path_init(path, sizeof(path), &g_oids[DVT_FAKE_CSUM_OID_VALID],
+			       g_akeys_str[DVT_FAKE_CSUM_AKEY_RECX]);
+	rc = ddb_run_csum_check(&ctx, &opt);
+	assert_rc_equal(-DDBER_INCOMPLETE_PATH_VALUE, rc);
+	assert_string_contains(dvt_fake_print_buffer, "is incomplete");
+	dvt_fake_print_reset();
+}
+
+static void
+check_csum_sv_tests(void **state)
+{
+	struct dt_vos_pool_ctx   *tctx     = *state;
+	struct dt_csum_ctx       *csum_ctx = tctx->dvt_extra;
+	struct ddb_ctx            ctx      = {0};
+	struct csum_check_options opt      = {0};
+	char                      path[128];
+	char                      buf[256];
+	uint8_t                   good_bytes[64];
+	struct dcs_csum_info     *ci;
+	int                       rc;
+
+	ctx.dc_poh                     = tctx->dvt_poh;
+	ctx.dc_io_ft.ddb_print_error   = dvt_fake_print;
+	ctx.dc_io_ft.ddb_print_message = dvt_fake_print;
+	ctx.dc_write_mode              = false;
+
+	opt.path  = path;
+	opt.epoch = DAOS_EPOCH_MAX;
+
+	/* NONE: SV@1 without checksum -> {}: silent, "No checksum at " with --verbose */
+	csum_test_sv_path_init(path, sizeof(path), &g_oids[DVT_FAKE_CSUM_OID_NONE],
+			       g_akeys_str[DVT_FAKE_CSUM_AKEY_SV]);
+	assert_success(ddb_run_csum_check(&ctx, &opt));
+	assert_string_equal(dvt_fake_print_buffer, "");
+	opt.verbose = true;
+	assert_success(ddb_run_csum_check(&ctx, &opt));
+	assert_string_contains(dvt_fake_print_buffer, "No checksum at ");
+	assert_string_contains(dvt_fake_print_buffer, "OK: no corruption detected.");
+	dvt_fake_print_reset();
+	opt.verbose = false;
+
+	/* VALID: SV@1, SV@2 -> {SV@2}: silent, State: OK with --verbose */
+	csum_test_sv_path_init(path, sizeof(path), &g_oids[DVT_FAKE_CSUM_OID_VALID],
+			       g_akeys_str[DVT_FAKE_CSUM_AKEY_SV]);
+	assert_success(ddb_run_csum_check(&ctx, &opt));
+	assert_string_equal(dvt_fake_print_buffer, "");
+	opt.verbose = true;
+	assert_success(ddb_run_csum_check(&ctx, &opt));
+	assert_string_contains(dvt_fake_print_buffer, "State: OK");
+	assert_string_contains(dvt_fake_print_buffer, "OK: no corruption detected.");
+	dvt_fake_print_reset();
+	opt.verbose = false;
+
+	/* BAD: SV@1 corrupted -> {SV@1}: reported even without --verbose, State: NOK, -DER_CSUM */
+	csum_test_sv_path_init(path, sizeof(path), &g_oids[DVT_FAKE_CSUM_OID_BAD],
+			       g_akeys_str[DVT_FAKE_CSUM_AKEY_SV]);
+	rc = ddb_run_csum_check(&ctx, &opt);
+	assert_rc_equal(-DER_CSUM, rc);
+	assert_string_contains(dvt_fake_print_buffer, "State: NOK");
+	assert_string_contains(dvt_fake_print_buffer, "Data corruption detected");
+	/* want: the stored (corrupted) checksum */
+	ci = csum_ctx->dct_sv_ic_bad->ic_data;
+	strcpy(buf, "Value: 0x");
+	csumbuf_dump(buf + strlen(buf), ci_idx2csum(ci, 0), ci->cs_len);
+	assert_string_contains(dvt_fake_print_buffer, buf);
+	/* got: want with its first byte flipped back */
+	memcpy(good_bytes, ci_idx2csum(ci, 0), ci->cs_len);
+	good_bytes[0] ^= 0xff;
+	strcpy(buf, "(got=0x");
+	csumbuf_dump(buf + strlen(buf), good_bytes, ci->cs_len);
+	assert_string_contains(dvt_fake_print_buffer, buf);
+	dvt_fake_print_reset();
+}
+
+static void
+check_csum_recx_tests(void **state)
+{
+	struct dt_vos_pool_ctx   *tctx        = *state;
+	struct dt_csum_ctx       *csum_ctx    = tctx->dvt_extra;
+	struct ddb_ctx            ctx         = {0};
+	struct csum_check_options opt         = {0};
+	const uint64_t            size        = csum_ctx->dct_recx_size;
+	daos_recx_t               a           = {.rx_idx = 0, .rx_nr = size};
+	daos_recx_t               b           = {.rx_idx = size / 2, .rx_nr = size};
+	char                      path[128]   = {0};
+	char                      line_a[512] = {0};
+	char                      line_b[512] = {0};
+	uint8_t                   good_bytes[64];
+	struct dcs_csum_info     *ci;
+	int                       rc;
+
+	ctx.dc_poh                     = tctx->dvt_poh;
+	ctx.dc_io_ft.ddb_print_error   = dvt_fake_print;
+	ctx.dc_io_ft.ddb_print_message = dvt_fake_print;
+	ctx.dc_write_mode              = false;
+
+	opt.path  = path;
+	opt.epoch = DAOS_EPOCH_MAX;
+
+	/* NONE, quiet: A=[0, S)@1, B=[S/2, 3S/2)@2 -> {}: silent */
+	opt.verbose = false;
+	csum_test_recx_path_init(path, sizeof(path), &g_oids[DVT_FAKE_CSUM_OID_NONE],
+				 g_akeys_str[DVT_FAKE_CSUM_AKEY_RECX], &a);
+	assert_success(ddb_run_csum_check(&ctx, &opt));
+	assert_string_equal(dvt_fake_print_buffer, "");
+
+	/* NONE, verbose: A=[0, S)@1, B=[S/2, 3S/2)@2 -> {}: "No checksum at " */
+	opt.verbose = true;
+	assert_success(ddb_run_csum_check(&ctx, &opt));
+	assert_string_contains(dvt_fake_print_buffer, "No checksum at ");
+	assert_string_contains(dvt_fake_print_buffer, "OK: no corruption detected.");
+	dvt_fake_print_reset();
+
+	/* VALID, quiet: A=[0, S)@1, B=[S/2, 3S/2)@2 -> {A, B}: silent */
+	opt.verbose = false;
+	csum_test_recx_path_init(path, sizeof(path), &g_oids[DVT_FAKE_CSUM_OID_VALID],
+				 g_akeys_str[DVT_FAKE_CSUM_AKEY_RECX], &a);
+	assert_success(ddb_run_csum_check(&ctx, &opt));
+	assert_string_equal(dvt_fake_print_buffer, "");
+
+	/* VALID, verbose: A=[0, S)@1, B=[S/2, 3S/2)@2 -> {A, B}: "A OK", "B OK", "OK: no..." */
+	opt.verbose = true;
+	assert_success(ddb_run_csum_check(&ctx, &opt));
+	assert_int_equal(printed_count("- Record Indexes: "), DVT_FAKE_RECX_COUNT);
+	csum_test_recx_check_line_init(line_a, sizeof(line_a), &a, 1,
+				       csum_ctx->dct_recx_ics[0]->ic_data, "OK");
+	csum_test_recx_check_line_init(line_b, sizeof(line_b), &b, 2,
+				       csum_ctx->dct_recx_ics[1]->ic_data, "OK");
+	assert_strings_in_order(dvt_fake_print_buffer, line_a, line_b,
+				"OK: no corruption detected.");
+	dvt_fake_print_reset();
+
+	/* VALID, verbose, --epoch 1: A=[0, S)@1, B=[S/2, 3S/2)@2 -> {A}: "A OK", "OK: no..." */
+	opt.verbose = true;
+	opt.epoch   = 1;
+	assert_success(ddb_run_csum_check(&ctx, &opt));
+	assert_int_equal(printed_count("- Record Indexes: "), 1);
+	assert_strings_in_order(dvt_fake_print_buffer, line_a, "OK: no corruption detected.");
+	dvt_fake_print_reset();
+	opt.epoch = DAOS_EPOCH_MAX;
+
+	/* BAD, quiet: A=[0, S)@1, B=[S/2, 3S/2)@2, B corrupted -> {A, B}: -DER_CSUM, "B NOK"... */
+	opt.verbose = false;
+	csum_test_recx_path_init(path, sizeof(path), &g_oids[DVT_FAKE_CSUM_OID_BAD],
+				 g_akeys_str[DVT_FAKE_CSUM_AKEY_RECX], &a);
+	rc = ddb_run_csum_check(&ctx, &opt);
+	assert_rc_equal(-DER_CSUM, rc);
+	assert_int_equal(printed_count("Checksum Type: "), 1);
+	assert_int_equal(printed_count("- Record Indexes: "), 1);
+	/* create expected line_b with the stored (corrupted) checksum */
+	ci = csum_ctx->dct_recx_ics_bad[DVT_FAKE_RECX_BAD_IDX]->ic_data;
+	csum_test_recx_check_line_init(line_b, sizeof(line_b), &b, 2, ci, "NOK");
+	memcpy(good_bytes, ci_idx2csum(ci, 0), ci->cs_len);
+	good_bytes[0] ^= 0xff;
+	strcat(line_b, " (got=0x");
+	csumbuf_dump(line_b + strlen(line_b), good_bytes, ci->cs_len);
+	assert_strings_in_order(dvt_fake_print_buffer, line_b, "Data corruption detected");
+	dvt_fake_print_reset();
+
+	/* BAD, verbose: A=[0, S)@1, B=[S/2, 3S/2)@2 -> {A, B}: -DER_CSUM, "A OK", "B NOK"... */
+	opt.verbose = true;
+	rc          = ddb_run_csum_check(&ctx, &opt);
+	assert_rc_equal(-DER_CSUM, rc);
+	assert_int_equal(printed_count("Checksum Type: "), 1);
+	assert_int_equal(printed_count("- Record Indexes: "), DVT_FAKE_RECX_COUNT);
+	assert_strings_in_order(dvt_fake_print_buffer, "State: OK\n", line_b,
+				"Data corruption detected");
+	dvt_fake_print_reset();
+
+	/* TODO DAOS-20080: Add the same-major-epoch cases once the minor epoch is printed. */
+}
+
+/*
  * --------------------------------------------------------------
  * End test functions
  * --------------------------------------------------------------
@@ -1338,6 +1570,9 @@ ddb_commands_tests_run()
 	    TEST_CSUM(write_csum_recx_tests),
 	    TEST_CSUM(print_csum_recx_minor_tests),
 	    TEST_CSUM(write_csum_recx_minor_tests),
+	    TEST_CSUM(csum_check_error_tests),
+	    TEST_CSUM(check_csum_sv_tests),
+	    TEST_CSUM(check_csum_recx_tests),
 	};
 
 	return cmocka_run_group_tests_name("DDB commands tests", tests,
