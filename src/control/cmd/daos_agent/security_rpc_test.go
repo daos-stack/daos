@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2019-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -11,12 +11,14 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"os/user"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
@@ -27,6 +29,7 @@ import (
 	"github.com/daos-stack/daos/src/control/logging"
 	"github.com/daos-stack/daos/src/control/security"
 	"github.com/daos-stack/daos/src/control/security/auth"
+	sectest "github.com/daos-stack/daos/src/control/security/test"
 )
 
 func TestAgent_SecurityModule_ID(t *testing.T) {
@@ -218,6 +221,136 @@ func TestAgentSecurityModule_RequestCreds_BadUid(t *testing.T) {
 	}
 
 	expectCredResp(t, respBytes, int32(daos.MiscError), false)
+}
+
+func TestAgentSecurityModule_RequestCreds_BadBody(t *testing.T) {
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+
+	conn, cleanup := setupTestUnixConn(t)
+	defer cleanup()
+
+	mod := NewSecurityModule(log, defaultTestSecurityConfig())
+	respBytes, err := mod.HandleCall(test.Context(t), newTestSession(t, log, conn),
+		daos.MethodRequestCredentials, []byte("this is not a protobuf"))
+
+	test.CmpErr(t, drpc.UnmarshalingPayloadFailure(), err)
+
+	if respBytes != nil {
+		t.Errorf("Expected no response, got: %v", respBytes)
+	}
+}
+
+func deployNodeCert(t *testing.T, dir string, poolUUID uuid.UUID, cn string, notBefore, notAfter time.Time) {
+	t.Helper()
+
+	rootPEM, rootKey := sectest.NewCA(t, "Test DAOS CA", nil, nil)
+	poolCA, err := security.GeneratePoolCA(poolUUID, sectest.ParseCert(t, rootPEM), rootKey, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafPEM, leafKeyPEM := sectest.NewLeaf(t, cn, poolCA.Cert, poolCA.Key, notBefore, notAfter)
+	certPath, keyPath := security.NodeCertPaths(dir, poolUUID)
+	sectest.WriteCertFiles(t, certPath, keyPath, leafPEM, leafKeyPEM)
+}
+
+func TestAgentSecurityModule_RequestCreds_PoolCert(t *testing.T) {
+	machine, err := auth.GetMachineName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolUUID := uuid.MustParse("12345678-1234-1234-1234-123456789abc")
+	handleUUID := uuid.MustParse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+	tenantCN := security.PoolCertCNPrefixTenant + "team-a"
+
+	for name, tc := range map[string]struct {
+		cn        string
+		setup     func(t *testing.T, dir string)
+		poolID    []byte
+		handleID  []byte
+		expStatus daos.Status
+		expCert   bool
+	}{
+		"tenant cert":   {cn: tenantCN, expCert: true},
+		"no cert":       {},
+		"node cert":     {cn: security.PoolCertCNPrefixNode + machine, expCert: true},
+		"other machine": {cn: security.PoolCertCNPrefixNode + "someone-else", expStatus: daos.BadCert},
+		"key missing": {
+			cn: tenantCN,
+			setup: func(t *testing.T, dir string) {
+				_, keyPath := security.NodeCertPaths(dir, poolUUID)
+				if err := os.Remove(keyPath); err != nil {
+					t.Fatal(err)
+				}
+			},
+			expStatus: daos.BadCert,
+		},
+		"cert dir writable by group": {
+			cn: tenantCN,
+			setup: func(t *testing.T, dir string) {
+				if err := os.Chmod(dir, 0770); err != nil {
+					t.Fatal(err)
+				}
+			},
+			expStatus: daos.BadCert,
+		},
+		"corrupt cert": {
+			setup: func(t *testing.T, dir string) {
+				certPath, keyPath := security.NodeCertPaths(dir, poolUUID)
+				sectest.WriteCertFiles(t, certPath, keyPath, []byte("not a PEM"), []byte("not a PEM"))
+			},
+			expStatus: daos.BadCert,
+		},
+		"empty pool ID":   {cn: tenantCN, poolID: []byte{}, expStatus: daos.InvalidInput},
+		"short pool UUID": {cn: tenantCN, poolID: []byte{1, 2, 3}, expStatus: daos.InvalidInput},
+		"bad handle UUID": {cn: tenantCN, handleID: []byte{1, 2, 3}, expStatus: daos.InvalidInput},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			conn, cleanup := setupTestUnixConn(t)
+			defer cleanup()
+
+			dir, dirCleanup := test.CreateTestDir(t)
+			defer dirCleanup()
+			if tc.cn != "" {
+				deployNodeCert(t, dir, poolUUID, tc.cn, time.Now().Add(-time.Minute), time.Now().Add(time.Hour))
+			}
+			if tc.setup != nil {
+				tc.setup(t, dir)
+			}
+			cfg := defaultTestSecurityConfig()
+			cfg.credentials.NodeCertDir = dir
+			mod := NewSecurityModule(log, cfg)
+
+			if tc.poolID == nil {
+				tc.poolID = poolUUID[:]
+			}
+			if tc.handleID == nil {
+				tc.handleID = handleUUID[:]
+			}
+			body, err := proto.Marshal(&auth.GetCredReq{PoolUuid: tc.poolID, HandleUuid: tc.handleID})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			respBytes, err := mod.HandleCall(test.Context(t), newTestSession(t, log, conn), daos.MethodRequestCredentials, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := &auth.GetCredResp{}
+			if err := proto.Unmarshal(respBytes, resp); err != nil {
+				t.Fatal(err)
+			}
+
+			test.AssertEqual(t, int32(tc.expStatus), resp.Status, "status")
+			test.AssertEqual(t, tc.expStatus == daos.Success, resp.Cred != nil, "credential")
+			test.AssertEqual(t, tc.expCert, len(resp.NodeCert) > 0, "node cert")
+			test.AssertEqual(t, tc.expCert, len(resp.PopSig) > 0, "PoP signature")
+			test.AssertEqual(t, tc.expCert, len(resp.PopPayload) > 0, "PoP payload")
+		})
+	}
 }
 
 type signCredentialResp struct {

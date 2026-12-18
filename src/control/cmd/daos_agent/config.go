@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"time"
 
@@ -158,6 +159,16 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	if c.CredentialConfig == nil {
+		return errors.New("credential_config is empty")
+	}
+
+	// Setting node_cert_dir is optional, but if it is set, it must be an absolute path.
+	// This prevents issues with relative paths when the agent is started from a different working directory.
+	if dir := c.CredentialConfig.NodeCertDir; !filepath.IsAbs(dir) {
+		return errors.Errorf("credential_config.node_cert_dir must be an absolute path (got %q)", dir)
+	}
+
 	return nil
 }
 
@@ -227,6 +238,6 @@ func DefaultConfig() *Config {
 		RuntimeDir:       defaultRuntimeDir,
 		LogLevel:         common.DefaultControlLogLevel,
 		TransportConfig:  security.DefaultAgentTransportConfig(),
-		CredentialConfig: &security.CredentialConfig{},
+		CredentialConfig: security.DefaultCredentialConfig(),
 	}
 }
