@@ -1,5 +1,5 @@
 # Copyright 2019-2023 Intel Corporation
-# Copyright 2025 Hewlett Packard Enterprise Development LP
+# Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -20,11 +20,14 @@
 # SOFTWARE.
 """Wrapper for Modules so we can load an MPI before builds or tests"""
 
+import argparse
+import collections
 import errno
 import os
 import shutil
 import subprocess  # nosec
 import sys
+import threading
 from subprocess import PIPE, Popen  # nosec
 
 import distro
@@ -48,10 +51,11 @@ class _env_module():  # pylint: disable=invalid-name
         self._silent = silent
         self._module_load = self._init_mpi_module()
 
-    def _module_func(self, command, *arguments):  # pylint: disable=no-self-use
+    def _module_func(self, command, *arguments, env=None,
+                     inherit_environment=False):  # pylint: disable=no-self-use
         num_args = len(arguments)
         cmd = ['/usr/share/lmod/lmod/libexec/lmod', 'python', command]
-        if num_args == 1:
+        if num_args == 1 and arguments[0] is not None:
             cmd += arguments[0].split()
         else:
             cmd += list(arguments)
@@ -60,7 +64,12 @@ class _env_module():  # pylint: disable=invalid-name
         try:
             if not self._silent:
                 print(' '.join(cmd))
-            proc = Popen(cmd, stdout=PIPE, stderr=PIPE)
+            child_env = env
+            if inherit_environment:
+                child_env = None
+            elif child_env is None:
+                child_env = os.environ.copy()
+            proc = Popen(cmd, stdout=PIPE, stderr=PIPE, env=child_env)
         except OSError as error:
             if error.errno == errno.ENOENT:
                 return None, None
@@ -179,6 +188,94 @@ class _env_module():  # pylint: disable=invalid-name
         """Return the mpi map"""
         return self._mpi_map[key]
 
+    @staticmethod
+    def _mutate_environment(start, stop, writer_id, key_count):
+        """Continuously mutate test-only environment keys."""
+        prefix = f"DAOS_EFAULT_REPRO_{os.getpid()}_{writer_id}_"
+        keys = [f"{prefix}{index}" for index in range(key_count)]
+        values = ("x", "x" * 32, "x" * 128)
+        start.wait()
+        try:
+            while not stop.is_set():
+                for index, key in enumerate(keys):
+                    os.environ[key] = values[index % len(values)]
+                for key in keys:
+                    os.environ.pop(key, None)
+        finally:
+            for key in keys:
+                os.environ.pop(key, None)
+
+    @staticmethod
+    def _run_environment_race(mode, iterations, writers, keys_per_writer, module_name):
+        """Stress Lmod startup while worker threads mutate the process environment."""
+        start = threading.Event()
+        stop = threading.Event()
+        threads = [
+            threading.Thread(
+                target=_env_module._mutate_environment,
+                args=(start, stop, writer_id, keys_per_writer),
+                daemon=True,
+            )
+            for writer_id in range(writers)
+        ]
+        for thread in threads:
+            thread.start()
+
+        errors = collections.Counter()
+        lmod = _env_module(silent=True)
+        start.set()
+        try:
+            for _ in range(iterations):
+                try:
+                    lmod._module_func(
+                        'is-loaded', module_name, inherit_environment=(mode == 'inherited'))
+                except OSError as error:
+                    errors[error.errno] += 1
+        finally:
+            stop.set()
+            for thread in threads:
+                thread.join()
+            other_errors = sum(count for number, count in errors.items() if number != errno.EFAULT)
+            print(f"mode={mode} launches={iterations} EFAULT={errors[errno.EFAULT]} "
+                  f"other_errors={other_errors}")
+        return errors[errno.EFAULT]
+
+    @staticmethod
+    def _run_environment_race_cli():
+        """Run the opt-in subprocess environment race diagnostic."""
+        parser = argparse.ArgumentParser(
+            description=_env_module._run_environment_race_cli.__doc__)
+        parser.add_argument('--stress-env-race', action='store_true',
+                            help='stress the Lmod subprocess environment race')
+        parser.add_argument('--iterations', type=int, default=1000)
+        parser.add_argument('--writers', type=int, default=4)
+        parser.add_argument('--keys-per-writer', type=int, default=128)
+        parser.add_argument('--module', default='mpi/openmpi3-x86_64')
+        parser.add_argument('--mode', choices=('inherited', 'snapshot', 'both'), default='both')
+        parser.add_argument('--expect-efault', action='store_true',
+                            help='exit nonzero if inherited mode does not reproduce EFAULT')
+        args = parser.parse_args()
+
+        if not args.stress_env_race:
+            parser.error('pass --stress-env-race to run the diagnostic')
+        if args.iterations < 1 or args.writers < 1 or args.keys_per_writer < 1:
+            parser.error('iterations, writers and keys-per-writer must be positive')
+        if args.expect_efault and args.mode == 'snapshot':
+            parser.error('--expect-efault requires inherited mode')
+
+        modes = ('inherited', 'snapshot') if args.mode == 'both' else (args.mode,)
+        inherited_efaults = 0
+        for mode in modes:
+            failures = _env_module._run_environment_race(
+                mode, args.iterations, args.writers, args.keys_per_writer, args.module)
+            if mode == 'inherited':
+                inherited_efaults = failures
+
+        if args.expect_efault and inherited_efaults == 0:
+            print('EFAULT was not reproduced; increase --iterations or --writers')
+            return 1
+        return 0
+
 
 def load_mpi(mpi, silent=False):
     """Global function to load MPI into os.environ"""
@@ -221,3 +318,7 @@ def get_module_list(key):
     if _env_module.env_module_init is None:
         _env_module.env_module_init = _env_module()
     return _env_module.env_module_init.get_map(key)
+
+
+if __name__ == '__main__':
+    raise SystemExit(_env_module._run_environment_race_cli())
