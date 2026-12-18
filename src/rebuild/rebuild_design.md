@@ -13,7 +13,7 @@
 | v4 | Normalized issue IDs to single `RB-nn` namespace. Restored all v2 detail lost in v3 rewrite. Added two-track framing (see `rebuild_refactoring_plan_v4.md`). |
 | v5 | Comprehensive review and revision: corrected pull-phase/generation semantics, expanded pool-map and terminology definitions (rank/engine, xstream/ULT, rebuild task), state-machine figure (added reclaim window, pre-figure state enumeration), generation management rewrite (PR #18358 same-leader retry bump, scan abort on `rt_global_done`), new data-structure sections (§5.6–§5.10), operational-variant state-transition expansion, reintegration modes (§3.3), epoch boundaries clarification (§2.1), btree lifecycle and progress-counter propagation (§10.5, §10.10), pool-map/query lifecycle integration (§9.5), admin-stop outcomes table, successor-scheduling retry-asymmetry documentation, target disambiguation note. 13 editing sequences, ~94 individual edits across 21 sections. |
 | v6 | Updates for DAOS v2.8.0 bug fixes: fail-reclaim broadcast expansion to include reintegrating engines for stopped-reint cleanup (PR #18713/DAOS-19352, new RGT fields `rgt_include_up`, `rgt_orig_rb_ver`); admin-stop latch guard — rejected stops no longer suppress auto-retry (PR #18750/DAOS-19381, `check_to_retry_orig_rebuild()` removed, stop propagation inlined); `pool_discard()` leader-side target validation against authoritative pool map (PR #18643/DAOS-19265). |
-| v6.1 | Pool map completion and revert of a rebuild by its version (PR #19762/DAOS-20196): `ds_pool_tgt_finish_rebuild()`/`ds_pool_tgt_revert_rebuild()` replaced by `ds_pool_rebuild_finish()`/`ds_pool_rebuild_revert()` (target selection by rebuild map version, leader-term check, retries, admin-stop refusal and pause); RB-04 fixed; DOWN targets added to the retry after a revert; queue merge rule (`rebuild_queue.h`). |
+| v6.1 | Reclaim after a successful rebuild discards up to each target's local HLC, with a VOS modification fence and a wait for older DTXs (PR #19782/DAOS-20206; §2.1, INV-8). Pool map completion and revert of a rebuild by its version (PR #19762/DAOS-20196): `ds_pool_tgt_finish_rebuild()`/`ds_pool_tgt_revert_rebuild()` replaced by `ds_pool_rebuild_finish()`/`ds_pool_rebuild_revert()` (target selection by rebuild map version, leader-term check, retries, admin-stop refusal and pause); RB-04 fixed; DOWN targets added to the retry after a revert; queue merge rule (`rebuild_queue.h`). |
 
 ---
 
@@ -97,7 +97,7 @@ essential for reasoning about rebuild correctness.
    via IV.
 4. **Effective reclaim bound** (`RB_OP_RECLAIM` after a successful rebuild that is not
    a layout upgrade) is taken by the next task. The rebuild completes, and
-   `ds_pool_tgt_finish_rebuild()` commits the map version `obj_reclaim_ver` that the
+   `ds_pool_rebuild_finish()` commits the map version `obj_reclaim_ver` that the
    reclaim runs at. The reclaim's scan then passes the global DTX resync barrier for
    that version (§8). After that, each VOS target takes its local HLC in
    `reclaim_eph_init()` and stores it in `rebuild_pool_reclaim_eph`.
@@ -625,7 +625,7 @@ has succeeded, the result is final: late target errors are ignored and an admin 
 
 `ds_rebuild_schedule()` is the single public entry point for enqueuing a new rebuild operation. It runs on the pool service leader, XS 0 only.
 
-**Merge rule:** Before creating a new `rebuild_task`, the scheduler finds the queue position of the new task. The tasks of a pool are kept together, ordered by map version, with a reclaim in front of the tasks of its version. A request is merged only into a neighbor at that position with the same operation, parked (deferred) or not, so that it passes no task of another operation and no runnable task is left behind a parked one. The rules are in `src/rebuild/rebuild_queue.h` (`rebuild_queue_pos()`), with unit tests in `src/rebuild/tests/rebuild_queue_tests.c`. Merging prevents O(n²) task proliferation during rapid successive engine/target failures.
+**Merge rule:** Before creating a new `rebuild_task`, the scheduler finds the queue position of the new task (see the ordering rule below; the tasks of a pool are also kept together). A request is merged only into a neighbor at that position with the same operation, parked (deferred) or not, so that it passes no task of another operation and no runnable task is left behind a parked one. The rules are in `src/rebuild/rebuild_queue.h` (`rebuild_queue_pos()`), with unit tests in `src/rebuild/tests/rebuild_queue_tests.c`. Merging prevents O(n²) task proliferation during rapid successive engine/target failures.
 
 **Deferred scheduling:** A task with `dst_schedule_time == REBUILD_SCHEDULE_DELAY_INDEFINITE` (`UINT64_MAX`) is never dispatched directly. It is only eligible to be merged into a subsequent non-deferred task for the same pool. The primary use case for this is with pool property `self_heal:delay_rebuild`: engine/target failures that the administrator quickly fixes and follows with a direct reintegration to subsume the deferred original rebuild. This is also used when an `RB_OP_FAIL_RECLAIM` completes after a stopped rebuild: the original rebuild targets must not be lost, but should be subsumed by a subsequent fresh rebuild triggered by the admin (e.g., `pool rebuild start` or `pool reintegrate` command).
 
