@@ -22,6 +22,7 @@ def scons():
     test_src = [
         '../../common/tls.c',
         'dts_local_rdb.c',
+        'dts_fence.c',
         'dts_local.c',
         'dts_utils.c',
         'dtx_tests.c',

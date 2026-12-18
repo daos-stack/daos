@@ -615,7 +615,7 @@ discard:
 		DP_RB_RPT(rpt), DP_UOID(oid), oid.id_layout_ver, new_layout_ver);
 	tls->rebuild_pool_reclaim_obj_count++;
 
-	discard_epr.epr_hi = rpt->rt_reclaim_epoch;
+	discard_epr.epr_hi = tls->rebuild_pool_reclaim_eph;
 	discard_epr.epr_lo = 0;
 	/*
 	 * It's possible this object might still be being
@@ -928,7 +928,13 @@ rebuild_container_scan_cb(daos_handle_t ih, vos_iter_entry_t *entry,
 	int				snapshot_cnt = 0;
 	int				rc;
 	uint32_t                         flags = 0;
-	daos_epoch_t                     lse;
+	struct vos_dtx_blocker           blocker = {0};
+	daos_epoch_t                     lse     = 0;
+	daos_epoch_t                     wait_eph;
+	int                              wait_secs = 0;
+	bool                             wait_dtx  = false;
+	bool                             synced    = false;
+	bool                             blocked;
 
 	if (uuid_compare(arg->co_uuid, entry->ie_couuid) == 0) {
 		D_DEBUG(DB_REBUILD, DF_RB " co_uuid " DF_UUID " already scanned\n", DP_RB_RPT(rpt),
@@ -965,24 +971,106 @@ again:
 	}
 
 	if (rpt->rt_rebuild_op == RB_OP_RECLAIM || rpt->rt_rebuild_op == RB_OP_FAIL_RECLAIM) {
-		/*
-		 * For RB_OP_RECLAIM or RB_OP_FAIL_RECLAIM, it is unnecessary to wait stable
-		 * epoch, instead, just notify DTX logic in VOS to ignore non-committed DTX.
-		 */
+		struct rebuild_pool_tls *tls;
+
+		/* notify DTX logic in VOS to ignore non-committed DTX. */
 		flags = DTX_IGNORE_UNCOMMITTED;
-		goto next;
+		/*
+		 * For RB_OP_FAIL_RECLAIM and the reclaim of a layout upgrade, it is unnecessary
+		 * to wait. The reclaim after a rebuild waits until the DTXs which were active
+		 * when it set the modification fence are resolved: an update accepted with an
+		 * older pool map may still be in flight or prepared, and the scan would not
+		 * see it. See reclaim_eph_init().
+		 */
+		if (rpt->rt_rebuild_op == RB_OP_FAIL_RECLAIM || rpt->rt_new_layout_ver != 0)
+			goto next;
+
+		tls = rebuild_pool_tls_lookup(rpt->rt_pool_uuid, rpt->rt_rebuild_ver,
+					      rpt->rt_rebuild_gen);
+		D_ASSERT(tls != NULL);
+		wait_eph = tls->rebuild_pool_reclaim_eph;
+		wait_dtx = true;
+	} else {
+		wait_eph = rpt->rt_stable_epoch;
 	}
 
-	lse = vos_cont_get_local_stable_epoch(coh);
-	if (lse < rpt->rt_stable_epoch) {
+	if (wait_dtx) {
+		/*
+		 * Once, commit what this target leads and is committable now, as the DTX
+		 * resync does, so that the other targets need not wait for the batched
+		 * commit. It only makes the wait shorter, a failure does not matter.
+		 */
+		if (!synced) {
+			uint64_t start = daos_gettime_coarse();
+
+			synced = true;
+			rc     = dtx_obj_sync(cont_child, NULL, wait_eph);
+			DL_CDEBUG(rc != 0, DLOG_INFO, DB_REBUILD, rc,
+				  DF_RB " " DF_UUID " DTX sync up to " DF_X64 " in " DF_U64
+					" seconds",
+				  DP_RB_RPT(rpt), DP_UUID(entry->ie_couuid), wait_eph,
+				  daos_gettime_coarse() - start);
+			rc = 0;
+			/* It yields, with the container held. */
+			if (rpt->rt_abort || rpt->rt_finishing) {
+				D_DEBUG(DB_REBUILD, DF_RB " " DF_UUID " rebuild abort %u/%u.\n",
+					DP_RB_RPT(rpt), DP_UUID(entry->ie_couuid), rpt->rt_abort,
+					rpt->rt_finishing);
+				*acts |= VOS_ITER_CB_ABORT;
+				D_GOTO(close, rc = 1);
+			}
+		}
+
+		blocked = vos_dtx_fence_busy(coh, &blocker);
+	} else {
+		lse     = vos_cont_get_local_stable_epoch(coh);
+		blocked = lse < wait_eph;
+	}
+
+	if (blocked) {
 		if (cont_child->sc_pool->spc_remaining_wait_time == 0) {
-			D_ERROR(DF_RB " accumulated waiting time for local stable epoch " DF_X64
-				      " to exceed rebuild epoch " DF_X64
-				      " on the pool/container " DF_CONT
-				      " for more than 600 seconds, abort current rebuild.\n",
-				DP_RB_RPT(rpt), lse, rpt->rt_stable_epoch,
-				DP_CONT(rpt->rt_pool_uuid, entry->ie_couuid));
+			if (wait_dtx)
+				D_ERROR(DF_RB " accumulated waiting time for the DTX ahead of the"
+					      " modification fence on the pool/container " DF_CONT
+					      " for more than 600 seconds, abort current"
+					      " reclaim. Pool map version %u, DTX " DF_DTI
+					      ", epoch " DF_X64 ", version %u, flags %x/%x, started"
+					      " " DF_U64 " seconds ago.\n",
+					DP_RB_RPT(rpt),
+					DP_CONT(rpt->rt_pool_uuid, entry->ie_couuid),
+					rpt->rt_rebuild_ver, DP_DTI(&blocker.vdb_xid),
+					blocker.vdb_epoch, blocker.vdb_ver, blocker.vdb_flags,
+					blocker.vdb_state,
+					daos_wallclock_secs() - blocker.vdb_start_time);
+			else
+				D_ERROR(DF_RB
+					" accumulated waiting time for local stable epoch " DF_X64
+					" to exceed rebuild epoch " DF_X64
+					" on the pool/container " DF_CONT
+					" for more than 600 seconds, abort current "
+					"rebuild.\n",
+					DP_RB_RPT(rpt), lse, wait_eph,
+					DP_CONT(rpt->rt_pool_uuid, entry->ie_couuid));
 			D_GOTO(close, rc = -DER_TIMEDOUT);
+		}
+
+		if (wait_dtx && wait_secs % 30 == 0) {
+			/* Neither the DTX resync nor the DTX cleanup resolves these. */
+			bool stuck = blocker.vdb_flags & (DTE_CORRUPTED | DTE_ORPHAN);
+
+			D_CDEBUG(stuck, DLOG_WARN, DLOG_INFO,
+				 DF_RB
+				 " " DF_UUID " waited %d seconds for the DTX ahead of the fence"
+				 ": DTX " DF_DTI ", epoch " DF_X64
+				 ", version %u, flags %x/%x, started " DF_U64 " seconds ago%s\n",
+				 DP_RB_RPT(rpt), DP_UUID(entry->ie_couuid), wait_secs,
+				 DP_DTI(&blocker.vdb_xid), blocker.vdb_epoch, blocker.vdb_ver,
+				 blocker.vdb_flags, blocker.vdb_state,
+				 daos_wallclock_secs() - blocker.vdb_start_time,
+				 stuck ? ". It is corrupted or orphan, and is not resolved by "
+					 "itself: the reclaim cannot complete until it is "
+					 "handled"
+				       : "");
 		}
 
 		/*
@@ -995,6 +1083,7 @@ again:
 		vos_cont_close(coh);
 
 		dss_sleep(1000);
+		wait_secs++;
 
 		if (rpt->rt_abort || rpt->rt_finishing) {
 			D_DEBUG(DB_REBUILD, DF_RB " " DF_UUID " rebuild abort %u/%u.\n",
@@ -1006,6 +1095,9 @@ again:
 
 		goto again;
 	}
+	if (wait_secs > 0 && wait_dtx)
+		D_INFO(DF_RB " " DF_UUID " waited %d seconds for the DTX ahead of the fence",
+		       DP_RB_RPT(rpt), DP_UUID(entry->ie_couuid), wait_secs);
 
 next:
 	/*
@@ -1078,8 +1170,14 @@ next:
 	param.ip_flags = VOS_IT_FOR_MIGRATION;
 	/* Upgrade cleanup must also visit obsolete layout entries beyond the reclaim epoch. */
 	if (rpt->rt_new_layout_ver == 0 &&
-	    (rpt->rt_rebuild_op == RB_OP_RECLAIM || rpt->rt_rebuild_op == RB_OP_FAIL_RECLAIM))
-		param.ip_epr.epr_hi = rpt->rt_reclaim_epoch;
+	    (rpt->rt_rebuild_op == RB_OP_RECLAIM || rpt->rt_rebuild_op == RB_OP_FAIL_RECLAIM)) {
+		struct rebuild_pool_tls *tls;
+
+		tls = rebuild_pool_tls_lookup(rpt->rt_pool_uuid, rpt->rt_rebuild_ver,
+					      rpt->rt_rebuild_gen);
+		D_ASSERT(tls != NULL);
+		param.ip_epr.epr_hi = tls->rebuild_pool_reclaim_eph;
+	}
 	uuid_copy(arg->co_uuid, entry->ie_couuid);
 	arg->snapshot_cnt = snapshot_cnt;
 	arg->cont_child = cont_child;
@@ -1094,6 +1192,12 @@ next:
 	rc = vos_iterate(&param, VOS_ITER_OBJ, false, &anchor,
 			 rebuild_obj_scan_cb, NULL, arg, dth);
 	dtx_end(dth, NULL, rc);
+
+	/* Record the completed reclaim scan, for DAOS_OBJ_ATTACH_HANG. */
+	if (wait_dtx && rc == 0 && !rpt->rt_abort && !rpt->rt_finishing) {
+		cont_child->sc_reclaim_scan_ver = rpt->rt_rebuild_ver;
+		cont_child->sc_reclaim_scan_cnt++;
+	}
 
 close:
 	if (cont_child != NULL) {
@@ -1149,6 +1253,72 @@ is_rebuild_scanning_tgt(struct rebuild_tgt_pool_tracker *rpt)
 	return false;
 }
 
+/*
+ * Set the upper bound of the epochs which reclaim discards on this target, for the shards
+ * that are not in the layout of their objects.
+ *
+ * For the reclaim after a successful rebuild, rt_reclaim_epoch (taken when the rebuild was
+ * scheduled) is too old: until the rebuild completes, the old location of a relocated shard
+ * stays in the layout and receives every update. If these updates are left there, a later
+ * punch does not reach them, and they are valid records again when the target is selected
+ * for the shard later, e.g. a stale parity which makes the rebuild report -DER_DATA_LOSS.
+ *
+ * So discard up to the HLC of this target, taken once it has the pool map of the reclaim:
+ * - Every update of a stale shard is older: it was received earlier, and the HLC is never
+ *   behind a received epoch. A later update with an older pool map is rejected, see
+ *   obj_ioc_begin_lite(), and newer maps do not have the shard here (except as below).
+ * - These updates are redundant, the new location received them as well.
+ * - If a later pool map selects this target for the shard again, its updates below the
+ *   bound may be discarded too. That is safe: the rebuild for that map runs after this
+ *   reclaim, and migrates the shard up to its later stable epoch.
+ *
+ * An update which passed the pool map version check before this target got the new map may
+ * be stored later (e.g. it waits for a bulk transfer), or be stored but not committed yet,
+ * and the scan does not see it. This is handled without waiting for the local stable epoch,
+ * which takes at least vos_agg_gap seconds:
+ * - Together with the bound, the VOS modification fence is set to the pool map version of
+ *   this reclaim, see vos_pool_mod_fence_set(). VOS then rejects a new DTX with an older
+ *   pool map, and such a DTX which renews its epoch (solo DTX) to one above the bound.
+ * - The scan of a container waits until the DTXs which were in its active table when the
+ *   fence was set are resolved, see rebuild_container_scan_cb(): those with an older pool
+ *   map are among them, as none is added behind the fence. The table is in the order the
+ *   entries were added, so only its head is checked (vos_dtx_fence_busy()). Normally there
+ *   is no such DTX, and the reclaim does not wait.
+ *
+ * RB_OP_FAIL_RECLAIM keeps rt_reclaim_epoch, the stable epoch of the failed rebuild: it
+ * discards the shards being rebuilt on this target. The reclaim of a layout upgrade keeps
+ * it as well.
+ */
+static int
+reclaim_eph_init(struct rebuild_tgt_pool_tracker *rpt, struct ds_pool_child *child,
+		 struct rebuild_pool_tls *tls)
+{
+	tls->rebuild_pool_reclaim_eph = rpt->rt_reclaim_epoch;
+	if (rpt->rt_rebuild_op != RB_OP_RECLAIM || rpt->rt_new_layout_ver != 0)
+		return 0;
+
+	/*
+	 * The target has the pool map of this reclaim: the scan starts after the DTX resync of
+	 * that map version is done on all the engines, see rebuild_scan_leader(), and the resync
+	 * is started after the map is set on all the targets, see ds_pool_tgt_map_update().
+	 * Without it the updates of the older maps are still accepted, and reclaim would finish
+	 * with success while it left them. A target which was stopped when the map was set does
+	 * not get it, so fail the reclaim instead of an assertion: it is tried again.
+	 */
+	if (child->spc_map_version < rpt->rt_rebuild_ver) {
+		D_ERROR(DF_RB " pool map version %u < %u", DP_RB_RPT(rpt), child->spc_map_version,
+			rpt->rt_rebuild_ver);
+		return -DER_STALE;
+	}
+
+	/* No yield between taking the bound and setting the fence. */
+	tls->rebuild_pool_reclaim_eph = max(rpt->rt_reclaim_epoch, d_hlc_get());
+	vos_pool_mod_fence_set(child->spc_hdl, rpt->rt_rebuild_ver);
+	D_DEBUG(DB_REBUILD, DF_RB " reclaim up to " DF_X64 ", scheduled at " DF_X64, DP_RB_RPT(rpt),
+		tls->rebuild_pool_reclaim_eph, rpt->rt_reclaim_epoch);
+	return 0;
+}
+
 int
 rebuild_scanner(void *data)
 {
@@ -1188,6 +1358,10 @@ rebuild_scanner(void *data)
 			goto out;
 		}
 	}
+
+	rc = reclaim_eph_init(rpt, child, tls);
+	if (rc != 0)
+		D_GOTO(out, rc);
 
 	while (daos_fail_check(DAOS_REBUILD_TGT_SCAN_HANG)) {
 		/* Skip reclaim OP for HANG failure injection */

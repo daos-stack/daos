@@ -1017,6 +1017,65 @@ void
 vos_dtx_renew_epoch(struct dtx_handle *dth);
 
 /**
+ * Set the modification fence of the pool on this target. Afterwards a DTX with a pool map
+ * version older than \a ver:
+ * - cannot be added to the active DTX table;
+ * - if it is in the table already, fails before its local modification once its epoch is
+ *   renewed. That decision sticks to the DTX, a later fence does not change it.
+ * The error is -DER_STALE, or -DER_TX_RESTART for a distributed transaction.
+ *
+ * The fence is not a write lock:
+ * - It only moves forward, is kept in DRAM, and is lost when the pool is closed.
+ * - It does not wait. The DTXs already in the table continue, and are committed, aborted
+ *   or resent as before; use vos_dtx_fence_busy() to wait for them.
+ * - DTXs of \a ver or newer, and modifications without DTX, are not affected.
+ *
+ * \param poh	[IN]	Pool open handle
+ * \param ver	[IN]	The pool map version
+ */
+void
+vos_pool_mod_fence_set(daos_handle_t poh, uint32_t ver);
+
+/** The active DTX entry reported by vos_dtx_fence_busy(). */
+struct vos_dtx_blocker {
+	struct dtx_id vdb_xid;
+	daos_epoch_t  vdb_epoch;
+	/** pool map version */
+	uint32_t      vdb_ver;
+	/** DTE_* flags */
+	uint32_t      vdb_flags;
+	/** VOS_DTX_BLOCKER_* */
+	uint32_t      vdb_state;
+	/** wallclock, in seconds */
+	uint64_t      vdb_start_time;
+};
+
+/** In-memory state of the entry, for vos_dtx_blocker::vdb_state */
+enum {
+	VOS_DTX_BLOCKER_PREPARING   = (1 << 0),
+	VOS_DTX_BLOCKER_PREPARED    = (1 << 1),
+	VOS_DTX_BLOCKER_COMMITTABLE = (1 << 2),
+	VOS_DTX_BLOCKER_COMMITTING  = (1 << 3),
+	VOS_DTX_BLOCKER_ABORTING    = (1 << 4),
+};
+
+/**
+ * Check whether the container still has a DTX entry which was in its active DTX table when
+ * the modification fence of the pool was moved the last time, and which is neither committed
+ * nor aborted. The entries re-indexed from disk always count as such. When there is none, no
+ * DTX with a pool map older than the fence is left in the table. Only the head of the table
+ * is checked, after the rare entries ahead of the fence which are committed or aborted but
+ * could not be removed.
+ *
+ * \param coh	[IN]	Container open handle
+ * \param blocker	[OUT]	Optional, the oldest such entry
+ *
+ * \return		true if there is such an entry, false also if no fence was set.
+ */
+bool
+vos_dtx_fence_busy(daos_handle_t coh, struct vos_dtx_blocker *blocker);
+
+/**
  * Calculate current locally known stable epoch for the given container.
  *
  * \param coh	[IN]	Container open handle

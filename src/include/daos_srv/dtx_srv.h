@@ -118,7 +118,9 @@ struct dtx_handle {
 	    /* Flag to commit the local transaction */
 	    dth_local_complete                    : 1,
 	    /* Aborted by race after the local TX (including CoS DTXs commit) being committed. */
-	    dth_delay_aborted : 1, padding1 : 12;
+	    dth_delay_aborted : 1,
+	    /* Rejected by the modification fence, see vos_dtx_renew_epoch(). */
+	    dth_fence_rejected : 1, padding1 : 11;
 
 	/* The count the DTXs in the dth_dti_cos array. */
 	uint32_t			 dth_dti_cos_count;
