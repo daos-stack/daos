@@ -405,7 +405,7 @@ dtx_status_handle(struct dtx_resync_args *dra)
 	int                      tgt_cnt;
 	int                      count = 0;
 	int                      err   = 0;
-	int                      rc;
+	int                      rc    = 0;
 
 	if (d_list_empty(&drh->drh_list))
 		goto out;
@@ -425,6 +425,16 @@ dtx_status_handle(struct dtx_resync_args *dra)
 
 again:
 	d_list_for_each_entry_safe(dre, next, &drh->drh_list, dre_link) {
+		if (unlikely(atomic_load(&pool->sp_stop_dtx_resync)))
+			D_GOTO(out, err = -DER_SHUTDOWN);
+
+		if (unlikely(cont->sc_stopping))
+			D_GOTO(out, err = -DER_CANCELED);
+
+		/* OOM is not DTX special, failout. */
+		if (err == -DER_NOMEM || rc == -DER_NOMEM)
+			D_GOTO(out, err = -DER_NOMEM);
+
 		if (dre->dre_dte.dte_ver < dra->discard_version) {
 			/* Use the latest known version to abort DTX locally to avoid rejection. */
 			rc = vos_dtx_abort(cont->sc_hdl, &dre->dre_xid, dre->dre_epoch,
@@ -467,22 +477,19 @@ again:
 
 		rc = dtx_is_leader(pool, dra, dre);
 		if (rc <= 0) {
-			if (rc < 0)
+			if (rc < 0 && rc != -DER_NONEXIST) {
 				D_WARN("Not sure about the leader for the DTX "
 				       DF_DTI" (ver = %u/%u/%u): rc = %d, skip it.\n",
 				       DP_DTI(&dre->dre_xid), dra->resync_version,
 				       dra->discard_version, dre->dre_dte.dte_ver, rc);
-			else
-				D_DEBUG(DB_TRACE, "Not the leader for the DTX "
-					DF_DTI" (ver = %u/%u/%u) skip it.\n",
-					DP_DTI(&dre->dre_xid), dra->resync_version,
-					dra->discard_version, dre->dre_dte.dte_ver);
+				if (err == 0)
+					err = rc;
+			}
 			dtx_dre_release(dre);
 			continue;
 		}
 
 		rc = dtx_status_handle_one(cont, drh, dre, tgt_array, &err);
-
 		if (unlikely(cont->sc_stopping))
 			D_GOTO(out, err = -DER_CANCELED);
 
@@ -509,6 +516,8 @@ again:
 		case DSHR_ABORT_FAILED:
 		case DSHR_CORRUPT:
 		default:
+			if (rc < 0 && rc != -DER_NONEXIST && err == 0)
+				err = rc;
 			dtx_dre_release(dre);
 			continue;
 		}
@@ -678,8 +687,8 @@ out:
 	return 0;
 }
 
-int
-dtx_resync(daos_handle_t po_hdl, struct ds_cont_child *cont, uint32_t ver)
+static int
+dtx_resync_cont(daos_handle_t po_hdl, struct ds_cont_child *cont, uint32_t ver)
 {
 	struct ds_pool			*pool;
 	struct pool_target		*target;
@@ -809,13 +818,17 @@ container_scan_cb(daos_handle_t ih, vos_iter_entry_t *entry,
 {
 	struct dtx_container_scan_arg *scan_arg = data;
 	struct dtx_scan_args          *arg      = &scan_arg->arg;
+	struct ds_pool                *pool     = arg->pool;
 	struct ds_cont_child          *cont     = NULL;
 	int                            rc;
+
+	if (unlikely(atomic_load(&pool->sp_stop_dtx_resync)))
+		return -DER_SHUTDOWN;
 
 	if (uuid_compare(scan_arg->co_uuid, entry->ie_couuid) == 0)
 		return 0;
 
-	rc = ds_cont_child_lookup(arg->pool_uuid, entry->ie_couuid, &cont);
+	rc = ds_cont_child_lookup(pool->sp_uuid, entry->ie_couuid, &cont);
 	if (rc != 0) {
 		if (rc == -DER_NONEXIST || rc == -DER_CONT_NONEXIST || rc == -DER_CONT_DESTROYING ||
 		    rc == -DER_SHUTDOWN)
@@ -824,17 +837,23 @@ container_scan_cb(daos_handle_t ih, vos_iter_entry_t *entry,
 	}
 
 	uuid_copy(scan_arg->co_uuid, entry->ie_couuid);
-	if (arg->for_orphan) {
-again:
-		rc = dtx_cleanup_internal(cont, NULL, arg->version, true);
-		if (rc == -DER_INPROGRESS || rc == -DER_OOG || rc == -DER_HG) {
+	if (arg->flags & RESYNC_FOR_ORPHAN) {
+		for (;;) {
+			if (unlikely(atomic_load(&pool->sp_stop_dtx_resync))) {
+				rc = -DER_SHUTDOWN;
+				break;
+			}
+
+			rc = dtx_cleanup_internal(cont, NULL, arg->version, true);
+			if (rc != -DER_INPROGRESS && rc != -DER_OOG && rc != -DER_HG)
+				break;
+
 			D_WARN("Cleanup DTX for " DF_UUID "/" DF_UUID " is blocked " DF_RC "\n",
-			       DP_UUID(arg->pool_uuid), DP_UUID(entry->ie_couuid), DP_RC(rc));
+			       DP_UUID(pool->sp_uuid), DP_UUID(entry->ie_couuid), DP_RC(rc));
 			ABT_thread_yield();
-			goto again;
 		}
 	} else {
-		rc = dtx_resync(iter_param->ip_hdl, cont, arg->version);
+		rc = dtx_resync_cont(iter_param->ip_hdl, cont, arg->version);
 	}
 	if (rc == 0)
 		/* Since dtx_{cleanup,resync} might yield, let's reprobe anyway */
@@ -843,9 +862,9 @@ again:
 	ds_cont_child_put(cont);
 
 out:
-	DL_CDEBUG(rc != 0, DLOG_ERR, DB_MD, rc, "%s DTX for " DF_UUID "/" DF_UUID,
-		  arg->for_orphan ? "cleanup" : "resync", DP_UUID(arg->pool_uuid),
-		  DP_UUID(entry->ie_couuid));
+	DL_CDEBUG(rc != 0, DLOG_ERR, DB_MD, rc,
+		  "DTX resync for " DF_UUID "/" DF_UUID "with version %u, flags %x",
+		  DP_UUID(pool->sp_uuid), DP_UUID(entry->ie_couuid), arg->version, arg->flags);
 
 	return rc;
 }
@@ -855,15 +874,19 @@ dtx_resync_one(void *data)
 {
 	struct ds_pool_child         *child;
 	struct dtx_scan_args         *arg    = data;
+	struct ds_pool               *pool   = arg->pool;
 	vos_iter_param_t              param  = {0};
 	struct vos_iter_anchors       anchor = {0};
 	struct dtx_container_scan_arg cb_arg = {0};
 	int                           rc;
 
-	child = ds_pool_child_lookup(arg->pool_uuid);
+	if (unlikely(atomic_load(&pool->sp_stop_dtx_resync)))
+		return -DER_SHUTDOWN;
+
+	child = ds_pool_child_lookup(pool->sp_uuid);
 	if (child == NULL) {
 		D_WARN("Cannot find pool " DF_UUID " for DTX resync with version %u\n",
-		       DP_UUID(arg->pool_uuid), arg->version);
+		       DP_UUID(pool->sp_uuid), arg->version);
 		/* Pool may be destroyed or stopped by race, return 0 instead of failure. */
 		D_GOTO(out, rc = 0);
 	}
@@ -882,32 +905,42 @@ out:
 	if (child != NULL)
 		ds_pool_child_put(child);
 
-	D_DEBUG(DB_TRACE, DF_UUID" iterate pool done: rc %d\n",
-		DP_UUID(arg->pool_uuid), rc);
+	DL_CDEBUG(rc != 0, DLOG_ERR, DLOG_DBG, rc,
+		  "DTX resync for pool shard " DF_UUID " with version %u, flags %x done",
+		  DP_UUID(pool->sp_uuid), arg->version, arg->flags);
 
 	return rc;
 }
 
-void
-dtx_resync_ult(void *data)
+static void
+dtx_resync_finish(struct dtx_scan_args *arg)
 {
-	struct dtx_scan_args *arg   = data;
-	struct ds_pool       *pool  = NULL;
-	int                   retry = 0;
-	int                   rc;
+	struct ds_pool *pool = arg->pool;
+
+	D_ASSERT(pool->sp_dtx_resync_workers > 0);
+
+	if (--pool->sp_dtx_resync_workers == 0)
+		atomic_store(&pool->sp_stop_dtx_resync, 0);
+
+	ds_pool_put(pool);
+	D_FREE(arg);
+}
+
+static int
+dtx_resync_pool(struct dtx_scan_args *arg)
+{
+	struct ds_pool *pool  = arg->pool;
+	int             retry = 0;
+	int             rc    = 0;
 
 again:
-	rc = ds_pool_lookup(arg->pool_uuid, &pool);
-	if (rc != 0) {
-		D_WARN("Cannot find the pool "DF_UUID" for DTX resync: "DF_RC"\n",
-		       DP_UUID(arg->pool_uuid), DP_RC(rc));
-		goto out;
-	}
+	if (unlikely(atomic_load(&pool->sp_stop_dtx_resync)))
+		D_GOTO(out, rc = -DER_SHUTDOWN);
 
-	if (pool->sp_dtx_resync_version >= arg->version) {
-		D_DEBUG(DB_MD, DF_UUID" ignore dtx resync version %u/%u\n",
-			DP_UUID(arg->pool_uuid), pool->sp_dtx_resync_version,
-			arg->version);
+	if (pool->sp_dtx_resync_version > arg->version ||
+	    (pool->sp_dtx_resync_version == arg->version && !(arg->flags & RESYNC_FOR_ORPHAN))) {
+		D_DEBUG(DB_MD, DF_UUID " ignore dtx resync version %u/%u\n", DP_UUID(pool->sp_uuid),
+			pool->sp_dtx_resync_version, arg->version);
 		goto out;
 	}
 
@@ -916,18 +949,23 @@ again:
 		dss_sleep(5 * 1000);
 
 	D_DEBUG(DB_MD, DF_UUID " start dtx resync: version %u vs %u, retry %d times.\n",
-		DP_UUID(arg->pool_uuid), pool->sp_dtx_resync_version, arg->version, retry);
+		DP_UUID(pool->sp_uuid), pool->sp_dtx_resync_version, arg->version, retry);
 
 	/* Wait until test logic prepared related things. */
-	while (DAOS_FAIL_CHECK(DAOS_DTX_LEADER_SWITCH))
-		dss_sleep(1000);
+	while (DAOS_FAIL_CHECK(DAOS_DTX_LEADER_SWITCH)) {
+		if (unlikely(atomic_load(&pool->sp_stop_dtx_resync)))
+			D_GOTO(out, rc = -DER_SHUTDOWN);
 
-	rc = ds_pool_thread_collective(arg->pool_uuid, PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT |
-				       PO_COMP_ST_NEW, dtx_resync_one, arg, DSS_ULT_DEEP_STACK);
+		dss_sleep(1000);
+	}
+
+	rc = ds_pool_thread_collective(pool->sp_uuid,
+				       PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT | PO_COMP_ST_NEW,
+				       dtx_resync_one, arg, DSS_ULT_DEEP_STACK);
 	if (rc != 0) {
 		if (retry++ % 10 == 0)
 			D_ERROR("Fail to resync DTX for " DF_UUID " ver %u, tried %u: " DF_RC "\n",
-				DP_UUID(arg->pool_uuid), arg->version, retry, DP_RC(rc));
+				DP_UUID(pool->sp_uuid), arg->version, retry, DP_RC(rc));
 		/*
 		 * NOTE: Do not update sp_dtx_resync_version if DTX resync failed; otherwise
 		 *	 subsequent rebuild may lost data silently that must be avoided.
@@ -936,11 +974,9 @@ again:
 		 *	 to failout since the DTX resync for new pool map is on the way. Otherwise
 		 *	 let's retry DTX resync until done or pool shutdown or destroyed.
 		 */
-		if (pool->sp_map_version > arg->version)
+		if (pool->sp_map_version > arg->version || atomic_load(&pool->sp_stop_dtx_resync))
 			goto out;
 
-		ds_pool_put(pool);
-		pool = NULL;
 		dss_sleep(3000);
 
 		goto again;
@@ -948,29 +984,67 @@ again:
 
 	if (pool->sp_dtx_resync_version < arg->version) {
 		D_DEBUG(DB_MD, DF_UUID " update dtx resync version %u->%u\n",
-			DP_UUID(arg->pool_uuid), pool->sp_dtx_resync_version, arg->version);
+			DP_UUID(pool->sp_uuid), pool->sp_dtx_resync_version, arg->version);
 		pool->sp_dtx_resync_version = arg->version;
 	}
 
 out:
-	if (pool != NULL)
-		ds_pool_put(pool);
-	D_FREE(arg);
+	DL_CDEBUG(rc != 0, DLOG_ERR, DLOG_DBG, rc,
+		  "DTX resync for pool " DF_UUID " with version %u, flags %x",
+		  DP_UUID(pool->sp_uuid), arg->version, arg->flags);
+
+	dtx_resync_finish(arg);
+
+	return rc;
+}
+
+static void
+dtx_resync_ult(void *data)
+{
+	dtx_resync_pool(data);
 }
 
 int
-dtx_cleanup_orphan(uuid_t po_uuid, uint32_t pm_ver)
+dtx_resync_start(struct ds_pool *pool, uint32_t pm_ver, uint32_t flags, bool wait)
 {
-	struct dtx_scan_args arg;
-	int                  rc = 0;
+	struct dtx_scan_args *arg = NULL;
+	int                   rc  = 0;
 
-	uuid_copy(arg.pool_uuid, po_uuid);
-	arg.version    = pm_ver;
-	arg.for_orphan = true;
-	rc             = dtx_resync_one(&arg);
+	if (pool->sp_stopping || atomic_load(&pool->sp_stop_dtx_resync))
+		return -DER_SHUTDOWN;
 
-	DL_CDEBUG(rc != 0, DLOG_ERR, DB_MD, rc, "DTX cleanup orphan for " DF_UUID " with ver %u",
-		  DP_UUID(po_uuid), pm_ver);
+	D_ALLOC_PTR(arg);
+	if (arg == NULL)
+		return -DER_NOMEM;
+
+	arg->pool    = pool;
+	arg->version = pm_ver;
+	arg->flags   = flags;
+
+	ds_pool_get(pool);
+	pool->sp_dtx_resync_workers++;
+
+	if (wait) {
+		rc = dtx_resync_pool(arg);
+	} else {
+		rc = dss_ult_create(dtx_resync_ult, arg, DSS_XS_SYS, 0, 0, NULL);
+		if (rc != 0) {
+			D_ERROR("Fail to start DTX resync for pool " DF_UUID " with version %u, "
+				"flags %x: " DF_RC "\n",
+				DP_UUID(pool->sp_uuid), pm_ver, flags, DP_RC(rc));
+			dtx_resync_finish(arg);
+		}
+	}
 
 	return rc;
+}
+
+void
+dtx_resync_stop(struct ds_pool *pool, bool wait)
+{
+	if (pool->sp_dtx_resync_workers != 0) {
+		atomic_store(&pool->sp_stop_dtx_resync, 1);
+		while (wait && atomic_load(&pool->sp_stop_dtx_resync))
+			dss_sleep(10);
+	}
 }
