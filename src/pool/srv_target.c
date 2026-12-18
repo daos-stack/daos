@@ -1423,6 +1423,8 @@ ds_pool_stop(uuid_t uuid)
 	ds_iv_ns_stop(pool->sp_iv_ns, false);
 	stop_eph_report_ult(pool);
 
+	dtx_resync_stop(pool, true);
+
 	ds_rebuild_abort(pool->sp_uuid, -1, -1, -1);
 	ds_migrate_stop(pool, -1, -1);
 
@@ -2193,21 +2195,11 @@ ds_pool_tgt_map_update(struct ds_pool *pool, struct pool_buf *buf,
 
 	if ((map_updated || (pool->sp_map_version == map_version && pool->sp_retry_dtx_resync)) &&
 	    !ds_pool_restricted(pool, false)) {
-		struct dtx_scan_args *arg;
-
-		pool->sp_retry_dtx_resync = 1;
-
-		D_ALLOC_PTR(arg);
-		if (arg == NULL)
-			D_GOTO(out, rc = -DER_NOMEM);
-
-		uuid_copy(arg->pool_uuid, pool->sp_uuid);
-		arg->version = pool->sp_map_version;
-		rc           = dss_ult_create(dtx_resync_ult, arg, DSS_XS_SYS, 0, 0, NULL);
+		rc = dtx_resync_start(pool, pool->sp_map_version, 0, false);
 		if (rc != 0) {
+			pool->sp_retry_dtx_resync = 1;
 			D_ERROR("Fail to start DTX resync ULT for " DF_UUID ": version %u, rc %d\n",
 				DP_UUID(pool->sp_uuid), pool->sp_map_version, rc);
-			D_FREE(arg);
 		} else {
 			pool->sp_retry_dtx_resync = 0;
 		}
