@@ -117,9 +117,15 @@ def run_build_test(self, cache_mode, il_lib=None):
     elif "ubuntu" in distro_info.name.lower():
         distro = "ubuntu"
 
+    revision = __get_daos_build_checkout(self)
+    checkout = f'git -C {build_dir} checkout {revision}'
+    if re.fullmatch(r'[0-9a-f]{40}', revision):
+        # Fork PR heads are reachable via refs/pull, but a normal clone does not fetch them.
+        checkout = f'git -C {build_dir} fetch origin {revision} && {checkout}'
+
     cmds = [f'{sys.executable} -m venv {mount_dir}/venv',
             f'git clone https://github.com/daos-stack/daos.git {build_dir}',
-            f'git -C {build_dir} checkout {__get_daos_build_checkout(self)}',
+            checkout,
             f'git -C {build_dir} submodule update --init --recursive',
             f'cp {build_dir}/utils/scripts/helpers/repo-helper-{distro}.sh /tmp/repo-helper.sh',
             'sudo -E /tmp/repo-helper.sh',
