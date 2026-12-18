@@ -100,6 +100,12 @@ ds_cont_child_get(struct ds_cont_child *cont)
 }
 
 void
+ds_pool_get(struct ds_pool *pool)
+{
+	assert_true(false);
+}
+
+void
 ds_pool_put(struct ds_pool *pool)
 {
 	assert_true(false);
