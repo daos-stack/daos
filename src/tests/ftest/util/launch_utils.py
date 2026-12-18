@@ -1144,18 +1144,49 @@ class TestGroup():
                     raise StorageException(
                         "storage: auto not supported for varying engines_per_host")
                 engines = engines[0]
-                yaml_file = os.path.join(yaml_dir, f"extra_yaml_storage_{engines}_engine.yaml")
-                if engines not in engine_storage_yaml:
+                nvme_tiers = self._get_auto_storage_nvme_tiers(yaml_data, max_nvme_tiers)
+                name = f"extra_yaml_storage_{engines}_engine"
+                if nvme_tiers != max_nvme_tiers:
+                    name += f"_{nvme_tiers}_nvme_tier"
+                yaml_file = os.path.join(yaml_dir, f"{name}.yaml")
+                key = (engines, nvme_tiers)
+                if key not in engine_storage_yaml:
                     logger.debug("-" * 80)
                     storage_info.write_storage_yaml(
-                        yaml_file, engines, tier_0_type, scm_size, scm_mount, max_nvme_tiers,
+                        yaml_file, engines, tier_0_type, scm_size, scm_mount, nvme_tiers,
                         control_metadata)
-                    engine_storage_yaml[engines] = yaml_file
+                    engine_storage_yaml[key] = yaml_file
                 logger.debug(
                     "  - Adding auto-storage extra yaml %s for %s",
-                    engine_storage_yaml[engines], str(test))
+                    engine_storage_yaml[key], str(test))
                 # Allow extra yaml files to be to override the generated storage yaml
-                test.extra_yaml.insert(0, engine_storage_yaml[engines])
+                test.extra_yaml.insert(0, engine_storage_yaml[key])
+
+    @staticmethod
+    def _get_auto_storage_nvme_tiers(yaml_data, max_nvme_tiers):
+        """Get the maximum number of NVMe tiers to generate for a test's automatic storage config.
+
+        A test yaml may lower the launch-determined maximum with a 'launch/max_nvme_tiers' entry,
+        e.g. a value of 1 places all of each engine's NVMe devices in one tier with all roles.
+
+        Args:
+            yaml_data (dict): the test yaml data
+            max_nvme_tiers (int): maximum number of NVMe tiers determined by the launch arguments
+
+        Raises:
+            StorageException: if an invalid 'launch/max_nvme_tiers' value is specified
+
+        Returns:
+            int: the maximum number of NVMe tiers to generate
+        """
+        requested = list_unique(dict_extract_values(yaml_data, ["launch", "max_nvme_tiers"]))
+        if not requested:
+            return max_nvme_tiers
+        if len(requested) > 1 or not isinstance(requested[0], int) \
+                or isinstance(requested[0], bool) or requested[0] < 1:
+            raise StorageException(
+                f"Invalid launch/max_nvme_tiers value(s): {requested}; expected one integer >= 1")
+        return min(requested[0], max_nvme_tiers)
 
     def _add_launch_param_yaml(self, logger, yaml_dir):
         """Optionally add an extra yaml to include (filter in) test variants.
