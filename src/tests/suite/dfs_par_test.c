@@ -38,13 +38,28 @@ check_one_success(int rc, int err)
 			failed++;
 	}
 
+	if (failed == 0 && passed == 1) {
+		d_free(rc_arr);
+		return 0;
+	}
+
+	/** The verdict is the same on all ranks, report the details once. */
+	if (mpi_rank == 0) {
+		print_error("Expect 1 rank to succeed and %d ranks to fail with %d (%s), but got: "
+			    "%d succeeded, %d failed as expected, %d failed unexpectedly\n",
+			    mpi_size - 1, err, strerror(err), passed, expect_fail, failed);
+		for (i = 0; i < mpi_size; i++) {
+			if (rc_arr[i] == 0 && passed > 1)
+				print_error("\trank %d succeeded\n", i);
+			else if (rc_arr[i] != 0 && rc_arr[i] != err)
+				print_error("\trank %d failed with %d (%s)\n", i, rc_arr[i],
+					    strerror(rc_arr[i]));
+		}
+	}
+
 	d_free(rc_arr);
 
-	if (failed || passed != 1)
-		return -1;
-	if ((expect_fail + passed) != mpi_size)
-		return -1;
-	return 0;
+	return -1;
 }
 
 static void
