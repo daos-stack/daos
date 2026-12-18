@@ -739,6 +739,20 @@ def main():
              "standard test yaml file.")
     args = parser.parse_args()
 
+    if (
+            args.mode == "ci"
+            and os.environ.get("STAGE_NAME") == "Functional Hardware Medium MD on SSD"
+    ):
+        expected_yaml = os.path.abspath("phase2_experiment.yaml")
+        supplied_yamls = {
+            os.path.abspath(path) for path in (args.extra_yaml or [])
+        }
+        if expected_yaml not in supplied_yamls:
+            parser.error(
+                "The Functional Hardware Medium MD on SSD experiment requires "
+                "--extra_yaml phase2_experiment.yaml"
+            )
+
     # Override arguments via the mode
     if args.mode == "ci":
         args.archive = True
