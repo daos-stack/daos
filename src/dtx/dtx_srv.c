@@ -457,9 +457,18 @@ dtx_coll_prep_on_tgt(crt_rpc_t *rpc, uint32_t tgt_id, struct dtx_coll_prep_args 
 }
 
 /*
- * Re-calculate which local targets may have taken part in the collective DTX. The object
- * layout is generated against the pool map version when the DTX was executed (@dtx_ver),
- * so the targets failed or (re-)joined after that are not handled as the participants.
+ * Re-calculate which local targets may have taken part in the collective DTX.
+ *
+ * The layout is generated from the current pool map with @dtx_ver as the allowed version.
+ * That only reverts the transitional status changes after @dtx_ver (DOWN, DRAIN, UP), it
+ * cannot restore the historical layout once some participant became DOWNOUT or UPIN: the
+ * former is always remapped to the spare, the latter is always used as is.
+ *
+ * So it depends on that a prepared DTX cannot survive the rebuild which completes such
+ * status change: the rebuild scan waits for the DTX resync against the rebuild version,
+ * and for the container local stable epoch (that is held by the oldest active DTX) to
+ * exceed the rebuild epoch, see rebuild_scan_leader() and rebuild_container_scan_cb().
+ * The targets that (re-)joined after @dtx_ver are excluded via dtx_coll_is_valid_target().
  */
 static int
 dtx_coll_bitmap_from_oid(uuid_t po_uuid, daos_obj_id_t oid, uint32_t dtx_ver, uint32_t fdom_lvl,

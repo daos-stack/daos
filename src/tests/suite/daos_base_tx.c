@@ -1252,15 +1252,12 @@ dtx_26(void **state)
 
 	par_barrier(PAR_COMM_WORLD);
 	daos_fail_loc_set(0);
-	if (arg->myrank == 0) {
+	if (arg->myrank == 0)
 		daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
 				      DAOS_COLL_DTX_RESYNC_NONEXIST | DAOS_FAIL_ALWAYS, 0, NULL);
-
-		print_message("Exclude rank %u to trigger DTX resync and rebuild\n", rank);
-
-		rebuild_single_pool_rank(arg, rank, false);
-	}
 	par_barrier(PAR_COMM_WORLD);
+
+	rebuild_single_pool_rank(arg, rank, false);
 
 	print_message("Verify object after rebuild\n");
 
@@ -1279,12 +1276,11 @@ dtx_26(void **state)
 
 	par_barrier(PAR_COMM_WORLD);
 	arg->expect_result = 0;
-	if (arg->myrank == 0) {
+	if (arg->myrank == 0)
 		daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
-		print_message("Reintegrate rank %u after test\n", rank);
-		reintegrate_single_pool_rank(arg, rank, false);
-	}
 	par_barrier(PAR_COMM_WORLD);
+
+	reintegrate_single_pool_rank(arg, rank, false);
 
 	D_FREE(buf);
 	ioreq_fini(&req);

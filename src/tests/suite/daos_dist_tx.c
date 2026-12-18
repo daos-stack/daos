@@ -1585,16 +1585,14 @@ dtx_26(void **state)
 	}
 
 	par_barrier(PAR_COMM_WORLD);
-	if (arg->myrank == 0) {
-		d_rank_t rank = get_rank_by_oid_shard(arg, oids[0], 0);
-
+	if (arg->myrank == 0)
 		daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
-
-		/* Trigger DTX resync to cleanup those prepared DTX entries. */
-		rebuild_single_pool_rank(arg, rank, false);
-		reintegrate_single_pool_rank(arg, rank, false);
-	}
 	par_barrier(PAR_COMM_WORLD);
+
+	val = get_rank_by_oid_shard(arg, oids[0], 0);
+	/* Trigger DTX resync to cleanup those prepared DTX entries. */
+	rebuild_single_pool_rank(arg, val, false);
+	reintegrate_single_pool_rank(arg, val, false);
 }
 
 static void
