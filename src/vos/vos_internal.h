@@ -876,6 +876,12 @@ int obj_tree_init(struct vos_object *obj);
 int obj_tree_fini(struct vos_object *obj);
 int obj_tree_register(void);
 
+/** Parameters for vos_cont_df btree */
+struct cont_df_args {
+	struct vos_cont_df *ca_cont_df;
+	struct vos_pool    *ca_pool;
+};
+
 /**
  * Single value key
  */

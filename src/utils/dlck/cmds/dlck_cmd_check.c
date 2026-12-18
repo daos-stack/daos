@@ -78,11 +78,10 @@ iterate(daos_handle_t th, d_iov_t *key, d_iov_t *value, iterate_cb_t callback, s
 	}
 
 	rc = dbtree_iter_probe(ih, BTR_PROBE_FIRST, DAOS_INTENT_CHECK, NULL, NULL);
-	if (rc == -DER_NONEXIST) {
-		rc = DER_SUCCESS;
-		goto exit_finish;
-	}
 	if (rc != 0) {
+		if (rc == -DER_NONEXIST) {
+			rc = DER_SUCCESS;
+		}
 		goto exit_finish;
 	}
 
