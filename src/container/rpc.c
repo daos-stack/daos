@@ -50,23 +50,6 @@ crt_proc_daos_epoch_range_t(crt_proc_t proc, crt_proc_op_t proc_op,
 	return 0;
 }
 
-static int
-crt_proc_daos_obj_id_t(crt_proc_t proc, crt_proc_op_t proc_op,
-		       daos_obj_id_t *oid)
-{
-	int rc;
-
-	rc = crt_proc_uint64_t(proc, proc_op, &oid->lo);
-	if (rc != 0)
-		return -DER_HG;
-
-	rc = crt_proc_uint64_t(proc, proc_op, &oid->hi);
-	if (rc != 0)
-		return -DER_HG;
-
-	return 0;
-}
-
 CRT_RPC_DEFINE(cont_op, DAOS_ISEQ_CONT_OP, DAOS_OSEQ_CONT_OP)
 CRT_RPC_DEFINE(cont_op_v8, DAOS_ISEQ_CONT_OP_V8, DAOS_OSEQ_CONT_OP)
 CRT_RPC_DEFINE(cont_op_v9, DAOS_ISEQ_CONT_OP_V9, DAOS_OSEQ_CONT_OP)

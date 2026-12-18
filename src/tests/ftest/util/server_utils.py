@@ -981,6 +981,59 @@ class DaosServerManager(SubprocessManager):
         random_rank = random.choice(candidate_ranks)  # nosec
         return self.stop_ranks([random_rank], force=force)
 
+    def get_rank_engines(self):
+        """Get the host and engine index serving each rank.
+
+        Raises:
+            ServerFailed: if the host of a rank is not known
+
+        Returns:
+            dict: a dictionary of (host, engine index) tuples with rank keys
+
+        """
+        ports = [int(params.get_value("fabric_iface_port"))
+                 for params in self.manager.job.yaml.engine_params]
+        engines = {}
+        for member in self.dmg.system_query()["response"]["members"]:
+            host = self.get_host(member["rank"])
+            if host is None:
+                raise ServerFailed(f"No host known for rank {member['rank']}")
+            port = int(member["fabric_uri"].rsplit(":", 1)[1])
+            engines[member["rank"]] = (host, ports.index(port))
+        return engines
+
+    def signal_ranks(self, ranks, signal, engines=None):
+        """Send a signal to the engine process serving each rank.
+
+        The system is not told, unlike dmg system stop: the other engines see a rank that died
+        (KILL) or stopped answering (STOP), not one that left.
+
+        Args:
+            ranks (list): a list of daos server ranks (int) to signal
+            signal (str): signal name, e.g. STOP, CONT or KILL
+            engines (dict, optional): the host and engine index of each rank, as returned by
+                get_rank_engines(). Defaults to None, which queries the system for them.
+
+        Raises:
+            CommandFailure: if the signal was not sent to every rank. It is still sent to the
+                rest.
+
+        """
+        if engines is None:
+            engines = self.get_rank_engines()
+        targets = [(rank, *engines[rank]) for rank in ranks]
+        failed = []
+        for rank, host, index in targets:
+            self.log.info("Sending SIG%s to rank %s: engine %s on %s", signal, rank, index, host)
+            # The brackets keep the pattern from matching the shell that runs pkill.
+            pattern = f".*/daos_[e]ngine .* -I {index} -r .*"
+            command = command_as_user(
+                f"/usr/bin/pkill --signal {signal} --full -x '{pattern}'", "root")
+            if not run_remote(self.log, NodeSet(host), command).passed:
+                failed.append(rank)
+        if failed:
+            raise CommandFailure(f"Failed to send SIG{signal} to ranks {failed}")
+
     def start_ranks(self, ranks):
         """Start the specific server ranks.
 

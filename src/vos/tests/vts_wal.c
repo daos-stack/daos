@@ -1,7 +1,7 @@
 /**
  * (C) Copyright 2022-2024 Intel Corporation.
  * (C) Copyright 2026 Google LLC
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <vos_internal.h>
+#include "../../bio/bio_internal.h"
 #include "vts_io.h"
 
 #define WAL_IO_KEYS		31
@@ -3070,6 +3071,74 @@ p2_fill_single(void **state)
 		      total);
 }
 
+struct abort_write_probe {
+	struct vea_space_info *vsi;
+	struct vea_attr        at_completion;
+	int                    rc;
+};
+
+static void
+sample_free_blocks(void *arg, int err)
+{
+	struct abort_write_probe *probe = arg;
+
+	probe->rc = err ? err : vea_query(probe->vsi, &probe->at_completion, NULL);
+}
+
+static void
+wal_cond_insert_async_abort(void **state)
+{
+	struct io_test_args     *arg   = *state;
+	daos_handle_t            coh   = arg->ctx.tc_co_hdl;
+	daos_unit_oid_t          oid   = dts_unit_oid_gen(0, 0);
+	struct abort_write_probe probe = {.vsi = vos_hdl2cont(coh)->vc_pool->vp_vea_info,
+					  .rc  = -DER_INPROGRESS};
+	struct vea_attr          before, reserved, after;
+	daos_iod_t               iod        = {.iod_type = DAOS_IOD_SINGLE, .iod_nr = 1};
+	char                     data[8192] = {0};
+	d_iov_t                  value, dkey;
+	d_sg_list_t              sgl = {.sg_nr = 1, .sg_iovs = &value};
+	daos_handle_t            ioh;
+	struct bio_desc         *biod;
+	int                      rc;
+
+	if (sizeof(data) > bio_max_async_sz) {
+		print_message("Skipping: %zu-byte write exceeds async limit of %u bytes\n",
+			      sizeof(data), bio_max_async_sz);
+		skip();
+	}
+
+	d_iov_set(&dkey, "dkey", 4);
+	d_iov_set(&iod.iod_name, "akey", 4);
+	d_iov_set(&value, data, sizeof(data));
+	iod.iod_size = sizeof(data);
+	rc           = vos_obj_update(coh, oid, 1, 0, 0, &dkey, 1, &iod, NULL, &sgl);
+	assert_rc_equal(rc, 0);
+	assert_rc_equal(vea_query(probe.vsi, &before, NULL), 0);
+
+	rc = vos_update_begin(coh, oid, 2, VOS_OF_COND_DKEY_INSERT, &dkey, 1, &iod, NULL, 0, &ioh,
+			      NULL);
+	assert_rc_equal(rc, 0);
+	biod = vos_ioh2desc(ioh);
+	assert_rc_equal(bio_iod_prep(biod, BIO_CHK_TYPE_IO, NULL, 0), 0);
+	assert_rc_equal(bio_iod_copy(biod, &sgl, 1), 0);
+	assert_rc_equal(vea_query(probe.vsi, &reserved, NULL), 0);
+	assert_true(reserved.va_free_blks < before.va_free_blks);
+
+	/* Standalone VOS drives completion only when it polls the device. */
+	assert_true(biod->bd_ctxt->bic_xs_ctxt->bxc_self_polling);
+	assert_rc_equal(bio_iod_post_async(biod, 0), 0);
+	assert_true(biod->bd_inflights > 0);
+	biod->bd_completion = sample_free_blocks;
+	biod->bd_comp_arg   = &probe;
+	rc                  = vos_update_end(ioh, 0, &dkey, 0, NULL, NULL);
+	assert_rc_equal(rc, -DER_EXIST);
+	assert_rc_equal(probe.rc, 0);
+	assert_int_equal(probe.at_completion.va_free_blks, reserved.va_free_blks);
+	assert_rc_equal(vea_query(probe.vsi, &after, NULL), 0);
+	assert_int_equal(after.va_free_blks, before.va_free_blks);
+}
+
 static const struct CMUnitTest wal_tests[] = {
     {"WAL01: Basic pool/cont create/destroy test", wal_tst_pool_cont, NULL, NULL},
     {"WAL02: Basic pool/cont create/destroy test with checkpointing", wal_tst_pool_cont,
@@ -3079,10 +3148,12 @@ static const struct CMUnitTest wal_tests[] = {
 static const struct CMUnitTest wal_kv_basic_tests[] = {
     {"WAL10: Basic SV/EV small/large update/fetch/verify", wal_kv_basic, NULL, NULL},
     {"WAL11: Basic SV/EV large TX update/fetch/verify", wal_kv_large, NULL, NULL},
-    {"WAL12: Basic SV/EV small/large update/fetch/verify checkpoint", wal_kv_basic,
-     wal12_setup, wal_kv_teardown},
+    {"WAL12: Basic SV/EV small/large update/fetch/verify checkpoint", wal_kv_basic, wal12_setup,
+     wal_kv_teardown},
     {"WAL13: Interrupt replay", wal_io_multiple_updates, wal13_setup, wal_kv_teardown},
     {"WAL13: Interrupt checkpoint", wal_io_multiple_updates, wal14_setup, wal_kv_teardown},
+    {"WAL15: Async conditional insert waits before canceling blocks", wal_cond_insert_async_abort,
+     NULL, NULL},
 };
 
 static const struct CMUnitTest wal_io_tests[] = {
