@@ -45,10 +45,8 @@ pool_iv_prop_ent_size(int nr_aces, int nr_ranks)
 }
 
 static int
-pool_iv_value_alloc_internal(struct ds_iv_key *key, d_sg_list_t *sgl)
+pool_iv_value_alloc_internal(int class_id, uint32_t buf_size, d_sg_list_t *sgl)
 {
-	struct pool_iv_key *pool_key = key2priv(key);
-	uint32_t	buf_size = pool_key->pik_entry_size;
 	int		rc;
 
 	D_ASSERT(buf_size > 0);
@@ -62,7 +60,7 @@ pool_iv_value_alloc_internal(struct ds_iv_key *key, d_sg_list_t *sgl)
 
 	sgl->sg_iovs[0].iov_buf_len = buf_size;
 	sgl->sg_iovs[0].iov_len = buf_size;
-	if (key->class_id == IV_POOL_CONN) {
+	if (class_id == IV_POOL_CONN) {
 		struct pool_iv_conns *conns = sgl->sg_iovs[0].iov_buf;
 
 		D_ASSERT(buf_size > sizeof(*conns));
@@ -382,234 +380,102 @@ pool_iv_conn_valid(struct pool_iv_conn *conn, char *end)
 	       ((char *)conn + pool_iv_conn_size(conn->pic_cred_size) <= end);
 }
 
-/* Look up uuid among the connections in the first size bytes of conns->pic_conns. */
-static struct pool_iv_conn *
-pool_iv_conn_lookup_size(struct pool_iv_conns *conns, uint32_t size, uuid_t uuid)
+/* Pack hdl into conn, from which ds_pool_tgt_connect can recreate hdl. */
+static void
+pool_iv_conn_pack(struct ds_pool_hdl *hdl, struct pool_iv_conn *conn)
 {
-	struct pool_iv_conn	*conn = conns->pic_conns;
-	char                    *end  = (char *)conn + size;
-
-	D_ASSERT(size != (uint32_t)(-1));
-	while (pool_iv_conn_valid(conn, end)) {
-		if (uuid_compare(conn->pic_hdl, uuid) == 0)
-			return conn;
-		conn = pool_iv_conn_next(conn);
-	}
-
-	return NULL;
+	uuid_copy(conn->pic_hdl, hdl->sph_uuid);
+	conn->pic_flags      = hdl->sph_flags;
+	conn->pic_capas      = hdl->sph_sec_capas;
+	conn->pic_cred_size  = hdl->sph_cred.iov_len;
+	conn->pic_global_ver = hdl->sph_global_ver;
+	conn->pic_obj_ver    = hdl->sph_obj_ver;
+	memcpy(conn->pic_creds, hdl->sph_cred.iov_buf, hdl->sph_cred.iov_len);
 }
 
-struct pool_iv_conn *
-pool_iv_conn_lookup(struct pool_iv_conns *conns, uuid_t uuid)
-{
-	if (conns->pic_size == (uint32_t)(-1))
-		return NULL;
-
-	return pool_iv_conn_lookup_size(conns, conns->pic_size, uuid);
-}
-
+/*
+ * Fetch the connections of the pool into dst_sgl.
+ *
+ * An IV_POOL_CONN entry does not cache connections. Updates and refreshes apply
+ * them to the pool handles of this engine (see ds_pool_tgt_connect), which are
+ * hence the only copy, and from which fetches pack them. All that the entry
+ * keeps is whether fetches shall be forwarded to our parent instead (see
+ * pool_iv_conns_ent_update).
+ */
 static int
-pool_iv_conn_delete(struct pool_iv_conns *conns, uuid_t hdl_uuid)
+pool_iv_conns_ent_fetch(struct ds_iv_entry *entry, d_sg_list_t *dst_sgl)
 {
-	struct pool_iv_conn	*conn, *next;
-	char			*end;
-	size_t			size;
-
-	conn = pool_iv_conn_lookup(conns, hdl_uuid);
-	if (conn == NULL)
-		return 0;
-
-	D_DEBUG(DB_MD, "delete hdl uuid "DF_UUID"/%zd\n", DP_UUID(hdl_uuid),
-		pool_iv_conn_size(conn->pic_cred_size));
-
-	size = pool_iv_conn_size(conn->pic_cred_size);
-	D_ASSERT(conns->pic_size >= size);
-	end = (char *)conns->pic_conns + conns->pic_size;
-	next = pool_iv_conn_next(conn);
-	if (pool_iv_conn_valid(next, end))
-		memmove((char *)conn, (char *)next,
-			(unsigned long)(end - (char *)next));
-	conns->pic_size -= size;
-
-	return 0;
-}
-
-/* Append new_conn to conns unless it is among the first lookup_size bytes of conns->pic_conns. */
-static int
-pool_iv_conn_insert(struct pool_iv_conns *conns, uint32_t lookup_size,
-		    struct pool_iv_conn *new_conn)
-{
-	struct pool_iv_conn	*conn;
-	uint32_t		new_conn_size;
-	char			*end;
-
-	D_ASSERT(conns != NULL);
-	conn = pool_iv_conn_lookup_size(conns, lookup_size, new_conn->pic_hdl);
-	if (conn != NULL)
-		return 0;
-
-	/* append new_conn to the buffer */
-	new_conn_size = pool_iv_conn_size(new_conn->pic_cred_size);
-	if (conns->pic_buf_size < conns->pic_size + new_conn_size)
-		return -DER_REC2BIG;
-
-	end = (char *)conns->pic_conns + conns->pic_size;
-	memcpy(end, new_conn, new_conn_size);
-	conns->pic_size += new_conn_size;
-	D_DEBUG(DB_MD, "insert conn %u/%u\n", conns->pic_size,
-		conns->pic_buf_size);
-	return 0;
-}
-
-/* Any two connections in src_conns must be different. */
-static int
-pool_iv_conns_buf_insert(struct pool_iv_conns *dst_conns,
-			 struct pool_iv_conns *src_conns)
-{
-	struct pool_iv_conn *conn;
-	uint32_t             lookup_size = dst_conns->pic_size;
-	char                *end;
-	int                  rc = 0;
-
-	/*
-	 * Insert all connections from src_conns to dst_sgl. Since src_conns has
-	 * no duplicates, look them up only among the existing connections in
-	 * dst_conns.
-	 */
-	D_ASSERT(src_conns->pic_size != (uint32_t)(-1));
-	D_ASSERT(lookup_size != (uint32_t)(-1));
-	conn = src_conns->pic_conns;
-	end = (char *)conn + src_conns->pic_size;
-	while (pool_iv_conn_valid(conn, end)) {
-		rc = pool_iv_conn_insert(dst_conns, lookup_size, conn);
-		if (rc)
-			break;
-
-		D_DEBUG(DB_MD, "insert conn "DF_UUID": %d\n",
-			DP_UUID(conn->pic_hdl), rc);
-		conn = pool_iv_conn_next(conn);
-	}
-
-	return rc;
-}
-
-static int
-pool_iv_conns_ent_fetch(d_sg_list_t *dst_sgl, struct pool_iv_entry *src_iv)
-{
-	struct pool_iv_conns	*src_conns;
-	struct pool_iv_entry	*dst_entry;
-	struct pool_iv_conns	*dst_conns;
-	uint32_t		dst_conns_size;
-	int			rc = 0;
-
-	src_conns = &src_iv->piv_conn_hdls;
-	if (src_conns->pic_size == 0)
-		return 0;
+	struct pool_iv_entry *src_iv    = entry->iv_value.sg_iovs[0].iov_buf;
+	struct pool_iv_conns *src_conns = &src_iv->piv_conn_hdls;
+	struct pool_iv_entry *dst_iv    = dst_sgl->sg_iovs[0].iov_buf;
+	struct pool_iv_conns *dst_conns = &dst_iv->piv_conn_hdls;
+	struct pool_iv_conn  *conn      = dst_conns->pic_conns;
+	struct ds_pool       *pool;
+	struct ds_pool_hdl   *hdl;
+	uint64_t              size = 0;
+	int                   rc;
 
 	if (src_conns->pic_size == (uint32_t)(-1)) {
-		struct pool_iv_entry *dst_iv;
-
-		dst_iv = dst_sgl->sg_iovs[0].iov_buf;
-		memcpy(&dst_iv->piv_conn_hdls, &src_iv->piv_conn_hdls,
-		       sizeof(struct pool_iv_conns));
+		/*
+		 * If CaRT is replaying a local fetch that was pending on the
+		 * one whose reply we kept, it ignores our return value and
+		 * completes the fetch with dst_sgl (see
+		 * crt_ivf_pending_reqs_process). Pass the reply on, so that the
+		 * fetcher retries with a larger buffer too.
+		 */
+		memcpy(dst_conns, src_conns, sizeof(*dst_conns));
 		return -DER_IVCB_FORWARD;
 	}
 
-	dst_entry = dst_sgl->sg_iovs[0].iov_buf;
-	dst_conns = &dst_entry->piv_conn_hdls;
-	dst_conns_size = dst_conns->pic_size + src_conns->pic_size;
-	if (dst_conns_size > dst_conns->pic_buf_size) {
-		D_DEBUG(DB_MD, "dst_conns_size %d > pic_buf_size %u\n",
-			dst_conns_size, dst_conns->pic_buf_size);
-		dst_conns->pic_size = (uint32_t)(-1);
-		dst_conns->pic_buf_size = dst_conns_size + sizeof(*dst_conns);
-		return 0;
+	rc = ds_pool_lookup(entry->ns->iv_pool_uuid, &pool);
+	if (rc != 0) {
+		DL_WARN(rc, DF_UUID ": no pool", DP_UUID(entry->ns->iv_pool_uuid));
+		return rc;
 	}
 
-	rc = pool_iv_conns_buf_insert(dst_conns, src_conns);
+	d_list_for_each_entry(hdl, &pool->sp_hdls, sph_pool_entry)
+		size += pool_iv_conn_size(hdl->sph_cred.iov_len);
 
+	if (size > dst_conns->pic_buf_size) {
+		/* Have the fetcher retry with a buffer of pic_buf_size bytes. */
+		if (size > UINT32_MAX - sizeof(*dst_conns))
+			D_GOTO(out, rc = -DER_REC2BIG);
+		D_DEBUG(DB_MD, DF_UUID ": conns size " DF_U64 " > pic_buf_size %u\n",
+			DP_UUID(pool->sp_uuid), size, dst_conns->pic_buf_size);
+		dst_conns->pic_size     = (uint32_t)(-1);
+		dst_conns->pic_buf_size = size + sizeof(*dst_conns);
+		goto out;
+	}
+
+	d_list_for_each_entry(hdl, &pool->sp_hdls, sph_pool_entry) {
+		pool_iv_conn_pack(hdl, conn);
+		conn = pool_iv_conn_next(conn);
+	}
+	dst_conns->pic_size = size;
+out:
+	ds_pool_put(pool);
 	return rc;
 }
 
-static int
-pool_iv_conns_resize(d_sg_list_t *sgl, unsigned int new_size)
+/*
+ * Update the entry value dst_iv with src_iv. Since the entry does not cache
+ * connections (see pool_iv_conns_ent_fetch), this only maintains the header. If
+ * src_iv is a reply asking us to retry our fetch with a larger buffer, it makes
+ * the entry valid although our pool handles have not got the connections. Keep
+ * the reply (i.e., pic_size -1 and the buffer size required in pic_buf_size)
+ * then, so that fetches are forwarded to our parent, until our pool handles get
+ * any connections.
+ */
+static void
+pool_iv_conns_ent_update(struct pool_iv_entry *dst_iv, struct pool_iv_entry *src_iv)
 {
-	struct pool_iv_entry *old_ent = sgl->sg_iovs[0].iov_buf;
-	struct pool_iv_entry *new_ent;
-	struct pool_iv_conns *new_conns;
+	struct pool_iv_conns *src_conns = &src_iv->piv_conn_hdls;
+	struct pool_iv_conns *dst_conns = &dst_iv->piv_conn_hdls;
 
-	D_REALLOC(new_ent, old_ent, sgl->sg_iovs[0].iov_buf_len, new_size);
-	if (new_ent == NULL)
-		return -DER_NOMEM;
-
-	new_conns = &new_ent->piv_conn_hdls;
-	new_conns->pic_buf_size = new_size - sizeof(*new_conns);
-	D_DEBUG(DB_MD, "reset iv conns to %u/%u\n", new_conns->pic_size,
-		new_conns->pic_buf_size);
-	sgl->sg_iovs[0].iov_buf = new_ent;
-	sgl->sg_iovs[0].iov_buf_len = new_size;
-	return 0;
-}
-
-static int
-pool_iv_conns_ent_update(d_sg_list_t *dst_sgl, struct pool_iv_entry *src_iv, bool replace)
-{
-	struct pool_iv_conns	*src_conns;
-	struct pool_iv_entry	*dst_entry;
-	struct pool_iv_conns	*dst_conns;
-	uint32_t		dst_conns_size;
-	int			rc = 0;
-
-	src_conns = &src_iv->piv_conn_hdls;
-	if (src_conns->pic_size == 0 && !replace)
-		return 0;
-
-	if (src_conns->pic_size == (uint32_t)(-1)) {
-		struct pool_iv_entry *dst_iv;
-
-		D_DEBUG(DB_MD, "Update -1 entry dst_sgl %p\n", dst_sgl);
-		dst_iv = dst_sgl->sg_iovs[0].iov_buf;
-		memcpy(&dst_iv->piv_conn_hdls, &src_iv->piv_conn_hdls,
-		       sizeof(struct pool_iv_conns));
-		return 0;
-	}
-
-	dst_entry = dst_sgl->sg_iovs[0].iov_buf;
-	dst_conns = &dst_entry->piv_conn_hdls;
-
-	/* Previous size query retry process might leave some -1 entry here.
-	 * a bit hacky here XXX, will clean this up when supporting on-line
-	 * pool reintegration.
-	 */
-	if (dst_conns->pic_size == (uint32_t)(-1))
+	if (src_conns->pic_size == (uint32_t)(-1))
+		memcpy(dst_conns, src_conns, sizeof(*dst_conns));
+	else if (src_conns->pic_size != 0)
 		dst_conns->pic_size = 0;
-
-	/*
-	 * For a replace, size the buffer for src_conns alone, but keep the existing
-	 * connections until the resize below has succeeded.
-	 */
-	dst_conns_size = (replace ? 0 : dst_conns->pic_size) + src_conns->pic_size;
-	if (dst_conns_size > dst_conns->pic_buf_size ||
-	    dst_conns->pic_buf_size > dst_sgl->sg_iovs[0].iov_buf_len) {
-		unsigned int new_size;
-
-		new_size = sizeof(*dst_conns) + dst_conns_size;
-		rc       = pool_iv_conns_resize(dst_sgl, new_size);
-		if (rc)
-			return rc;
-
-		dst_entry = dst_sgl->sg_iovs[0].iov_buf;
-		dst_conns = &dst_entry->piv_conn_hdls;
-	}
-
-	if (replace)
-		dst_conns->pic_size = 0;
-
-	rc = pool_iv_conns_buf_insert(dst_conns, src_conns);
-	/* The buffer was sized above for everything in src_conns. */
-	D_ASSERTF(rc == 0, "pool_iv_conns_buf_insert: " DF_RC "\n", DP_RC(rc));
-
-	return rc;
 }
 
 static int
@@ -618,9 +484,18 @@ pool_iv_ent_init(struct ds_iv_key *iv_key, void *data,
 {
 	struct pool_iv_key *entry_key;
 	struct pool_iv_key *src_key;
+	uint32_t            buf_size = key2priv(iv_key)->pik_entry_size;
 	int	rc;
 
-	rc = pool_iv_value_alloc_internal(iv_key, &entry->iv_value);
+	/*
+	 * An IV_POOL_CONN entry caches connections in pool_hdl_hash (see
+	 * pool_iv_conns_ent_fetch), so it does not need the space for them
+	 * in the IV value buffer.
+	 */
+	if (iv_key->class_id == IV_POOL_CONN)
+		buf_size = sizeof(struct pool_iv_entry);
+
+	rc = pool_iv_value_alloc_internal(iv_key->class_id, buf_size, &entry->iv_value);
 	if (rc)
 		return rc;
 
@@ -796,11 +671,9 @@ pool_iv_ent_copy(struct ds_iv_key *key, d_sg_list_t *dst_sgl,
 		pool_iv_srv_hdl_ent_copy(dst_iv, src_iv);
 		break;
 	case IV_POOL_CONN:
-		if (update)
-			rc = pool_iv_conns_ent_update(
-			    dst_sgl, src_iv, key2priv(key)->pik_flags & POOL_IV_KEY_CONNS_ALL);
-		else
-			rc = pool_iv_conns_ent_fetch(dst_sgl, src_iv);
+		/* Fetches go through pool_iv_conns_ent_fetch instead. */
+		D_ASSERT(update);
+		pool_iv_conns_ent_update(dst_iv, src_iv);
 		break;
 	default:
 		D_ERROR("bad class id %d\n", key->class_id);
@@ -828,7 +701,10 @@ pool_iv_ent_fetch(struct ds_iv_entry *entry, struct ds_iv_key *key,
 		}
 	}
 
-	rc = pool_iv_ent_copy(key, dst_sgl, iv_entry, false);
+	if (key->class_id == IV_POOL_CONN)
+		rc = pool_iv_conns_ent_fetch(entry, dst_sgl);
+	else
+		rc = pool_iv_ent_copy(key, dst_sgl, iv_entry, false);
 
 	return rc;
 }
@@ -943,6 +819,8 @@ pool_iv_ent_update(struct ds_iv_entry *entry, struct ds_iv_key *key,
 				break;
 			conn = pool_iv_conn_next(conn);
 		}
+		if (rc)
+			D_GOTO(out_put, rc);
 	} else if (entry->iv_class->iv_class_id == IV_POOL_HDL) {
 		rc = ds_pool_iv_refresh_hdl(pool, &src_iv->piv_hdl);
 	}
@@ -987,12 +865,6 @@ pool_iv_ent_invalid(struct ds_iv_entry *entry, struct ds_iv_key *key)
 			ds_pool_put(pool);
 			return 0;
 		}
-	} else if (entry->iv_class->iv_class_id == IV_POOL_CONN) {
-		struct pool_iv_key *pool_key = key2priv(key);
-
-		rc = pool_iv_conn_delete(&iv_entry->piv_conn_hdls,
-					 pool_key->pik_uuid);
-		return rc;
 	}
 
 	return 0;
@@ -1117,7 +989,7 @@ static int
 pool_iv_value_alloc(struct ds_iv_entry *entry,
 		    struct ds_iv_key *key, d_sg_list_t *sgl)
 {
-	return pool_iv_value_alloc_internal(key, sgl);
+	return pool_iv_value_alloc_internal(key->class_id, key2priv(key)->pik_entry_size, sgl);
 }
 
 static int
@@ -1218,9 +1090,8 @@ retry:
 }
 
 static int
-pool_iv_update(struct ds_iv_ns *ns, int class_id, uuid_t key_uuid, uint32_t key_flags,
-	       struct pool_iv_entry *pool_iv, uint32_t pool_iv_len, unsigned int shortcut,
-	       unsigned int sync_mode, bool retry)
+pool_iv_update(struct ds_iv_ns *ns, int class_id, uuid_t key_uuid, struct pool_iv_entry *pool_iv,
+	       uint32_t pool_iv_len, unsigned int shortcut, unsigned int sync_mode, bool retry)
 {
 	d_sg_list_t		sgl;
 	d_iov_t			iov;
@@ -1239,7 +1110,6 @@ pool_iv_update(struct ds_iv_ns *ns, int class_id, uuid_t key_uuid, uint32_t key_
 	key.class_id = class_id;
 	pool_key = (struct pool_iv_key *)key.key_buf;
 	pool_key->pik_entry_size = pool_iv_len;
-	pool_key->pik_flags      = key_flags;
 	pool_key->pik_eph = d_hlc_get();
 	pool_key->pik_term = ns->iv_master_term;
 	uuid_copy(pool_key->pik_uuid, key_uuid);
@@ -1278,7 +1148,7 @@ ds_pool_iv_map_update(struct ds_pool *pool, struct pool_buf *buf, uint32_t map_v
 	 * since there is no easy way to free the iv_entry buffer. Needs
 	 * to revisit here once pool/cart_group/IV is upgraded.
 	 */
-	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_MAP, pool->sp_uuid, 0, iv_entry, iv_entry_size,
+	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_MAP, pool->sp_uuid, iv_entry, iv_entry_size,
 			    CRT_IV_SHORTCUT_NONE, CRT_IV_SYNC_EAGER, false);
 	if (rc != 0)
 		D_DEBUG(DB_MD, DF_UUID": map_ver=%u: %d\n",
@@ -1291,10 +1161,6 @@ ds_pool_iv_map_update(struct ds_pool *pool, struct pool_buf *buf, uint32_t map_v
 	return rc;
 }
 
-/*
- * Replace all connection handles in the pool IV with iv_conns. Any two
- * connections in iv_conns must be different.
- */
 int
 ds_pool_iv_conn_hdls_update(struct ds_pool *pool, struct pool_iv_conns *iv_conns)
 {
@@ -1311,8 +1177,8 @@ ds_pool_iv_conn_hdls_update(struct ds_pool *pool, struct pool_iv_conns *iv_conns
 	iv_entry->piv_conn_hdls.pic_buf_size = iv_conns->pic_size;
 	memcpy(&iv_entry->piv_conn_hdls.pic_conns, iv_conns->pic_conns, iv_conns->pic_size);
 
-	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_CONN, pool->sp_uuid, POOL_IV_KEY_CONNS_ALL,
-			    iv_entry, iv_entry_size, CRT_IV_SHORTCUT_NONE, CRT_IV_SYNC_LAZY, false);
+	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_CONN, pool->sp_uuid, iv_entry, iv_entry_size,
+			    CRT_IV_SHORTCUT_NONE, CRT_IV_SYNC_LAZY, false);
 	D_DEBUG(DB_MD, DF_UUID " distribute hdls %d\n", DP_UUID(pool->sp_uuid), rc);
 
 	D_FREE(iv_entry);
@@ -1345,7 +1211,7 @@ ds_pool_iv_conn_hdl_update(struct ds_pool *pool, uuid_t hdl_uuid,
 	pic->pic_obj_ver = layout_ver;
 	memcpy(&pic->pic_creds[0], cred->iov_buf, cred->iov_len);
 
-	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_CONN, pool->sp_uuid, 0, iv_entry, iv_entry_size,
+	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_CONN, pool->sp_uuid, iv_entry, iv_entry_size,
 			    CRT_IV_SHORTCUT_NONE, CRT_IV_SYNC_EAGER, false);
 	D_DEBUG(DB_MD, DF_UUID" distribute hdl "DF_UUID" capas "DF_U64" %d\n",
 		DP_UUID(pool->sp_uuid), DP_UUID(hdl_uuid), sec_capas, rc);
@@ -1396,23 +1262,6 @@ retry:
 out:
 	if (iv_entry != &iv_entry_buf)
 		D_FREE(iv_entry);
-
-	return rc;
-}
-
-int
-ds_pool_iv_conn_hdl_invalidate(struct ds_pool *pool, uuid_t hdl_uuid)
-{
-	struct ds_iv_key	key = { 0 };
-	struct pool_iv_key	*pool_key = key2priv(&key);
-	int			rc;
-
-	key.class_id = IV_POOL_CONN;
-	uuid_copy(pool_key->pik_uuid, hdl_uuid);
-	rc = ds_iv_invalidate(pool->sp_iv_ns, &key, CRT_IV_SHORTCUT_NONE,
-			      CRT_IV_SYNC_NONE, 0, false /* retry */);
-	if (rc)
-		DL_CDEBUG(rc == -DER_SHUTDOWN, DB_MD, DLOG_ERR, rc, "iv invalidate failed");
 
 	return rc;
 }
@@ -1525,7 +1374,7 @@ ds_pool_iv_srv_hdl_update(struct ds_pool *pool, uuid_t pool_hdl_uuid,
 	uuid_copy(iv_entry.piv_hdl.pih_pool_hdl, pool_hdl_uuid);
 	uuid_copy(iv_entry.piv_hdl.pih_cont_hdl, cont_hdl_uuid);
 
-	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_HDL, pool_hdl_uuid, 0, &iv_entry,
+	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_HDL, pool_hdl_uuid, &iv_entry,
 			    sizeof(struct pool_iv_entry), CRT_IV_SHORTCUT_NONE, CRT_IV_SYNC_LAZY,
 			    true);
 
@@ -1597,7 +1446,7 @@ ds_pool_iv_prop_update(struct ds_pool *pool, daos_prop_t *prop)
 
 	pool_iv_prop_l2g(prop, &iv_entry->piv_prop);
 
-	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_PROP, pool->sp_uuid, 0, iv_entry, iv_entry_size,
+	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_PROP, pool->sp_uuid, iv_entry, iv_entry_size,
 			    CRT_IV_SHORTCUT_NONE, CRT_IV_SYNC_LAZY, true);
 	if (rc != 0)
 		D_ERROR("pool_iv_update failed "DF_RC"\n", DP_RC(rc));
