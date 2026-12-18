@@ -18,6 +18,7 @@ import (
 	"github.com/daos-stack/daos/src/control/build"
 	"github.com/daos-stack/daos/src/control/fault"
 	"github.com/daos-stack/daos/src/control/fault/code"
+	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/lib/ranklist"
 	"github.com/daos-stack/daos/src/control/server/engine"
 )
@@ -115,6 +116,27 @@ func FaultPoolInvalidRanks(invalid []ranklist.Rank) *fault.Fault {
 		fmt.Sprintf("pool request contains invalid %s: %s",
 			english.PluralWord(len(invalid), "rank", "ranks"), strings.Join(rs, ",")),
 		"retry the request with a valid set of ranks",
+	)
+}
+
+// FaultPoolReintRanksRejected indicates that the pool service rejected a request to reintegrate
+// multiple ranks as a whole because of the given ranks.
+func FaultPoolReintRanksRejected(status daos.Status, rejected []ranklist.Rank) *fault.Fault {
+	rs := ranklist.RankSetFromRanks(rejected)
+
+	// With several ranks the status is the one reported for the request, not necessarily
+	// the reason of each of them.
+	reason := status.Error()
+	if rs.Count() > 1 {
+		reason = "reported error: " + reason
+	}
+
+	return serverFault(
+		code.ServerPoolReintRanksRejected,
+		fmt.Sprintf("%s %s cannot be reintegrated (%s), no rank reintegrated by this request",
+			english.PluralWord(rs.Count(), "rank", "ranks"), rs.RangedString(), reason),
+		"check the state of the ranks in the pool and retry the request with ranks "+
+			"that can be reintegrated together",
 	)
 }
 

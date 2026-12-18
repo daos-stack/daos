@@ -353,9 +353,9 @@ int ds_pool_stop(uuid_t uuid);
 int dsc_pool_svc_extend(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t deadline, int ntargets,
 			const d_rank_list_t *rank_list, int ndomains, const uint32_t *domains);
 int
-	 dsc_pool_svc_update_target_state(uuid_t pool_uuid, d_rank_list_t *ranks, uint64_t deadline,
-					  struct pool_target_addr_list *target_list, pool_comp_state_t state,
-					  bool skip_rf_check);
+dsc_pool_svc_update_target_state(uuid_t pool_uuid, d_rank_list_t *ranks, uint64_t deadline,
+				 struct pool_target_addr_list *target_list, pool_comp_state_t state,
+				 bool skip_rf_check, struct pool_target_addr_list *inval_addrs);
 
 int
 dsc_pool_svc_discard(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t deadline,

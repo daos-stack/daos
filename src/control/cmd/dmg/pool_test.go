@@ -773,6 +773,18 @@ func TestDmg_PoolCommands(t *testing.T) {
 			nil,
 		},
 		{
+			"Reintegrate multiple ranks with multiple idx in a single request",
+			"pool reintegrate 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 0,1 --target-idx 1,2",
+			strings.Join([]string{
+				printRequest(t, &control.PoolRanksReq{
+					ID:        "031bcaf8-f0f5-42ef-b3c5-ee048676dceb",
+					Ranks:     []ranklist.Rank{0, 1},
+					TargetIdx: []uint32{1, 2},
+				}),
+			}, " "),
+			nil,
+		},
+		{
 			"Reintegrate a target with no idx given",
 			"pool reintegrate 031bcaf8-f0f5-42ef-b3c5-ee048676dceb --ranks 0",
 			strings.Join([]string{

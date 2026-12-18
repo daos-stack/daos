@@ -750,6 +750,30 @@ rebuild_objects(void **state)
 	T_END();
 }
 
+/* Update one record of an array akey and return the result instead of asserting on it. */
+static int
+update_single_rc(const char *dkey, const char *akey, const char *rec, struct ioreq *req)
+{
+	d_iov_t     dkey_iov;
+	d_iov_t     val_iov;
+	d_sg_list_t sgl  = {0};
+	daos_iod_t  iod  = {0};
+	daos_recx_t recx = {.rx_idx = 0, .rx_nr = 1};
+
+	d_iov_set(&dkey_iov, (void *)dkey, strlen(dkey));
+	d_iov_set(&iod.iod_name, (void *)akey, strlen(akey));
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	iod.iod_size  = strlen(rec);
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+
+	d_iov_set(&val_iov, (void *)rec, strlen(rec));
+	sgl.sg_nr   = 1;
+	sgl.sg_iovs = &val_iov;
+
+	return daos_obj_update(req->oh, DAOS_TX_NONE, 0, &dkey_iov, 1, &iod, &sgl, NULL);
+}
+
 static void
 rebuild_sx_object_internal(void **state, daos_oclass_id_t oclass,
 			   bool verify, bool wait_rebuild)
@@ -788,11 +812,19 @@ rebuild_sx_object_internal(void **state, daos_oclass_id_t oclass,
 			lookup_single(dkey, akey, 0, buffer, 32, DAOS_TX_NONE, &req);
 			assert_string_equal(buffer, rec);
 		}
+		/*
+		 * The pool property reaches the targets asynchronously: an update may still be
+		 * accepted right after it is set. Wait until updates are refused.
+		 */
 		sprintf(dkey, "dkey_101\n");
-		arg->expect_result = -DER_NO_PERM;
-		insert_single(dkey, akey, 0, (void *)rec, strlen(rec),
-			      DAOS_TX_NONE, &req);
-		arg->expect_result = 0;
+		for (i = 0; i < 30; i++) {
+			rc = update_single_rc(dkey, akey, rec, &req);
+			if (rc == -DER_NO_PERM)
+				break;
+			assert_rc_equal(rc, 0);
+			sleep(1);
+		}
+		assert_rc_equal(rc, -DER_NO_PERM);
 	}
 
 	get_killing_rank_by_oid(arg, oid, 1, 0, &rank, &rank_nr);
@@ -909,6 +941,69 @@ rebuild_large_object(void **state)
 	assert_success(rc);
 
 	/* wait until reintegration rebuild is done */
+	test_rebuild_wait(&arg, 1);
+
+	T_END();
+}
+
+/* A target that fails to prepare for the reintegration must fail it, without any map change. */
+static void
+reint_fail_on_target_prepare(void **state)
+{
+	test_arg_t      *arg  = *state;
+	daos_pool_info_t info = {0};
+	d_rank_t         rank;
+	uint32_t         map_ver;
+	int              rc_reint;
+	int              rc;
+
+	FAULT_INJECTION_REQUIRED();
+
+	test_runnable_or_skip(arg, 4);
+
+	/*
+	 * The pool map changes and the engine fail_loc are global: one client drives them. The
+	 * other clients wait for it in the teardown, which is reached whether it passes or not.
+	 */
+	if (arg->myrank != 0)
+		return;
+
+	T_BEGIN();
+	rank = test_get_last_svr_rank(arg);
+
+	print_message("dmg pool exclude rank %u " DF_UUID "\n", rank, DP_UUID(arg->pool.pool_uuid));
+	rc = ctl_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank, -1);
+	assert_success(rc);
+	test_rebuild_wait(&arg, 1);
+
+	rc = daos_pool_query(arg->pool.poh, NULL, &info, NULL, NULL);
+	assert_success(rc);
+	map_ver = info.pi_map_ver;
+	assert_true(info.pi_ndisabled > 0);
+
+	/* The rank to reintegrate fails its container recovery. */
+	rc = daos_debug_set_params(arg->group, rank, DMG_KEY_FAIL_LOC,
+				   DAOS_POOL_RECOV_CONT_FAIL | DAOS_FAIL_ALWAYS, 0, NULL);
+	assert_success(rc);
+
+	print_message("dmg pool reintegrate rank %u " DF_UUID ", shall fail\n", rank,
+		      DP_UUID(arg->pool.pool_uuid));
+	rc_reint = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank, -1);
+
+	/* Clear the fault before any assertion, not to leave it to the following tests. */
+	rc = daos_debug_set_params(arg->group, rank, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_success(rc);
+	assert_int_not_equal(rc_reint, 0);
+
+	memset(&info, 0, sizeof(info));
+	rc = daos_pool_query(arg->pool.poh, NULL, &info, NULL, NULL);
+	assert_success(rc);
+	assert_int_equal(info.pi_map_ver, map_ver);
+
+	print_message("dmg pool reintegrate rank %u " DF_UUID "\n", rank,
+		      DP_UUID(arg->pool.pool_uuid));
+	rc = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank, -1);
+	assert_success(rc);
 	test_rebuild_wait(&arg, 1);
 
 	T_END();
@@ -1984,63 +2079,62 @@ rebuild_with_dfs_inflight_punch_create(void **state)
 
 /** create a new pool/container for each test */
 static const struct CMUnitTest rebuild_tests[] = {
-	{"REBUILD1: rebuild small rec multiple dkeys",
-	 rebuild_dkeys, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD2: rebuild small rec multiple akeys",
-	 rebuild_akeys, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD3: rebuild small rec multiple indexes",
-	 rebuild_indexes, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD4: rebuild small rec multiple keys/indexes",
-	 rebuild_multiple, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD5: rebuild large rec single index",
-	 rebuild_large_rec, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD6: rebuild records with multiple snapshots",
-	 rebuild_snap_update_recs, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD7: rebuild punch/records with multiple snapshots",
-	 rebuild_snap_punch_recs, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD8: rebuild keys with multiple snapshots",
-	 rebuild_snap_update_keys, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD9: rebuild keys/punch with multiple snapshots",
-	 rebuild_snap_punch_keys, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD10: rebuild multiple objects",
-	 rebuild_objects, rebuild_sub_setup, test_teardown},
-	{"REBUILD11: rebuild snapshotted punched object",
-	 rebuild_snap_punch_empty, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD12: rebuild sx object",
-	 rebuild_sx_object, rebuild_small_sub_rf0_setup, test_teardown},
-	{"REBUILD13: rebuild xsf object",
-	 rebuild_xsf_object, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD14: rebuild large stripe object",
-	 rebuild_large_object, rebuild_small_pool_n4_rf1_setup, test_teardown},
-	{"REBUILD15: rebuild with 100 snapshot",
-	 rebuild_large_snap, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD16: rebuild with full stripe",
-	 rebuild_full_shards, rebuild_small_pool_n4_rf1_setup, test_teardown},
-	{"REBUILD17: rebuild with punch recxs",
-	 rebuild_punch_recs, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD18: rebuild with multiple group",
-	 rebuild_multiple_group, rebuild_small_sub_rf1_setup, test_teardown},
-	{"REBUILD19: rebuild with large offset",
-	 rebuild_with_large_offset, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD20: rebuild with large key",
-	 rebuild_with_large_key, rebuild_small_sub_setup, test_teardown},
-	{"REBUILD21: rebuild with dfs open create punch",
-	 rebuild_with_dfs_open_create_punch, rebuild_small_sub_rf1_setup, test_teardown},
-	{"REBUILD22: rebuild lot of objects with failure",
-	 rebuild_many_objects_with_failure, rebuild_sub_setup, test_teardown},
-	{"REBUILD23: object corrupt rebuild",
-	 rebuild_object_with_csum_error, rebuild_small_sub_rf1_setup, test_teardown},
-	{"REBUILD24: rebuild with dfs in-flight append",
-	 rebuild_with_dfs_inflight_append, rebuild_small_sub_rf1_setup, test_teardown},
-	{"REBUILD25: rebuild with dfs in-flight punch",
-	 rebuild_with_dfs_inflight_punch, rebuild_small_sub_rf1_setup, test_teardown},
-	{"REBUILD26: rebuild with dfs in-flight append punch",
-	 rebuild_with_dfs_inflight_append_punch, rebuild_small_sub_rf1_setup, test_teardown},
-	{"REBUILD27: rebuild with dfs in-flight punch create",
-	 rebuild_with_dfs_inflight_punch_create, rebuild_small_sub_rf1_setup, test_teardown},
-	{"REBUILD28: rebuild sx object with reintegration mode no_data_sync",
-	 rebuild_sx_object_no_data_sync, rebuild_small_sub_rf0_setup,
-	 reintegration_no_data_sync_teardown},
+    {"REBUILD1: rebuild small rec multiple dkeys", rebuild_dkeys, rebuild_small_sub_setup,
+     test_teardown},
+    {"REBUILD2: rebuild small rec multiple akeys", rebuild_akeys, rebuild_small_sub_setup,
+     test_teardown},
+    {"REBUILD3: rebuild small rec multiple indexes", rebuild_indexes, rebuild_small_sub_setup,
+     test_teardown},
+    {"REBUILD4: rebuild small rec multiple keys/indexes", rebuild_multiple, rebuild_small_sub_setup,
+     test_teardown},
+    {"REBUILD5: rebuild large rec single index", rebuild_large_rec, rebuild_small_sub_setup,
+     test_teardown},
+    {"REBUILD6: rebuild records with multiple snapshots", rebuild_snap_update_recs,
+     rebuild_small_sub_setup, test_teardown},
+    {"REBUILD7: rebuild punch/records with multiple snapshots", rebuild_snap_punch_recs,
+     rebuild_small_sub_setup, test_teardown},
+    {"REBUILD8: rebuild keys with multiple snapshots", rebuild_snap_update_keys,
+     rebuild_small_sub_setup, test_teardown},
+    {"REBUILD9: rebuild keys/punch with multiple snapshots", rebuild_snap_punch_keys,
+     rebuild_small_sub_setup, test_teardown},
+    {"REBUILD10: rebuild multiple objects", rebuild_objects, rebuild_sub_setup, test_teardown},
+    {"REBUILD11: rebuild snapshotted punched object", rebuild_snap_punch_empty,
+     rebuild_small_sub_setup, test_teardown},
+    {"REBUILD12: rebuild sx object", rebuild_sx_object, rebuild_small_sub_rf0_setup, test_teardown},
+    {"REBUILD13: rebuild xsf object", rebuild_xsf_object, rebuild_small_sub_setup, test_teardown},
+    {"REBUILD14: rebuild large stripe object", rebuild_large_object,
+     rebuild_small_pool_n4_rf1_setup, test_teardown},
+    {"REBUILD15: rebuild with 100 snapshot", rebuild_large_snap, rebuild_small_sub_setup,
+     test_teardown},
+    {"REBUILD16: rebuild with full stripe", rebuild_full_shards, rebuild_small_pool_n4_rf1_setup,
+     test_teardown},
+    {"REBUILD17: rebuild with punch recxs", rebuild_punch_recs, rebuild_small_sub_setup,
+     test_teardown},
+    {"REBUILD18: rebuild with multiple group", rebuild_multiple_group, rebuild_small_sub_rf1_setup,
+     test_teardown},
+    {"REBUILD19: rebuild with large offset", rebuild_with_large_offset, rebuild_small_sub_setup,
+     test_teardown},
+    {"REBUILD20: rebuild with large key", rebuild_with_large_key, rebuild_small_sub_setup,
+     test_teardown},
+    {"REBUILD21: rebuild with dfs open create punch", rebuild_with_dfs_open_create_punch,
+     rebuild_small_sub_rf1_setup, test_teardown},
+    {"REBUILD22: rebuild lot of objects with failure", rebuild_many_objects_with_failure,
+     rebuild_sub_setup, test_teardown},
+    {"REBUILD23: object corrupt rebuild", rebuild_object_with_csum_error,
+     rebuild_small_sub_rf1_setup, test_teardown},
+    {"REBUILD24: rebuild with dfs in-flight append", rebuild_with_dfs_inflight_append,
+     rebuild_small_sub_rf1_setup, test_teardown},
+    {"REBUILD25: rebuild with dfs in-flight punch", rebuild_with_dfs_inflight_punch,
+     rebuild_small_sub_rf1_setup, test_teardown},
+    {"REBUILD26: rebuild with dfs in-flight append punch", rebuild_with_dfs_inflight_append_punch,
+     rebuild_small_sub_rf1_setup, test_teardown},
+    {"REBUILD27: rebuild with dfs in-flight punch create", rebuild_with_dfs_inflight_punch_create,
+     rebuild_small_sub_rf1_setup, test_teardown},
+    {"REBUILD28: rebuild sx object with reintegration mode no_data_sync",
+     rebuild_sx_object_no_data_sync, rebuild_small_sub_rf0_setup,
+     reintegration_no_data_sync_teardown},
+    {"REBUILD29: reintegration fails if a target cannot be prepared", reint_fail_on_target_prepare,
+     rebuild_small_sub_rf1_setup, test_teardown},
 };
 
 int

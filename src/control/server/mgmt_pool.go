@@ -1042,12 +1042,30 @@ func (svc *mgmtSvc) checkRanksExist(rl ...uint32) error {
 	return nil
 }
 
-// PoolReintegrate implements the method defined for the Management Service.
+// PoolReintegrate implements the method defined for the Management Service. It reintegrates the
+// targets of all the ranks in the request as a whole, in a single pool map update: either all
+// or none of them.
 func (svc *mgmtSvc) PoolReintegrate(ctx context.Context, req *mgmtpb.PoolReintReq) (*mgmtpb.PoolReintResp, error) {
 	if err := svc.checkLeaderRequest(req); err != nil {
 		return nil, err
 	}
-	if err := svc.checkRanksExist(req.Rank); err != nil {
+	if len(req.GetRankTargets()) == 0 {
+		return nil, errors.New("no ranks in request")
+	}
+
+	ranks := make([]uint32, 0, len(req.RankTargets))
+	seen := make(map[uint32]struct{})
+	for _, rt := range req.RankTargets {
+		if rt == nil {
+			return nil, errors.New("nil rank targets in request")
+		}
+		if _, found := seen[rt.Rank]; found {
+			return nil, errors.Errorf("rank %d specified more than once", rt.Rank)
+		}
+		seen[rt.Rank] = struct{}{}
+		ranks = append(ranks, rt.Rank)
+	}
+	if err := svc.checkRanksExist(ranks...); err != nil {
 		return nil, err
 	}
 
@@ -1067,6 +1085,14 @@ func (svc *mgmtSvc) PoolReintegrate(ctx context.Context, req *mgmtpb.PoolReintRe
 	resp := &mgmtpb.PoolReintResp{}
 	if err := svc.unmarshalPB(dResp.Body, resp); err != nil {
 		return nil, err
+	}
+
+	// A response with a failure status is turned into an error and its other fields don't
+	// reach the client, so tell here which of the ranks made the request fail. With a single
+	// rank in the request there is nothing to tell apart: the status is returned as is.
+	if resp.Status != 0 && len(resp.FailedRanks) > 0 && len(ranks) > 1 {
+		return nil, FaultPoolReintRanksRejected(daos.Status(resp.Status),
+			ranklist.RanksFromUint32(resp.FailedRanks))
 	}
 
 	return resp, nil
