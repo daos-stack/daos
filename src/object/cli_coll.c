@@ -633,7 +633,6 @@ dc_obj_coll_punch_mbs(struct coll_oper_args *coa, struct dc_object *obj, uint32_
 	dct->dct_fdom_lvl = obj->cob_md.omd_fdom_lvl;
 	dct->dct_pda = obj->cob_md.omd_pda;
 	dct->dct_pdom_lvl = obj->cob_md.omd_pdom_lvl;
-	dct->dct_layout_ver = obj->cob_layout_version;
 
 	/* The other fields will not be packed on-wire. Related engine will fill them in future. */
 
@@ -763,6 +762,9 @@ dc_obj_coll_punch(tse_task_t *task, struct dc_object *obj, struct dtx_epoch *epo
 	rc = obj_coll_oper_args_collapse(coa, obj, &tgt_size);
 	if (rc != 0)
 		goto out;
+
+	if (DAOS_FAIL_CHECK(DAOS_DTX_NO_COMMITTABLE))
+		candidate = 0;
 
 	rc = obj_shard_open(obj, candidate, map_ver, &shard);
 	if (rc != 0)

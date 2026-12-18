@@ -60,10 +60,10 @@ class EngineAutoRestartAdvanced(ControlTestBase):
 
         Test Description:
             This test requires custom server configuration with a short
-            engine_auto_restart_min_delay (20 seconds) to avoid long test runtime.
+            engine_auto_restart_min_delay to avoid long test runtime.
 
-            1. Exclude rank and wait for automatic restart (first restart)
-            2. Immediately exclude same rank again (second self-termination)
+            1. Freeze rank until it is excluded and wait for automatic restart (first restart)
+            2. Immediately freeze same rank again (second self-termination)
                Confirm restart is deferred, not immediate
             3. Wait for deferred restart to execute after delay expires
                Confirm deferred restart executes successfully and rank joined
@@ -83,14 +83,14 @@ class EngineAutoRestartAdvanced(ControlTestBase):
         if len(all_ranks) < 2:
             self.fail("Test requires at least 2 ranks")
 
-        test_rank = self.random.choice(all_ranks)
+        test_rank = self.random.choice(self.get_freezable_ranks())
 
         self.log_step(f"Automatic restart of rank {test_rank}")
 
         # Get initial incarnation
         initial_incarnation = self.get_rank_incarnation(test_rank)
 
-        restarted, final_state = self.exclude_rank_and_wait_restart(test_rank)
+        restarted, final_state = self.freeze_rank_and_wait_restart(test_rank)
         if not restarted:
             self.fail(f"Rank {test_rank} did not automatically restart. "
                       f"Final state: {final_state}")
@@ -109,8 +109,7 @@ class EngineAutoRestartAdvanced(ControlTestBase):
         # Second exclusion - should be deferred due to rate-limiting
         self.log_step(f"Second exclusion of rank {test_rank} (should be deferred)")
 
-        restarted, final_state = self.exclude_rank_and_wait_restart(test_rank,
-                                                                    timeout=10)
+        restarted, final_state = self.freeze_rank_and_wait_restart(test_rank, timeout=10)
 
         if restarted:
             self.fail(f"Rank {test_rank} unexpectedly restarted. Final state: {final_state}")
@@ -141,7 +140,7 @@ class EngineAutoRestartAdvanced(ControlTestBase):
                       actual_delay, expected_delay,
                       first_restart_incarnation, deferred_restart_incarnation)
 
-        self.log_step("Verify delay was approximately correct (80%% to 200%% of expected)")
+        self.log_step("Verify delay was approximately correct (80% to 200% of expected)")
         min_delay = expected_delay * 0.8
         max_delay = expected_delay * 2.0
 

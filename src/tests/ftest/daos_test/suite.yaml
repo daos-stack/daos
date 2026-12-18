@@ -179,6 +179,7 @@ daos_tests:
     test_daos_upgrade: G
     test_daos_pipeline: P
   args:
+    test_daos_single_rdg_tx: -s3
     test_daos_distributed_tx: -s3
     test_daos_ec_io: -l"EC_4P2G1"
     test_daos_rebuild_ec: -s5
@@ -196,9 +197,10 @@ daos_tests:
     test_daos_management: 4
     test_daos_pool: 9
     test_daos_container: 18
-    test_daos_distributed_tx: 8
+    test_daos_single_rdg_tx: 4
+    test_daos_distributed_tx: 9
     test_daos_rebuild_simple: 21
     test_daos_drain_simple: 8
     test_daos_extend_simple: 5
-    test_daos_rebuild_ec: 18
+    test_daos_rebuild_ec: 19
     test_daos_degraded_ec: 29

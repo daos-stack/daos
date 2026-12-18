@@ -11,6 +11,7 @@
 #ifndef __DTX_INTERNAL_H__
 #define __DTX_INTERNAL_H__
 
+#include <daos_types.h>
 #include <uuid/uuid.h>
 #include <daos/rpc.h>
 #include <daos/btree.h>
@@ -67,7 +68,8 @@ enum dtx_operation {
 	((uint32_t)		(di_version)		CRT_VAR)	\
 	((uint32_t)		(di_led_rank)		CRT_VAR)	\
 	((uint32_t)		(di_led_tag)		CRT_VAR)	\
-	((uint32_t)		(di_padding)		CRT_VAR)	\
+	((uint32_t)		(di_padding_0)		CRT_VAR)	\
+	((uint64_t)		(di_padding_1)		CRT_VAR)	\
 	((struct dtx_id)	(di_dtx_array)		CRT_ARRAY)	\
 	((uint32_t)		(di_flags)		CRT_ARRAY)
 /* clang-format on */
@@ -95,7 +97,14 @@ CRT_RPC_DECLARE(dtx, DAOS_ISEQ_DTX, DAOS_OSEQ_DTX);
 	((uint32_t)		(dci_max_rank)		CRT_VAR)	\
 	((uint32_t)		(dci_led_rank)		CRT_VAR)	\
 	((uint32_t)		(dci_led_tag)		CRT_VAR)	\
-	((uint32_t)		(dci_padding)		CRT_VAR)	\
+	((uint32_t)		(dci_dtx_ver)		CRT_VAR)	\
+	((uint32_t)		(dci_fdom_lvl)		CRT_VAR)	\
+	((uint32_t)		(dci_pda)		CRT_VAR)	\
+	((uint32_t)		(dci_pdom_lvl)		CRT_VAR)	\
+	((uint16_t)		(dci_layout_ver)	CRT_VAR)	\
+	((uint16_t)		(dci_padding_0)		CRT_VAR)	\
+	((uint64_t)		(dci_padding_1)		CRT_VAR)	\
+	((daos_obj_id_t)	(dci_oid)		CRT_VAR)	\
 	((uint64_t)		(dci_epoch)		CRT_VAR)	\
 	((uint8_t)		(dci_hints)		CRT_ARRAY)
 /* clang-format on */
@@ -261,6 +270,22 @@ dtx_cont2ver(struct ds_cont_child *cont)
 	return cont->sc_pool->spc_pool->sp_map_version;
 }
 
+static inline bool
+dtx_coll_is_valid_target(struct pool_target *target, uint32_t version)
+{
+	/* Skip non-healthy one. */
+	if (target->ta_comp.co_status != PO_COMP_ST_UP &&
+	    target->ta_comp.co_status != PO_COMP_ST_UPIN &&
+	    target->ta_comp.co_status != PO_COMP_ST_DRAIN)
+		return false;
+
+	/* Skip the target that (re-)joined the system after the DTX. */
+	if (pool_comp_joined_after(&target->ta_comp, version))
+		return false;
+
+	return true;
+}
+
 extern struct crt_proto_format dtx_proto_fmt;
 extern btr_ops_t dbtree_dtx_cf_ops;
 extern btr_ops_t dtx_btr_cos_ops;
@@ -304,8 +329,8 @@ int dtx_refresh_internal(struct ds_cont_child *cont, int *check_count, d_list_t 
 /* dtx_coll.c */
 void dtx_coll_prep_ult(void *arg);
 int dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid,
-		  struct dtx_memberships *mbs, uint32_t my_tgtid, uint32_t dtx_ver,
-		  uint32_t pm_ver, bool for_check, bool need_hint, struct dtx_coll_entry **p_dce);
+		  struct dtx_memberships *mbs, uint32_t dtx_ver, uint32_t pm_ver, bool need_hint,
+		  struct dtx_coll_entry **p_dce);
 int dtx_coll_local_exec(uuid_t po_uuid, uuid_t co_uuid, struct dtx_id *xid, daos_epoch_t epoch,
 			uint32_t version, uint32_t opc, uint32_t bitmap_sz, uint8_t *bitmap,
 			int **p_results);
