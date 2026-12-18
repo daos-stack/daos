@@ -9,6 +9,7 @@
 #define DAOS_DDB_PRINTER_H
 
 #include "ddb_vos.h"
+#include "ddb_wal.h"
 
 #define DF_IDX "[%d]"
 #define DP_IDX(idx) idx
@@ -44,5 +45,8 @@ ddb_key_is_int(enum daos_otype_t otype)
 {
 	return daos_is_dkey_uint64_type(otype) || daos_is_akey_uint64_type(otype);
 }
+
+void
+ddb_print_wal_hdr(struct ddb_ctx *ctx, struct ddb_wal_hdr *hdr);
 
 #endif /* DAOS_DDB_PRINTER_H */
