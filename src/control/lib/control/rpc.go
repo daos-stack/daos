@@ -258,6 +258,11 @@ func isTimeout(err error) bool {
 		status.Code(cause) == codes.DeadlineExceeded
 }
 
+// isUnimplemented returns true if the server has no handler for the RPC.
+func isUnimplemented(err error) bool {
+	return status.Code(errors.Cause(err)) == codes.Unimplemented
+}
+
 // wrapReqTimeout checks the error for a timeout and returns a
 // structured error with more information if it's available.
 func wrapReqTimeout(req UnaryRequest, err error) error {
@@ -493,7 +498,7 @@ func invokeUnaryRPC(parentCtx context.Context, log debugLogger, c UnaryInvoker, 
 			}
 
 			// If the RPC handler is unimplemented, then we shouldn't retry.
-			if status.Code(errors.Cause(err)) == codes.Unimplemented {
+			if isUnimplemented(err) {
 				return nil, err
 			}
 
