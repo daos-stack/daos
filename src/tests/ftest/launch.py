@@ -291,10 +291,11 @@ class Launch():
             message = f"Error setting up test environment: {str(error)}"
             return self.get_exit_status(1, message, "Setup", sys.exc_info())
 
-        # Make a common daos log directory locally accessible when running all tests
+        # Make a common daos log directory locally accessible when running all tests. Remove an
+        # existing directory first to ensure the contents are from this run.
         if os.path.exists(test_env.common_dir):
             os.rmdir(test_env.common_dir)
-        os.makedirs(test_env.common_dir, exist_ok=True)
+        os.makedirs(test_env.common_dir)
 
         # Define the directory in which to create modified test yaml files
         if args.yaml_directory is None:

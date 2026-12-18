@@ -61,8 +61,8 @@ class ConfigGenerateRun(TestWithServers):
         else:
             # Force using --use-tmpfs-scm if the system has no SCM namespaces configured.
             host_storage = self.server_managers[0].information.storage["response"]["HostStorage"]
-            struct_hash = list(host_storage.keys())[0]
-            if host_storage[struct_hash]["storage"]["scm_namespaces"] is None:
+            first_host_storage_map = next(iter(host_storage.values()))
+            if first_host_storage_map["storage"]["scm_namespaces"] is None:
                 self.log.info("Forcing use of --use-tmpfs-scm as no SCM namespaces are configured.")
                 use_tmpfs_scm = True
 
