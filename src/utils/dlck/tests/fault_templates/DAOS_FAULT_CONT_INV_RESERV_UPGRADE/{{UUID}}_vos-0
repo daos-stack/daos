@@ -40,4 +40,5 @@ Check container:
 -- DTX blob (off=0x514650)... ok.
 - Active DTX blob list: ok.
 Check container: ok.
-Check oid(s): skipped.
+Check oid: skipped.
+Check oid: skipped.
