@@ -13,7 +13,7 @@ Older overview: [src/rebuild/README.md](../../../src/rebuild/README.md).
 Server API: `src/include/daos_srv/rebuild.h`.
 
 This card maps the code. The design doc describes intended behavior and rationale; the
-"Design:" links below point to the matching sections. If the two disagree, check the code.
+"Design:" links below point to the matching sections. If the two disagree, believe the code.
 
 ## Purpose
 
