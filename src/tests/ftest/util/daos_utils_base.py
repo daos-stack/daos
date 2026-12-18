@@ -260,6 +260,9 @@ class DaosCommandBase(CommandWithSubCommand):
                 #   --type=<type>
                 #           container type (HDF5, POSIX)
                 self.type = FormattedParameter("--type={}")
+                #   --mode=<mode>
+                #           DFS consistency mode (relaxed, balanced)
+                self.mode = FormattedParameter("--mode={}")
                 #   --oclass=<object_class>
                 #           default object class:
                 #               S1, S2, S4, SX, RP_2G1, RP_2G2, RP_2GX, RP_3G1,
