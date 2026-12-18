@@ -572,15 +572,7 @@ dtx_classify_one(struct ds_pool *pool, daos_handle_t tree, d_list_t *head, int *
 			D_GOTO(out, rc = -DER_UNINIT);
 		}
 
-		/* Skip the target that (re-)joined the system after the DTX. */
-		if (target->ta_comp.co_status == PO_COMP_ST_UP &&
-		    target->ta_comp.co_in_ver > dte->dte_ver)
-			continue;
-
-		/* Skip non-healthy one. */
-		if (target->ta_comp.co_status != PO_COMP_ST_UP &&
-		    target->ta_comp.co_status != PO_COMP_ST_UPIN &&
-		    target->ta_comp.co_status != PO_COMP_ST_DRAIN)
+		if (!dtx_coll_is_valid_target(target, dte->dte_ver))
 			continue;
 
 		/* Skip myself. */
@@ -1403,6 +1395,11 @@ struct dtx_coll_rpc_args {
 	struct dss_chore	 dcra_chore;
 	struct ds_cont_child	*dcra_cont;
 	struct dtx_id		 dcra_xid;
+	daos_unit_oid_t          dcra_oid;
+	uint32_t                 dcra_dtx_ver;
+	uint32_t                 dcra_fdom_lvl;
+	uint32_t                 dcra_pda;
+	uint32_t                 dcra_pdom_lvl;
 	uint32_t		 dcra_opc;
 	uint32_t		 dcra_ver;
 	uint32_t                 dcra_min_rank;
@@ -1468,6 +1465,12 @@ dtx_coll_rpc(struct dtx_coll_rpc_args *dcra)
 	uuid_copy(dci->dci_po_uuid, dcra->dcra_cont->sc_pool_uuid);
 	uuid_copy(dci->dci_co_uuid, dcra->dcra_cont->sc_uuid);
 	dci->dci_xid             = dcra->dcra_xid;
+	dci->dci_oid             = dcra->dcra_oid.id_pub;
+	dci->dci_dtx_ver         = dcra->dcra_dtx_ver;
+	dci->dci_fdom_lvl        = dcra->dcra_fdom_lvl;
+	dci->dci_pda             = dcra->dcra_pda;
+	dci->dci_pdom_lvl        = dcra->dcra_pdom_lvl;
+	dci->dci_layout_ver      = dcra->dcra_oid.id_layout_ver;
 	dci->dci_version         = dcra->dcra_ver;
 	dci->dci_min_rank        = dcra->dcra_min_rank;
 	dci->dci_max_rank        = dcra->dcra_max_rank;
@@ -1516,6 +1519,11 @@ dtx_coll_rpc_prep(struct ds_cont_child *cont, struct dtx_coll_entry *dce, uint32
 
 	dcra->dcra_cont     = cont;
 	dcra->dcra_xid      = dce->dce_xid;
+	dcra->dcra_oid      = dce->dce_oid;
+	dcra->dcra_dtx_ver  = dce->dce_ver;
+	dcra->dcra_fdom_lvl = dce->dce_fdom_lvl;
+	dcra->dcra_pda      = dce->dce_pda;
+	dcra->dcra_pdom_lvl = dce->dce_pdom_lvl;
 	dcra->dcra_opc      = opc;
 	dcra->dcra_ver      = version;
 	dcra->dcra_min_rank = dce->dce_min_rank;
@@ -1752,12 +1760,12 @@ dtx_coll_check(struct ds_cont_child *cont, struct dtx_coll_entry *dce, daos_epoc
 			rc1 = len;
 		} else {
 			D_ASSERT(results != NULL);
+			/* The bitmap may be shorter than dss_tgt_nr, do not read beyond it. */
+			if (len > (int)(dce->dce_bitmap_sz << 3))
+				len = dce->dce_bitmap_sz << 3;
 			for (i = 0; i < len; i++) {
 				if (isset(dce->dce_bitmap, i)) {
 					empty = false;
-					/* See dtx_coll_local_one() for -DER_EP_OLD. */
-					if (results[i] == -DER_EP_OLD)
-						results[i] = -DER_NONEXIST;
 					dtx_merge_check_result(&rc1, results[i]);
 				}
 			}
