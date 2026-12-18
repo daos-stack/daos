@@ -34,6 +34,22 @@ crt_proc_struct_dtx_id(crt_proc_t proc, crt_proc_op_t proc_op,
 }
 
 int
+crt_proc_daos_obj_id_t(crt_proc_t proc, crt_proc_op_t proc_op, daos_obj_id_t *oid)
+{
+	int rc;
+
+	rc = crt_proc_uint64_t(proc, proc_op, &oid->lo);
+	if (rc != 0)
+		return -DER_HG;
+
+	rc = crt_proc_uint64_t(proc, proc_op, &oid->hi);
+	if (rc != 0)
+		return -DER_HG;
+
+	return 0;
+}
+
+int
 crt_proc_struct_daos_acl(crt_proc_t proc, crt_proc_op_t proc_op,
 			 struct daos_acl **data)
 {

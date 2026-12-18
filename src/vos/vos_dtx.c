@@ -1442,6 +1442,8 @@ vos_dtx_alloc(struct umem_instance *umm, struct dtx_handle *dth)
 			   DAOS_INTENT_UPDATE, &kiov, &riov, NULL);
 	if (rc == 0) {
 		dae->dae_start_time = daos_wallclock_secs();
+		/* In the order of vc_dtx_act_list, see vos_dtx_fence_busy(). */
+		dae->dae_seq = ++cont->vc_pool->vp_dtx_seq;
 		d_list_add_tail(&dae->dae_link, &cont->vc_dtx_act_list);
 		if (dth->dth_epoch_owner)
 			d_list_add_tail(&dae->dae_order_link, &cont->vc_dtx_sorted_list);
@@ -2194,8 +2196,9 @@ vos_dtx_prepared(struct dtx_handle *dth, bool *cmt)
 	 * If someone (from non-leader) tried to refresh the DTX status
 	 * before its 'prepared', then let's commit it synchronously.
 	 */
-	if ((DAE_DKEY_HASH(dae) == 0 || dae->dae_maybe_shared) &&
-	    (dth->dth_modification_cnt > 0))
+	if (((DAE_DKEY_HASH(dae) == 0 && !DAOS_FAIL_CHECK(DAOS_DTX_NO_COMMITTABLE)) ||
+	     dae->dae_maybe_shared) &&
+	    dth->dth_modification_cnt > 0)
 		dth->dth_sync = 1;
 
 	if (dth->dth_mbs != NULL) {
@@ -4068,6 +4071,8 @@ vos_dtx_act_reindex(struct vos_container *cont, struct checker *ck)
 			CK_APPENDL_OK(ck);
 
 			dae->dae_start_time = start_time;
+			/* Ahead of any modification fence, see vos_dtx_fence_busy(). */
+			dae->dae_seq = 0;
 			d_list_add_tail(&dae->dae_link, &cont->vc_dtx_act_list);
 			if (DAE_FLAGS(dae) & DTE_EPOCH_SORTED) {
 				d_list_add_tail(&dae->dae_order_link, &cont->vc_dtx_sorted_list);
@@ -4595,6 +4600,55 @@ cmt:
 	D_DEBUG(DB_TRACE, "Reset DTX cache for "DF_UUID"\n", DP_UUID(cont->vc_id));
 
 	return 0;
+}
+
+bool
+vos_dtx_fence_busy(daos_handle_t coh, struct vos_dtx_blocker *blocker)
+{
+	struct vos_container   *cont = vos_hdl2cont(coh);
+	struct vos_dtx_act_ent *dae;
+
+	D_ASSERT(cont != NULL);
+
+	if (cont->vc_pool->vp_mod_fence_ver == 0)
+		return false;
+
+	/*
+	 * The list is in the order the entries were added: the re-indexed ones first, then by
+	 * dae_seq. So only its head needs to be checked, after skipping the entries ahead of
+	 * the fence which are resolved but could not be removed from the table, see
+	 * vos_dtx_post_handle(). There is normally none of those.
+	 */
+	d_list_for_each_entry(dae, &cont->vc_dtx_act_list, dae_link) {
+		if (dae->dae_seq > cont->vc_pool->vp_mod_fence_seq)
+			break;
+
+		if (dae->dae_committed || dae->dae_aborted)
+			continue;
+
+		if (blocker != NULL) {
+			blocker->vdb_xid        = DAE_XID(dae);
+			blocker->vdb_epoch      = DAE_EPOCH(dae);
+			blocker->vdb_ver        = DAE_VER(dae);
+			blocker->vdb_flags      = DAE_FLAGS(dae);
+			blocker->vdb_start_time = dae->dae_start_time;
+			blocker->vdb_state      = 0;
+			if (dae->dae_preparing)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARING;
+			if (dae->dae_prepared)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARED;
+			if (dae->dae_committable)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTABLE;
+			if (dae->dae_committing)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTING;
+			if (dae->dae_aborting)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_ABORTING;
+		}
+
+		return true;
+	}
+
+	return false;
 }
 
 void

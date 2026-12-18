@@ -853,6 +853,10 @@ tse_sched_complete(tse_sched_t *sched, int ret, bool cancel)
 	if (sched->ds_result == 0)
 		sched->ds_result = ret;
 
+	/** A thread still completing a task keeps using the scheduler after its callbacks ran. */
+	while (atomic_load(&dsp->dsp_completers) > 0)
+		sched_yield();
+
 	D_MUTEX_LOCK(&dsp->dsp_lock);
 	if (dsp->dsp_cancelling || dsp->dsp_completing) {
 		D_MUTEX_UNLOCK(&dsp->dsp_lock);
@@ -894,6 +898,8 @@ tse_task_complete(tse_task_t *task, int ret)
 	if (atomic_load(&dtp->dtp_completed))
 		return;
 
+	atomic_fetch_add(&dsp->dsp_completers, 1);
+
 	if (task->dt_result == 0)
 		task->dt_result = ret;
 
@@ -913,6 +919,9 @@ tse_task_complete(tse_task_t *task, int ret)
 	/** update task in scheduler lists. */
 	if (!dsp->dsp_cancelling && done)
 		tse_sched_process_complete(dsp);
+
+	/** Must be the last access to the scheduler, see tse_sched_complete(). */
+	atomic_fetch_sub(&dsp->dsp_completers, 1);
 }
 
 /**
