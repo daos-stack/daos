@@ -436,14 +436,6 @@ cancel:
 
 out:
 	if (err != 0) {
-		/*
-		 * Wait for any in-flight async NVMe write to complete before canceling
-		 * the VEA reservations so the same blocks cannot be reallocated while
-		 * the aborted write is still in flight.
-		 */
-		if (biod != NULL)
-			bio_iod_wait(biod);
-
 		/* Do not set dth->dth_pinned. Upper layer caller can do that via
 		 * vos_dtx_cleanup() when necessary.
 		 */

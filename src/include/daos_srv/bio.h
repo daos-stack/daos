@@ -778,10 +778,6 @@ int bio_iod_post(struct bio_desc *biod, int err);
 /* Asynchronous bio_iod_post(), don't wait NVMe I/O completion */
 int bio_iod_post_async(struct bio_desc *biod, int err);
 
-/* Wait for asynchronous bio_iod_post_async() NVMe I/O completion */
-void
-		   bio_iod_wait(struct bio_desc *biod);
-
 /*
  * Helper function to copy data between SG lists of io descriptor and user
  * specified DRAM SG lists.
