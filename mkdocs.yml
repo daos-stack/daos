@@ -6,6 +6,11 @@ site_author: DAOS Project
 # Repository
 repo_name: daos-stack/daos
 repo_url: https://github.com/daos-stack/daos
+
+# Knowledge base for agents and developers (docs/kb); not part of the published docs.
+exclude_docs: |
+  kb/
+
 # edit_uri: blob/release/3.0/docs/
 edit_uri: blob/master/docs/
 # yamllint disable-line rule:line-length

@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -303,6 +303,10 @@ obj_coll_punch_prep(struct obj_coll_punch_in *ocpi, struct daos_coll_target *dct
 		D_GOTO(out, rc = -DER_NOMEM);
 
 	dce->dce_xid       = ocpi->ocpi_xid;
+	dce->dce_oid       = ocpi->ocpi_oid;
+	dce->dce_fdom_lvl  = target->dct_fdom_lvl;
+	dce->dce_pda       = target->dct_pda;
+	dce->dce_pdom_lvl  = target->dct_pdom_lvl;
 	dce->dce_ver       = ocpi->ocpi_map_ver;
 	dce->dce_min_rank  = min_rank;
 	dce->dce_max_rank  = max_rank;

@@ -924,6 +924,39 @@ class DmgCommand(DmgCommandBase):
         return self._get_json_result(("pool", "query"), pool=pool,
                                      show_enabled=show_enabled, health_only=health_only)
 
+    def pool_discard(self, pool, ranks, quiesce_sec=None):
+        """Submit an asynchronous discard of all targets on the selected ranks.
+
+        Args:
+            pool (str): Pool UUID or label.
+            ranks (str): Comma-separated engine rank ranges.
+            quiesce_sec (int, optional): Quiescence duration in seconds; 0 disables it.
+                Defaults to None, which uses the dmg default.
+
+        Returns:
+            CmdResult: Command result. Poll pool_query_discard for completion.
+
+        Raises:
+            CommandFailure: if the command fails.
+        """
+        return self._get_result(
+            ("pool", "discard"), pool=pool, ranks=ranks, quiesce_sec=quiesce_sec)
+
+    def pool_query_discard(self, pool, ranks):
+        """Query the per-rank progress of a pool discard.
+
+        Args:
+            pool (str): Pool UUID or label.
+            ranks (str): Comma-separated engine rank ranges.
+
+        Returns:
+            dict: The dmg JSON output, including response.states.
+
+        Raises:
+            CommandFailure: if the command fails.
+        """
+        return self._get_json_result(("pool", "query-discard"), pool=pool, ranks=ranks)
+
     def pool_query_targets(self, pool, rank=None, target_idx=None):
         """Call dmg pool query-targets.
 
@@ -1491,7 +1524,7 @@ class DmgCommand(DmgCommandBase):
 
     def config_generate(self, mgmt_svc_replicas, num_engines=None, scm_only=False,
                         net_class=None, net_provider=None, use_tmpfs_scm=False,
-                        control_metadata_path=None):
+                        control_metadata_path=None, allow_numa_imbalance=False):
         """Produce a server configuration.
 
         Args:
@@ -1508,6 +1541,8 @@ class DmgCommand(DmgCommandBase):
                 as SCM. Defaults to False.
             control_metadata_path (str): External directory provided to store control
                 metadata in MD-on-SSD mode. Defaults to None.
+            allow_numa_imbalance (bool, optional): Whether to allow NUMA imbalance in
+                the generated config.
 
         Returns:
             CmdResult: Object that contains exit status, stdout, and other
@@ -1518,7 +1553,8 @@ class DmgCommand(DmgCommandBase):
             ("config", "generate"), mgmt_svc_replicas=mgmt_svc_replicas,
             num_engines=num_engines, scm_only=scm_only, net_class=net_class,
             net_provider=net_provider, use_tmpfs_scm=use_tmpfs_scm,
-            control_metadata_path=control_metadata_path)
+            control_metadata_path=control_metadata_path,
+            allow_numa_imbalance=allow_numa_imbalance)
 
     def telemetry_metrics_list(self, host):
         """List telemetry metrics.

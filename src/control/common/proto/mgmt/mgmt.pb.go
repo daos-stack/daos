@@ -33,7 +33,7 @@ var File_mgmt_mgmt_proto protoreflect.FileDescriptor
 
 const file_mgmt_mgmt_proto_rawDesc = "" +
 	"\n" +
-	"\x0fmgmt/mgmt.proto\x12\x04mgmt\x1a\x12shared/event.proto\x1a\x19shared/check_engine.proto\x1a\x0fmgmt/pool.proto\x1a\x10mgmt/check.proto\x1a\x0fmgmt/cont.proto\x1a\x0emgmt/svc.proto\x1a\x0emgmt/acl.proto\x1a\x11mgmt/system.proto\x1a\rchk/chk.proto\x1a\x10chk/faults.proto2\xf5\x1e\n" +
+	"\x0fmgmt/mgmt.proto\x12\x04mgmt\x1a\x12shared/event.proto\x1a\x19shared/check_engine.proto\x1a\x0fmgmt/pool.proto\x1a\x10mgmt/check.proto\x1a\x0fmgmt/cont.proto\x1a\x0emgmt/svc.proto\x1a\x0emgmt/acl.proto\x1a\x11mgmt/system.proto\x1a\rchk/chk.proto\x1a\x10chk/faults.proto2\x80 \n" +
 	"\aMgmtSvc\x12'\n" +
 	"\x04Join\x12\r.mgmt.JoinReq\x1a\x0e.mgmt.JoinResp\"\x00\x12H\n" +
 	"\x0fEnginePreflight\x12\x18.mgmt.EnginePreflightReq\x1a\x19.mgmt.EnginePreflightResp\"\x00\x12C\n" +
@@ -47,7 +47,9 @@ const file_mgmt_mgmt_proto_rawDesc = "" +
 	"\tPoolDrain\x12\x12.mgmt.PoolDrainReq\x1a\x13.mgmt.PoolDrainResp\"\x00\x129\n" +
 	"\n" +
 	"PoolExtend\x12\x13.mgmt.PoolExtendReq\x1a\x14.mgmt.PoolExtendResp\"\x00\x12<\n" +
-	"\x0fPoolReintegrate\x12\x12.mgmt.PoolReintReq\x1a\x13.mgmt.PoolReintResp\"\x00\x126\n" +
+	"\x0fPoolReintegrate\x12\x12.mgmt.PoolReintReq\x1a\x13.mgmt.PoolReintResp\"\x00\x12<\n" +
+	"\vPoolDiscard\x12\x14.mgmt.PoolDiscardReq\x1a\x15.mgmt.PoolDiscardResp\"\x00\x12K\n" +
+	"\x10PoolDiscardQuery\x12\x19.mgmt.PoolDiscardQueryReq\x1a\x1a.mgmt.PoolDiscardQueryResp\"\x00\x126\n" +
 	"\tPoolQuery\x12\x12.mgmt.PoolQueryReq\x1a\x13.mgmt.PoolQueryResp\"\x00\x12H\n" +
 	"\x0fPoolQueryTarget\x12\x18.mgmt.PoolQueryTargetReq\x1a\x19.mgmt.PoolQueryTargetResp\"\x00\x12<\n" +
 	"\vPoolSetProp\x12\x14.mgmt.PoolSetPropReq\x1a\x15.mgmt.PoolSetPropResp\"\x00\x12<\n" +
@@ -116,101 +118,105 @@ var file_mgmt_mgmt_proto_goTypes = []any{
 	(*PoolDrainReq)(nil),              // 8: mgmt.PoolDrainReq
 	(*PoolExtendReq)(nil),             // 9: mgmt.PoolExtendReq
 	(*PoolReintReq)(nil),              // 10: mgmt.PoolReintReq
-	(*PoolQueryReq)(nil),              // 11: mgmt.PoolQueryReq
-	(*PoolQueryTargetReq)(nil),        // 12: mgmt.PoolQueryTargetReq
-	(*PoolSetPropReq)(nil),            // 13: mgmt.PoolSetPropReq
-	(*PoolGetPropReq)(nil),            // 14: mgmt.PoolGetPropReq
-	(*PoolGetCAReq)(nil),              // 15: mgmt.PoolGetCAReq
-	(*PoolAddCAReq)(nil),              // 16: mgmt.PoolAddCAReq
-	(*PoolRemoveCAReq)(nil),           // 17: mgmt.PoolRemoveCAReq
-	(*PoolGetCertWatermarksReq)(nil),  // 18: mgmt.PoolGetCertWatermarksReq
-	(*PoolRevokeClientReq)(nil),       // 19: mgmt.PoolRevokeClientReq
-	(*GetACLReq)(nil),                 // 20: mgmt.GetACLReq
-	(*ModifyACLReq)(nil),              // 21: mgmt.ModifyACLReq
-	(*DeleteACLReq)(nil),              // 22: mgmt.DeleteACLReq
-	(*PoolUpgradeReq)(nil),            // 23: mgmt.PoolUpgradeReq
-	(*PoolRebuildStartReq)(nil),       // 24: mgmt.PoolRebuildStartReq
-	(*PoolRebuildStopReq)(nil),        // 25: mgmt.PoolRebuildStopReq
-	(*PoolSelfHealEvalReq)(nil),       // 26: mgmt.PoolSelfHealEvalReq
-	(*GetAttachInfoReq)(nil),          // 27: mgmt.GetAttachInfoReq
-	(*ListPoolsReq)(nil),              // 28: mgmt.ListPoolsReq
-	(*ListContReq)(nil),               // 29: mgmt.ListContReq
-	(*ContSetOwnerReq)(nil),           // 30: mgmt.ContSetOwnerReq
-	(*SystemQueryReq)(nil),            // 31: mgmt.SystemQueryReq
-	(*SystemStopReq)(nil),             // 32: mgmt.SystemStopReq
-	(*SystemStartReq)(nil),            // 33: mgmt.SystemStartReq
-	(*SystemInitializeReq)(nil),       // 34: mgmt.SystemInitializeReq
-	(*SystemExtendReq)(nil),           // 35: mgmt.SystemExtendReq
-	(*SystemExcludeReq)(nil),          // 36: mgmt.SystemExcludeReq
-	(*SystemDrainReq)(nil),            // 37: mgmt.SystemDrainReq
-	(*SystemRebuildManageReq)(nil),    // 38: mgmt.SystemRebuildManageReq
-	(*SystemSelfHealEvalReq)(nil),     // 39: mgmt.SystemSelfHealEvalReq
-	(*SystemEraseReq)(nil),            // 40: mgmt.SystemEraseReq
-	(*SystemCleanupReq)(nil),          // 41: mgmt.SystemCleanupReq
-	(*CheckEnableReq)(nil),            // 42: mgmt.CheckEnableReq
-	(*CheckDisableReq)(nil),           // 43: mgmt.CheckDisableReq
-	(*CheckStartReq)(nil),             // 44: mgmt.CheckStartReq
-	(*CheckStopReq)(nil),              // 45: mgmt.CheckStopReq
-	(*CheckQueryReq)(nil),             // 46: mgmt.CheckQueryReq
-	(*CheckSetPolicyReq)(nil),         // 47: mgmt.CheckSetPolicyReq
-	(*CheckGetPolicyReq)(nil),         // 48: mgmt.CheckGetPolicyReq
-	(*CheckActReq)(nil),               // 49: mgmt.CheckActReq
-	(*shared.CheckReportReq)(nil),     // 50: shared.CheckReportReq
-	(*shared.CheckRegPoolReq)(nil),    // 51: shared.CheckRegPoolReq
-	(*shared.CheckDeregPoolReq)(nil),  // 52: shared.CheckDeregPoolReq
-	(*SystemSetAttrReq)(nil),          // 53: mgmt.SystemSetAttrReq
-	(*SystemGetAttrReq)(nil),          // 54: mgmt.SystemGetAttrReq
-	(*SystemSetPropReq)(nil),          // 55: mgmt.SystemSetPropReq
-	(*SystemGetPropReq)(nil),          // 56: mgmt.SystemGetPropReq
-	(*CheckLeaderReq)(nil),            // 57: mgmt.CheckLeaderReq
-	(*chk.CheckReport)(nil),           // 58: chk.CheckReport
-	(*chk.Fault)(nil),                 // 59: chk.Fault
-	(*JoinResp)(nil),                  // 60: mgmt.JoinResp
-	(*EnginePreflightResp)(nil),       // 61: mgmt.EnginePreflightResp
-	(*shared.ClusterEventResp)(nil),   // 62: shared.ClusterEventResp
-	(*LeaderQueryResp)(nil),           // 63: mgmt.LeaderQueryResp
-	(*PoolCreateResp)(nil),            // 64: mgmt.PoolCreateResp
-	(*PoolDestroyResp)(nil),           // 65: mgmt.PoolDestroyResp
-	(*PoolEvictResp)(nil),             // 66: mgmt.PoolEvictResp
-	(*PoolExcludeResp)(nil),           // 67: mgmt.PoolExcludeResp
-	(*PoolDrainResp)(nil),             // 68: mgmt.PoolDrainResp
-	(*PoolExtendResp)(nil),            // 69: mgmt.PoolExtendResp
-	(*PoolReintResp)(nil),             // 70: mgmt.PoolReintResp
-	(*PoolQueryResp)(nil),             // 71: mgmt.PoolQueryResp
-	(*PoolQueryTargetResp)(nil),       // 72: mgmt.PoolQueryTargetResp
-	(*PoolSetPropResp)(nil),           // 73: mgmt.PoolSetPropResp
-	(*PoolGetPropResp)(nil),           // 74: mgmt.PoolGetPropResp
-	(*PoolGetCAResp)(nil),             // 75: mgmt.PoolGetCAResp
-	(*PoolAddCAResp)(nil),             // 76: mgmt.PoolAddCAResp
-	(*PoolRemoveCAResp)(nil),          // 77: mgmt.PoolRemoveCAResp
-	(*PoolGetCertWatermarksResp)(nil), // 78: mgmt.PoolGetCertWatermarksResp
-	(*PoolRevokeClientResp)(nil),      // 79: mgmt.PoolRevokeClientResp
-	(*ACLResp)(nil),                   // 80: mgmt.ACLResp
-	(*DaosResp)(nil),                  // 81: mgmt.DaosResp
-	(*GetAttachInfoResp)(nil),         // 82: mgmt.GetAttachInfoResp
-	(*ListPoolsResp)(nil),             // 83: mgmt.ListPoolsResp
-	(*ListContResp)(nil),              // 84: mgmt.ListContResp
-	(*SystemQueryResp)(nil),           // 85: mgmt.SystemQueryResp
-	(*SystemStopResp)(nil),            // 86: mgmt.SystemStopResp
-	(*SystemStartResp)(nil),           // 87: mgmt.SystemStartResp
-	(*SystemInitializeResp)(nil),      // 88: mgmt.SystemInitializeResp
-	(*SystemExtendResp)(nil),          // 89: mgmt.SystemExtendResp
-	(*SystemExcludeResp)(nil),         // 90: mgmt.SystemExcludeResp
-	(*SystemDrainResp)(nil),           // 91: mgmt.SystemDrainResp
-	(*SystemRebuildManageResp)(nil),   // 92: mgmt.SystemRebuildManageResp
-	(*SystemEraseResp)(nil),           // 93: mgmt.SystemEraseResp
-	(*SystemCleanupResp)(nil),         // 94: mgmt.SystemCleanupResp
-	(*CheckStartResp)(nil),            // 95: mgmt.CheckStartResp
-	(*CheckStopResp)(nil),             // 96: mgmt.CheckStopResp
-	(*CheckQueryResp)(nil),            // 97: mgmt.CheckQueryResp
-	(*CheckGetPolicyResp)(nil),        // 98: mgmt.CheckGetPolicyResp
-	(*CheckActResp)(nil),              // 99: mgmt.CheckActResp
-	(*shared.CheckReportResp)(nil),    // 100: shared.CheckReportResp
-	(*shared.CheckRegPoolResp)(nil),   // 101: shared.CheckRegPoolResp
-	(*shared.CheckDeregPoolResp)(nil), // 102: shared.CheckDeregPoolResp
-	(*SystemGetAttrResp)(nil),         // 103: mgmt.SystemGetAttrResp
-	(*SystemGetPropResp)(nil),         // 104: mgmt.SystemGetPropResp
-	(*CheckLeaderResp)(nil),           // 105: mgmt.CheckLeaderResp
+	(*PoolDiscardReq)(nil),            // 11: mgmt.PoolDiscardReq
+	(*PoolDiscardQueryReq)(nil),       // 12: mgmt.PoolDiscardQueryReq
+	(*PoolQueryReq)(nil),              // 13: mgmt.PoolQueryReq
+	(*PoolQueryTargetReq)(nil),        // 14: mgmt.PoolQueryTargetReq
+	(*PoolSetPropReq)(nil),            // 15: mgmt.PoolSetPropReq
+	(*PoolGetPropReq)(nil),            // 16: mgmt.PoolGetPropReq
+	(*PoolGetCAReq)(nil),              // 17: mgmt.PoolGetCAReq
+	(*PoolAddCAReq)(nil),              // 18: mgmt.PoolAddCAReq
+	(*PoolRemoveCAReq)(nil),           // 19: mgmt.PoolRemoveCAReq
+	(*PoolGetCertWatermarksReq)(nil),  // 20: mgmt.PoolGetCertWatermarksReq
+	(*PoolRevokeClientReq)(nil),       // 21: mgmt.PoolRevokeClientReq
+	(*GetACLReq)(nil),                 // 22: mgmt.GetACLReq
+	(*ModifyACLReq)(nil),              // 23: mgmt.ModifyACLReq
+	(*DeleteACLReq)(nil),              // 24: mgmt.DeleteACLReq
+	(*PoolUpgradeReq)(nil),            // 25: mgmt.PoolUpgradeReq
+	(*PoolRebuildStartReq)(nil),       // 26: mgmt.PoolRebuildStartReq
+	(*PoolRebuildStopReq)(nil),        // 27: mgmt.PoolRebuildStopReq
+	(*PoolSelfHealEvalReq)(nil),       // 28: mgmt.PoolSelfHealEvalReq
+	(*GetAttachInfoReq)(nil),          // 29: mgmt.GetAttachInfoReq
+	(*ListPoolsReq)(nil),              // 30: mgmt.ListPoolsReq
+	(*ListContReq)(nil),               // 31: mgmt.ListContReq
+	(*ContSetOwnerReq)(nil),           // 32: mgmt.ContSetOwnerReq
+	(*SystemQueryReq)(nil),            // 33: mgmt.SystemQueryReq
+	(*SystemStopReq)(nil),             // 34: mgmt.SystemStopReq
+	(*SystemStartReq)(nil),            // 35: mgmt.SystemStartReq
+	(*SystemInitializeReq)(nil),       // 36: mgmt.SystemInitializeReq
+	(*SystemExtendReq)(nil),           // 37: mgmt.SystemExtendReq
+	(*SystemExcludeReq)(nil),          // 38: mgmt.SystemExcludeReq
+	(*SystemDrainReq)(nil),            // 39: mgmt.SystemDrainReq
+	(*SystemRebuildManageReq)(nil),    // 40: mgmt.SystemRebuildManageReq
+	(*SystemSelfHealEvalReq)(nil),     // 41: mgmt.SystemSelfHealEvalReq
+	(*SystemEraseReq)(nil),            // 42: mgmt.SystemEraseReq
+	(*SystemCleanupReq)(nil),          // 43: mgmt.SystemCleanupReq
+	(*CheckEnableReq)(nil),            // 44: mgmt.CheckEnableReq
+	(*CheckDisableReq)(nil),           // 45: mgmt.CheckDisableReq
+	(*CheckStartReq)(nil),             // 46: mgmt.CheckStartReq
+	(*CheckStopReq)(nil),              // 47: mgmt.CheckStopReq
+	(*CheckQueryReq)(nil),             // 48: mgmt.CheckQueryReq
+	(*CheckSetPolicyReq)(nil),         // 49: mgmt.CheckSetPolicyReq
+	(*CheckGetPolicyReq)(nil),         // 50: mgmt.CheckGetPolicyReq
+	(*CheckActReq)(nil),               // 51: mgmt.CheckActReq
+	(*shared.CheckReportReq)(nil),     // 52: shared.CheckReportReq
+	(*shared.CheckRegPoolReq)(nil),    // 53: shared.CheckRegPoolReq
+	(*shared.CheckDeregPoolReq)(nil),  // 54: shared.CheckDeregPoolReq
+	(*SystemSetAttrReq)(nil),          // 55: mgmt.SystemSetAttrReq
+	(*SystemGetAttrReq)(nil),          // 56: mgmt.SystemGetAttrReq
+	(*SystemSetPropReq)(nil),          // 57: mgmt.SystemSetPropReq
+	(*SystemGetPropReq)(nil),          // 58: mgmt.SystemGetPropReq
+	(*CheckLeaderReq)(nil),            // 59: mgmt.CheckLeaderReq
+	(*chk.CheckReport)(nil),           // 60: chk.CheckReport
+	(*chk.Fault)(nil),                 // 61: chk.Fault
+	(*JoinResp)(nil),                  // 62: mgmt.JoinResp
+	(*EnginePreflightResp)(nil),       // 63: mgmt.EnginePreflightResp
+	(*shared.ClusterEventResp)(nil),   // 64: shared.ClusterEventResp
+	(*LeaderQueryResp)(nil),           // 65: mgmt.LeaderQueryResp
+	(*PoolCreateResp)(nil),            // 66: mgmt.PoolCreateResp
+	(*PoolDestroyResp)(nil),           // 67: mgmt.PoolDestroyResp
+	(*PoolEvictResp)(nil),             // 68: mgmt.PoolEvictResp
+	(*PoolExcludeResp)(nil),           // 69: mgmt.PoolExcludeResp
+	(*PoolDrainResp)(nil),             // 70: mgmt.PoolDrainResp
+	(*PoolExtendResp)(nil),            // 71: mgmt.PoolExtendResp
+	(*PoolReintResp)(nil),             // 72: mgmt.PoolReintResp
+	(*PoolDiscardResp)(nil),           // 73: mgmt.PoolDiscardResp
+	(*PoolDiscardQueryResp)(nil),      // 74: mgmt.PoolDiscardQueryResp
+	(*PoolQueryResp)(nil),             // 75: mgmt.PoolQueryResp
+	(*PoolQueryTargetResp)(nil),       // 76: mgmt.PoolQueryTargetResp
+	(*PoolSetPropResp)(nil),           // 77: mgmt.PoolSetPropResp
+	(*PoolGetPropResp)(nil),           // 78: mgmt.PoolGetPropResp
+	(*PoolGetCAResp)(nil),             // 79: mgmt.PoolGetCAResp
+	(*PoolAddCAResp)(nil),             // 80: mgmt.PoolAddCAResp
+	(*PoolRemoveCAResp)(nil),          // 81: mgmt.PoolRemoveCAResp
+	(*PoolGetCertWatermarksResp)(nil), // 82: mgmt.PoolGetCertWatermarksResp
+	(*PoolRevokeClientResp)(nil),      // 83: mgmt.PoolRevokeClientResp
+	(*ACLResp)(nil),                   // 84: mgmt.ACLResp
+	(*DaosResp)(nil),                  // 85: mgmt.DaosResp
+	(*GetAttachInfoResp)(nil),         // 86: mgmt.GetAttachInfoResp
+	(*ListPoolsResp)(nil),             // 87: mgmt.ListPoolsResp
+	(*ListContResp)(nil),              // 88: mgmt.ListContResp
+	(*SystemQueryResp)(nil),           // 89: mgmt.SystemQueryResp
+	(*SystemStopResp)(nil),            // 90: mgmt.SystemStopResp
+	(*SystemStartResp)(nil),           // 91: mgmt.SystemStartResp
+	(*SystemInitializeResp)(nil),      // 92: mgmt.SystemInitializeResp
+	(*SystemExtendResp)(nil),          // 93: mgmt.SystemExtendResp
+	(*SystemExcludeResp)(nil),         // 94: mgmt.SystemExcludeResp
+	(*SystemDrainResp)(nil),           // 95: mgmt.SystemDrainResp
+	(*SystemRebuildManageResp)(nil),   // 96: mgmt.SystemRebuildManageResp
+	(*SystemEraseResp)(nil),           // 97: mgmt.SystemEraseResp
+	(*SystemCleanupResp)(nil),         // 98: mgmt.SystemCleanupResp
+	(*CheckStartResp)(nil),            // 99: mgmt.CheckStartResp
+	(*CheckStopResp)(nil),             // 100: mgmt.CheckStopResp
+	(*CheckQueryResp)(nil),            // 101: mgmt.CheckQueryResp
+	(*CheckGetPolicyResp)(nil),        // 102: mgmt.CheckGetPolicyResp
+	(*CheckActResp)(nil),              // 103: mgmt.CheckActResp
+	(*shared.CheckReportResp)(nil),    // 104: shared.CheckReportResp
+	(*shared.CheckRegPoolResp)(nil),   // 105: shared.CheckRegPoolResp
+	(*shared.CheckDeregPoolResp)(nil), // 106: shared.CheckDeregPoolResp
+	(*SystemGetAttrResp)(nil),         // 107: mgmt.SystemGetAttrResp
+	(*SystemGetPropResp)(nil),         // 108: mgmt.SystemGetPropResp
+	(*CheckLeaderResp)(nil),           // 109: mgmt.CheckLeaderResp
 }
 var file_mgmt_mgmt_proto_depIdxs = []int32{
 	0,   // 0: mgmt.MgmtSvc.Join:input_type -> mgmt.JoinReq
@@ -224,121 +230,125 @@ var file_mgmt_mgmt_proto_depIdxs = []int32{
 	8,   // 8: mgmt.MgmtSvc.PoolDrain:input_type -> mgmt.PoolDrainReq
 	9,   // 9: mgmt.MgmtSvc.PoolExtend:input_type -> mgmt.PoolExtendReq
 	10,  // 10: mgmt.MgmtSvc.PoolReintegrate:input_type -> mgmt.PoolReintReq
-	11,  // 11: mgmt.MgmtSvc.PoolQuery:input_type -> mgmt.PoolQueryReq
-	12,  // 12: mgmt.MgmtSvc.PoolQueryTarget:input_type -> mgmt.PoolQueryTargetReq
-	13,  // 13: mgmt.MgmtSvc.PoolSetProp:input_type -> mgmt.PoolSetPropReq
-	14,  // 14: mgmt.MgmtSvc.PoolGetProp:input_type -> mgmt.PoolGetPropReq
-	15,  // 15: mgmt.MgmtSvc.PoolGetCA:input_type -> mgmt.PoolGetCAReq
-	16,  // 16: mgmt.MgmtSvc.PoolAddCA:input_type -> mgmt.PoolAddCAReq
-	17,  // 17: mgmt.MgmtSvc.PoolRemoveCA:input_type -> mgmt.PoolRemoveCAReq
-	18,  // 18: mgmt.MgmtSvc.PoolGetCertWatermarks:input_type -> mgmt.PoolGetCertWatermarksReq
-	19,  // 19: mgmt.MgmtSvc.PoolRevokeClient:input_type -> mgmt.PoolRevokeClientReq
-	20,  // 20: mgmt.MgmtSvc.PoolGetACL:input_type -> mgmt.GetACLReq
-	21,  // 21: mgmt.MgmtSvc.PoolOverwriteACL:input_type -> mgmt.ModifyACLReq
-	21,  // 22: mgmt.MgmtSvc.PoolUpdateACL:input_type -> mgmt.ModifyACLReq
-	22,  // 23: mgmt.MgmtSvc.PoolDeleteACL:input_type -> mgmt.DeleteACLReq
-	23,  // 24: mgmt.MgmtSvc.PoolUpgrade:input_type -> mgmt.PoolUpgradeReq
-	24,  // 25: mgmt.MgmtSvc.PoolRebuildStart:input_type -> mgmt.PoolRebuildStartReq
-	25,  // 26: mgmt.MgmtSvc.PoolRebuildStop:input_type -> mgmt.PoolRebuildStopReq
-	26,  // 27: mgmt.MgmtSvc.PoolSelfHealEval:input_type -> mgmt.PoolSelfHealEvalReq
-	27,  // 28: mgmt.MgmtSvc.GetAttachInfo:input_type -> mgmt.GetAttachInfoReq
-	28,  // 29: mgmt.MgmtSvc.ListPools:input_type -> mgmt.ListPoolsReq
-	29,  // 30: mgmt.MgmtSvc.ListContainers:input_type -> mgmt.ListContReq
-	30,  // 31: mgmt.MgmtSvc.ContSetOwner:input_type -> mgmt.ContSetOwnerReq
-	31,  // 32: mgmt.MgmtSvc.SystemQuery:input_type -> mgmt.SystemQueryReq
-	32,  // 33: mgmt.MgmtSvc.SystemStop:input_type -> mgmt.SystemStopReq
-	33,  // 34: mgmt.MgmtSvc.SystemStart:input_type -> mgmt.SystemStartReq
-	34,  // 35: mgmt.MgmtSvc.SystemInitialize:input_type -> mgmt.SystemInitializeReq
-	35,  // 36: mgmt.MgmtSvc.SystemExtend:input_type -> mgmt.SystemExtendReq
-	36,  // 37: mgmt.MgmtSvc.SystemExclude:input_type -> mgmt.SystemExcludeReq
-	37,  // 38: mgmt.MgmtSvc.SystemDrain:input_type -> mgmt.SystemDrainReq
-	38,  // 39: mgmt.MgmtSvc.SystemRebuildManage:input_type -> mgmt.SystemRebuildManageReq
-	39,  // 40: mgmt.MgmtSvc.SystemSelfHealEval:input_type -> mgmt.SystemSelfHealEvalReq
-	40,  // 41: mgmt.MgmtSvc.SystemErase:input_type -> mgmt.SystemEraseReq
-	41,  // 42: mgmt.MgmtSvc.SystemCleanup:input_type -> mgmt.SystemCleanupReq
-	42,  // 43: mgmt.MgmtSvc.SystemCheckEnable:input_type -> mgmt.CheckEnableReq
-	43,  // 44: mgmt.MgmtSvc.SystemCheckDisable:input_type -> mgmt.CheckDisableReq
-	44,  // 45: mgmt.MgmtSvc.SystemCheckStart:input_type -> mgmt.CheckStartReq
-	45,  // 46: mgmt.MgmtSvc.SystemCheckStop:input_type -> mgmt.CheckStopReq
-	46,  // 47: mgmt.MgmtSvc.SystemCheckQuery:input_type -> mgmt.CheckQueryReq
-	47,  // 48: mgmt.MgmtSvc.SystemCheckSetPolicy:input_type -> mgmt.CheckSetPolicyReq
-	48,  // 49: mgmt.MgmtSvc.SystemCheckGetPolicy:input_type -> mgmt.CheckGetPolicyReq
-	49,  // 50: mgmt.MgmtSvc.SystemCheckRepair:input_type -> mgmt.CheckActReq
-	50,  // 51: mgmt.MgmtSvc.SystemCheckEngineReport:input_type -> shared.CheckReportReq
-	51,  // 52: mgmt.MgmtSvc.SystemCheckRegPool:input_type -> shared.CheckRegPoolReq
-	52,  // 53: mgmt.MgmtSvc.SystemCheckDeregPool:input_type -> shared.CheckDeregPoolReq
-	53,  // 54: mgmt.MgmtSvc.SystemSetAttr:input_type -> mgmt.SystemSetAttrReq
-	54,  // 55: mgmt.MgmtSvc.SystemGetAttr:input_type -> mgmt.SystemGetAttrReq
-	55,  // 56: mgmt.MgmtSvc.SystemSetProp:input_type -> mgmt.SystemSetPropReq
-	56,  // 57: mgmt.MgmtSvc.SystemGetProp:input_type -> mgmt.SystemGetPropReq
-	57,  // 58: mgmt.MgmtSvc.CheckLeaderDrpc:input_type -> mgmt.CheckLeaderReq
-	58,  // 59: mgmt.MgmtSvc.FaultInjectReport:input_type -> chk.CheckReport
-	59,  // 60: mgmt.MgmtSvc.FaultInjectPoolFault:input_type -> chk.Fault
-	59,  // 61: mgmt.MgmtSvc.FaultInjectMgmtPoolFault:input_type -> chk.Fault
-	60,  // 62: mgmt.MgmtSvc.Join:output_type -> mgmt.JoinResp
-	61,  // 63: mgmt.MgmtSvc.EnginePreflight:output_type -> mgmt.EnginePreflightResp
-	62,  // 64: mgmt.MgmtSvc.ClusterEvent:output_type -> shared.ClusterEventResp
-	63,  // 65: mgmt.MgmtSvc.LeaderQuery:output_type -> mgmt.LeaderQueryResp
-	64,  // 66: mgmt.MgmtSvc.PoolCreate:output_type -> mgmt.PoolCreateResp
-	65,  // 67: mgmt.MgmtSvc.PoolDestroy:output_type -> mgmt.PoolDestroyResp
-	66,  // 68: mgmt.MgmtSvc.PoolEvict:output_type -> mgmt.PoolEvictResp
-	67,  // 69: mgmt.MgmtSvc.PoolExclude:output_type -> mgmt.PoolExcludeResp
-	68,  // 70: mgmt.MgmtSvc.PoolDrain:output_type -> mgmt.PoolDrainResp
-	69,  // 71: mgmt.MgmtSvc.PoolExtend:output_type -> mgmt.PoolExtendResp
-	70,  // 72: mgmt.MgmtSvc.PoolReintegrate:output_type -> mgmt.PoolReintResp
-	71,  // 73: mgmt.MgmtSvc.PoolQuery:output_type -> mgmt.PoolQueryResp
-	72,  // 74: mgmt.MgmtSvc.PoolQueryTarget:output_type -> mgmt.PoolQueryTargetResp
-	73,  // 75: mgmt.MgmtSvc.PoolSetProp:output_type -> mgmt.PoolSetPropResp
-	74,  // 76: mgmt.MgmtSvc.PoolGetProp:output_type -> mgmt.PoolGetPropResp
-	75,  // 77: mgmt.MgmtSvc.PoolGetCA:output_type -> mgmt.PoolGetCAResp
-	76,  // 78: mgmt.MgmtSvc.PoolAddCA:output_type -> mgmt.PoolAddCAResp
-	77,  // 79: mgmt.MgmtSvc.PoolRemoveCA:output_type -> mgmt.PoolRemoveCAResp
-	78,  // 80: mgmt.MgmtSvc.PoolGetCertWatermarks:output_type -> mgmt.PoolGetCertWatermarksResp
-	79,  // 81: mgmt.MgmtSvc.PoolRevokeClient:output_type -> mgmt.PoolRevokeClientResp
-	80,  // 82: mgmt.MgmtSvc.PoolGetACL:output_type -> mgmt.ACLResp
-	80,  // 83: mgmt.MgmtSvc.PoolOverwriteACL:output_type -> mgmt.ACLResp
-	80,  // 84: mgmt.MgmtSvc.PoolUpdateACL:output_type -> mgmt.ACLResp
-	80,  // 85: mgmt.MgmtSvc.PoolDeleteACL:output_type -> mgmt.ACLResp
-	81,  // 86: mgmt.MgmtSvc.PoolUpgrade:output_type -> mgmt.DaosResp
-	81,  // 87: mgmt.MgmtSvc.PoolRebuildStart:output_type -> mgmt.DaosResp
-	81,  // 88: mgmt.MgmtSvc.PoolRebuildStop:output_type -> mgmt.DaosResp
-	81,  // 89: mgmt.MgmtSvc.PoolSelfHealEval:output_type -> mgmt.DaosResp
-	82,  // 90: mgmt.MgmtSvc.GetAttachInfo:output_type -> mgmt.GetAttachInfoResp
-	83,  // 91: mgmt.MgmtSvc.ListPools:output_type -> mgmt.ListPoolsResp
-	84,  // 92: mgmt.MgmtSvc.ListContainers:output_type -> mgmt.ListContResp
-	81,  // 93: mgmt.MgmtSvc.ContSetOwner:output_type -> mgmt.DaosResp
-	85,  // 94: mgmt.MgmtSvc.SystemQuery:output_type -> mgmt.SystemQueryResp
-	86,  // 95: mgmt.MgmtSvc.SystemStop:output_type -> mgmt.SystemStopResp
-	87,  // 96: mgmt.MgmtSvc.SystemStart:output_type -> mgmt.SystemStartResp
-	88,  // 97: mgmt.MgmtSvc.SystemInitialize:output_type -> mgmt.SystemInitializeResp
-	89,  // 98: mgmt.MgmtSvc.SystemExtend:output_type -> mgmt.SystemExtendResp
-	90,  // 99: mgmt.MgmtSvc.SystemExclude:output_type -> mgmt.SystemExcludeResp
-	91,  // 100: mgmt.MgmtSvc.SystemDrain:output_type -> mgmt.SystemDrainResp
-	92,  // 101: mgmt.MgmtSvc.SystemRebuildManage:output_type -> mgmt.SystemRebuildManageResp
-	81,  // 102: mgmt.MgmtSvc.SystemSelfHealEval:output_type -> mgmt.DaosResp
-	93,  // 103: mgmt.MgmtSvc.SystemErase:output_type -> mgmt.SystemEraseResp
-	94,  // 104: mgmt.MgmtSvc.SystemCleanup:output_type -> mgmt.SystemCleanupResp
-	81,  // 105: mgmt.MgmtSvc.SystemCheckEnable:output_type -> mgmt.DaosResp
-	81,  // 106: mgmt.MgmtSvc.SystemCheckDisable:output_type -> mgmt.DaosResp
-	95,  // 107: mgmt.MgmtSvc.SystemCheckStart:output_type -> mgmt.CheckStartResp
-	96,  // 108: mgmt.MgmtSvc.SystemCheckStop:output_type -> mgmt.CheckStopResp
-	97,  // 109: mgmt.MgmtSvc.SystemCheckQuery:output_type -> mgmt.CheckQueryResp
-	81,  // 110: mgmt.MgmtSvc.SystemCheckSetPolicy:output_type -> mgmt.DaosResp
-	98,  // 111: mgmt.MgmtSvc.SystemCheckGetPolicy:output_type -> mgmt.CheckGetPolicyResp
-	99,  // 112: mgmt.MgmtSvc.SystemCheckRepair:output_type -> mgmt.CheckActResp
-	100, // 113: mgmt.MgmtSvc.SystemCheckEngineReport:output_type -> shared.CheckReportResp
-	101, // 114: mgmt.MgmtSvc.SystemCheckRegPool:output_type -> shared.CheckRegPoolResp
-	102, // 115: mgmt.MgmtSvc.SystemCheckDeregPool:output_type -> shared.CheckDeregPoolResp
-	81,  // 116: mgmt.MgmtSvc.SystemSetAttr:output_type -> mgmt.DaosResp
-	103, // 117: mgmt.MgmtSvc.SystemGetAttr:output_type -> mgmt.SystemGetAttrResp
-	81,  // 118: mgmt.MgmtSvc.SystemSetProp:output_type -> mgmt.DaosResp
-	104, // 119: mgmt.MgmtSvc.SystemGetProp:output_type -> mgmt.SystemGetPropResp
-	105, // 120: mgmt.MgmtSvc.CheckLeaderDrpc:output_type -> mgmt.CheckLeaderResp
-	81,  // 121: mgmt.MgmtSvc.FaultInjectReport:output_type -> mgmt.DaosResp
-	81,  // 122: mgmt.MgmtSvc.FaultInjectPoolFault:output_type -> mgmt.DaosResp
-	81,  // 123: mgmt.MgmtSvc.FaultInjectMgmtPoolFault:output_type -> mgmt.DaosResp
-	62,  // [62:124] is the sub-list for method output_type
-	0,   // [0:62] is the sub-list for method input_type
+	11,  // 11: mgmt.MgmtSvc.PoolDiscard:input_type -> mgmt.PoolDiscardReq
+	12,  // 12: mgmt.MgmtSvc.PoolDiscardQuery:input_type -> mgmt.PoolDiscardQueryReq
+	13,  // 13: mgmt.MgmtSvc.PoolQuery:input_type -> mgmt.PoolQueryReq
+	14,  // 14: mgmt.MgmtSvc.PoolQueryTarget:input_type -> mgmt.PoolQueryTargetReq
+	15,  // 15: mgmt.MgmtSvc.PoolSetProp:input_type -> mgmt.PoolSetPropReq
+	16,  // 16: mgmt.MgmtSvc.PoolGetProp:input_type -> mgmt.PoolGetPropReq
+	17,  // 17: mgmt.MgmtSvc.PoolGetCA:input_type -> mgmt.PoolGetCAReq
+	18,  // 18: mgmt.MgmtSvc.PoolAddCA:input_type -> mgmt.PoolAddCAReq
+	19,  // 19: mgmt.MgmtSvc.PoolRemoveCA:input_type -> mgmt.PoolRemoveCAReq
+	20,  // 20: mgmt.MgmtSvc.PoolGetCertWatermarks:input_type -> mgmt.PoolGetCertWatermarksReq
+	21,  // 21: mgmt.MgmtSvc.PoolRevokeClient:input_type -> mgmt.PoolRevokeClientReq
+	22,  // 22: mgmt.MgmtSvc.PoolGetACL:input_type -> mgmt.GetACLReq
+	23,  // 23: mgmt.MgmtSvc.PoolOverwriteACL:input_type -> mgmt.ModifyACLReq
+	23,  // 24: mgmt.MgmtSvc.PoolUpdateACL:input_type -> mgmt.ModifyACLReq
+	24,  // 25: mgmt.MgmtSvc.PoolDeleteACL:input_type -> mgmt.DeleteACLReq
+	25,  // 26: mgmt.MgmtSvc.PoolUpgrade:input_type -> mgmt.PoolUpgradeReq
+	26,  // 27: mgmt.MgmtSvc.PoolRebuildStart:input_type -> mgmt.PoolRebuildStartReq
+	27,  // 28: mgmt.MgmtSvc.PoolRebuildStop:input_type -> mgmt.PoolRebuildStopReq
+	28,  // 29: mgmt.MgmtSvc.PoolSelfHealEval:input_type -> mgmt.PoolSelfHealEvalReq
+	29,  // 30: mgmt.MgmtSvc.GetAttachInfo:input_type -> mgmt.GetAttachInfoReq
+	30,  // 31: mgmt.MgmtSvc.ListPools:input_type -> mgmt.ListPoolsReq
+	31,  // 32: mgmt.MgmtSvc.ListContainers:input_type -> mgmt.ListContReq
+	32,  // 33: mgmt.MgmtSvc.ContSetOwner:input_type -> mgmt.ContSetOwnerReq
+	33,  // 34: mgmt.MgmtSvc.SystemQuery:input_type -> mgmt.SystemQueryReq
+	34,  // 35: mgmt.MgmtSvc.SystemStop:input_type -> mgmt.SystemStopReq
+	35,  // 36: mgmt.MgmtSvc.SystemStart:input_type -> mgmt.SystemStartReq
+	36,  // 37: mgmt.MgmtSvc.SystemInitialize:input_type -> mgmt.SystemInitializeReq
+	37,  // 38: mgmt.MgmtSvc.SystemExtend:input_type -> mgmt.SystemExtendReq
+	38,  // 39: mgmt.MgmtSvc.SystemExclude:input_type -> mgmt.SystemExcludeReq
+	39,  // 40: mgmt.MgmtSvc.SystemDrain:input_type -> mgmt.SystemDrainReq
+	40,  // 41: mgmt.MgmtSvc.SystemRebuildManage:input_type -> mgmt.SystemRebuildManageReq
+	41,  // 42: mgmt.MgmtSvc.SystemSelfHealEval:input_type -> mgmt.SystemSelfHealEvalReq
+	42,  // 43: mgmt.MgmtSvc.SystemErase:input_type -> mgmt.SystemEraseReq
+	43,  // 44: mgmt.MgmtSvc.SystemCleanup:input_type -> mgmt.SystemCleanupReq
+	44,  // 45: mgmt.MgmtSvc.SystemCheckEnable:input_type -> mgmt.CheckEnableReq
+	45,  // 46: mgmt.MgmtSvc.SystemCheckDisable:input_type -> mgmt.CheckDisableReq
+	46,  // 47: mgmt.MgmtSvc.SystemCheckStart:input_type -> mgmt.CheckStartReq
+	47,  // 48: mgmt.MgmtSvc.SystemCheckStop:input_type -> mgmt.CheckStopReq
+	48,  // 49: mgmt.MgmtSvc.SystemCheckQuery:input_type -> mgmt.CheckQueryReq
+	49,  // 50: mgmt.MgmtSvc.SystemCheckSetPolicy:input_type -> mgmt.CheckSetPolicyReq
+	50,  // 51: mgmt.MgmtSvc.SystemCheckGetPolicy:input_type -> mgmt.CheckGetPolicyReq
+	51,  // 52: mgmt.MgmtSvc.SystemCheckRepair:input_type -> mgmt.CheckActReq
+	52,  // 53: mgmt.MgmtSvc.SystemCheckEngineReport:input_type -> shared.CheckReportReq
+	53,  // 54: mgmt.MgmtSvc.SystemCheckRegPool:input_type -> shared.CheckRegPoolReq
+	54,  // 55: mgmt.MgmtSvc.SystemCheckDeregPool:input_type -> shared.CheckDeregPoolReq
+	55,  // 56: mgmt.MgmtSvc.SystemSetAttr:input_type -> mgmt.SystemSetAttrReq
+	56,  // 57: mgmt.MgmtSvc.SystemGetAttr:input_type -> mgmt.SystemGetAttrReq
+	57,  // 58: mgmt.MgmtSvc.SystemSetProp:input_type -> mgmt.SystemSetPropReq
+	58,  // 59: mgmt.MgmtSvc.SystemGetProp:input_type -> mgmt.SystemGetPropReq
+	59,  // 60: mgmt.MgmtSvc.CheckLeaderDrpc:input_type -> mgmt.CheckLeaderReq
+	60,  // 61: mgmt.MgmtSvc.FaultInjectReport:input_type -> chk.CheckReport
+	61,  // 62: mgmt.MgmtSvc.FaultInjectPoolFault:input_type -> chk.Fault
+	61,  // 63: mgmt.MgmtSvc.FaultInjectMgmtPoolFault:input_type -> chk.Fault
+	62,  // 64: mgmt.MgmtSvc.Join:output_type -> mgmt.JoinResp
+	63,  // 65: mgmt.MgmtSvc.EnginePreflight:output_type -> mgmt.EnginePreflightResp
+	64,  // 66: mgmt.MgmtSvc.ClusterEvent:output_type -> shared.ClusterEventResp
+	65,  // 67: mgmt.MgmtSvc.LeaderQuery:output_type -> mgmt.LeaderQueryResp
+	66,  // 68: mgmt.MgmtSvc.PoolCreate:output_type -> mgmt.PoolCreateResp
+	67,  // 69: mgmt.MgmtSvc.PoolDestroy:output_type -> mgmt.PoolDestroyResp
+	68,  // 70: mgmt.MgmtSvc.PoolEvict:output_type -> mgmt.PoolEvictResp
+	69,  // 71: mgmt.MgmtSvc.PoolExclude:output_type -> mgmt.PoolExcludeResp
+	70,  // 72: mgmt.MgmtSvc.PoolDrain:output_type -> mgmt.PoolDrainResp
+	71,  // 73: mgmt.MgmtSvc.PoolExtend:output_type -> mgmt.PoolExtendResp
+	72,  // 74: mgmt.MgmtSvc.PoolReintegrate:output_type -> mgmt.PoolReintResp
+	73,  // 75: mgmt.MgmtSvc.PoolDiscard:output_type -> mgmt.PoolDiscardResp
+	74,  // 76: mgmt.MgmtSvc.PoolDiscardQuery:output_type -> mgmt.PoolDiscardQueryResp
+	75,  // 77: mgmt.MgmtSvc.PoolQuery:output_type -> mgmt.PoolQueryResp
+	76,  // 78: mgmt.MgmtSvc.PoolQueryTarget:output_type -> mgmt.PoolQueryTargetResp
+	77,  // 79: mgmt.MgmtSvc.PoolSetProp:output_type -> mgmt.PoolSetPropResp
+	78,  // 80: mgmt.MgmtSvc.PoolGetProp:output_type -> mgmt.PoolGetPropResp
+	79,  // 81: mgmt.MgmtSvc.PoolGetCA:output_type -> mgmt.PoolGetCAResp
+	80,  // 82: mgmt.MgmtSvc.PoolAddCA:output_type -> mgmt.PoolAddCAResp
+	81,  // 83: mgmt.MgmtSvc.PoolRemoveCA:output_type -> mgmt.PoolRemoveCAResp
+	82,  // 84: mgmt.MgmtSvc.PoolGetCertWatermarks:output_type -> mgmt.PoolGetCertWatermarksResp
+	83,  // 85: mgmt.MgmtSvc.PoolRevokeClient:output_type -> mgmt.PoolRevokeClientResp
+	84,  // 86: mgmt.MgmtSvc.PoolGetACL:output_type -> mgmt.ACLResp
+	84,  // 87: mgmt.MgmtSvc.PoolOverwriteACL:output_type -> mgmt.ACLResp
+	84,  // 88: mgmt.MgmtSvc.PoolUpdateACL:output_type -> mgmt.ACLResp
+	84,  // 89: mgmt.MgmtSvc.PoolDeleteACL:output_type -> mgmt.ACLResp
+	85,  // 90: mgmt.MgmtSvc.PoolUpgrade:output_type -> mgmt.DaosResp
+	85,  // 91: mgmt.MgmtSvc.PoolRebuildStart:output_type -> mgmt.DaosResp
+	85,  // 92: mgmt.MgmtSvc.PoolRebuildStop:output_type -> mgmt.DaosResp
+	85,  // 93: mgmt.MgmtSvc.PoolSelfHealEval:output_type -> mgmt.DaosResp
+	86,  // 94: mgmt.MgmtSvc.GetAttachInfo:output_type -> mgmt.GetAttachInfoResp
+	87,  // 95: mgmt.MgmtSvc.ListPools:output_type -> mgmt.ListPoolsResp
+	88,  // 96: mgmt.MgmtSvc.ListContainers:output_type -> mgmt.ListContResp
+	85,  // 97: mgmt.MgmtSvc.ContSetOwner:output_type -> mgmt.DaosResp
+	89,  // 98: mgmt.MgmtSvc.SystemQuery:output_type -> mgmt.SystemQueryResp
+	90,  // 99: mgmt.MgmtSvc.SystemStop:output_type -> mgmt.SystemStopResp
+	91,  // 100: mgmt.MgmtSvc.SystemStart:output_type -> mgmt.SystemStartResp
+	92,  // 101: mgmt.MgmtSvc.SystemInitialize:output_type -> mgmt.SystemInitializeResp
+	93,  // 102: mgmt.MgmtSvc.SystemExtend:output_type -> mgmt.SystemExtendResp
+	94,  // 103: mgmt.MgmtSvc.SystemExclude:output_type -> mgmt.SystemExcludeResp
+	95,  // 104: mgmt.MgmtSvc.SystemDrain:output_type -> mgmt.SystemDrainResp
+	96,  // 105: mgmt.MgmtSvc.SystemRebuildManage:output_type -> mgmt.SystemRebuildManageResp
+	85,  // 106: mgmt.MgmtSvc.SystemSelfHealEval:output_type -> mgmt.DaosResp
+	97,  // 107: mgmt.MgmtSvc.SystemErase:output_type -> mgmt.SystemEraseResp
+	98,  // 108: mgmt.MgmtSvc.SystemCleanup:output_type -> mgmt.SystemCleanupResp
+	85,  // 109: mgmt.MgmtSvc.SystemCheckEnable:output_type -> mgmt.DaosResp
+	85,  // 110: mgmt.MgmtSvc.SystemCheckDisable:output_type -> mgmt.DaosResp
+	99,  // 111: mgmt.MgmtSvc.SystemCheckStart:output_type -> mgmt.CheckStartResp
+	100, // 112: mgmt.MgmtSvc.SystemCheckStop:output_type -> mgmt.CheckStopResp
+	101, // 113: mgmt.MgmtSvc.SystemCheckQuery:output_type -> mgmt.CheckQueryResp
+	85,  // 114: mgmt.MgmtSvc.SystemCheckSetPolicy:output_type -> mgmt.DaosResp
+	102, // 115: mgmt.MgmtSvc.SystemCheckGetPolicy:output_type -> mgmt.CheckGetPolicyResp
+	103, // 116: mgmt.MgmtSvc.SystemCheckRepair:output_type -> mgmt.CheckActResp
+	104, // 117: mgmt.MgmtSvc.SystemCheckEngineReport:output_type -> shared.CheckReportResp
+	105, // 118: mgmt.MgmtSvc.SystemCheckRegPool:output_type -> shared.CheckRegPoolResp
+	106, // 119: mgmt.MgmtSvc.SystemCheckDeregPool:output_type -> shared.CheckDeregPoolResp
+	85,  // 120: mgmt.MgmtSvc.SystemSetAttr:output_type -> mgmt.DaosResp
+	107, // 121: mgmt.MgmtSvc.SystemGetAttr:output_type -> mgmt.SystemGetAttrResp
+	85,  // 122: mgmt.MgmtSvc.SystemSetProp:output_type -> mgmt.DaosResp
+	108, // 123: mgmt.MgmtSvc.SystemGetProp:output_type -> mgmt.SystemGetPropResp
+	109, // 124: mgmt.MgmtSvc.CheckLeaderDrpc:output_type -> mgmt.CheckLeaderResp
+	85,  // 125: mgmt.MgmtSvc.FaultInjectReport:output_type -> mgmt.DaosResp
+	85,  // 126: mgmt.MgmtSvc.FaultInjectPoolFault:output_type -> mgmt.DaosResp
+	85,  // 127: mgmt.MgmtSvc.FaultInjectMgmtPoolFault:output_type -> mgmt.DaosResp
+	64,  // [64:128] is the sub-list for method output_type
+	0,   // [0:64] is the sub-list for method input_type
 	0,   // [0:0] is the sub-list for extension type_name
 	0,   // [0:0] is the sub-list for extension extendee
 	0,   // [0:0] is the sub-list for field type_name

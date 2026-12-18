@@ -849,6 +849,13 @@ enum {
 #define DAOS_DTX_FAIL_IO		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x3a)
 #define DAOS_DTX_START_EPOCH		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x3b)
 #define DAOS_DTX_NO_BATCHED_CMT		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x3d)
+
+/*
+ * Server: do not mark the DTX as committable, do not add into CoS cache,
+ * and do not commit object punch synchronously.
+ * Client: force the collective path for object punch, and use shard 0 as
+ * the DTX leader for collective punch.
+ */
 #define DAOS_DTX_NO_COMMITTABLE		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x3e)
 #define DAOS_DTX_MISS_COMMIT		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x3f)
 
@@ -879,6 +886,11 @@ enum {
 #define DAOS_NVME_WAL_TX_LOST		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x54)
 /* bio_copy_prep() yields with both buffers held, fail value: for how long, in microseconds */
 #define DAOS_NVME_COPY_YIELD              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x55)
+
+/** Fail the pool map update which completes a rebuild (PS leader) */
+#define DAOS_REBUILD_FINISH_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x56)
+/** Fail the pool map update which reverts a failed rebuild (PS leader) */
+#define DAOS_REBUILD_REVERT_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x57)
 
 #define DAOS_POOL_CREATE_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x60)
 #define DAOS_POOL_DESTROY_FAIL_CORPC	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x61)
@@ -934,6 +946,21 @@ enum {
  * are handled before the reply that tells its size.
  */
 #define DAOS_OBJ_EC_SINGV_FETCH_RACE_REPLY (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x86)
+/**
+ * An update is held on the target after it is stored there, with its DTX not committed, as
+ * long as this is set.
+ */
+#define DAOS_OBJ_UPDATE_HANG               (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x87)
+/**
+ * Hold an update of the object whose low OID is the fail value on a non-leader target, after
+ * the pool map version check and before its DTX starts, until a reclaim has scanned its
+ * container there. Then the update fails with:
+ * - -DER_NOTAPPLICABLE: no such scan in time;
+ * - -DER_NOTREPLICA: it was rejected for its pool map version.
+ * Otherwise it goes on as usual. Success of the update does not prove that the held update
+ * was stored, it may have failed for its epoch and been retried: see the engine log.
+ */
+#define DAOS_OBJ_ATTACH_HANG               (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x88)
 
 #define DAOS_VOS_AGG_RANDOM_YIELD	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x90)
 #define DAOS_VOS_AGG_MW_THRESH		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x91)
@@ -971,6 +998,8 @@ enum {
 #define DAOS_CONT_EC_AGG_EPOCH_MAX         (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xaa)
 /* Convert update to internal TX, then restart the convert TX via stale pool map check */
 #define DAOS_FAIL_TX_CONVERT_RESTART       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xab)
+
+#define DAOS_COLL_DTX_RESYNC_NONEXIST      (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xac)
 
 #define DAOS_CHK_CONT_ORPHAN		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xb0)
 #define DAOS_CHK_CONT_BAD_LABEL		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xb1)
@@ -1164,10 +1193,12 @@ daos_recx_can_merge(daos_recx_t *src, daos_recx_t *dst)
  */
 #define DAOS_BULK_LIMIT	(DAOS_RPC_SIZE - 1024) /* Reserve 1KiB for headers */
 
+/* clang-format off */
 crt_init_options_t *daos_crt_init_opt_get(bool server, int crt_nr);
 
 int crt_proc_struct_dtx_id(crt_proc_t proc, crt_proc_op_t proc_op,
 			   struct dtx_id *dti);
+int crt_proc_daos_obj_id_t(crt_proc_t proc, crt_proc_op_t proc_op, daos_obj_id_t *oid);
 int crt_proc_daos_prop_t(crt_proc_t proc, crt_proc_op_t proc_op,
 			 daos_prop_t **data);
 int crt_proc_struct_daos_acl(crt_proc_t proc, crt_proc_op_t proc_op,
@@ -1186,6 +1217,7 @@ void daos_recx_free(daos_recx_t *recx);
 
 void
 daos_get_client_uuid(uuid_t *uuidp);
+/* clang-format on */
 
 static inline void
 daos_parse_ctype(const char *string, daos_cont_layout_t *type)
