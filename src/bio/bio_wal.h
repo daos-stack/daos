@@ -77,7 +77,7 @@ enum wal_hdr_flags {
 struct wal_header {
 	uint32_t wh_magic;
 	uint32_t wh_version;
-	uint32_t wh_gen;         /* WAL re-format timestamp */
+	uint32_t wh_gen;         /* WAL generation ID, set when the WAL is formatted */
 	uint16_t wh_blk_bytes;   /* WAL block size in bytes, usually 4k */
 	uint16_t wh_flags;       /* WAL header flags */
 	uint64_t wh_tot_blks;    /* WAL blob capacity, in blocks */
@@ -98,7 +98,7 @@ D_CASSERT(sizeof(struct wal_header) == 128);
 struct wal_header_v1 {
 	uint32_t wh_magic;
 	uint32_t wh_version;
-	uint32_t wh_gen;         /* WAL re-format timestamp */
+	uint32_t wh_gen;         /* WAL generation ID, set when the WAL is formatted */
 	uint16_t wh_blk_bytes;   /* WAL block size in bytes, usually 4k */
 	uint16_t wh_flags;       /* WAL header flags */
 	uint64_t wh_tot_blks;    /* WAL blob capacity, in blocks */
@@ -153,7 +153,7 @@ seqoff2id(uint32_t seq, uint32_t off)
 /* WAL transaction header */
 struct wal_trans_head {
 	uint32_t	th_magic;
-	uint32_t	th_gen;		/* WAL re-format timestamp */
+	uint32_t        th_gen;         /* WAL generation ID, same as wh_gen */
 	uint64_t	th_id;		/* Transaction ID */
 	uint32_t	th_tot_ents;	/* Total entries */
 	uint32_t	th_tot_payload;	/* Total payload size in bytes */

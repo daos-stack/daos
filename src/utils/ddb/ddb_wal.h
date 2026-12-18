@@ -17,7 +17,7 @@ struct ddb_ctx;
 struct ddb_wal_hdr {
 	uint32_t dwh_magic;
 	uint32_t dwh_version;
-	uint32_t dwh_gen;         /* WAL re-format timestamp */
+	uint32_t dwh_gen;         /* WAL generation ID, set when the WAL is formatted */
 	uint16_t dwh_blk_bytes;   /* WAL block size, in bytes */
 	uint16_t dwh_flags;       /* WAL header flags */
 	uint64_t dwh_tot_blks;    /* WAL capacity, in blocks */

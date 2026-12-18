@@ -212,7 +212,7 @@ test_dw_hdr_get_001(void **state)
 
 	wal_hdr->wh_magic       = BIO_WAL_MAGIC;
 	wal_hdr->wh_version     = BIO_WAL_VERSION;
-	wal_hdr->wh_gen         = 1700000000;
+	wal_hdr->wh_gen         = 3049215994;
 	wal_hdr->wh_blk_bytes   = 4096;
 	wal_hdr->wh_flags       = WAL_HDR_FL_NO_TAIL;
 	wal_hdr->wh_tot_blks    = 1024;
@@ -236,7 +236,7 @@ test_dw_hdr_get_001(void **state)
 
 	assert_int_equal(hdr.dwh_magic, BIO_WAL_MAGIC);
 	assert_int_equal(hdr.dwh_version, BIO_WAL_VERSION);
-	assert_int_equal(hdr.dwh_gen, 1700000000);
+	assert_int_equal(hdr.dwh_gen, 3049215994);
 	assert_int_equal(hdr.dwh_blk_bytes, 4096);
 	assert_int_equal(hdr.dwh_flags, WAL_HDR_FL_NO_TAIL);
 	assert_int_equal(hdr.dwh_tot_blks, 1024);
