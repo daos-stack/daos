@@ -847,12 +847,17 @@ class NvmeEnospace(ServerFillUp, TestWithTelemetry):
         """
         # Implementation to fill the pool goes here
         self.log.info("Filling container %s to SCM %d%%", container, percentage)
+        # DH ++
+        transfer_size = 10240
+        block_size = self.calculate_ior_block_size(percentage, 'SCM')
+        block_size = (block_size // transfer_size) * transfer_size
+
         ior_metrics = self._get_ior_metrics(
             container,
             processes=self.processes,
             ior_flags=self.ior_default_flags,
-            transfer_size=10240,      # self.ior_scm_xfersize,
-            block_size=self.calculate_ior_block_size(percentage, 'SCM'),
+            transfer_size=transfer_size,   # self.ior_scm_xfersize,
+            block_size=block_size,    # self.calculate_ior_block_size(percentage, 'SCM'),
             namespace='/run/ior_perf/*')
         self.log.info("IOR metrics for container %s: %s", container, ior_metrics)
         max_mib = float(ior_metrics[0][int(IorMetrics.MAX_MIB)])
