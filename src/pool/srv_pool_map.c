@@ -18,8 +18,13 @@ update_tgt_up_to_upin(uuid_t pool_uuid, struct pool_map *map, struct pool_target
 {
 	D_DEBUG(DB_MD, DF_MAP ": change " DF_TARGET " to UPIN\n", DP_MAP(pool_uuid, map),
 		DP_TARGET(target));
-	target->ta_comp.co_flags = 0;
-	target->ta_comp.co_in_ver = ++(*version);
+	target->ta_comp.co_flags = PO_COMPF_IN_VER_UP;
+	/*
+	 * Do not refresh co_in_ver, keep it as the map version when the target became UP, that
+	 * is when the target started to serve I/O. DTX logic depends on that to check whether
+	 * the target (re-)joined the system after some DTX or not, see pool_comp_joined_after().
+	 */
+	++(*version);
 	target->ta_comp.co_status = PO_COMP_ST_UPIN;
 	if (print_changes)
 		D_PRINT(DF_MAP ": " DF_TARGET " is reintegrated.\n", DP_MAP(pool_uuid, map),

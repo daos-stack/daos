@@ -2196,8 +2196,9 @@ vos_dtx_prepared(struct dtx_handle *dth, bool *cmt)
 	 * If someone (from non-leader) tried to refresh the DTX status
 	 * before its 'prepared', then let's commit it synchronously.
 	 */
-	if ((DAE_DKEY_HASH(dae) == 0 || dae->dae_maybe_shared) &&
-	    (dth->dth_modification_cnt > 0))
+	if (((DAE_DKEY_HASH(dae) == 0 && !DAOS_FAIL_CHECK(DAOS_DTX_NO_COMMITTABLE)) ||
+	     dae->dae_maybe_shared) &&
+	    dth->dth_modification_cnt > 0)
 		dth->dth_sync = 1;
 
 	if (dth->dth_mbs != NULL) {
