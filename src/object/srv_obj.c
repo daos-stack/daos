@@ -2190,6 +2190,10 @@ obj_local_rw(crt_rpc_t *rpc, struct obj_io_context *ioc, struct dtx_handle *dth)
 
 again:
 	rc = obj_local_rw_internal_wrap(rpc, ioc, dth);
+	/* Test only: the update is stored, its DTX is not committed */
+	while (rc == 0 && dth != NULL && obj_rpc_is_update(rpc) &&
+	       DAOS_FAIL_CHECK(DAOS_OBJ_UPDATE_HANG))
+		dss_sleep(100);
 	if (dth != NULL && obj_dtx_need_refresh(dth, rc)) {
 		if (++retry < 3) {
 			rc = dtx_refresh(dth, ioc->ioc_coc);
@@ -2991,6 +2995,55 @@ out:
 	return rc;
 }
 
+/* Minimum time, in seconds, that DAOS_OBJ_ATTACH_HANG must be able to hold an update */
+#define OBJ_ATTACH_HANG_MIN 10
+
+/*
+ * Test only, see DAOS_OBJ_ATTACH_HANG: hold the update until a reclaim for a newer pool map
+ * than the update's completes a scan of the container on this target.
+ */
+static int
+obj_attach_hang(crt_rpc_t *rpc, struct obj_io_context *ioc)
+{
+	struct obj_rw_in     *orw     = crt_req_get(rpc);
+	struct ds_cont_child *cont    = ioc->ioc_coc;
+	uint32_t              cnt     = cont->sc_reclaim_scan_cnt;
+	uint32_t              timeout = 0;
+	uint32_t              limit;
+	uint32_t              i;
+	int                   rc;
+
+	/* Hold for at most 2/3 of the RPC timeout, which does not count the time queued. */
+	rc = crt_req_get_timeout(rpc, &timeout);
+	if (rc != 0 || timeout * 2 / 3 < OBJ_ATTACH_HANG_MIN) {
+		D_ERROR(DF_UOID " " DF_DTI ": not held, timeout %u: " DF_RC "\n",
+			DP_UOID(orw->orw_oid), DP_DTI(&orw->orw_dti), timeout, DP_RC(rc));
+		return -DER_NOTAPPLICABLE;
+	}
+	limit = timeout * 2 / 3;
+
+	D_INFO(DF_UOID " " DF_DTI
+		       ": held before the DTX starts for at most %u seconds, epoch " DF_X64
+		       ", pool map version %u/%u, reclaim scans %u\n",
+	       DP_UOID(orw->orw_oid), DP_DTI(&orw->orw_dti), limit, orw->orw_epoch,
+	       orw->orw_map_ver, cont->sc_pool->spc_map_version, cnt);
+
+	for (i = 0; i < limit * 10; i++) {
+		if (cont->sc_reclaim_scan_cnt != cnt &&
+		    cont->sc_reclaim_scan_ver > orw->orw_map_ver)
+			break;
+		dss_sleep(100);
+	}
+
+	D_INFO(DF_UOID " " DF_DTI ": goes on after %u ms, pool map version %u/%u, reclaim scans "
+		       "%u, the last one for version %u\n",
+	       DP_UOID(orw->orw_oid), DP_DTI(&orw->orw_dti), i * 100, orw->orw_map_ver,
+	       cont->sc_pool->spc_map_version, cont->sc_reclaim_scan_cnt,
+	       cont->sc_reclaim_scan_ver);
+
+	return i < limit * 10 ? 0 : -DER_NOTAPPLICABLE;
+}
+
 void
 ds_obj_tgt_update_handler(crt_rpc_t *rpc)
 {
@@ -3005,6 +3058,7 @@ ds_obj_tgt_update_handler(crt_rpc_t *rpc)
 	uint32_t                opc       = opc_get(rpc->cr_opc);
 	uint32_t                dtx_flags = 0;
 	struct dtx_epoch        epoch;
+	bool                    attach_held = false;
 	int                     rc;
 
 	D_ASSERT(orw != NULL);
@@ -3072,6 +3126,15 @@ ds_obj_tgt_update_handler(crt_rpc_t *rpc)
 	if (orw->orw_flags & ORF_DTX_SYNC)
 		dtx_flags |= DTX_SYNC;
 
+	/* Test only. Check the object first, not to consume a one-shot fail_loc. */
+	if (unlikely(orw->orw_oid.id_pub.lo == daos_fail_value_get() &&
+		     DAOS_FAIL_CHECK(DAOS_OBJ_ATTACH_HANG))) {
+		rc = obj_attach_hang(rpc, &ioc);
+		if (rc != 0)
+			D_GOTO(out, rc);
+		attach_held = true;
+	}
+
 	rc = dtx_begin(ioc.ioc_vos_coh, &orw->orw_dti, &epoch, 1,
 		       orw->orw_map_ver, &orw->orw_oid,
 		       orw->orw_dti_cos.ca_arrays,
@@ -3098,6 +3161,15 @@ ds_obj_tgt_update_handler(crt_rpc_t *rpc)
 			 (orw->orw_api_flags & (DAOS_COND_DKEY_UPDATE | DAOS_COND_AKEY_UPDATE))),
 		    DB_IO, DLOG_ERR, rc, "tgt_update " DF_UOID " with TX " DF_DTI,
 		    DP_UOID(orw->orw_oid), DP_DTI(&orw->orw_dti));
+	/* Test only: the result of the update that was held, the rejection by the fence. */
+	if (unlikely(attach_held)) {
+		D_INFO(DF_UOID " " DF_DTI ": the update which was held is done with epoch " DF_X64
+			       ", pool map version %u: " DF_RC "\n",
+		       DP_UOID(orw->orw_oid), DP_DTI(&orw->orw_dti), orw->orw_epoch,
+		       orw->orw_map_ver, DP_RC(rc));
+		if (rc == -DER_STALE)
+			rc = -DER_NOTREPLICA;
+	}
 
 out:
 	if (dth != NULL)

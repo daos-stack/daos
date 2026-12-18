@@ -243,6 +243,26 @@ vos_tx_begin(struct dtx_handle *dth, struct umem_instance *umm, bool is_sysdb,
 		return 0;
 	}
 
+	/*
+	 * The modification fence, see vos_pool_mod_fence_set(): this is the only entry of the
+	 * local modifications of a DTX, after its epoch was renewed if ever. Fail before
+	 * anything is modified: the timestamp cache and the max write epoch are not restored by
+	 * aborting the local TX.
+	 */
+	if (dtx_is_valid_handle(dth) && !dth->dth_local) {
+		struct vos_pool *pool = vos_hdl2cont(dth->dth_coh)->vc_pool;
+
+		if (unlikely(dth->dth_ver < pool->vp_mod_fence_ver)) {
+			rc = vos_dtx_fence_err(dth);
+			D_INFO("Reject DTX " DF_DTI
+			       " with pool map version %u vs fence %u, epoch " DF_X64 ": " DF_RC
+			       "\n",
+			       DP_DTI(&dth->dth_xid), dth->dth_ver, pool->vp_mod_fence_ver,
+			       dth->dth_epoch, DP_RC(rc));
+			return rc;
+		}
+	}
+
 	rc = umem_tx_begin(umm, vos_txd_get(is_sysdb));
 	if (rc == 0) {
 		/* CPU may yield when umem_tx_begin, related object maybe evicted during that. */
