@@ -172,8 +172,9 @@ vos
   vea_update               Alter the VEA tree to mark a region as free.
 
 wal
-  wal_close  Close the currently opened WAL session
-  wal_open   Open the WAL of the MD-on-SSD VOS target at <path> without replaying it
+  wal_close     Close the currently opened WAL session
+  wal_dump_hdr  Dump the header of the currently opened WAL
+  wal_open      Open the WAL of the MD-on-SSD VOS target at <path> without replaying it
 ```
 
 ### Pool-content commands vs. pool-lifecycle commands
@@ -205,8 +206,10 @@ only ever drive the one-time initial auto-open, and it is up to the user to clos
 pool (or target a different one) before running a pool-lifecycle command from within that session or
 file that requires it to be closed. A pool still open when ddb exits is closed automatically.
 
-The WAL commands (`wal_open`, `wal_close`) do not belong to either category: they manage a WAL
-session, not a pool (see [WAL inspection commands](#wal-inspection-commands)).
+The WAL commands (`wal_open`, `wal_close`, `wal_dump_hdr`) do not belong to either category: they
+manage or inspect a WAL session, not a pool. With the top-level `--wal` option,
+`--vos_path`/`--db_path` pre-open such a WAL session instead of a pool (see
+[WAL inspection commands](#wal-inspection-commands)).
 
 ## `prov_mem` command
 
@@ -266,11 +269,14 @@ be used. The WAL commands let a user look at the WAL **as it is on the device**,
 triggering this replay:
 
 ```
-wal_open   Open the WAL of the MD-on-SSD VOS target at <path> without replaying it
-wal_close  Close the currently opened WAL session
+wal_open      Open the WAL of the MD-on-SSD VOS target at <path> without replaying it
+wal_close     Close the currently opened WAL session
+wal_dump_hdr  Dump the header of the currently opened WAL
 ```
 
-A WAL session is started by `wal_open`.
+A WAL session is started either by `wal_open` or, before the first command runs, by ddb itself
+with the top-level `--wal` option (see
+[Pre-opening a WAL session with `--wal`](#pre-opening-a-wal-session-with---wal)).
 
 ### WAL-lifecycle commands
 
@@ -288,6 +294,41 @@ ddb --db_path /path/to/sys/db --vos_path /path/to/vos-0 wal_open
 # Works: provide wal_open's own db_path flag and path argument directly.
 ddb wal_open --db_path /path/to/sys/db /path/to/vos-0
 ```
+
+### Pre-opening a WAL session with `--wal`
+
+In interactive mode and when running a `-f` command file, the top-level `--vos_path`/`--db_path`
+pre-open a pool or a WAL session before the first command runs, depending on `--wal`:
+
+- Without `--wal`: a **pool**, as `open` does. The WAL commands cannot then be used: `wal_open` is
+  refused while a pool is open. Closing the pool first (with `close`) does not help if it is
+  NVMe-backed: SPDK can be initialized only once per ddb process and opening the pool has already
+  initialized it, so `wal_open` is still refused (see
+  [SPDK re-initialization](#spdk-re-initialization)).
+- With `--wal`, which requires `--vos_path`: a **WAL session**, exactly as `wal_open` does. The
+  commands that follow then find the session open: `wal_open` is not needed (and refused),
+  `wal_close` ends it, and the pool-content commands cannot be used, as no pool is open.
+
+So, to inspect a WAL, either run `wal_open` in a ddb process started without
+`--vos_path`/`--db_path`, or pre-open the session with `--wal`, but do not combine them. What is
+still open when ddb exits is closed automatically.
+
+```bash
+# Pre-open the WAL session of a target for an interactive session
+ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0
+
+# Pre-open it for the commands of a command file
+ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0 -f /path/to/cmd_file
+
+# Pre-open it for a single WAL-content command
+ddb --wal --db_path /path/to/sys/db --vos_path /path/to/vos-0 wal_dump_hdr
+```
+
+The **WAL-content commands** are the commands acting on an open WAL session (`wal_dump_hdr`). When
+`--wal` is given with a single bare command, this command must be a WAL-content command: any other
+command is rejected before anything is opened. Conversely, a WAL-content command given as a single
+bare command is rejected without `--wal`; only its `--help` is served, when `--vos_path` is not
+given.
 
 ### `wal_open` command
 
@@ -317,18 +358,61 @@ Usage:
   wal_close [flags]
 ```
 
-Ends the WAL session started with `wal_open`. A WAL session that is still open when ddb exits is
-closed automatically.
+Ends the WAL session started with `wal_open` or pre-opened with the top-level `--wal`. A WAL session
+that is still open when ddb exits is closed automatically.
+
+### `wal_dump_hdr` command
+
+```
+Usage:
+  wal_dump_hdr [flags]
+```
+
+Prints the header of the WAL of the session, one field per line:
+
+```
+Magic: 0xaf202209
+Version: 2
+Generation: 3049215994
+Flags: 0x0
+Compat Flags: 0x0
+Pool UUID: 3550f5df-e6b1-4415-947e-82e15cf769af
+Target ID: 0
+Block Size: 4KB
+Total Blocks: 131071
+Used Blocks: 155
+Free Blocks: 130916
+Checkpoint ID: 0 (seq: 0, off: 0)
+Checkpoint Blocks: 0
+Commit ID: 154 (seq: 0, off: 154)
+Commit Blocks: 1
+Next Unused ID: 155 (seq: 0, off: 155)
+Checksum: 0x12bdb24b
+```
+
+- The header was verified when the session was opened (magic, version, checksum and content): it
+  is printed as it is on the device.
+- `Flags` are decoded: `NO_TAIL` means that the transactions have no tail checksum.
+- A transaction ID is a 32-bit sequence number, increased each time the WAL wraps, over the 32-bit
+  block offset of the transaction: it is printed raw and decoded.
+- `Checkpoint ID` and `Commit ID` are the last check-pointed and the last committed transactions,
+  with their sizes in blocks. `Used Blocks` counts the blocks of the transactions not
+  check-pointed yet, which the next open of the pool replays.
 
 ### Examples
 
 ```bash
-# Open and close a WAL session in a single ddb invocation
+# Dump the WAL header of a target with a command file
 cat > /tmp/wal.ddb <<EOC
 wal_open -p /mnt/daos/daos_sys /mnt/daos/3550f5df-e6b1-4415-947e-82e15cf769af/vos-0
+wal_dump_hdr
 wal_close
 EOC
 ddb -f /tmp/wal.ddb
+
+# The same with a single command
+ddb --wal -p /mnt/daos/daos_sys -s /mnt/daos/3550f5df-e6b1-4415-947e-82e15cf769af/vos-0 \
+    wal_dump_hdr
 
 # The RDB of a pool also has a WAL
 ddb wal_open -p /mnt/daos/daos_sys /mnt/daos/3550f5df-e6b1-4415-947e-82e15cf769af/rdb-pool
@@ -338,7 +422,8 @@ ddb wal_open -p /mnt/daos/daos_sys /mnt/daos/3550f5df-e6b1-4415-947e-82e15cf769a
 
 - A WAL session is exclusive with an opened pool: `open` is rejected while a WAL session is open
   and `wal_open` is rejected while a pool is open. `wal_close` (or `close`) must be run first.
-- Only one WAL session can be open at a time; `wal_close` without a session is an error.
+- Only one WAL session can be open at a time; `wal_close` or `wal_dump_hdr` without a session is
+  an error (`DER_NO_HDL`).
 - Like the pool-lifecycle commands, `wal_open` is subject to the SPDK re-initialization
   limitation described above: a second `wal_open` in the same ddb process is refused once the
   SPDK/VOS environment has been torn down by `wal_close` (or by `close`, `rm_pool`, ...).

@@ -46,6 +46,11 @@ func TestDdb_parseOpts(t *testing.T) {
 			},
 			expErr: errHelpRequested,
 		},
+		"General help message lists the wal option": {
+			args:      []string{"--help"},
+			expStdout: []string{"      --wal "},
+			expErr:    errHelpRequested,
+		},
 		"Unknown commands with help": {
 			// With PassAfterNonOption, --help that appears after the subcommand name is no longer
 			// processed by go-flags. It lands in RunCmdArgs and is forwarded to grumble, which
@@ -132,6 +137,39 @@ func TestDdb_parseOpts(t *testing.T) {
 		"Long vos path miss error": {
 			args:   []string{"--db_path=/foo"},
 			expErr: ddbTestErr(vosPathMissErr),
+		},
+		"Wal option without vos path": {
+			args:   []string{"--wal"},
+			expErr: ddbTestErr(walVosPathMissErr),
+		},
+		"Wal option with vos path and db path": {
+			args: []string{"--wal", "-s", "/foo/vos-0", "-p", "/bar"},
+			checkFunc: func(opts *cliOptions) error {
+				if !opts.Wal {
+					return fmt.Errorf("expected Wal to be true")
+				}
+				if opts.VosPath != "/foo/vos-0" {
+					return fmt.Errorf("expected VosPath to be '/foo/vos-0', got %q", opts.VosPath)
+				}
+				if opts.SysdbPath != "/bar" {
+					return fmt.Errorf("expected SysdbPath to be '/bar', got %q", opts.SysdbPath)
+				}
+				return nil
+			},
+		},
+		"WAL-content command help without --wal": {
+			args: []string{"wal_dump_hdr", "--help"},
+			checkFunc: func(opts *cliOptions) error {
+				if opts.Args.RunCmd != "wal_dump_hdr" {
+					return fmt.Errorf("expected RunCmd to be 'wal_dump_hdr', got %q", opts.Args.RunCmd)
+				}
+				return nil
+			},
+		},
+		"WAL-content command help with vos path, without --wal": {
+			// The pool pre-opened for the vos path would replay the WAL.
+			args:   []string{"-s", "/foo/vos-0", "wal_dump_hdr", "-h"},
+			expErr: ddbTestErr(`"wal_dump_hdr" acts on an open WAL session`),
 		},
 		"Long debug option": {
 			args: []string{"--debug=DEBUG", "ls"},
@@ -314,6 +352,25 @@ func openFnFailing(_ string, _ string, _ bool) error {
 	return fmt.Errorf("simulated open failure")
 }
 
+// failOnPoolOpen installs a ddb_run_open_Fn stub that fails the test: with --wal, the top-level
+// --vos_path/--db_path must never open a pool.
+func failOnPoolOpen(t *testing.T) {
+	ddb_run_open_Fn = func(path, _ string, _ bool) error {
+		t.Errorf("unexpected open of the pool %q", path)
+		return nil
+	}
+}
+
+// failOnAnyOpen also installs a ddb_run_wal_open_Fn stub that fails the test: used to verify
+// that a rejected command line opens neither a pool nor a WAL session.
+func failOnAnyOpen(t *testing.T) {
+	failOnPoolOpen(t)
+	ddb_run_wal_open_Fn = func(path, _ string, _ bool) error {
+		t.Errorf("unexpected open of the WAL of %q", path)
+		return nil
+	}
+}
+
 // TestRun covers the non-interactive command-line execution paths of runDdb().
 // Interactive mode is intentionally not tested: it delegates entirely to
 // grumble's app.Run(), which requires a real terminal and is hard to automate.
@@ -404,6 +461,42 @@ func TestDdb_runDdb(t *testing.T) {
 			args:   []string{"-s", "/foo/vos-0", "wal_close"},
 			expErr: ddbTestErr(`"wal_close" manages its own WAL session`),
 		},
+		"Reject --wal for ls (pool-content command)": {
+			args:   []string{"--wal", "-s", "/foo/vos-0", "ls"},
+			setup:  failOnAnyOpen,
+			expErr: ddbTestErr(`"ls" is not a WAL-content command`),
+		},
+		"Reject --wal for wal_open (WAL-lifecycle command)": {
+			args:   []string{"--wal", "-s", "/foo/vos-0", "wal_open", "-p", "/db", "/foo/vos-0"},
+			setup:  failOnAnyOpen,
+			expErr: ddbTestErr(`"wal_open" is not a WAL-content command`),
+		},
+		"Reject wal_dump_hdr (WAL-content command) without --wal": {
+			args:   []string{"wal_dump_hdr"},
+			setup:  failOnAnyOpen,
+			expErr: ddbTestErr(`"wal_dump_hdr" acts on an open WAL session`),
+		},
+		"Reject wal_dump_hdr (WAL-content command) with vos path and db path, without --wal": {
+			args:   []string{"-s", "/foo/vos-0", "-p", "/db", "wal_dump_hdr"},
+			setup:  failOnAnyOpen,
+			expErr: ddbTestErr(`"wal_dump_hdr" acts on an open WAL session`),
+		},
+		"wal_dump_hdr runs on the WAL session pre-opened by --wal": {
+			args: []string{"--wal", "-s", "/foo/vos-0", "-p", "/db", "wal_dump_hdr"},
+			setup: func(t *testing.T) {
+				var opened, ran bool
+				failOnPoolOpen(t)
+				ddb_run_wal_open_Fn = openFnChecking(t, "/foo/vos-0", "/db", &opened)
+				ddb_run_wal_dump_hdr_Fn = func() error {
+					ran = true
+					return nil
+				}
+				t.Cleanup(func() {
+					test.AssertTrue(t, opened, "wal_open was not called")
+					test.AssertTrue(t, ran, "wal_dump_hdr was not run")
+				})
+			},
+		},
 		"Init failure": {
 			args:   []string{"ls"},
 			expErr: ddbTestErr(ctxInitErr),
@@ -493,6 +586,43 @@ func TestDdb_runDdbCommandFile(t *testing.T) {
 					test.AssertTrue(t, openCalled, "open was not called")
 					test.AssertTrue(t, closeCalled, "close was not called")
 				})
+			},
+		},
+		"WAL session pre-opened with wal, vos path and db path": {
+			flags:   []string{"--wal", "-s", "/foo/vos-0", "-p", "/bar"},
+			cmdLine: "wal_close",
+			setup: func(t *testing.T) {
+				var openCalled, closeCalled bool
+				failOnPoolOpen(t)
+				ddb_run_wal_open_Fn = openFnChecking(t, "/foo/vos-0", "/bar", &openCalled)
+				ddb_run_wal_close_Fn = closeFnChecking(&closeCalled)
+				t.Cleanup(func() {
+					test.AssertTrue(t, openCalled, "wal_open was not called")
+					test.AssertTrue(t, closeCalled, "wal_close was not called")
+				})
+			},
+		},
+		"WAL session pre-opened with wal in write mode": {
+			flags:   []string{"-w", "--wal", "-s", "/foo/vos-0"},
+			cmdLine: "# no command",
+			setup: func(t *testing.T) {
+				var called bool
+				failOnPoolOpen(t)
+				ddb_run_wal_open_Fn = openFnCheckingWriteMode(t, true, &called)
+				t.Cleanup(func() { test.AssertTrue(t, called, "wal_open was not called") })
+			},
+		},
+		"WAL session pre-open failure": {
+			flags:   []string{"--wal", "-s", "/foo/vos-0"},
+			cmdLine: "wal_close",
+			expErr:  ddbTestErr("Error opening the WAL of VOS path '/foo/vos-0'"),
+			setup: func(t *testing.T) {
+				failOnPoolOpen(t)
+				ddb_run_wal_open_Fn = openFnFailing
+				ddb_run_wal_close_Fn = func() error {
+					t.Error("unexpected run of a command after a failed pre-open")
+					return nil
+				}
 			},
 		},
 	} {
@@ -731,6 +861,20 @@ func TestDdb_closeWalIfOpen(t *testing.T) {
 	})
 }
 
+// TestDdb_walCommandLists verifies that every command of the "wal" help group is either a
+// WAL-lifecycle or a WAL-content command, so that a WAL command added later is not left
+// unclassified by accident.
+func TestDdb_walCommandLists(t *testing.T) {
+	for _, cmd := range createGrumbleApp(nil).Commands().All() {
+		if cmd.HelpGroup != "wal" {
+			continue
+		}
+		test.AssertTrue(t, isWalLifecycleCommand(cmd.Name) != isWalContentCommand(cmd.Name),
+			fmt.Sprintf("WAL command %q must be in exactly one of walLifecycleCommands and "+
+				"walContentCommands", cmd.Name))
+	}
+}
+
 // TestDdb_walLifecycleErr verifies that rejecting the top-level flags for a bare WAL-lifecycle
 // command does not advise to pre-open a pool: an opened pool makes wal_open fail.
 func TestDdb_walLifecycleErr(t *testing.T) {
@@ -775,6 +919,16 @@ func TestDdb_runClosesAtExit(t *testing.T) {
 		},
 		"WAL session closed by wal_close in a command file": {
 			cmdFile:      "wal_open /foo/vos-0\nwal_close\n",
+			expWalCloses: 1,
+		},
+		"WAL session pre-opened by wal for a command file": {
+			args:         []string{"--wal", "-s", "/foo/vos-0"},
+			cmdFile:      "# no command\n",
+			expWalCloses: 1,
+		},
+		"WAL session pre-opened by wal and closed by wal_close in a command file": {
+			args:         []string{"--wal", "-s", "/foo/vos-0"},
+			cmdFile:      "wal_close\n",
 			expWalCloses: 1,
 		},
 	} {
