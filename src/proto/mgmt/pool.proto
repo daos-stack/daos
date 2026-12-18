@@ -152,10 +152,55 @@ message PoolReintReq {
 	repeated PoolRankTargets rank_targets = 8;
 }
 
+// PoolReintRankInfo tells how the targets of one rank were handled by a successful reintegrate
+// request.
+message PoolReintRankInfo
+{
+	// INCREMENTAL: only what the targets missed while they were out is pulled.
+	// INCR_PARTIAL_FULL: as INCREMENTAL, except that some containers of the rank were
+	// discarded and are pulled in full. FULL: local data is discarded and everything is
+	// pulled.
+	enum Mode {
+		UNKNOWN           = 0; // not reported
+		INCREMENTAL       = 1;
+		INCR_PARTIAL_FULL = 2;
+		FULL              = 3;
+		NOT_APPLICABLE    = 4; // the reintegration property of the pool is not incremental
+		SKIPPED           = 5; // the targets are up or up-in already, nothing done
+	}
+	// Why the request is incremental or not: one conclusion for all the targets being
+	// reintegrated by the request. Values are stable: only append.
+	enum Reason {
+		NONE              = 0; // not evaluated or not reported
+		SATISFIED         = 1; // the request can be incremental
+		NO_WINDOW         = 2; // no incremental window recorded
+		NOT_TOP_WINDOW    = 3; // not all the members of the latest window
+		ALIGNED_NOT_ALL   = 4; // whole windows, but not all of them or baseline not healthy
+		NOT_ALIGNED       = 5; // not aligned with the windows
+		RECORD_UNREADABLE = 6; // the window record cannot be read
+		POOL_CONFIG       = 7; // pool configuration not supported for incremental
+		POOL_NOT_UPGRADED = 8; // pool not upgraded
+	}
+	uint32 rank   = 1;
+	Mode   mode   = 2;
+	Reason reason = 3;
+}
+
 // PoolReintResp returns resultant state of reintegrate operation.
 message PoolReintResp {
+	enum Rebuild {
+		UNKNOWN       = 0; // not reported
+		SCHEDULED     = 1; // a rebuild was scheduled for the reintegrated targets
+		NOT_SCHEDULED = 2; // nothing to rebuild or no data sync
+	}
 	int32 status = 1; // DAOS error code
 	repeated uint32 failed_ranks = 2; // ranks that caused the failure, if known
+	// With status -DER_REINT_PREPARING: ranks that are not ready yet. The status tells that
+	// the request is still being prepared, not this list, which may be empty.
+	repeated uint32            preparing_ranks = 3;
+	// With status 0: one entry per rank of the request, none if not reported.
+	repeated PoolReintRankInfo rank_info = 4;
+	Rebuild                    rebuild   = 5; // With status 0.
 }
 
 // PoolDiscardReq starts an admin-initiated discard of DOWN/DOWNOUT ranks, a

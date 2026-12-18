@@ -639,6 +639,214 @@ Pool                                 Ranks Result Reason
 
 `,
 		},
+		"reintegrate; modes of the ranks reported": {
+			resps: []*control.PoolRanksResp{
+				{
+					ID: "label1",
+					Results: []*control.PoolRankResult{
+						{Rank: 1}, {Rank: 2}, {Rank: 3}, {Rank: 4},
+						{Rank: 5}, {Rank: 6},
+					},
+					RankInfo: []*control.PoolReintRankInfo{
+						{
+							Rank:   1,
+							Mode:   control.PoolReintModeIncremental,
+							Reason: control.PoolReintReasonSatisfied,
+						},
+						{
+							Rank:   2,
+							Mode:   control.PoolReintModeIncrPartialFull,
+							Reason: control.PoolReintReasonSatisfied,
+						},
+						{
+							Rank:   3,
+							Mode:   control.PoolReintModeIncremental,
+							Reason: control.PoolReintReasonSatisfied,
+						},
+						// Only some of the ranks joined: the others are
+						// not given the mode of the request.
+						{Rank: 4, Mode: control.PoolReintModeSkipped},
+						// Mode not reported for ranks 5 and 6.
+						{Rank: 5},
+					},
+					Rebuild: control.PoolReintRebuildScheduled,
+				},
+			},
+			expOut: `
+Pool   Ranks Result Reason Mode                      
+----   ----- ------ ------ ----                      
+label1 5-6   OK     -      -                         
+label1 1,3   OK     -      incremental               
+label1 2     OK     -      incremental, partial full 
+label1 4     OK     -      skipped                   
+
+Pool label1: rebuild scheduled.
+`,
+		},
+		"reintegrate; full with the reason": {
+			resps: []*control.PoolRanksResp{
+				{
+					ID:      "label1",
+					Results: []*control.PoolRankResult{{Rank: 1}, {Rank: 2}},
+					RankInfo: []*control.PoolReintRankInfo{
+						{
+							Rank:   1,
+							Mode:   control.PoolReintModeFull,
+							Reason: control.PoolReintReasonNotTopWindow,
+						},
+						{
+							Rank:   2,
+							Mode:   control.PoolReintModeFull,
+							Reason: control.PoolReintReasonNotTopWindow,
+						},
+					},
+					Rebuild: control.PoolReintRebuildScheduled,
+				},
+			},
+			expOut: `
+Pool   Ranks Result Reason Mode                                                    
+----   ----- ------ ------ ----                                                    
+label1 1-2   OK     -      full (not all members of the latest incremental window) 
+
+Pool label1: rebuild scheduled.
+`,
+		},
+		"reintegrate; mode and reason not known to this version": {
+			resps: []*control.PoolRanksResp{
+				{
+					ID:      "label1",
+					Results: []*control.PoolRankResult{{Rank: 1}, {Rank: 2}},
+					RankInfo: []*control.PoolReintRankInfo{
+						{
+							Rank:   1,
+							Mode:   control.PoolReintModeFull,
+							Reason: 99,
+						},
+						{Rank: 2, Mode: 77},
+					},
+				},
+			},
+			expOut: `
+Pool   Ranks Result Reason Mode             
+----   ----- ------ ------ ----             
+label1 1     OK     -      full (reason 99) 
+label1 2     OK     -      mode 77          
+
+`,
+		},
+		"reintegrate; nothing done": {
+			resps: []*control.PoolRanksResp{
+				{
+					ID:      "label1",
+					Results: []*control.PoolRankResult{{Rank: 1}, {Rank: 2}},
+					RankInfo: []*control.PoolReintRankInfo{
+						{Rank: 1, Mode: control.PoolReintModeSkipped},
+						{Rank: 2, Mode: control.PoolReintModeSkipped},
+					},
+					Rebuild: control.PoolReintRebuildNotScheduled,
+				},
+			},
+			expOut: `
+Pool   Ranks Result Reason Mode    
+----   ----- ------ ------ ----    
+label1 1-2   OK     -      skipped 
+
+Pool label1: nothing to reintegrate, the targets are up or up-in already.
+`,
+		},
+		"reintegrate; not incremental and no rebuild": {
+			resps: []*control.PoolRanksResp{
+				{
+					ID:      "label1",
+					Results: []*control.PoolRankResult{{Rank: 1}},
+					RankInfo: []*control.PoolReintRankInfo{
+						{Rank: 1, Mode: control.PoolReintModeNotApplicable},
+					},
+					Rebuild: control.PoolReintRebuildNotScheduled,
+				},
+			},
+			expOut: `
+Pool   Ranks Result Reason Mode           
+----   ----- ------ ------ ----           
+label1 1     OK     -      not applicable 
+
+`,
+		},
+		"reintegrate; a pool done and pools still being prepared": {
+			resps: []*control.PoolRanksResp{
+				{
+					ID:      "label1",
+					Results: []*control.PoolRankResult{{Rank: 1}, {Rank: 2}},
+					RankInfo: []*control.PoolReintRankInfo{
+						{
+							Rank:   1,
+							Mode:   control.PoolReintModeIncremental,
+							Reason: control.PoolReintReasonSatisfied,
+						},
+						{
+							Rank:   2,
+							Mode:   control.PoolReintModeIncremental,
+							Reason: control.PoolReintReasonSatisfied,
+						},
+					},
+					Rebuild: control.PoolReintRebuildScheduled,
+				},
+				{
+					// No rank named: it is still not a success.
+					ID: "label2",
+					Results: []*control.PoolRankResult{
+						{Rank: 1, Errored: true, Msg: "preparing"},
+						{Rank: 2, Errored: true, Msg: "preparing"},
+					},
+					Preparing: true,
+				},
+				{
+					ID: "label3",
+					Results: []*control.PoolRankResult{
+						{Rank: 1, Errored: true, Msg: "preparing"},
+						{Rank: 2, Errored: true, Msg: "preparing"},
+					},
+					Preparing:      true,
+					PreparingRanks: []ranklist.Rank{2},
+				},
+				{
+					ID: "label4",
+					Results: []*control.PoolRankResult{
+						{Rank: 1, Errored: true, Msg: "bad"},
+					},
+				},
+			},
+			expOut: `
+Pool   Ranks Result    Reason    Mode        
+----   ----- ------    ------    ----        
+label1 1-2   OK        -         incremental 
+label2 1-2   PREPARING preparing -           
+label3 1-2   PREPARING preparing -           
+label4 1     FAIL      bad       -           
+
+Pool label1: rebuild scheduled.
+Pool label2: reintegration is still being prepared. No pool map update was committed by this request. Data preparation may already be in progress. The pool cannot start it yet, it may be waiting for an earlier rebuild to be taken over. Run the same command again later.
+Pool label3: reintegration is still being prepared. No pool map update was committed by this request. Data preparation may already be in progress. Rank 2 not ready yet. Run the same command again later.
+`,
+		},
+		"reintegrate; still being prepared and nothing else reported": {
+			resps: []*control.PoolRanksResp{
+				{
+					ID: "label1",
+					Results: []*control.PoolRankResult{
+						{Rank: 3, Errored: true, Msg: "preparing"},
+					},
+					Preparing: true,
+				},
+			},
+			expOut: `
+Pool   Ranks Result    Reason    
+----   ----- ------    ------    
+label1 3     PREPARING preparing 
+
+Pool label1: reintegration is still being prepared. No pool map update was committed by this request. Data preparation may already be in progress. The pool cannot start it yet, it may be waiting for an earlier rebuild to be taken over. Run the same command again later.
+`,
+		},
 		"multiple responses for the same pool": {
 			resps: []*control.PoolRanksResp{
 				{

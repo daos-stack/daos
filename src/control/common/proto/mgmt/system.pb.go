@@ -847,11 +847,16 @@ func (x *SystemDrainReq) GetReint() bool {
 
 // PoolRanksResp describes a response from pool-ranks operation.
 type PoolRanksResp struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`           // Pool ID
-	Results       []*shared.RankResult   `protobuf:"bytes,2,rep,name=results,proto3" json:"results,omitempty"` // Pool-rank operation results.
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Id      string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`           // Pool ID
+	Results []*shared.RankResult   `protobuf:"bytes,2,rep,name=results,proto3" json:"results,omitempty"` // Pool-rank operation results.
+	// The remaining fields are set by reintegrate only, see PoolReintResp.
+	Preparing      bool                  `protobuf:"varint,3,opt,name=preparing,proto3" json:"preparing,omitempty"`                                        // Still being prepared: no pool map update.
+	PreparingRanks []uint32              `protobuf:"varint,4,rep,packed,name=preparing_ranks,json=preparingRanks,proto3" json:"preparing_ranks,omitempty"` // Ranks not ready yet, may be empty.
+	RankInfo       []*PoolReintRankInfo  `protobuf:"bytes,5,rep,name=rank_info,json=rankInfo,proto3" json:"rank_info,omitempty"`                           // How each rank was reintegrated.
+	Rebuild        PoolReintResp_Rebuild `protobuf:"varint,6,opt,name=rebuild,proto3,enum=mgmt.PoolReintResp_Rebuild" json:"rebuild,omitempty"`            // Whether a rebuild was scheduled.
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *PoolRanksResp) Reset() {
@@ -896,6 +901,34 @@ func (x *PoolRanksResp) GetResults() []*shared.RankResult {
 		return x.Results
 	}
 	return nil
+}
+
+func (x *PoolRanksResp) GetPreparing() bool {
+	if x != nil {
+		return x.Preparing
+	}
+	return false
+}
+
+func (x *PoolRanksResp) GetPreparingRanks() []uint32 {
+	if x != nil {
+		return x.PreparingRanks
+	}
+	return nil
+}
+
+func (x *PoolRanksResp) GetRankInfo() []*PoolReintRankInfo {
+	if x != nil {
+		return x.RankInfo
+	}
+	return nil
+}
+
+func (x *PoolRanksResp) GetRebuild() PoolReintResp_Rebuild {
+	if x != nil {
+		return x.Rebuild
+	}
+	return PoolReintResp_UNKNOWN
 }
 
 // SystemDrainResp returns status of system-drain request.
@@ -1888,7 +1921,7 @@ var File_mgmt_system_proto protoreflect.FileDescriptor
 
 const file_mgmt_system_proto_rawDesc = "" +
 	"\n" +
-	"\x11mgmt/system.proto\x12\x04mgmt\x1a\x12shared/ranks.proto\"\xd6\x02\n" +
+	"\x11mgmt/system.proto\x12\x04mgmt\x1a\x12shared/ranks.proto\x1a\x0fmgmt/pool.proto\"\xd6\x02\n" +
 	"\fSystemMember\x12\x12\n" +
 	"\x04addr\x18\x01 \x01(\tR\x04addr\x12\x12\n" +
 	"\x04uuid\x18\x02 \x01(\tR\x04uuid\x12\x12\n" +
@@ -1950,10 +1983,14 @@ const file_mgmt_system_proto_rawDesc = "" +
 	"\x03sys\x18\x01 \x01(\tR\x03sys\x12\x14\n" +
 	"\x05ranks\x18\x02 \x01(\tR\x05ranks\x12\x14\n" +
 	"\x05hosts\x18\x03 \x01(\tR\x05hosts\x12\x14\n" +
-	"\x05reint\x18\x04 \x01(\bR\x05reint\"M\n" +
+	"\x05reint\x18\x04 \x01(\bR\x05reint\"\x81\x02\n" +
 	"\rPoolRanksResp\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12,\n" +
-	"\aresults\x18\x02 \x03(\v2\x12.shared.RankResultR\aresults\"Z\n" +
+	"\aresults\x18\x02 \x03(\v2\x12.shared.RankResultR\aresults\x12\x1c\n" +
+	"\tpreparing\x18\x03 \x01(\bR\tpreparing\x12'\n" +
+	"\x0fpreparing_ranks\x18\x04 \x03(\rR\x0epreparingRanks\x124\n" +
+	"\trank_info\x18\x05 \x03(\v2\x17.mgmt.PoolReintRankInfoR\brankInfo\x125\n" +
+	"\arebuild\x18\x06 \x01(\x0e2\x1b.mgmt.PoolReintResp.RebuildR\arebuild\"Z\n" +
 	"\x0fSystemDrainResp\x12\x14\n" +
 	"\x05reint\x18\x01 \x01(\bR\x05reint\x121\n" +
 	"\tresponses\x18\x02 \x03(\v2\x13.mgmt.PoolRanksRespR\tresponses\"Y\n" +
@@ -2084,6 +2121,8 @@ var file_mgmt_system_proto_goTypes = []any{
 	nil,                                     // 33: mgmt.SystemSetPropReq.PropertiesEntry
 	nil,                                     // 34: mgmt.SystemGetPropResp.PropertiesEntry
 	(*shared.RankResult)(nil),               // 35: shared.RankResult
+	(*PoolReintRankInfo)(nil),               // 36: mgmt.PoolReintRankInfo
+	(PoolReintResp_Rebuild)(0),              // 37: mgmt.PoolReintResp.Rebuild
 }
 var file_mgmt_system_proto_depIdxs = []int32{
 	35, // 0: mgmt.SystemStopResp.results:type_name -> shared.RankResult
@@ -2092,20 +2131,22 @@ var file_mgmt_system_proto_depIdxs = []int32{
 	35, // 3: mgmt.SystemExtendResp.results:type_name -> shared.RankResult
 	35, // 4: mgmt.SystemExcludeResp.results:type_name -> shared.RankResult
 	35, // 5: mgmt.PoolRanksResp.results:type_name -> shared.RankResult
-	12, // 6: mgmt.SystemDrainResp.responses:type_name -> mgmt.PoolRanksResp
-	15, // 7: mgmt.SystemRebuildManageResp.results:type_name -> mgmt.PoolRebuildManageResult
-	0,  // 8: mgmt.SystemQueryResp.members:type_name -> mgmt.SystemMember
-	35, // 9: mgmt.SystemEraseResp.results:type_name -> shared.RankResult
-	30, // 10: mgmt.SystemCleanupResp.results:type_name -> mgmt.SystemCleanupResp.CleanupResult
-	31, // 11: mgmt.SystemSetAttrReq.attributes:type_name -> mgmt.SystemSetAttrReq.AttributesEntry
-	32, // 12: mgmt.SystemGetAttrResp.attributes:type_name -> mgmt.SystemGetAttrResp.AttributesEntry
-	33, // 13: mgmt.SystemSetPropReq.properties:type_name -> mgmt.SystemSetPropReq.PropertiesEntry
-	34, // 14: mgmt.SystemGetPropResp.properties:type_name -> mgmt.SystemGetPropResp.PropertiesEntry
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	36, // 6: mgmt.PoolRanksResp.rank_info:type_name -> mgmt.PoolReintRankInfo
+	37, // 7: mgmt.PoolRanksResp.rebuild:type_name -> mgmt.PoolReintResp.Rebuild
+	12, // 8: mgmt.SystemDrainResp.responses:type_name -> mgmt.PoolRanksResp
+	15, // 9: mgmt.SystemRebuildManageResp.results:type_name -> mgmt.PoolRebuildManageResult
+	0,  // 10: mgmt.SystemQueryResp.members:type_name -> mgmt.SystemMember
+	35, // 11: mgmt.SystemEraseResp.results:type_name -> shared.RankResult
+	30, // 12: mgmt.SystemCleanupResp.results:type_name -> mgmt.SystemCleanupResp.CleanupResult
+	31, // 13: mgmt.SystemSetAttrReq.attributes:type_name -> mgmt.SystemSetAttrReq.AttributesEntry
+	32, // 14: mgmt.SystemGetAttrResp.attributes:type_name -> mgmt.SystemGetAttrResp.AttributesEntry
+	33, // 15: mgmt.SystemSetPropReq.properties:type_name -> mgmt.SystemSetPropReq.PropertiesEntry
+	34, // 16: mgmt.SystemGetPropResp.properties:type_name -> mgmt.SystemGetPropResp.PropertiesEntry
+	17, // [17:17] is the sub-list for method output_type
+	17, // [17:17] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_mgmt_system_proto_init() }
@@ -2113,6 +2154,7 @@ func file_mgmt_system_proto_init() {
 	if File_mgmt_system_proto != nil {
 		return
 	}
+	file_mgmt_pool_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

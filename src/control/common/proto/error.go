@@ -41,6 +41,9 @@ const (
 	// AnnotatedSystemErrReplicaNoEngine defines an identifier for ErrReplicaNoEngine errors
 	// serialized as gRPC status metadata.
 	AnnotatedSystemErrReplicaNoEngine = "proto.system.ErrReplicaNoEngine"
+	// AnnotatedSystemErrPoolReintPreparing defines an identifier for ErrPoolReintPreparing
+	// errors serialized as gRPC status metadata.
+	AnnotatedSystemErrPoolReintPreparing = "proto.system.ErrPoolReintPreparing"
 )
 
 // ErrFromMeta converts a map of metadata into an error.
@@ -62,6 +65,8 @@ func ErrFromMeta(meta map[string]string, errType error) error {
 		err = json.Unmarshal([]byte(meta["PoolInfo"]), et)
 	case *system.ErrReplicaNoEngine:
 		err = json.Unmarshal([]byte(meta["Replicas"]), &et.Replicas)
+	case *system.ErrPoolReintPreparing:
+		err = json.Unmarshal([]byte(meta["Ranks"]), &et.Ranks)
 	default:
 		err = errors.Errorf("unable to convert %+v into error", meta)
 	}
@@ -157,6 +162,18 @@ func AnnotateError(in error) error {
 				"Replicas": string(data),
 			},
 		}
+	case *system.ErrPoolReintPreparing:
+		data, err := json.Marshal(et.Ranks)
+		if err != nil {
+			break
+		}
+		details = &errdetails.ErrorInfo{
+			Reason: AnnotatedSystemErrPoolReintPreparing,
+			Domain: "DAOS",
+			Metadata: map[string]string{
+				"Ranks": string(data),
+			},
+		}
 	}
 
 	if details == nil {
@@ -197,6 +214,8 @@ func UnwrapError(st *status.Status) error {
 				return ErrFromMeta(t.Metadata, new(system.ErrPoolNotFound))
 			case AnnotatedSystemErrReplicaNoEngine:
 				return ErrFromMeta(t.Metadata, new(system.ErrReplicaNoEngine))
+			case AnnotatedSystemErrPoolReintPreparing:
+				return ErrFromMeta(t.Metadata, new(system.ErrPoolReintPreparing))
 			}
 		}
 	}

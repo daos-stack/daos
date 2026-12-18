@@ -8,6 +8,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -995,6 +996,208 @@ func TestDmg_systemSelfHealEvalCmd_execute(t *testing.T) {
 
 			gotErr := cmd.Execute(nil)
 			test.CmpErr(t, tc.expErr, gotErr)
+		})
+	}
+}
+
+// TestDmg_systemReintegrateCmd_Results covers the per-pool summary of a system reintegrate, in
+// particular that a pool whose reintegration is still being prepared is never reported as a
+// success, and that drain is not affected.
+func TestDmg_systemReintegrateCmd_Results(t *testing.T) {
+	prepErrStr := func(id string) string {
+		return fmt.Sprintf("nothing reintegrated on pool %s: %s", id, daos.ReintPreparing)
+	}
+
+	for name, tc := range map[string]struct {
+		drain     bool
+		resp      *mgmtpb.SystemDrainResp
+		json      bool
+		expErr    error
+		expOut    []string
+		expNotOut []string
+	}{
+		"two pools; one reintegrated, one still being prepared with no rank named": {
+			resp: &mgmtpb.SystemDrainResp{
+				Reint: true,
+				Responses: []*mgmtpb.PoolRanksResp{
+					{
+						Id:      "p1",
+						Results: []*sharedpb.RankResult{{Rank: 0}, {Rank: 1}},
+						RankInfo: []*mgmtpb.PoolReintRankInfo{
+							{
+								Rank:   0,
+								Mode:   mgmtpb.PoolReintRankInfo_INCREMENTAL,
+								Reason: mgmtpb.PoolReintRankInfo_SATISFIED,
+							},
+							{
+								Rank:   1,
+								Mode:   mgmtpb.PoolReintRankInfo_INCREMENTAL,
+								Reason: mgmtpb.PoolReintRankInfo_SATISFIED,
+							},
+						},
+						Rebuild: mgmtpb.PoolReintResp_SCHEDULED,
+					},
+					{
+						Id: "p2",
+						Results: []*sharedpb.RankResult{
+							{Rank: 0, Errored: true, Msg: "preparing"},
+							{Rank: 1, Errored: true, Msg: "preparing"},
+						},
+						Preparing: true,
+					},
+				},
+			},
+			expErr: errors.New("system reintegrate failed: " + prepErrStr("p2")),
+			expOut: []string{
+				"p1   0-1   OK        -         incremental",
+				"p2   0-1   PREPARING preparing -",
+				"Pool p1: rebuild scheduled.",
+				"Pool p2: reintegration is still being prepared. No pool map update " +
+					"was committed by this request. Data preparation may " +
+					"already be in progress. The pool cannot start it yet",
+			},
+			expNotOut: []string{"FAIL", "not ready yet", "nothing was changed", "started"},
+		},
+		"two pools; one reintegrated, one still being prepared; json": {
+			resp: &mgmtpb.SystemDrainResp{
+				Reint: true,
+				Responses: []*mgmtpb.PoolRanksResp{
+					{
+						Id:      "p1",
+						Results: []*sharedpb.RankResult{{Rank: 0}},
+						RankInfo: []*mgmtpb.PoolReintRankInfo{
+							{
+								Rank: 0,
+								Mode: mgmtpb.PoolReintRankInfo_NOT_APPLICABLE,
+							},
+						},
+						Rebuild: mgmtpb.PoolReintResp_SCHEDULED,
+					},
+					{
+						Id: "p2",
+						Results: []*sharedpb.RankResult{
+							{Rank: 0, Errored: true, Msg: "preparing"},
+						},
+						Preparing:      true,
+						PreparingRanks: []uint32{0},
+					},
+				},
+			},
+			json:   true,
+			expErr: errors.New("system reintegrate failed: " + prepErrStr("p2")),
+			expOut: []string{
+				`"mode": "not_applicable"`, `"rebuild": "scheduled"`,
+				`"preparing": true`, `"preparing_ranks": [`,
+				fmt.Sprintf(`"status": %d`, daos.MiscError),
+			},
+		},
+		"two pools; one reintegrated, one still being prepared with no rank; json": {
+			resp: &mgmtpb.SystemDrainResp{
+				Reint: true,
+				Responses: []*mgmtpb.PoolRanksResp{
+					{
+						Id:      "p1",
+						Results: []*sharedpb.RankResult{{Rank: 0}},
+						RankInfo: []*mgmtpb.PoolReintRankInfo{
+							{
+								Rank:   0,
+								Mode:   mgmtpb.PoolReintRankInfo_FULL,
+								Reason: mgmtpb.PoolReintRankInfo_Reason(99),
+							},
+						},
+					},
+					{
+						Id: "p2",
+						Results: []*sharedpb.RankResult{
+							{Rank: 0, Errored: true, Msg: "preparing"},
+						},
+						Preparing: true,
+					},
+				},
+			},
+			json:   true,
+			expErr: errors.New("system reintegrate failed: " + prepErrStr("p2")),
+			// The list is there and empty, as for a pool request; a reason which this
+			// version doesn't know is kept and doesn't lose the response.
+			expOut: []string{
+				`"reason": "99"`, `"preparing": true`, `"preparing_ranks": []`,
+			},
+		},
+		"drain; output unchanged": {
+			drain: true,
+			resp: &mgmtpb.SystemDrainResp{
+				Responses: []*mgmtpb.PoolRanksResp{
+					{
+						Id:      "p1",
+						Results: []*sharedpb.RankResult{{Rank: 0}, {Rank: 1}},
+					},
+				},
+			},
+			expOut: []string{"Result Reason \n", "p1   0-1   OK     -"},
+			expNotOut: []string{
+				"Mode", "rebuild", "PREPARING", "preparing", "rank_info",
+			},
+		},
+		"drain; json unchanged": {
+			drain: true,
+			resp: &mgmtpb.SystemDrainResp{
+				Responses: []*mgmtpb.PoolRanksResp{
+					{
+						Id:      "p1",
+						Results: []*sharedpb.RankResult{{Rank: 0}},
+					},
+				},
+			},
+			json:   true,
+			expOut: []string{`"id": "p1"`, `"results": [`},
+			expNotOut: []string{
+				"mode", "rebuild", "preparing", "rank_info",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			mi := control.NewMockInvoker(log, &control.MockInvokerConfig{
+				UnaryResponse: control.MockMSResponse("10.0.0.1:10001", nil, tc.resp),
+			})
+
+			reintCmd := new(systemReintegrateCmd)
+			cmd := &reintCmd.systemDrainCmd
+			cmd.setInvoker(mi)
+			cmd.SetLog(log)
+			cmd.setConfig(&control.Config{})
+			if err := cmd.Ranks.UnmarshalFlag("0-1"); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if tc.json {
+				cmd.EnableJSONOutput(&out, nil)
+			}
+
+			var gotErr error
+			if tc.drain {
+				gotErr = cmd.Execute(nil)
+			} else {
+				gotErr = reintCmd.Execute(nil)
+			}
+			test.CmpErr(t, tc.expErr, gotErr)
+
+			gotOut := buf.String()
+			if tc.json {
+				gotOut = out.String()
+			}
+			for _, exp := range tc.expOut {
+				if !strings.Contains(gotOut, exp) {
+					t.Fatalf("expected output to contain %q:\n%s", exp, gotOut)
+				}
+			}
+			for _, notExp := range tc.expNotOut {
+				if strings.Contains(gotOut, notExp) {
+					t.Fatalf("expected output not to contain %q:\n%s", notExp, gotOut)
+				}
+			}
 		})
 	}
 }

@@ -15,6 +15,7 @@ PROTOBUF_C__BEGIN_DECLS
 #endif
 
 #include "shared/ranks.pb-c.h"
+#include "mgmt/pool.pb-c.h"
 
 typedef struct _Mgmt__SystemMember Mgmt__SystemMember;
 typedef struct _Mgmt__SystemStopReq Mgmt__SystemStopReq;
@@ -368,10 +369,31 @@ struct  _Mgmt__PoolRanksResp
    */
   size_t n_results;
   Shared__RankResult **results;
+  /*
+   * The remaining fields are set by reintegrate only, see PoolReintResp.
+   */
+  /*
+   * Still being prepared: no pool map update.
+   */
+  protobuf_c_boolean preparing;
+  /*
+   * Ranks not ready yet, may be empty.
+   */
+  size_t n_preparing_ranks;
+  uint32_t *preparing_ranks;
+  /*
+   * How each rank was reintegrated.
+   */
+  size_t n_rank_info;
+  Mgmt__PoolReintRankInfo **rank_info;
+  /*
+   * Whether a rebuild was scheduled.
+   */
+  Mgmt__PoolReintResp__Rebuild rebuild;
 };
 #define MGMT__POOL_RANKS_RESP__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_ranks_resp__descriptor) \
-    , (char *)protobuf_c_empty_string, 0,NULL }
+    , (char *)protobuf_c_empty_string, 0,NULL, 0, 0,NULL, 0,NULL, MGMT__POOL_REINT_RESP__REBUILD__UNKNOWN }
 
 
 /*

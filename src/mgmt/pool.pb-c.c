@@ -637,6 +637,51 @@ void   mgmt__pool_reint_req__free_unpacked
   assert(message->base.descriptor == &mgmt__pool_reint_req__descriptor);
   protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
 }
+void   mgmt__pool_reint_rank_info__init
+                     (Mgmt__PoolReintRankInfo         *message)
+{
+  static const Mgmt__PoolReintRankInfo init_value = MGMT__POOL_REINT_RANK_INFO__INIT;
+  *message = init_value;
+}
+size_t mgmt__pool_reint_rank_info__get_packed_size
+                     (const Mgmt__PoolReintRankInfo *message)
+{
+  assert(message->base.descriptor == &mgmt__pool_reint_rank_info__descriptor);
+  return protobuf_c_message_get_packed_size ((const ProtobufCMessage*)(message));
+}
+size_t mgmt__pool_reint_rank_info__pack
+                     (const Mgmt__PoolReintRankInfo *message,
+                      uint8_t       *out)
+{
+  assert(message->base.descriptor == &mgmt__pool_reint_rank_info__descriptor);
+  return protobuf_c_message_pack ((const ProtobufCMessage*)message, out);
+}
+size_t mgmt__pool_reint_rank_info__pack_to_buffer
+                     (const Mgmt__PoolReintRankInfo *message,
+                      ProtobufCBuffer *buffer)
+{
+  assert(message->base.descriptor == &mgmt__pool_reint_rank_info__descriptor);
+  return protobuf_c_message_pack_to_buffer ((const ProtobufCMessage*)message, buffer);
+}
+Mgmt__PoolReintRankInfo *
+       mgmt__pool_reint_rank_info__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data)
+{
+  return (Mgmt__PoolReintRankInfo *)
+     protobuf_c_message_unpack (&mgmt__pool_reint_rank_info__descriptor,
+                                allocator, len, data);
+}
+void   mgmt__pool_reint_rank_info__free_unpacked
+                     (Mgmt__PoolReintRankInfo *message,
+                      ProtobufCAllocator *allocator)
+{
+  if(!message)
+    return;
+  assert(message->base.descriptor == &mgmt__pool_reint_rank_info__descriptor);
+  protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
+}
 void   mgmt__pool_reint_resp__init
                      (Mgmt__PoolReintResp         *message)
 {
@@ -3503,7 +3548,179 @@ const ProtobufCMessageDescriptor mgmt__pool_reint_req__descriptor =
   (ProtobufCMessageInit) mgmt__pool_reint_req__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor mgmt__pool_reint_resp__field_descriptors[2] =
+static const ProtobufCEnumValue mgmt__pool_reint_rank_info__mode__enum_values_by_number[6] =
+{
+  { "UNKNOWN", "MGMT__POOL_REINT_RANK_INFO__MODE__UNKNOWN", 0 },
+  { "INCREMENTAL", "MGMT__POOL_REINT_RANK_INFO__MODE__INCREMENTAL", 1 },
+  { "INCR_PARTIAL_FULL", "MGMT__POOL_REINT_RANK_INFO__MODE__INCR_PARTIAL_FULL", 2 },
+  { "FULL", "MGMT__POOL_REINT_RANK_INFO__MODE__FULL", 3 },
+  { "NOT_APPLICABLE", "MGMT__POOL_REINT_RANK_INFO__MODE__NOT_APPLICABLE", 4 },
+  { "SKIPPED", "MGMT__POOL_REINT_RANK_INFO__MODE__SKIPPED", 5 },
+};
+static const ProtobufCIntRange mgmt__pool_reint_rank_info__mode__value_ranges[] = {
+{0, 0},{0, 6}
+};
+static const ProtobufCEnumValueIndex mgmt__pool_reint_rank_info__mode__enum_values_by_name[6] =
+{
+  { "FULL", 3 },
+  { "INCREMENTAL", 1 },
+  { "INCR_PARTIAL_FULL", 2 },
+  { "NOT_APPLICABLE", 4 },
+  { "SKIPPED", 5 },
+  { "UNKNOWN", 0 },
+};
+const ProtobufCEnumDescriptor mgmt__pool_reint_rank_info__mode__descriptor =
+{
+  PROTOBUF_C__ENUM_DESCRIPTOR_MAGIC,
+  "mgmt.PoolReintRankInfo.Mode",
+  "Mode",
+  "Mgmt__PoolReintRankInfo__Mode",
+  "mgmt",
+  6,
+  mgmt__pool_reint_rank_info__mode__enum_values_by_number,
+  6,
+  mgmt__pool_reint_rank_info__mode__enum_values_by_name,
+  1,
+  mgmt__pool_reint_rank_info__mode__value_ranges,
+  NULL,NULL,NULL,NULL   /* reserved[1234] */
+};
+static const ProtobufCEnumValue mgmt__pool_reint_rank_info__reason__enum_values_by_number[9] =
+{
+  { "NONE", "MGMT__POOL_REINT_RANK_INFO__REASON__NONE", 0 },
+  { "SATISFIED", "MGMT__POOL_REINT_RANK_INFO__REASON__SATISFIED", 1 },
+  { "NO_WINDOW", "MGMT__POOL_REINT_RANK_INFO__REASON__NO_WINDOW", 2 },
+  { "NOT_TOP_WINDOW", "MGMT__POOL_REINT_RANK_INFO__REASON__NOT_TOP_WINDOW", 3 },
+  { "ALIGNED_NOT_ALL", "MGMT__POOL_REINT_RANK_INFO__REASON__ALIGNED_NOT_ALL", 4 },
+  { "NOT_ALIGNED", "MGMT__POOL_REINT_RANK_INFO__REASON__NOT_ALIGNED", 5 },
+  { "RECORD_UNREADABLE", "MGMT__POOL_REINT_RANK_INFO__REASON__RECORD_UNREADABLE", 6 },
+  { "POOL_CONFIG", "MGMT__POOL_REINT_RANK_INFO__REASON__POOL_CONFIG", 7 },
+  { "POOL_NOT_UPGRADED", "MGMT__POOL_REINT_RANK_INFO__REASON__POOL_NOT_UPGRADED", 8 },
+};
+static const ProtobufCIntRange mgmt__pool_reint_rank_info__reason__value_ranges[] = {
+{0, 0},{0, 9}
+};
+static const ProtobufCEnumValueIndex mgmt__pool_reint_rank_info__reason__enum_values_by_name[9] =
+{
+  { "ALIGNED_NOT_ALL", 4 },
+  { "NONE", 0 },
+  { "NOT_ALIGNED", 5 },
+  { "NOT_TOP_WINDOW", 3 },
+  { "NO_WINDOW", 2 },
+  { "POOL_CONFIG", 7 },
+  { "POOL_NOT_UPGRADED", 8 },
+  { "RECORD_UNREADABLE", 6 },
+  { "SATISFIED", 1 },
+};
+const ProtobufCEnumDescriptor mgmt__pool_reint_rank_info__reason__descriptor =
+{
+  PROTOBUF_C__ENUM_DESCRIPTOR_MAGIC,
+  "mgmt.PoolReintRankInfo.Reason",
+  "Reason",
+  "Mgmt__PoolReintRankInfo__Reason",
+  "mgmt",
+  9,
+  mgmt__pool_reint_rank_info__reason__enum_values_by_number,
+  9,
+  mgmt__pool_reint_rank_info__reason__enum_values_by_name,
+  1,
+  mgmt__pool_reint_rank_info__reason__value_ranges,
+  NULL,NULL,NULL,NULL   /* reserved[1234] */
+};
+static const ProtobufCFieldDescriptor mgmt__pool_reint_rank_info__field_descriptors[3] =
+{
+  {
+    "rank",
+    1,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_UINT32,
+    0,   /* quantifier_offset */
+    offsetof(Mgmt__PoolReintRankInfo, rank),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "mode",
+    2,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_ENUM,
+    0,   /* quantifier_offset */
+    offsetof(Mgmt__PoolReintRankInfo, mode),
+    &mgmt__pool_reint_rank_info__mode__descriptor,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "reason",
+    3,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_ENUM,
+    0,   /* quantifier_offset */
+    offsetof(Mgmt__PoolReintRankInfo, reason),
+    &mgmt__pool_reint_rank_info__reason__descriptor,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+};
+static const unsigned mgmt__pool_reint_rank_info__field_indices_by_name[] = {
+  1,   /* field[1] = mode */
+  0,   /* field[0] = rank */
+  2,   /* field[2] = reason */
+};
+static const ProtobufCIntRange mgmt__pool_reint_rank_info__number_ranges[1 + 1] =
+{
+  { 1, 0 },
+  { 0, 3 }
+};
+const ProtobufCMessageDescriptor mgmt__pool_reint_rank_info__descriptor =
+{
+  PROTOBUF_C__MESSAGE_DESCRIPTOR_MAGIC,
+  "mgmt.PoolReintRankInfo",
+  "PoolReintRankInfo",
+  "Mgmt__PoolReintRankInfo",
+  "mgmt",
+  sizeof(Mgmt__PoolReintRankInfo),
+  3,
+  mgmt__pool_reint_rank_info__field_descriptors,
+  mgmt__pool_reint_rank_info__field_indices_by_name,
+  1,  mgmt__pool_reint_rank_info__number_ranges,
+  (ProtobufCMessageInit) mgmt__pool_reint_rank_info__init,
+  NULL,NULL,NULL    /* reserved[123] */
+};
+static const ProtobufCEnumValue mgmt__pool_reint_resp__rebuild__enum_values_by_number[3] =
+{
+  { "UNKNOWN", "MGMT__POOL_REINT_RESP__REBUILD__UNKNOWN", 0 },
+  { "SCHEDULED", "MGMT__POOL_REINT_RESP__REBUILD__SCHEDULED", 1 },
+  { "NOT_SCHEDULED", "MGMT__POOL_REINT_RESP__REBUILD__NOT_SCHEDULED", 2 },
+};
+static const ProtobufCIntRange mgmt__pool_reint_resp__rebuild__value_ranges[] = {
+{0, 0},{0, 3}
+};
+static const ProtobufCEnumValueIndex mgmt__pool_reint_resp__rebuild__enum_values_by_name[3] =
+{
+  { "NOT_SCHEDULED", 2 },
+  { "SCHEDULED", 1 },
+  { "UNKNOWN", 0 },
+};
+const ProtobufCEnumDescriptor mgmt__pool_reint_resp__rebuild__descriptor =
+{
+  PROTOBUF_C__ENUM_DESCRIPTOR_MAGIC,
+  "mgmt.PoolReintResp.Rebuild",
+  "Rebuild",
+  "Mgmt__PoolReintResp__Rebuild",
+  "mgmt",
+  3,
+  mgmt__pool_reint_resp__rebuild__enum_values_by_number,
+  3,
+  mgmt__pool_reint_resp__rebuild__enum_values_by_name,
+  1,
+  mgmt__pool_reint_resp__rebuild__value_ranges,
+  NULL,NULL,NULL,NULL   /* reserved[1234] */
+};
+static const ProtobufCFieldDescriptor mgmt__pool_reint_resp__field_descriptors[5] =
 {
   {
     "status",
@@ -3529,15 +3746,54 @@ static const ProtobufCFieldDescriptor mgmt__pool_reint_resp__field_descriptors[2
     0 | PROTOBUF_C_FIELD_FLAG_PACKED,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "preparing_ranks",
+    3,
+    PROTOBUF_C_LABEL_REPEATED,
+    PROTOBUF_C_TYPE_UINT32,
+    offsetof(Mgmt__PoolReintResp, n_preparing_ranks),
+    offsetof(Mgmt__PoolReintResp, preparing_ranks),
+    NULL,
+    NULL,
+    0 | PROTOBUF_C_FIELD_FLAG_PACKED,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "rank_info",
+    4,
+    PROTOBUF_C_LABEL_REPEATED,
+    PROTOBUF_C_TYPE_MESSAGE,
+    offsetof(Mgmt__PoolReintResp, n_rank_info),
+    offsetof(Mgmt__PoolReintResp, rank_info),
+    &mgmt__pool_reint_rank_info__descriptor,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "rebuild",
+    5,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_ENUM,
+    0,   /* quantifier_offset */
+    offsetof(Mgmt__PoolReintResp, rebuild),
+    &mgmt__pool_reint_resp__rebuild__descriptor,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned mgmt__pool_reint_resp__field_indices_by_name[] = {
   1,   /* field[1] = failed_ranks */
+  2,   /* field[2] = preparing_ranks */
+  3,   /* field[3] = rank_info */
+  4,   /* field[4] = rebuild */
   0,   /* field[0] = status */
 };
 static const ProtobufCIntRange mgmt__pool_reint_resp__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 2 }
+  { 0, 5 }
 };
 const ProtobufCMessageDescriptor mgmt__pool_reint_resp__descriptor =
 {
@@ -3547,7 +3803,7 @@ const ProtobufCMessageDescriptor mgmt__pool_reint_resp__descriptor =
   "Mgmt__PoolReintResp",
   "mgmt",
   sizeof(Mgmt__PoolReintResp),
-  2,
+  5,
   mgmt__pool_reint_resp__field_descriptors,
   mgmt__pool_reint_resp__field_indices_by_name,
   1,  mgmt__pool_reint_resp__number_ranges,
