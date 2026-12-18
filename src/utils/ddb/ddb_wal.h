@@ -31,7 +31,7 @@ struct ddb_ctx;
  *				through ctx).
  * @retval -DER_NO_SERVICE	VOS failed to initialize. Only the DAOS log tells why: the caller
  *				must report it.
- * @retval -DER_NOTSUPPORTED	The DB path is not configured in MD-on-SSD mode: no WAL to open.
+ * @retval -DER_NOTAPPLICABLE	The DB path is not configured in MD-on-SSD mode: no WAL to open.
  * @retval -DER_NONEXIST	The system DB has no meta/WAL blob for the pool/target.
  * @retval -DER_UNINIT		The meta or WAL header has a bad magic.
  * @retval -DER_DF_INCOMPT	The meta or WAL header has an unsupported version.

@@ -73,8 +73,20 @@ test_cluster() {
         $(cat ci/functional/test_main_prep_node.sh)"
 }
 
-clush -B -S -o '-i ci_key' -l root -w "${first_node}" \
-    "NODELIST=${NODELIST} $(cat ci/functional/setup_nfs.sh)"
+for attempt in 1 2 3; do
+    if clush -B -S -o '-i ci_key' -l root -w "${first_node}" \
+        "NODELIST=${NODELIST} $(cat ci/functional/setup_nfs.sh)"; then
+        break
+    else
+        rc=$?
+    fi
+    if [ "$attempt" -eq 3 ]; then
+        echo "ERROR: NFS setup failed after $attempt attempts (exit code: $rc)" >&2
+        exit "$rc"
+    fi
+    echo "NFS setup attempt $attempt failed (exit code: $rc), retrying in 5s..."
+    sleep 5
+done
 
 if ! test_cluster; then
     # Sometimes a cluster reboot will fix the issue so try it once.

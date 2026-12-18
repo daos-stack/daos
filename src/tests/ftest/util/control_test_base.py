@@ -82,40 +82,59 @@ class ControlTestBase(TestWithServers):
                 return member["state"].lower()
         raise CommandFailure("No member state returned from dmg system query")
 
-    def exclude_rank_and_wait_restart(self, rank, timeout=30):
-        """Exclude a rank and wait for it to self-terminate and potentially restart.
+    def get_freezable_ranks(self):
+        """Get the ranks whose engine can be frozen without blocking the management service.
+
+        The management service sends dRPC requests in engine index order, so skipping the
+        first engine avoids a test hang.
+
+        Raises:
+            AssertionError: if no host has a second engine
+
+        Returns:
+            list: the ranks served by an engine other than the first on its host
+        """
+        engines = self.server_managers[0].get_rank_engines()
+        ranks = [rank for rank, (_, index) in engines.items() if index != 0]
+        if not ranks:
+            raise AssertionError("Test requires at least 2 engines per host")
+        return ranks
+
+    def freeze_ranks_until_excluded(self, ranks):
+        """Freeze ranks until SWIM declares them dead, then thaw them.
+
+        A frozen engine is excluded by its peers. Once thawed it learns of the exclusion from
+        them and terminates itself.
 
         Args:
-            rank (int): Rank to exclude
+            ranks (list): Ranks to freeze
+        """
+        manager = self.server_managers[0]
+        engines = manager.get_rank_engines()
+        self.log_step(f"Freezing ranks {ranks} until they are excluded")
+        start_time = time.time()
+        try:
+            manager.signal_ranks(ranks, "STOP", engines)
+            failed_ranks = manager.check_rank_state(
+                ranks=ranks, valid_states=["excluded"], max_checks=60)
+        finally:
+            self.log.info("Ranks %s frozen for %.1fs", ranks, time.time() - start_time)
+            self.log_step(f"Thawing ranks {ranks}")
+            manager.signal_ranks(ranks, "CONT", engines)
+        if failed_ranks:
+            self.fail(f"Ranks {failed_ranks} were not excluded while frozen")
+
+    def freeze_rank_and_wait_restart(self, rank, timeout=30):
+        """Freeze a rank until it is excluded and wait for it to potentially restart.
+
+        Args:
+            rank (int): Rank to freeze
             timeout (int): Maximum seconds to wait for restart
 
         Returns:
             tuple: (restarted, final_state) - whether rank restarted and its final state
         """
-        self.log_step(f"Excluding rank {rank}")
-        self.dmg.system_exclude(ranks=[rank], rank_hosts=None)
-
-        # Wait for rank to self-terminate (should go to AdminExcluded state)
-        self.log_step(f"Waiting for rank {rank} to self-terminate")
-        time.sleep(2)
-
-        # Check if rank is adminexcluded
-        failed_ranks = self.server_managers[0].check_rank_state(
-            ranks=[rank], valid_states=["adminexcluded"], max_checks=10)
-        if failed_ranks:
-            self.fail(f"Rank {rank} did not reach AdminExcluded state after exclusion")
-
-        # After triggering rank exclusion with dmg system exclude, clear
-        # AdminExcluded state so rank can join on auto-restart. This enables
-        # mimic of rank exclusion via SWIM inactivity detection.
-        self.log_step(f"Clearing AdminExcluded state for rank {rank}")
-        self.dmg.system_clear_exclude(ranks=[rank], rank_hosts=None)
-
-        # Check if rank is excluded
-        failed_ranks = self.server_managers[0].check_rank_state(
-            ranks=[rank], valid_states=["excluded"], max_checks=10)
-        if failed_ranks:
-            self.fail(f"Rank {rank} did not reach Excluded state after clear-excluded")
+        self.freeze_ranks_until_excluded([rank])
 
         # Wait for automatic restart (rank should go to Joined state)
         self.log_step(f"Waiting for rank {rank} to automatically restart")
