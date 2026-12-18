@@ -347,6 +347,10 @@ class YamlUpdater():
             key (str): test yaml entry key
             replacement (list): available values to use as replacements for the test yaml entries
         """
+        # A single unique placeholder is stored as a string instead of a list
+        if not isinstance(placeholder_data[key], list):
+            placeholder_data[key] = [placeholder_data[key]]
+
         for placeholder in placeholder_data[key]:
             bdev_key = f"\"{placeholder}\""
             if bdev_key in replacements:
