@@ -5,7 +5,6 @@
 """
 
 import os
-import re
 
 from exception_utils import CommandFailure
 from ior_test_base import IorTestBase
@@ -14,95 +13,88 @@ from util.network_utils import SUPPORTED_PROVIDERS, get_common_provider
 
 class ChangeFabricProvider(IorTestBase):
     """
-    Test class Description:
-        Test class for changing the fabric provider without reformatting the storage feature
+    Test class for changing the fabric provider without reformatting storage feature
 
     :avocado: recursive
     """
 
-    def _scan_control_log_for_uri(self, provider):
-        """Scan DAOS control logs for lines with URI and the input provider.
+    def _get_ras_event_count(self, provider):
+        """Scan DAOS control logs for RAS event triggered by a provider change.
+        There should be one event for each engine for each RAS event.
 
         Args:
-            provider (str): the provider to search for in the control files
+            provider (str): the provider to search for in control logs
 
         Returns:
-            line_count(int): number of lines that contain URI and provider
+            int: number of RAS events due to provider change
         """
 
-        self.log_step("Scanning DAOS control logs for URI lines")
+        self.log_step("Scanning DAOS control logs for RAS events from changing fabric provider")
 
-        line_count = 0
+        count = 0
         txt = f"URI to {provider}".replace('+', '\\+')
         result = self.server_managers[0].search_control_logs(txt)
         for data in result.output:
             if data.stdout:
                 for _ in data.stdout:
-                    line_count += 1
+                    count += 1
             else:
-                self.log.info("No URI lines found")
+                self.log.info("No RAS event found")
 
-        return line_count
+        return count
 
-    def _parse_attachinfo(self, provider):
-        """Parse the output of the dump_attachinfo() method and count the number of
-        clients and engines using the specified provider.
+    def _get_engines_using_provider_count(self, provider):
+        """Parse the output of 'dmg system query' and count the number of
+        engines using the specified provider.
 
         Args:
-            provider (str): provider name to search for in the output
+            provider (str): provider name to search for in 'dmg system query' output
 
         Returns:
-            tuple: number of clients (int) and number of engines (int) using provider
-
+            int: number of engines using input provider
         """
-        num_clients = 0
-        num_engines = 0
-        attachinfo_output = self.agent_managers[0].dump_attachinfo()
+        count = 0
+        system_query = self.server_managers[0].dmg.system_query()
 
-        # Every DAOS client should have one line with "client:provider"
-        for line in attachinfo_output.joined_stdout.splitlines():
-            if "client:provider:" in line:
-                num_clients += 1
-            # Every client will have a list of engines and what provider they are using
-            # Check this for one client
-            # The lines look like: rank provider://<ip address>
-            elif re.match(r"^\d+\s+\S+://", line) and provider in line and num_clients == 1:
-                num_engines += 1
+        for member in system_query["response"]["members"]:
+            # member['fabric_uri'] looks like ofi+tcp://192.168.64.9:31317
+            if provider == member['fabric_uri'].split(':')[0]:
+                count += 1
 
-        return num_clients, num_engines
+        return count
 
     def _get_new_provider(self, current_provider):
         """Get a supported provider that differs from the active provider.
 
         Args:
-            current_provider (str): currently configured provider
+            current_provider (str): configured provider
 
         Returns:
-            str: selected alternative provider or None if not found
+            str: selected alternative provider or None if none found
         """
         # Get all supported providers for the interface in use
-        self.log_step("Choose a new common provider")
+        self.log_step("Choose a new provider")
 
         first_interface = self.test_env.interface.split(",", maxsplit=1)[0]
-        common_providers = get_common_provider(
+        providers = get_common_provider(
             self.log, self.host_info.all_hosts, first_interface)
 
         # Find a different provider than the input provider
         alternate_providers = (
             set(SUPPORTED_PROVIDERS)
-            .intersection(common_providers)
+            .intersection(providers)
             .difference(set([current_provider]))
         )
 
         if not alternate_providers:
-            self.fail(f"No alternative provider found; available: {common_providers}, "
+            self.fail(f"No alternative provider found; available: {providers}, "
                       f"current: {current_provider}")
 
         # Return a random provider
         return self.random.choice(list(alternate_providers))
 
     def _update_server_yaml(self, provider):
-        """Update the server yaml provider and write the updated yaml file.
+        """Update the provider in the server yaml file.
 
         Args:
             provider (str): provider to set in server yaml
@@ -115,7 +107,7 @@ class ChangeFabricProvider(IorTestBase):
         self.server_managers[0].manager.job.create_yaml_file(yaml_data=generated_yaml)
 
     def _restart_servers_and_agents(self, provider):
-        """Restart servers and agents after a provider config change.
+        """Restart servers and agents.
 
         Args:
             provider (str): provider label for log messages
@@ -164,7 +156,6 @@ class ChangeFabricProvider(IorTestBase):
         """
 
         Test Description:
-            Test # 1 from the Changing Fabric Provider test plan
             Verify that the fabric provider can be changed without
             reformatting the storage by reading from an existing
             file after the fabric provider is changed.
@@ -183,13 +174,13 @@ class ChangeFabricProvider(IorTestBase):
         original_provider = self.server_managers[0].manager.job.yaml.get_value('provider')
         new_provider = self._get_new_provider(original_provider)
 
-        self.log.info("Original provider: %s, New provider: %s", original_provider, new_provider)
+        self.log.info("Change provider from %s to %s", original_provider, new_provider)
 
         # Write to a file using IOR
         self._ior_write(intercept, original_provider)
 
-        # Stop all DAOS engines and agent processes
-        self.log_step("Stop all DAOS engines and agents")
+        # Stop the DAOS system and all agents
+        self.log_step("Stop the DAOS system and all agents")
         self.server_managers[0].dmg.system_stop(force=True)
         self.stop_agents()
 
@@ -199,26 +190,23 @@ class ChangeFabricProvider(IorTestBase):
         # Restart the DAOS servers and agents with the new config.
         self._restart_servers_and_agents(new_provider)
 
-        # Look for the new provider in the agent dump_attachinfo output
-        self.log_step("Verify servers and clients are using the new provider")
+        # Look for the new provider in the 'dmg system query' output
+        self.log_step("Verify all engines are using the new provider")
 
-        clients_using_provider, engines_using_provider = self._parse_attachinfo(new_provider)
+        engines_using_provider = self._get_engines_using_provider_count(new_provider)
 
-        if clients_using_provider != len(self.agent_managers[0].hosts):
-            self.fail(f"Some DAOS clients not using provider {new_provider}: "
-                      f"want {len(self.agent_managers[0].hosts)} found {clients_using_provider}")
         if engines_using_provider != self.server_managers[0].engines:
             self.fail(f"Some DAOS engines not using provider {new_provider}: "
                       f"want {self.server_managers[0].engines} found {engines_using_provider}")
 
-        self.log.info("All DAOS engines and clients using provider %s", new_provider)
+        self.log.info("All DAOS engines are using provider %s", new_provider)
 
-        # Check provider in DAOS control log
-        line_count = self._scan_control_log_for_uri(new_provider)
-        if self.server_managers[0].engines != line_count:
-            self.fail(f"Only {line_count} DAOS server using provider {new_provider}")
+        # Check changing provider caused a RAS event
+        event_count = self._get_ras_event_count(new_provider)
+        if self.server_managers[0].engines != event_count:
+            self.fail(f"Only {event_count} RAS events found for provider change.")
 
-        self.log.info("Provider change registered in DAOS control log for all engines.")
+        self.log.info("Provider change triggered a RAS event for all DAOS engines.")
 
         # Read file with IOR to verify system works with new provider
         self._ior_read(intercept, new_provider, ior_read_flags)
@@ -227,7 +215,6 @@ class ChangeFabricProvider(IorTestBase):
         """
 
         Test Description:
-            Test # 3 from the Changing Fabric Provider test plan
             Verify fabric provider change without storage reformat
             and revert back to the original provider.
 
@@ -245,13 +232,13 @@ class ChangeFabricProvider(IorTestBase):
         original_provider = self.server_managers[0].manager.job.yaml.get_value('provider')
         new_provider = self._get_new_provider(original_provider)
 
-        self.log.info("Original provider: %s, New provider: %s", original_provider, new_provider)
+        self.log.info("Change provider from %s to %s", original_provider, new_provider)
 
         # Write to a file using IOR with the original provider
         self._ior_write(intercept, original_provider)
 
-        # Stop all DAOS engines and agent processes
-        self.log_step("Stop all DAOS engines and agents")
+        # Stop the DAOS system and all agents
+        self.log_step("Stop the DAOS system and all agents")
         self.server_managers[0].dmg.system_stop(force=True)
         self.stop_agents()
 
@@ -261,26 +248,23 @@ class ChangeFabricProvider(IorTestBase):
         # Restart the DAOS servers and agents with the new config.
         self._restart_servers_and_agents(new_provider)
 
-        # Look for the new provider in the agent dump_attachinfo output
-        self.log_step(f"Verify servers and clients are using the new provider {new_provider}")
+        # Look for the new provider in the 'dmg system query' output
+        self.log_step(f"Verify all DAOS engines are using the new provider {new_provider}")
 
-        clients_using_provider, engines_using_provider = self._parse_attachinfo(new_provider)
+        engines_using_provider = self._get_engines_using_provider_count(new_provider)
 
-        if clients_using_provider != len(self.agent_managers[0].hosts):
-            self.fail(f"Some DAOS clients not using provider {new_provider}: "
-                      f"want {len(self.agent_managers[0].hosts)} found {clients_using_provider}")
         if engines_using_provider != self.server_managers[0].engines:
             self.fail(f"Some DAOS engines not using provider {new_provider}: "
                       f"want {self.server_managers[0].engines} found {engines_using_provider}")
 
-        self.log.info("All DAOS engines and clients using provider %s", new_provider)
+        self.log.info("All DAOS engines using provider %s", new_provider)
 
-        # Check provider in DAOS control log
-        line_count = self._scan_control_log_for_uri(new_provider)
-        if self.server_managers[0].engines != line_count:
-            self.fail(f"Only {line_count} DAOS server using provider {new_provider}")
+        # Check for change provider triggered RAS event
+        event_count = self._get_ras_event_count(new_provider)
+        if self.server_managers[0].engines != event_count:
+            self.fail(f"Only {event_count} RAS events found for first provider change.")
 
-        self.log.info("Provider change registered in DAOS control log for all engines.")
+        self.log.info("Provider change RAS event in DAOS control log for all engines.")
 
         # Read file with IOR to verify system works with new provider
         self._ior_read(intercept, new_provider, ior_read_flags)
@@ -288,7 +272,7 @@ class ChangeFabricProvider(IorTestBase):
         # Change the provider back to the original and verify the switch back works
         self.log_step(f"Restoring original provider: {original_provider}")
 
-        # Stop engines and agents again
+        # Stop DAOS system and all agents again
         self.server_managers[0].dmg.system_stop(force=True)
         self.stop_agents()
 
@@ -298,26 +282,24 @@ class ChangeFabricProvider(IorTestBase):
         # Restart the DAOS servers and agents with the new config.
         self._restart_servers_and_agents(original_provider)
 
-        # Look for the original provider in the agent dump_attachinfo output
-        self.log_step("Verify servers and clients are using the original provider")
+        # Look for the original provider in the 'dmg system query' output
+        self.log_step("Verify servers are using the original provider")
 
-        clients_using_provider, engines_using_provider = self._parse_attachinfo(original_provider)
+        engines_using_provider = self._get_engines_using_provider_count(original_provider)
 
-        if clients_using_provider != len(self.agent_managers[0].hosts):
-            self.fail(f"Some DAOS clients not using provider {original_provider}: "
-                      f"want {len(self.agent_managers[0].hosts)} found {clients_using_provider}")
         if engines_using_provider != self.server_managers[0].engines:
             self.fail(f"Some DAOS engines not using provider {original_provider}: "
                       f"want {self.server_managers[0].engines} found {engines_using_provider}")
 
-        self.log.info("All DAOS engines and clients using provider %s", original_provider)
+        self.log.info("All DAOS engines using provider %s", original_provider)
 
-        # Check provider in DAOS control log. There should be 2 * number of engines
-        line_count = self._scan_control_log_for_uri(original_provider)
-        if line_count != 2 * self.server_managers[0].engines:
-            self.fail(f"Some DAOS servers not using provider {original_provider}")
+        # Check for change provider RAS event in DAOS control log.
+        # There should be 2 * number of engines for both provider changes
+        event_count = self._get_ras_event_count(original_provider)
+        if event_count != 2 * self.server_managers[0].engines:
+            self.fail(f"Only {event_count} RAS events found for both provider changes.")
 
-        self.log.info("Provider change registered in DAOS control log for all engines.")
+        self.log.info("Provider change RAS events in DAOS control log for all engines.")
 
         # Read file with IOR to verify system works with original provider
         self._ior_read(intercept, original_provider, ior_read_flags)
