@@ -1,0 +1,32 @@
+launch:
+  !filter-only : /run/pool/md_on_ssd_p2    # yamllint disable-line rule:colons
+
+hosts:
+  test_servers: 3
+  test_clients: 1
+
+timeout: 1200
+
+server_config:
+  name: daos_server
+  engines_per_host: 2
+  engines:
+    0:
+      targets: 2
+      pinned_numa_node: 0
+      nr_xs_helpers: 1
+      log_file: daos_server0.log
+      storage: auto
+    1:
+      targets: 2
+      pinned_numa_node: 1
+      nr_xs_helpers: 1
+      log_file: daos_server1.log
+      storage: auto
+
+pool: !mux
+  md_on_ssd_p2:
+    # Keep each target's metadata blob above the 128 MiB minimum.
+    size: 50G
+    mem_ratio: 25
+  properties: data_thresh:4096
