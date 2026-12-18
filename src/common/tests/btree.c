@@ -1178,6 +1178,102 @@ test__dbtree_check_inplace(void **state)
 	assert_int_equal(rc, 0);
 }
 
+typedef void (*iterate_cb_t)(daos_handle_t toh, d_iov_t *key, d_iov_t *value);
+
+static int
+iterate(daos_handle_t toh, d_iov_t *key, d_iov_t *value, iterate_cb_t callback)
+{
+	daos_handle_t ih;
+	int           rc;
+
+	D_ASSERT(key != NULL);
+	D_ASSERT(value != NULL);
+
+	rc = dbtree_iter_prepare(toh, 0, &ih);
+	if (rc != 0) {
+		return rc;
+	}
+
+	rc = dbtree_iter_probe(ih, BTR_PROBE_FIRST, DAOS_INTENT_CHECK, NULL, NULL);
+	if (rc != 0) {
+		if (rc == -DER_NONEXIST) {
+			rc = DER_SUCCESS;
+		}
+		goto exit_finish;
+	}
+
+	do {
+		rc = dbtree_iter_fetch(ih, key, value, NULL);
+		if (rc != 0) {
+			break;
+		}
+		callback(toh, key, value);
+		rc = dbtree_iter_next(ih);
+		if (rc == -DER_NONEXIST) {
+			rc = DER_SUCCESS;
+			break;
+		}
+	} while (rc == 0);
+
+exit_finish:
+	(void)dbtree_iter_finish(ih);
+	return rc;
+}
+
+static void
+callback(daos_handle_t toh, d_iov_t *key_iov, d_iov_t *val_iov)
+{
+	uint64_t    key;
+	char        val[] = "abba";
+	static bool added = false;
+	int         rc;
+
+	if (added) {
+		return;
+	}
+
+	/** add a few more - increasing the number of nodes (consider the order of the tree) */
+	d_iov_set(key_iov, &key, sizeof(key));
+	d_iov_set(val_iov, val, strlen(val) + 1);
+
+	for (key = 1; key < 4 * 2; key += 2) {
+		rc = dbtree_update(toh, key_iov, val_iov);
+		assert_int_equal(rc, 0);
+	}
+
+	added = true;
+}
+
+static void
+test__dbtree_iter__xxx(void **state)
+{
+	daos_handle_t toh;
+	d_iov_t       key_iov;
+	d_iov_t       val_iov;
+	uint64_t      key;
+	char          val[] = "abba";
+	int           rc;
+
+	/** open */
+	rc = dbtree_open_inplace(ik_root, ik_uma, &toh);
+	assert_int_equal(rc, 0);
+
+	/** populate */
+	d_iov_set(&key_iov, &key, sizeof(key));
+	d_iov_set(&val_iov, val, strlen(val) + 1);
+
+	for (key = 0; key < 4 * 2; key += 2) {
+		rc = dbtree_update(toh, &key_iov, &val_iov);
+		assert_int_equal(rc, 0);
+	}
+
+	iterate(toh, &key_iov, &val_iov, callback);
+
+	/** close */
+	rc = dbtree_close(toh);
+	assert_int_equal(rc, 0);
+}
+
 #define TEST(ID, FUNC, DESC, STATE)                                                                \
 	{"BTREE_" #ID ": " #FUNC " - " DESC, FUNC, setup, teardown, (void *)(STATE)}
 
@@ -1192,6 +1288,7 @@ run_btree_tests()
 		 CHECK_ORDER + 1),
 	    TEST(104, test__dbtree_check_inplace, "(3x order) gt #values gt (2x order)",
 		 2 * CHECK_ORDER + 1),
+	    TEST(105, test__dbtree_iter__xxx, "insert to a tree while iterating", NULL),
 	};
 
 	return cmocka_run_group_tests_name("Btree tests", btree_test, group_setup, group_teardown);
