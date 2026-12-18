@@ -14,8 +14,8 @@ from run_utils import run_local
 # DAOS_FAIL_ALWAYS, see src/include/daos/common.h.
 DAOS_FAIL_ONCE = 0x1000000
 DAOS_FAIL_ALWAYS = 0x4000000
-DAOS_POOL_RECOV_CONT_FAIL = 0x10000 | 0xac
-DAOS_MGMT_TGT_CREATE_FAIL = 0x10000 | 0xad
+DAOS_POOL_RECOV_CONT_FAIL = 0x10000 | 0xad
+DAOS_MGMT_TGT_CREATE_FAIL = 0x10000 | 0xae
 
 
 class PoolReintMultiRanks(TestWithServers):
