@@ -106,6 +106,7 @@ struct dss_xstream {
 	int			dx_tgt_id;
 	/* CART context id, invalid (-1) for the offload XS w/o CART context */
 	int			dx_ctx_id;
+	crt_context_t           dx_sec_ctx;
 	/* Cart progress timeout in micro-seconds */
 	unsigned int		dx_timeout;
 	bool			dx_main_xs;	/* true for main XS */

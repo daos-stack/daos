@@ -193,16 +193,6 @@ int
 crt_context_create_secondary(crt_context_t *crt_ctx, int idx);
 
 /**
- * Check whether specified context is primary or secondary.
- *
- * \param[in] crt_ctx        CRT transport context
- *
- * \return                   true if primary, false otherwise
- */
-bool
-crt_context_is_primary(crt_context_t crt_ctx);
-
-/**
  * Set the timeout value for all RPC requests created on the specified context.
  * Setting the timeout after crt_req_create() call will not affect already
  * created rpcs.
@@ -549,18 +539,6 @@ crt_req_get(crt_rpc_t *rpc)
  */
 int
 crt_req_src_rank_get(crt_rpc_t *req, d_rank_t *rank);
-
-/**
- * Return whether originator runs from a primary provider or not
- *
- * \param[in] req              Pointer to RPC request
- * \param[out] result          Returned result
- *
- * \return                     DER_SUCCESS on success or error
- *                             on failure
- */
-int
-crt_req_src_provider_is_primary(crt_rpc_t *req, bool *result);
 
 /**
  * Return destination rank

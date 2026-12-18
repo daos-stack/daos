@@ -718,6 +718,8 @@ tse_sched_t *dsc_scheduler(void);
 d_rank_t dss_self_rank(void);
 
 unsigned int dss_ctx_nr_get(void);
+crt_context_t
+dss_get_secondary_ctx(void);
 
 /* Cache for container root */
 struct tree_cache_root {

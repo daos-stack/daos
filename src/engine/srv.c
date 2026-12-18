@@ -217,6 +217,21 @@ dss_get_xstream(int stream_id)
 	return xstream_data.xd_xs_ptrs[stream_id];
 }
 
+crt_context_t
+dss_get_secondary_ctx(void)
+{
+	struct dss_xstream *dx;
+	int                 tgt   = dss_get_module_info()->dmi_tgt_id;
+	unsigned int        first = DSS_XS_NR_TOTAL - dss_sec_xs_nr;
+
+	if (dss_sec_xs_nr == 0)
+		return NULL;
+
+	/* Spread forwarded bulks across secondary streams; SYS0 uses the first. */
+	dx = dss_get_xstream(first + (tgt < 0 ? 0 : tgt % dss_sec_xs_nr));
+	return dx == NULL ? NULL : dx->dx_sec_ctx;
+}
+
 /**
  * sleep milliseconds, then being rescheduled.
  *
@@ -347,6 +362,9 @@ secondary_rpc_hdlr(crt_context_t *ctx, void *hdlr_arg, void (*real_rpc_hdlr)(voi
 	int                 xs_id, rc;
 
 	D_DEBUG(DB_TRACE, "Received secondary RPC, opc: %#x\n", rpc->cr_opc);
+
+	if (sched_xstream_stopping())
+		return -DER_SHUTDOWN;
 
 	rc = crt_req_dst_tag_get(rpc, &tag);
 	if (rc) {
@@ -566,7 +584,8 @@ dss_srv_handler(void *arg)
 			D_ERROR("Failed to get secondary context ID: rc " DF_RC "\n", DP_RC(rc));
 			goto crt_destroy;
 		}
-		dx->dx_ctx_id = dmi->dmi_ctx_id;
+		dx->dx_ctx_id  = dmi->dmi_ctx_id;
+		dx->dx_sec_ctx = dmi->dmi_ctx;
 	} else if (dx->dx_comm) {
 		/* create private transport context */
 		rc = crt_context_create(&dmi->dmi_ctx);
@@ -1006,10 +1025,10 @@ dss_xstreams_fini(bool force)
 		ABT_future_set(dx->dx_stopping, dx);
 	}
 
-	/** Stop & free progress ULTs */
+	/* VOS ULTs may still need secondary bulk completions while draining. */
 	for (i = 0; i < xstream_data.xd_xs_nr; i++) {
 		dx = xstream_data.xd_xs_ptrs[i];
-		if (dx == NULL)
+		if (dx == NULL || dx->dx_sec_ctx != NULL)
 			continue;
 		ABT_future_set(dx->dx_shutdown, dx);
 	}
@@ -1017,6 +1036,9 @@ dss_xstreams_fini(bool force)
 		dx = xstream_data.xd_xs_ptrs[i];
 		if (dx == NULL)
 			continue;
+		/* Secondary streams are last in the xstream array. */
+		if (dx->dx_sec_ctx != NULL)
+			ABT_future_set(dx->dx_shutdown, dx);
 		ABT_thread_join(dx->dx_progress);
 		ABT_thread_free(&dx->dx_progress);
 		ABT_future_free(&dx->dx_shutdown);

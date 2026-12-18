@@ -281,40 +281,14 @@ obj_bulk_args_init(struct obj_bulk_args *args)
 	return 0;
 }
 
-/* Get the original cart context that client intended to send to */
-static void *
-rpc2orig_ctx(crt_rpc_t *rpc, bool *is_primary)
-{
-	int rc;
-
-	/*
-	 * TODO:
-	 * For forwarded RPC (server always uses primary context to create forward RPC),
-	 * we need some new cart API to query if the RPC is originated from a secondary
-	 * client, considering multiple secondary contexts need be supported, the new
-	 * API may need to return context ID as well. Then IO engine will be able to get
-	 * the proper secondary context by 'is_primary' and 'context id'.
-	 */
-	rc = crt_req_src_provider_is_primary(rpc, is_primary);
-	if (rc) {
-		D_ERROR("Failed to query provider info. " DF_RC "\n", DP_RC(rc));
-		*is_primary = true;
-	}
-
-	return rpc->cr_ctx;
-}
-
 static void
-obj_bulk_inflights(struct obj_bulk_args *args, crt_rpc_t *rpc, int val, int rc)
+obj_bulk_inflights(struct obj_bulk_args *args, int val, int rc)
 {
-	bool is_primary;
 	bool last;
 
 	D_ASSERT(val == 1 || val == -1);
-	rpc2orig_ctx(rpc, &is_primary);
-
-	if (!is_primary)
-		ABT_mutex_lock(args->lock);
+	/* A single RPC can have completions on different provider streams. */
+	ABT_mutex_lock(args->lock);
 
 	D_ASSERT(args->bulks_inflight > 0);
 	if (args->result == 0)
@@ -322,8 +296,7 @@ obj_bulk_inflights(struct obj_bulk_args *args, crt_rpc_t *rpc, int val, int rc)
 	args->bulks_inflight += val;
 	last = args->bulks_inflight == 0;
 
-	if (!is_primary)
-		ABT_mutex_unlock(args->lock);
+	ABT_mutex_unlock(args->lock);
 
 	/* Only the last reference may touch args after unlocking. */
 	if (last)
@@ -343,7 +316,7 @@ obj_bulk_comp_cb(const struct crt_bulk_cb_info *cb_info)
 	bulk_desc = cb_info->bci_bulk_desc;
 	rpc = bulk_desc->bd_rpc;
 	arg = (struct obj_bulk_args *)cb_info->bci_arg;
-	obj_bulk_inflights(arg, rpc, -1, cb_info->bci_rc);
+	obj_bulk_inflights(arg, -1, cb_info->bci_rc);
 
 	crt_req_decref(rpc);
 	return cb_info->bci_rc;
@@ -358,19 +331,6 @@ bulk_cp(const struct crt_bulk_cb_info *cb_info)
 	D_ASSERT(bulk_desc->bd_local_hdl != CRT_BULK_NULL);
 	crt_bulk_free(bulk_desc->bd_local_hdl);
 	bulk_desc->bd_local_hdl = CRT_BULK_NULL;
-
-	return obj_bulk_comp_cb(cb_info);
-}
-
-static inline int
-cached_bulk_cp(const struct crt_bulk_cb_info *cb_info)
-{
-	struct crt_bulk_desc *bulk_desc = cb_info->bci_bulk_desc;
-	crt_rpc_t            *rpc       = bulk_desc->bd_rpc;
-	bool                  is_primary;
-
-	rpc2orig_ctx(rpc, &is_primary);
-	D_ASSERT(is_primary);
 
 	return obj_bulk_comp_cb(cb_info);
 }
@@ -414,24 +374,49 @@ obj_bulk_bypass(d_sg_list_t *sgl, crt_bulk_op_t bulk_op)
 	}
 }
 
-/* Get the proper cart context for local bulk handle creation */
-static inline void *
-rpc2bulk_ctx(crt_rpc_t *rpc, bool create)
+/* BIO prepares one cache context for the entire descriptor, primary only. */
+static crt_context_t
+bulk_cache_ctx(crt_rpc_t *rpc, const crt_bulk_t *bulks, size_t nr)
 {
-	void *orig_ctx;
-	bool  is_primary;
+	uint32_t idx;
+	size_t   i;
+	bool     found = false;
 
-	/*
-	 * - When the bulk is on primary provider, return primary cart context;
-	 * - When the bulk is on secondary provider, return secondary cart context
-	 *   if 'create' is true, otherwise, return NULL since we don't use bulk
-	 *   cache for secondary provider now;
-	 */
-	orig_ctx = rpc2orig_ctx(rpc, &is_primary);
-	if (is_primary || create)
-		return orig_ctx;
+	if (bulks == NULL || !crt_context_is_primary(rpc->cr_ctx))
+		return NULL;
+	for (i = 0; i < nr; i++) {
+		if (bulks[i] == CRT_BULK_NULL)
+			continue;
+		if (crt_bulk_get_provider_index(bulks[i], &idx) != 0 || idx != 0)
+			return NULL;
+		found = true;
+	}
+	return found ? rpc->cr_ctx : NULL;
+}
 
-	return NULL;
+static int
+bulk_transfer_ctx(crt_rpc_t *rpc, crt_bulk_t bulk, bool bound, crt_context_t *ctx)
+{
+	uint32_t idx;
+	int      rc;
+
+	rc = crt_bulk_get_provider_index(bulk, &idx);
+	if (rc != 0)
+		return rc;
+	if (idx > 1)
+		return -DER_INVAL;
+	if (crt_context_is_primary(rpc->cr_ctx) == (idx == 0)) {
+		*ctx = rpc->cr_ctx;
+		return 0;
+	}
+
+	/* Only a bound handle carries an address independent of the forwarding RPC. */
+	if (!bound)
+		return -DER_INVAL;
+	*ctx = idx == 0 ? dss_get_module_info()->dmi_ctx : dss_get_secondary_ctx();
+	if (*ctx == NULL || crt_context_is_primary(*ctx) != (idx == 0))
+		return -DER_UNREACH;
+	return 0;
 }
 
 #define MAX_BULK_IOVS	1024
@@ -446,6 +431,7 @@ bulk_transfer_sgl(daos_handle_t ioh, crt_rpc_t *rpc, crt_bulk_t remote_bulk,
 	struct crt_bulk_desc	bulk_desc;
 	crt_bulk_perm_t		bulk_perm;
 	crt_bulk_opid_t		bulk_opid;
+	crt_context_t           bulk_ctx;
 	crt_bulk_t		local_bulk;
 	unsigned int		local_off;
 	unsigned int		iov_idx = 0;
@@ -475,6 +461,11 @@ bulk_transfer_sgl(daos_handle_t ioh, crt_rpc_t *rpc, crt_bulk_t remote_bulk,
 		return 0;
 	}
 
+	rc = bulk_transfer_ctx(rpc, remote_bulk, bulk_bind, &bulk_ctx);
+	if (rc != 0) {
+		DL_ERROR(rc, "Failed to select bulk transfer context");
+		return rc;
+	}
 	bulk_perm = bulk_op == CRT_BULK_PUT ? CRT_BULK_RO : CRT_BULK_RW;
 
 	while (iov_idx < sgl->sg_nr_out) {
@@ -509,6 +500,7 @@ bulk_transfer_sgl(daos_handle_t ioh, crt_rpc_t *rpc, crt_bulk_t remote_bulk,
 		if (local_bulk != NULL) {
 			unsigned int tmp_off;
 
+			D_ASSERT(crt_context_is_primary(bulk_ctx));
 			length = sgl->sg_iovs[iov_idx].iov_len;
 			iov_idx++;
 			cached_bulk = true;
@@ -548,8 +540,7 @@ bulk_transfer_sgl(daos_handle_t ioh, crt_rpc_t *rpc, crt_bulk_t remote_bulk,
 			bulk_iovs += sgl_sent.sg_nr;
 
 again:
-			rc = crt_bulk_create(rpc2bulk_ctx(rpc, true), &sgl_sent, bulk_perm,
-					     &local_bulk);
+			rc = crt_bulk_create(bulk_ctx, &sgl_sent, bulk_perm, &local_bulk);
 			if (rc == -DER_NOMEM) {
 				if (delay_tot >= BULK_DELAY_MAX) {
 					D_ERROR("Too many in-flight bulk handles on %d\n", sgl_idx);
@@ -597,19 +588,18 @@ again:
 		bulk_desc.bd_remote_off	= remote_off;
 		bulk_desc.bd_local_off	= local_off;
 
-		obj_bulk_inflights(p_arg, rpc, 1, 0);
+		obj_bulk_inflights(p_arg, 1, 0);
 		p_arg->bulk_size += length;
 		if (bulk_bind)
-			rc = crt_bulk_bind_transfer(&bulk_desc,
-				cached_bulk ? cached_bulk_cp : bulk_cp, p_arg,
-				&bulk_opid);
+			rc = crt_bulk_bind_transfer_ctx(bulk_ctx, &bulk_desc,
+							cached_bulk ? obj_bulk_comp_cb : bulk_cp,
+							p_arg, &bulk_opid);
 		else
-			rc = crt_bulk_transfer(&bulk_desc,
-				cached_bulk ? cached_bulk_cp : bulk_cp, p_arg,
-				&bulk_opid);
+			rc = crt_bulk_transfer(&bulk_desc, cached_bulk ? obj_bulk_comp_cb : bulk_cp,
+					       p_arg, &bulk_opid);
 		if (rc < 0) {
 			D_ERROR("crt_bulk_transfer %d error " DF_RC "\n", sgl_idx, DP_RC(rc));
-			obj_bulk_inflights(p_arg, rpc, -1, 0);
+			obj_bulk_inflights(p_arg, -1, 0);
 			if (!cached_bulk)
 				crt_bulk_free(local_bulk);
 			crt_req_decref(rpc);
@@ -663,7 +653,8 @@ obj_bulk_transfer(crt_rpc_t *rpc, crt_bulk_op_t bulk_op, bool bulk_bind, crt_bul
 	D_DEBUG(DB_IO, "bulk_op %d, sgl_nr %d, bulk_nr %d\n", bulk_op, sgl_nr, bulk_nr);
 
 	if (daos_handle_is_valid(ioh)) {
-		rc = vos_dedup_verify_init(ioh, rpc2bulk_ctx(rpc, false), CRT_BULK_RW);
+		rc = vos_dedup_verify_init(ioh, bulk_cache_ctx(rpc, remote_bulks, bulk_nr),
+					   CRT_BULK_RW);
 		if (rc) {
 			D_ERROR("Dedup verify prep failed. "DF_RC"\n",
 				DP_RC(rc));
@@ -730,7 +721,7 @@ obj_bulk_transfer(crt_rpc_t *rpc, crt_bulk_op_t bulk_op, bool bulk_bind, crt_bul
 			  skip_nr, sgl_nr, bulk_nr);
 
 done:
-	obj_bulk_inflights(p_arg, rpc, -1, rc);
+	obj_bulk_inflights(p_arg, -1, rc);
 
 	if (async)
 		return rc;
@@ -1839,8 +1830,9 @@ obj_local_rw_internal(crt_rpc_t *rpc, struct obj_io_context *ioc, daos_iod_t *io
 
 	time = daos_get_ntime();
 	biod = vos_ioh2desc(ioh);
-	rc =
-	    bio_iod_prep(biod, BIO_CHK_TYPE_IO, rma ? rpc2bulk_ctx(rpc, false) : NULL, CRT_BULK_RW);
+	rc   = bio_iod_prep(biod, BIO_CHK_TYPE_IO,
+			    bulk_cache_ctx(rpc, orw->orw_bulks.ca_arrays, orw->orw_bulks.ca_count),
+			    CRT_BULK_RW);
 	if (rc) {
 		D_ERROR(DF_UOID " bio_iod_prep failed: " DF_RC "\n", DP_UOID(orw->orw_oid),
 			DP_RC(rc));
@@ -2786,7 +2778,8 @@ again:
 		goto out_agg;
 	}
 	biod = vos_ioh2desc(ioh);
-	rc   = bio_iod_prep(biod, BIO_CHK_TYPE_IO, rpc2bulk_ctx(rpc, false), CRT_BULK_RW);
+	rc =
+	    bio_iod_prep(biod, BIO_CHK_TYPE_IO, bulk_cache_ctx(rpc, &oer->er_bulk, 1), CRT_BULK_RW);
 	if (rc) {
 		D_ERROR(DF_UOID " bio_iod_prep failed: " DF_RC "\n", DP_UOID(oer->er_oid),
 			DP_RC(rc));
@@ -2876,7 +2869,8 @@ again1:
 			goto out_agg;
 		}
 		biod = vos_ioh2desc(ioh);
-		rc   = bio_iod_prep(biod, BIO_CHK_TYPE_IO, rpc2bulk_ctx(rpc, false), CRT_BULK_RW);
+		rc   = bio_iod_prep(biod, BIO_CHK_TYPE_IO, bulk_cache_ctx(rpc, &oea->ea_bulk, 1),
+				    CRT_BULK_RW);
 		if (rc) {
 			D_ERROR(DF_UOID " bio_iod_prep failed: " DF_RC "\n", DP_UOID(oea->ea_oid),
 				DP_RC(rc));
@@ -5312,7 +5306,9 @@ ds_cpd_handle_one(crt_rpc_t *rpc, struct daos_cpd_sub_head *dcsh, struct daos_cp
 
 		biods[i] = vos_ioh2desc(iohs[i]);
 		rc       = bio_iod_prep(biods[i], BIO_CHK_TYPE_IO,
-                                  dcu->dcu_flags & ORF_CPD_BULK ? rpc2bulk_ctx(rpc, false) : NULL,
+                                  dcu->dcu_flags & ORF_CPD_BULK
+					    ? bulk_cache_ctx(rpc, dcu->dcu_bulks, dcsr->dcsr_nr)
+					    : NULL,
 					CRT_BULK_RW);
 		if (rc != 0) {
 			D_ERROR("bio_iod_prep failed for obj "DF_UOID
