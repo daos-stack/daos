@@ -1152,7 +1152,7 @@ func poolReintegrateRanks(ctx context.Context, rpcClient UnaryInvoker, req *Pool
 		return mgmtpb.NewMgmtSvcClient(conn).PoolReintegrateRanks(ctx, pbReq)
 	})
 
-	rpcClient.Debugf("Reintegrate DAOS pool-ranks targets request: %s\n", pbUtil.Debug(pbReq))
+	rpcClient.Debugf("Reintegrate DAOS pool-ranks targets request: %s", pbUtil.Debug(pbReq))
 	pbResp := new(mgmtpb.PoolReintResp)
 	ur, err := rpcClient.InvokeUnaryRPC(ctx, req)
 	if err == nil {
