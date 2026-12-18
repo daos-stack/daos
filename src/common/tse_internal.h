@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2016-2022 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -118,6 +119,9 @@ struct tse_sched_private {
 
 	/* number of tasks being executed */
 	int		dsp_inflight;
+
+	/* number of threads inside tse_task_complete() */
+	ATOMIC int      dsp_completers;
 
 	uint32_t	dsp_cancelling:1,
 			dsp_completing:1;

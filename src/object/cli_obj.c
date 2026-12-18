@@ -7885,7 +7885,10 @@ dc_obj_punch(tse_task_t *task, struct dc_object *obj, struct dtx_epoch *epoch,
 	}
 
 	if (opc == DAOS_OBJ_RPC_PUNCH) {
-		rc = obj_need_coll(obj, map_ver, &shard, &shard_cnt, &grp_cnt);
+		if (DAOS_FAIL_CHECK(DAOS_DTX_NO_COMMITTABLE))
+			rc = 1;
+		else
+			rc = obj_need_coll(obj, map_ver, &shard, &shard_cnt, &grp_cnt);
 		if (rc < 0)
 			D_GOTO(out_task, rc);
 		if (rc > 0) {

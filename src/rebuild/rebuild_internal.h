@@ -164,9 +164,24 @@ struct rebuild_global_pool_tracker {
 	uint32_t	rgt_refcount;
 
 	uint32_t	rgt_opc;
-	unsigned int                    rgt_abort : 1, /* abort: kill rebuild */
-	    rgt_init_scan : 1, rgt_stop_admin : 1,     /* stop: admin has asked to kill rebuild */
-	    rgt_include_up : 1;                        /* include UP rank domain for FAIL_RECLAIM */
+	/* Once migration succeeds, late target errors cannot change its result. */
+	enum {
+		RB_FINISH_NONE,
+		RB_FINISH_ACTIVE,
+		RB_FINISH_BACKOFF,
+		RB_FINISH_PAUSED,
+	} rgt_finish;
+	unsigned int rgt_abort : 1,                /* abort: kill rebuild */
+	    rgt_init_scan : 1, rgt_stop_admin : 1, /* stop: admin has asked to kill rebuild */
+	    rgt_include_up    : 1,                 /* include UP rank domain for FAIL_RECLAIM */
+	    /* Migration of op:Rebuild failed and its targets are being reverted in the pool
+	     * map: an admin stop is refused, the targets are reverted anyway.
+	     */
+	    rgt_reverting     : 1,
+	    /* The leader gave this rebuild up, see rgt_leader_abort(). Unlike rgt_abort, which
+	     * is also set e.g. when the migration fails.
+	     */
+	    rgt_leader_cancel : 1;
 
 	/* only valid when rgt_include_up is true (FAIL_RECLAIM), the original rebuild version */
 	uint32_t rgt_orig_rb_ver;
@@ -262,6 +277,11 @@ struct rebuild_task {
 	 */
 	bool                            dst_stop_admin;
 
+	/* The task gave back its rg_inflight slot while it waits to complete its targets in
+	 * the pool map, see rebuild_finish_wait().
+	 */
+	bool                            dst_slot_released;
+
 	/* Track how many tries for certain daos_rebuild_opc_t */
 	uint32_t                        dst_num_op_rb; /* count of tries to run rebuild */
 	uint32_t                        dst_num_op_reclaim;
@@ -280,6 +300,8 @@ struct rebuild_pool_tls {
 	d_list_t	rebuild_pool_list;
 	uint64_t	rebuild_pool_obj_count;
 	uint64_t	rebuild_pool_reclaim_obj_count;
+	/** Upper bound of the epochs discarded by reclaim on this target, see reclaim_eph_init() */
+	uint64_t        rebuild_pool_reclaim_eph;
 	unsigned int	rebuild_pool_ver;
 	uint32_t	rebuild_pool_gen;
 	uint64_t        rebuild_pool_leader_term;

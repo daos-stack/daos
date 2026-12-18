@@ -2153,7 +2153,7 @@ ddb_run_wal_open(struct ddb_ctx *ctx, struct wal_open_options *opt)
 		ddb_printf(ctx, "WAL of '%s' opened (no replay)%s\n", opt->path,
 			   opt->write_mode ? " in write mode" : "");
 		break;
-	case -DER_NOTSUPPORTED:
+	case -DER_NOTAPPLICABLE:
 		ddb_errorf(ctx, "'%s' is not a MD-on-SSD target: no WAL to open.\n", opt->path);
 		break;
 	case -DER_NONEXIST:
