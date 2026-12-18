@@ -510,6 +510,7 @@ type ValidateNodeCertReq struct {
 	PoolUuid       []byte                 `protobuf:"bytes,5,opt,name=pool_uuid,json=poolUuid,proto3" json:"pool_uuid,omitempty"`                   // 16 bytes
 	MachineName    string                 `protobuf:"bytes,6,opt,name=machine_name,json=machineName,proto3" json:"machine_name,omitempty"`          // from the AUTH_SYS credential
 	CertWatermarks []byte                 `protobuf:"bytes,7,opt,name=cert_watermarks,json=certWatermarks,proto3" json:"cert_watermarks,omitempty"` // cert_watermarks property, opaque to the engine
+	HandleUuid     []byte                 `protobuf:"bytes,8,opt,name=handle_uuid,json=handleUuid,proto3" json:"handle_uuid,omitempty"`             // 16 bytes, the handle being connected
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -589,6 +590,13 @@ func (x *ValidateNodeCertReq) GetMachineName() string {
 func (x *ValidateNodeCertReq) GetCertWatermarks() []byte {
 	if x != nil {
 		return x.CertWatermarks
+	}
+	return nil
+}
+
+func (x *ValidateNodeCertReq) GetHandleUuid() []byte {
+	if x != nil {
+		return x.HandleUuid
 	}
 	return nil
 }
@@ -682,7 +690,7 @@ const file_auth_proto_rawDesc = "" +
 	"\x04cred\x18\x01 \x01(\v2\x10.auth.CredentialR\x04cred\"M\n" +
 	"\x10ValidateCredResp\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\x05R\x06status\x12!\n" +
-	"\x05token\x18\x02 \x01(\v2\v.auth.TokenR\x05token\"\xee\x01\n" +
+	"\x05token\x18\x02 \x01(\v2\v.auth.TokenR\x05token\"\x8f\x02\n" +
 	"\x13ValidateNodeCertReq\x12\x17\n" +
 	"\apool_ca\x18\x01 \x01(\fR\x06poolCa\x12\x1b\n" +
 	"\tnode_cert\x18\x02 \x01(\fR\bnodeCert\x12\x17\n" +
@@ -691,7 +699,9 @@ const file_auth_proto_rawDesc = "" +
 	"popPayload\x12\x1b\n" +
 	"\tpool_uuid\x18\x05 \x01(\fR\bpoolUuid\x12!\n" +
 	"\fmachine_name\x18\x06 \x01(\tR\vmachineName\x12'\n" +
-	"\x0fcert_watermarks\x18\a \x01(\fR\x0ecertWatermarks\"F\n" +
+	"\x0fcert_watermarks\x18\a \x01(\fR\x0ecertWatermarks\x12\x1f\n" +
+	"\vhandle_uuid\x18\b \x01(\fR\n" +
+	"handleUuid\"F\n" +
 	"\x14ValidateNodeCertResp\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\x05R\x06status\x12\x16\n" +
 	"\x06detail\x18\x02 \x01(\tR\x06detail*%\n" +
