@@ -54,7 +54,8 @@ ior:
     read: -r -R -k -G=5
   repetitions: 1
   api: DFS
-  object_type: SX
+  dfs_oclass: SX
+  dfs_chunk: 1048576
   dfs_destroy: False
   test_file: /testFile
   transfer_size: !mux

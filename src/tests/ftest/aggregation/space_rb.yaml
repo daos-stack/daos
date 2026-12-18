@@ -26,6 +26,7 @@ ior: &ior_base
     - DD_STDERR=ERR
   flags: -w
   api: DFS
+  dfs_oclass: SX
   ppn: 32
 ior_small_transfer:
   <<: *ior_base
