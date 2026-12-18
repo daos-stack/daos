@@ -23,6 +23,10 @@ src/tests/ftest/cart/.*\.[ch]$:
   test-tag: cart
   <<: *ftest-only
 
+src/tests/ftest/dfuse/hardlink_test\.py$:
+  test-tag: DfuseHardlink
+  <<: *ftest-only
+
 # Special handling for ftest, defaulting to pr
 src/tests/ftest/:
   <<: *ftest-only
