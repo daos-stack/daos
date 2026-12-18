@@ -3894,6 +3894,8 @@ cache_rgs2pgs(struct umem_cache *cache, struct umem_cache_range *ranges, int ran
 						rc = -DER_NOMEM;
 						goto error;
 					}
+					if (old_pages == NULL)
+						memcpy(pages, in_pages, sizeof(*pages) * tot_pages);
 					old_pages = pages;
 					tot_pages = tot_pages * 2;
 				}
