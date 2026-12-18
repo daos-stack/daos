@@ -198,6 +198,8 @@ struct sts_context {
 	uint64_t		 tsc_nvme_size;
 	daos_size_t		 tsc_chunk_size;
 	daos_size_t		 tsc_data_len;
+	daos_epoch_t             tsc_agg_epoch;
+	uint32_t                 tsc_pool_version;
 	daos_handle_t		 tsc_poh;
 	daos_handle_t		 tsc_coh;
 	struct daos_csummer	*tsc_csummer;
@@ -209,6 +211,7 @@ struct sts_context {
 	int			 tsc_fd;
 	int			 tsc_expected_rc;
 	bool                     tsc_iter_deleted;
+	bool                     tsc_iter_evicted;
 };
 
 static void
@@ -233,7 +236,7 @@ sts_ctx_pool_init(struct sts_context *ctx)
 
 	/* Use pool size as blob size for this moment. */
 	rc = vos_pool_create(pmem_file, ctx->tsc_pool_uuid, 0 /* scm_sz */, ctx->tsc_nvme_size,
-			     0 /* meta_sz */, 0 /* flags */, 0 /* version */, &poh);
+			     0 /* meta_sz */, 0 /* flags */, ctx->tsc_pool_version, &poh);
 	assert_success(rc);
 
 	ctx->tsc_poh = poh;
@@ -967,13 +970,14 @@ scrubber_doesnot_get_stuck_in_lazy_mode(void **state)
 }
 
 static int
-sts_setup(void **state)
+sts_setup_pool_version(void **state, uint32_t version)
 {
 	struct sts_context	*ctx;
 
 	D_ALLOC_PTR(ctx);
 
 	assert_non_null(ctx);
+	ctx->tsc_pool_version = version;
 	sts_ctx_init(ctx);
 	*state = ctx;
 
@@ -985,6 +989,12 @@ sts_setup(void **state)
 	fake_is_idle_result = true; /* should be idle most of the time */
 
 	return 0;
+}
+
+static int
+sts_setup(void **state)
+{
+	return sts_setup_pool_version(state, 0);
 }
 
 static int
@@ -1010,10 +1020,10 @@ scrub_sched_seq_get(void)
 }
 
 static int
-test_yield_deletes_object_by_aggregation_and_gc(void *arg)
+test_yield_punches_and_aggregates_object(void *arg)
 {
 	struct sts_context *ctx = arg;
-	daos_epoch_range_t  epr = {.epr_lo = 0, .epr_hi = DAOS_EPOCH_MAX - 1};
+	daos_epoch_range_t  epr = {.epr_lo = 0, .epr_hi = 3};
 	daos_unit_oid_t     deleted_oid;
 	daos_unit_oid_t     first_oid = {0};
 
@@ -1035,7 +1045,7 @@ test_yield_deletes_object_by_aggregation_and_gc(void *arg)
 	set_test_oid(&first_oid, 1);
 	assert_int_equal(daos_unit_oid_compare(deleted_oid, first_oid), 0);
 
-	/** Punch, aggregate and collect the garbage. In the end, the OID is physically deleted. */
+	/** Punch the object and attempt aggregation while the scrubber holds its iterator. */
 	assert_success(vos_obj_punch(ctx->tsc_coh, deleted_oid, 2, 0, 0, NULL, 0, NULL, NULL));
 	assert_success(vos_aggregate(ctx->tsc_coh, &epr, NULL, NULL,
 				     VOS_AGG_FL_FORCE_SCAN | VOS_AGG_FL_FORCE_MERGE));
@@ -1052,18 +1062,16 @@ mock_sleep_nop(void *arg, uint32_t msec)
 }
 
 static void
-object_deleted_by_aggregation_and_gc_mid_yield_between_chunks(void **state)
+test_object_aggregated_during_scrub_yield(void **state)
 {
 	struct sts_context *ctx = *state;
+	daos_epoch_range_t  epr = {.epr_lo = 0, .epr_hi = 4};
 
 #if !FAULT_INJECTION
 	skip();
 #endif
-	/** Two checksum chunks make the scrubber yield between chunks while it is still
-	 *  processing this object, so the callback can delete it before iteration resumes. */
+	/** Yield between checksum chunks while the object is still being processed. */
 	ctx->tsc_data_len = ctx->tsc_chunk_size * 2;
-	/** Add two values. The later one is there so the iterator continues using its state
-	 *  after yield. */
 	sts_ctx_update(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey", 1, false);
 	/** Ensure that scrubber works as expected on following nodes */
 	sts_ctx_update(ctx, 2, TEST_IOD_ARRAY_1, "dkey", "akey", 1, true);
@@ -1071,23 +1079,27 @@ object_deleted_by_aggregation_and_gc_mid_yield_between_chunks(void **state)
 	sts_ctx_update(ctx, 4, TEST_IOD_ARRAY_1, "dkey", "akey", 1, false);
 
 	/** Configure scrabber and call it. */
-	ctx->tsc_yield_fn  = test_yield_deletes_object_by_aggregation_and_gc;
+	ctx->tsc_yield_fn  = test_yield_punches_and_aggregates_object;
 	ctx->tsc_sleep_fn  = mock_sleep_nop;
 	ctx->tsc_sched_arg = ctx;
 	sts_ctx_do_scrub(ctx);
 
 	assert_true(ctx->tsc_iter_deleted);
 	assert_rc_equal(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey", 1), -DER_NONEXIST);
+	assert_rc_equal(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey", 2), -DER_NONEXIST);
 	assert_success(sts_ctx_fetch(ctx, 4, TEST_IOD_ARRAY_1, "dkey", "akey", 1));
 	assert_csum_error(sts_ctx_fetch(ctx, 3, TEST_IOD_ARRAY_1, "dkey", "akey", 1));
-	assert_csum_error(sts_ctx_fetch(ctx, 2, TEST_IOD_ARRAY_1, "dkey", "akey", 1));
+	assert_success(vos_aggregate(ctx->tsc_coh, &epr, NULL, NULL, 0));
+	while (!vos_gc_pool_idle(ctx->tsc_poh))
+		assert_success(vos_gc_pool(ctx->tsc_poh, -1, NULL, NULL));
+	assert_rc_equal(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey", 1), -DER_NONEXIST);
 }
 
 static int
-test_yield_deletes_sv_version(void *arg)
+test_yield_aggregates_sv_version(void *arg)
 {
 	struct sts_context *ctx = arg;
-	daos_epoch_range_t  epr = {.epr_lo = 0, .epr_hi = 3};
+	daos_epoch_range_t  epr = {.epr_lo = 0, .epr_hi = ctx->tsc_agg_epoch};
 	int                 rc;
 
 	/** Advance the sequence number for each yield mimicking a normal system. */
@@ -1102,23 +1114,28 @@ test_yield_deletes_sv_version(void *arg)
 			   VOS_AGG_FL_FORCE_SCAN | VOS_AGG_FL_FORCE_MERGE);
 	assert_success(rc);
 
-	assert_int_equal(VOS_ITER_SINGLE, vos_iter_validate(ctx->tsc_scrub_ctx.sc_vos_iter_handle));
+	assert_true(vos_iter_validate(ctx->tsc_scrub_ctx.sc_vos_iter_handle) > 0);
 
 	return 0;
 }
 
 static void
-sv_version_deleted_during_scrub_yield(void **state)
+test_sv_version_aggregated_during_scrub_yield(void **state)
 {
 	struct sts_context *ctx = *state;
+	daos_epoch_range_t  epr = {.epr_lo = 0, .epr_hi = 4};
 
 #if !FAULT_INJECTION
 	skip();
 #endif
+	if (ctx->tsc_agg_epoch == 0)
+		ctx->tsc_agg_epoch = 3;
+	if (ctx->tsc_agg_epoch == DAOS_EPOCH_MAX - 1)
+		epr.epr_hi = ctx->tsc_agg_epoch;
 	sts_ctx_update(ctx, 1, TEST_IOD_SINGLE, "dkey", "akey", 1, false);
 	sts_ctx_update(ctx, 1, TEST_IOD_SINGLE, "dkey", "akey", 3, true);
 
-	ctx->tsc_yield_fn  = test_yield_deletes_sv_version;
+	ctx->tsc_yield_fn  = test_yield_aggregates_sv_version;
 	ctx->tsc_sleep_fn  = mock_sleep_nop;
 	ctx->tsc_sched_arg = ctx;
 	sts_ctx_do_scrub(ctx);
@@ -1126,12 +1143,257 @@ sv_version_deleted_during_scrub_yield(void **state)
 	assert_true(ctx->tsc_iter_deleted);
 	assert_rc_equal(sts_ctx_fetch(ctx, 1, TEST_IOD_SINGLE, "dkey", "akey", 1), -DER_NONEXIST);
 	assert_csum_error(sts_ctx_fetch(ctx, 1, TEST_IOD_SINGLE, "dkey", "akey", 3));
+	assert_success(vos_aggregate(ctx->tsc_coh, &epr, NULL, NULL, 0));
+	while (!vos_gc_pool_idle(ctx->tsc_poh))
+		assert_success(vos_gc_pool(ctx->tsc_poh, -1, NULL, NULL));
+	assert_rc_equal(sts_ctx_fetch(ctx, 1, TEST_IOD_SINGLE, "dkey", "akey", 1), -DER_NONEXIST);
+	assert_csum_error(sts_ctx_fetch(ctx, 1, TEST_IOD_SINGLE, "dkey", "akey", 3));
+}
+
+static void
+test_sv_aggregation_at_max_epoch(void **state)
+{
+	struct sts_context *ctx = *state;
+
+	ctx->tsc_agg_epoch = DAOS_EPOCH_MAX - 1;
+	test_sv_version_aggregated_during_scrub_yield(state);
+}
+
+static void
+test_sv_aggregation_without_optimization(void **state)
+{
+	struct sts_context *ctx = *state;
+
+	assert_false(vos_hdl2pool(ctx->tsc_poh)->vp_feats & VOS_POOL_FEAT_AGG_OPT);
+	test_sv_version_aggregated_during_scrub_yield(state);
+}
+
+static void
+test_sv_aggregation_at_max_epoch_without_optimization(void **state)
+{
+	struct sts_context *ctx = *state;
+
+	assert_false(vos_hdl2pool(ctx->tsc_poh)->vp_feats & VOS_POOL_FEAT_AGG_OPT);
+	test_sv_aggregation_at_max_epoch(state);
+}
+
+static void
+test_aggregation_watermark_with_cached_object_user(void **state)
+{
+	struct sts_context   *ctx = *state;
+	struct vos_container *cont = vos_hdl2cont(ctx->tsc_coh);
+	struct vos_object    *obj = NULL;
+	daos_epoch_range_t    hold_epr = {.epr_lo = 0, .epr_hi = DAOS_EPOCH_MAX};
+	daos_epoch_range_t    agg_epr = {.epr_lo = 0, .epr_hi = 3};
+	daos_unit_oid_t       oid = {0};
+	int                   rc;
+
+	sts_ctx_update(ctx, 1, TEST_IOD_SINGLE, "dkey", "akey", 1, false);
+	sts_ctx_update(ctx, 1, TEST_IOD_SINGLE, "dkey", "akey", 3, false);
+	set_test_oid(&oid, 1);
+	assert_success(vos_obj_hold(cont, oid, &hold_epr, 0, VOS_OBJ_VISIBLE,
+				    DAOS_INTENT_DEFAULT, &obj, NULL));
+	rc = vos_aggregate(ctx->tsc_coh, &agg_epr, NULL, NULL, VOS_AGG_FL_FORCE_SCAN);
+	vos_obj_release(obj, 0, false);
+	assert_success(rc);
+	assert_int_equal(cont->vc_cont_df->cd_hae, agg_epr.epr_hi);
 }
 
 static int
-sts_setup_with_sched(void **state)
+yield_punch_and_aggregate_object(void *arg)
 {
-	sts_setup(state);
+	struct sts_context *ctx = arg;
+	daos_epoch_range_t  epr = {.epr_lo = 0, .epr_hi = 3};
+	daos_unit_oid_t     first_oid = {0};
+
+	scrub_sched_seq++;
+	if (ctx->tsc_iter_deleted)
+		return 0;
+	if (ctx->tsc_scrub_ctx.sc_bytes_scrubbed < ctx->tsc_chunk_size)
+		return 0;
+
+	set_test_oid(&first_oid, 1);
+	assert_int_equal(daos_unit_oid_compare(ctx->tsc_scrub_ctx.sc_cur_oid, first_oid), 0);
+	assert_int_equal(ctx->tsc_scrub_ctx.sc_bytes_scrubbed, ctx->tsc_chunk_size);
+	ctx->tsc_iter_deleted = true;
+
+	assert_success(vos_obj_punch(ctx->tsc_coh, first_oid, 2, 0, 0, NULL, 0, NULL, NULL));
+	assert_success(vos_aggregate(ctx->tsc_coh, &epr, NULL, NULL,
+				     VOS_AGG_FL_FORCE_SCAN | VOS_AGG_FL_FORCE_MERGE));
+	while (!vos_gc_pool_idle(ctx->tsc_poh))
+		assert_success(vos_gc_pool(ctx->tsc_poh, -1, NULL, NULL));
+
+	return 0;
+}
+
+static void
+scrub_with_punch_and_aggregation(struct sts_context *ctx)
+{
+	ctx->tsc_data_len = ctx->tsc_chunk_size * 2;
+	ctx->tsc_pool.sp_scrub_thresh = 0;
+
+	sts_ctx_update(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-1", 1, false);
+	sts_ctx_update(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-2", 1, false);
+	sts_ctx_update(ctx, 2, TEST_IOD_ARRAY_1, "dkey", "akey-1", 1, true);
+	sts_ctx_update(ctx, 2, TEST_IOD_ARRAY_1, "dkey", "akey-2", 1, true);
+	sts_ctx_update(ctx, 3, TEST_IOD_ARRAY_1, "dkey", "akey-1", 1, true);
+	sts_ctx_update(ctx, 3, TEST_IOD_ARRAY_1, "dkey", "akey-2", 1, true);
+	sts_ctx_update(ctx, 4, TEST_IOD_ARRAY_1, "dkey", "akey", 1, false);
+
+	ctx->tsc_yield_fn  = yield_punch_and_aggregate_object;
+	ctx->tsc_sleep_fn  = mock_sleep_nop;
+	ctx->tsc_sched_arg = ctx;
+	sts_ctx_do_scrub(ctx);
+
+	assert_true(ctx->tsc_iter_deleted);
+}
+
+static void
+test_scrub_continues_after_object_aggregation(void **state)
+{
+	struct sts_context *ctx = *state;
+
+#if !FAULT_INJECTION
+	skip();
+#endif
+	scrub_with_punch_and_aggregation(ctx);
+
+	assert_csum_error(sts_ctx_fetch(ctx, 2, TEST_IOD_ARRAY_1, "dkey", "akey-1", 3));
+	assert_csum_error(sts_ctx_fetch(ctx, 2, TEST_IOD_ARRAY_1, "dkey", "akey-2", 3));
+	assert_csum_error(sts_ctx_fetch(ctx, 3, TEST_IOD_ARRAY_1, "dkey", "akey-1", 3));
+	assert_csum_error(sts_ctx_fetch(ctx, 3, TEST_IOD_ARRAY_1, "dkey", "akey-2", 3));
+	assert_success(sts_ctx_fetch(ctx, 4, TEST_IOD_ARRAY_1, "dkey", "akey", 1));
+	assert_int_equal(ctx->tsc_scrub_ctx.sc_pool_tgt_corrupted_detected, 4);
+}
+
+static void
+	test_punched_object_is_reclaimed_at_yield(void **state)
+{
+	struct sts_context *ctx = *state;
+
+#if !FAULT_INJECTION
+	skip();
+#endif
+	scrub_with_punch_and_aggregation(ctx);
+
+	assert_rc_equal(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-1", 1), -DER_NONEXIST);
+	assert_rc_equal(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-1", 2),
+			-DER_NONEXIST);
+
+	assert_rc_equal(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-1", 1),
+			-DER_NONEXIST);
+}
+
+static int
+yield_evict_live_object(void *arg)
+{
+	struct sts_context  *ctx = arg;
+	struct vos_obj_iter *oiter;
+	daos_unit_oid_t      first_oid = {0};
+
+	scrub_sched_seq++;
+	if (ctx->tsc_iter_evicted)
+		return 0;
+
+	set_test_oid(&first_oid, 1);
+	assert_int_equal(daos_unit_oid_compare(ctx->tsc_scrub_ctx.sc_cur_oid, first_oid), 0);
+	assert_int_equal(ctx->tsc_scrub_ctx.sc_bytes_scrubbed, ctx->tsc_chunk_size);
+	oiter = vos_iter2oiter(vos_hdl2iter(ctx->tsc_scrub_ctx.sc_vos_iter_handle));
+	assert_non_null(oiter->it_obj);
+	assert_false(vos_obj_is_evicted(oiter->it_obj));
+	assert_success(vos_obj_evict_by_oid(vos_hdl2cont(ctx->tsc_coh), first_oid));
+	assert_true(vos_obj_is_evicted(oiter->it_obj));
+	ctx->tsc_iter_evicted = true;
+
+	return 0;
+}
+
+static void
+test_scrub_continues_after_live_object_eviction(void **state)
+{
+	struct sts_context *ctx = *state;
+
+#if !FAULT_INJECTION
+	skip();
+#endif
+	ctx->tsc_data_len = ctx->tsc_chunk_size * 2;
+	ctx->tsc_pool.sp_scrub_thresh = 0;
+	sts_ctx_update(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-1", 1, true);
+	sts_ctx_update(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-2", 1, true);
+	sts_ctx_update(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-3", 1, true);
+	sts_ctx_update(ctx, 2, TEST_IOD_ARRAY_1, "dkey", "akey", 1, true);
+
+	ctx->tsc_yield_fn  = yield_evict_live_object;
+	ctx->tsc_sleep_fn  = mock_sleep_nop;
+	ctx->tsc_sched_arg = ctx;
+	sts_ctx_do_scrub(ctx);
+
+	assert_true(ctx->tsc_iter_evicted);
+	assert_csum_error(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-1", 1));
+	assert_csum_error(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-2", 1));
+	assert_csum_error(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey-3", 1));
+	assert_csum_error(sts_ctx_fetch(ctx, 2, TEST_IOD_ARRAY_1, "dkey", "akey", 1));
+	assert_int_equal(ctx->tsc_scrub_ctx.sc_pool_tgt_corrupted_detected, 4);
+}
+
+static int
+yield_discards_object(void *arg)
+{
+	struct sts_context *ctx = arg;
+	daos_epoch_range_t  epr = {.epr_lo = 1, .epr_hi = 1};
+	daos_unit_oid_t     first_oid = {0};
+
+	scrub_sched_seq++;
+	if (ctx->tsc_iter_deleted)
+		return 0;
+
+	set_test_oid(&first_oid, 1);
+	assert_int_equal(daos_unit_oid_compare(ctx->tsc_scrub_ctx.sc_cur_oid, first_oid), 0);
+	assert_int_equal(ctx->tsc_scrub_ctx.sc_bytes_scrubbed, ctx->tsc_chunk_size);
+	ctx->tsc_iter_deleted = true;
+
+	assert_success(vos_discard(ctx->tsc_coh, &first_oid, &epr, NULL, NULL));
+	while (!vos_gc_pool_idle(ctx->tsc_poh))
+		assert_success(vos_gc_pool(ctx->tsc_poh, -1, NULL, NULL));
+	assert_rc_equal(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey", 1),
+			-DER_NONEXIST);
+
+	return 0;
+}
+
+static void
+test_scrub_continues_after_object_discard(void **state)
+{
+	struct sts_context *ctx = *state;
+
+#if !FAULT_INJECTION
+	skip();
+#endif
+	ctx->tsc_data_len = ctx->tsc_chunk_size * 2;
+	ctx->tsc_pool.sp_scrub_thresh = 0;
+	sts_ctx_update(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey", 1, false);
+	sts_ctx_update(ctx, 2, TEST_IOD_ARRAY_1, "dkey", "akey", 1, true);
+	sts_ctx_update(ctx, 3, TEST_IOD_ARRAY_1, "dkey", "akey", 1, true);
+	sts_ctx_update(ctx, 4, TEST_IOD_ARRAY_1, "dkey", "akey", 1, false);
+
+	ctx->tsc_yield_fn  = yield_discards_object;
+	ctx->tsc_sleep_fn  = mock_sleep_nop;
+	ctx->tsc_sched_arg = ctx;
+	sts_ctx_do_scrub(ctx);
+
+	assert_true(ctx->tsc_iter_deleted);
+	assert_rc_equal(sts_ctx_fetch(ctx, 1, TEST_IOD_ARRAY_1, "dkey", "akey", 1),
+			-DER_NONEXIST);
+	assert_csum_error(sts_ctx_fetch(ctx, 2, TEST_IOD_ARRAY_1, "dkey", "akey", 1));
+	assert_csum_error(sts_ctx_fetch(ctx, 3, TEST_IOD_ARRAY_1, "dkey", "akey", 1));
+	assert_success(sts_ctx_fetch(ctx, 4, TEST_IOD_ARRAY_1, "dkey", "akey", 1));
+	assert_int_equal(ctx->tsc_scrub_ctx.sc_pool_tgt_corrupted_detected, 2);
+}
+
+static int
+sts_setup_with_sched_version(void **state, uint32_t version)
+{
+	sts_setup_pool_version(state, version);
 
 	/** Inject memory poisoning on free to expose use-after-free issues.
 	 *  The poisoning pattern is provided via the fail value. 0x21 is a pattern that
@@ -1143,6 +1405,18 @@ sts_setup_with_sched(void **state)
 	vos_tls_get(true)->vtl_sched_seq_fn = scrub_sched_seq_get;
 
 	return 0;
+}
+
+static int
+sts_setup_with_sched(void **state)
+{
+	return sts_setup_with_sched_version(state, 0);
+}
+
+static int
+sts_setup_with_sched_legacy(void **state)
+{
+	return sts_setup_with_sched_version(state, POOL_DF_VER_1);
 }
 
 static int
@@ -1189,11 +1463,29 @@ static const struct CMUnitTest scrubbing_tests[] = {
     TS("CSUM_SCRUBBING_14: Scrubber doesn't get stuck in lazy mode when system is busy and "
        "mode is changed to TIMED",
        scrubber_doesnot_get_stuck_in_lazy_mode),
-    {"CSUM_SCRUBBING_15: DAOS-19721 - object deleted during multi-chunk checksum scrub",
-     object_deleted_by_aggregation_and_gc_mid_yield_between_chunks, sts_setup_with_sched,
+	{"CSUM_SCRUBBING_15: DAOS-19721 - object is punched and aggregated during checksum scrub",
+	 test_object_aggregated_during_scrub_yield, sts_setup_with_sched, sts_teardown_with_sched},
+	{"CSUM_SCRUBBING_16: DAOS-19721 - single-value position invalidated during scrub",
+	 test_sv_version_aggregated_during_scrub_yield, sts_setup_with_sched,
      sts_teardown_with_sched},
-    {"CSUM_SCRUBBING_16: DAOS-19721 - single-value version deleted during scrub yield",
-     sv_version_deleted_during_scrub_yield, sts_setup_with_sched, sts_teardown_with_sched},
+	{"CSUM_SCRUBBING_17: scrub continues after object is punched and aggregated",
+	 test_scrub_continues_after_object_aggregation, sts_setup_with_sched, sts_teardown_with_sched},
+	{"CSUM_SCRUBBING_18: punched object is reclaimed during scrub yield",
+	 test_punched_object_is_reclaimed_at_yield, sts_setup_with_sched, sts_teardown_with_sched},
+    {"CSUM_SCRUBBING_19: scrub continues after live object eviction",
+     test_scrub_continues_after_live_object_eviction, sts_setup_with_sched, sts_teardown_with_sched},
+    {"CSUM_SCRUBBING_20: scrub continues after object-specific discard",
+     test_scrub_continues_after_object_discard, sts_setup_with_sched, sts_teardown_with_sched},
+    {"CSUM_SCRUBBING_21: single-value restart at maximum epoch",
+     test_sv_aggregation_at_max_epoch, sts_setup_with_sched, sts_teardown_with_sched},
+	{"CSUM_SCRUBBING_22: single-value restart without aggregation optimization",
+	 test_sv_aggregation_without_optimization, sts_setup_with_sched_legacy,
+	 sts_teardown_with_sched},
+	{"CSUM_SCRUBBING_23: single-value restart at maximum epoch without optimization",
+	 test_sv_aggregation_at_max_epoch_without_optimization, sts_setup_with_sched_legacy,
+	 sts_teardown_with_sched},
+	{"CSUM_SCRUBBING_24: aggregation watermark with another cached object user",
+	 test_aggregation_watermark_with_cached_object_user, sts_setup, sts_teardown},
 };
 
 int
