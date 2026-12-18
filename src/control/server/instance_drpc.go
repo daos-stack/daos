@@ -42,10 +42,14 @@ func (ei *EngineInstance) getDrpcSocket() string {
 	return ei._drpcSocket
 }
 
-// lastErr returns the error recorded when the engine process last exited.
+// lastErr returns the error that ended the engine's last run. With a start
+// pending, that run is the one being replaced and there is no error to report.
 func (ei *EngineInstance) lastErr() error {
 	ei.RLock()
 	defer ei.RUnlock()
+	if ei._startPending {
+		return nil
+	}
 	return ei._lastErr
 }
 

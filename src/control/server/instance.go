@@ -85,6 +85,7 @@ type EngineInstance struct {
 	_cancelCtx       context.CancelFunc
 	_superblock      *Superblock
 	_lastErr         error // populated when harness receives signal
+	_startPending    bool  // a start was requested and its run has yet to begin
 	_lastHealthStats map[string]*ctlpb.BioHealthResp
 	_memPageSize     uint64
 	// Guard against closing storageReady more than once for the current start attempt. Reset
@@ -102,7 +103,7 @@ func NewEngineInstance(l logging.Logger, p *storage.Provider, jf systemJoinFn, r
 		drpcReady:        make(chan *srvpb.NotifyReadyReq, 1),
 		storageReady:     make(chan struct{}),
 		startReady:       make(chan bool, 1),
-		startRequested:   make(chan bool),
+		startRequested:   make(chan bool, 1),
 		Publisher:        ps,
 		_lastHealthStats: make(map[string]*ctlpb.BioHealthResp),
 	}
@@ -289,7 +290,7 @@ func (ei *EngineInstance) determineRank(ctx context.Context, ready *srvpb.Notify
 		// modules loaded.
 		if !ready.GetCheckMode() {
 			ei.log.Noticef("restarting rank %d in checker mode", resp.Rank)
-			go ei.requestStart(context.Background())
+			ei.requestStart()
 			ei.SetCheckerMode(true)
 			return ranklist.NilRank, resp.LocalJoin, 0, errors.Errorf("rank %d restarting to enable checker", resp.Rank)
 		}

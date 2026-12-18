@@ -44,7 +44,7 @@ type Engine interface {
 	// information is being leaked outside of the implementation.
 	newCret(string, error) *ctlpb.NvmeControllerResult
 	tryDrpc(context.Context, drpc.Method) *system.MemberResult
-	requestStart(context.Context)
+	requestStart()
 	isAwaitingFormat() bool
 	isAwaitingStart() bool
 	lastErr() error

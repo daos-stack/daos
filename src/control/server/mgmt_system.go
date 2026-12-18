@@ -2200,7 +2200,7 @@ func (h *EngineHarness) eraseEngineFormat(ctx context.Context, instances []Engin
 				ei.abortStart()
 				continue
 			}
-			ei.requestStart(ctx)
+			ei.requestStart()
 		}
 	}
 

@@ -912,6 +912,7 @@ func TestServer_CtlSvc_StartRanks(t *testing.T) {
 						case <-ctx.Done():
 							return
 						case <-s.startRequested:
+							s.beginRun()
 						}
 					}
 					t.Logf("instance %d: start signal received", s.Index())
@@ -1105,6 +1106,7 @@ func TestServer_CtlSvc_StartEngines(t *testing.T) {
 						case <-ctx.Done():
 							return
 						case <-s.startRequested:
+							s.beginRun()
 						}
 					}
 					if exitErr != nil && !exits {

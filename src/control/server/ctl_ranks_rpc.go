@@ -340,7 +340,7 @@ func (svc *ControlService) StartRanks(ctx context.Context, req *ctlpb.RanksReq) 
 	}
 	for _, ei := range instances {
 		ei.SetCheckerMode(req.CheckMode)
-		startInstance(ctx, ei)
+		startInstance(ei)
 	}
 
 	if err := awaitStartOutcome(ctx, instances); err != nil {
@@ -389,12 +389,13 @@ func awaitStartOutcome(ctx context.Context, instances []Engine) error {
 // and the error that kept it from starting, if any. One that is neither
 // ready nor failed is still starting: the wait for it ran out of time.
 func startOutcome(ei Engine) (system.MemberState, error) {
+	err := ei.lastErr()
 	switch {
 	case ei.IsReady():
 		// An error beside a ready engine is that of an earlier run.
 		return system.MemberStateReady, nil
-	case ei.lastErr() != nil:
-		return system.MemberStateErrored, ei.lastErr()
+	case err != nil:
+		return system.MemberStateErrored, err
 	case ei.isAwaitingFormat():
 		return system.MemberStateAwaitFormat, nil
 	default:
@@ -404,13 +405,13 @@ func startOutcome(ei Engine) (system.MemberState, error) {
 
 // startInstance releases an instance held at the launch gate, or requests
 // a start if it is stopped.
-func startInstance(ctx context.Context, ei Engine) {
+func startInstance(ei Engine) {
 	switch {
 	case ei.IsStarted(), ei.isAwaitingFormat():
 	case ei.isAwaitingStart():
 		ei.NotifyStartReady()
 	default:
-		ei.requestStart(ctx)
+		ei.requestStart()
 	}
 }
 
@@ -427,7 +428,7 @@ func (svc *ControlService) StartEngines(ctx context.Context, req *ctlpb.StartEng
 
 	instances := svc.harness.Instances()
 	for _, ei := range instances {
-		startInstance(ctx, ei)
+		startInstance(ei)
 	}
 
 	if err := awaitStartOutcome(ctx, instances); err != nil {
