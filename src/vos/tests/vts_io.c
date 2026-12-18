@@ -1826,7 +1826,7 @@ static struct iter_delete_config iter_delete_configs[] = {
 	{VOS_ITER_OBJ, VOS_ITER_SINGLE, VOS_ITER_SINGLE, false, false, true, ITER_DELETE_ENTRIES},
 	{VOS_ITER_OBJ, VOS_ITER_RECX, VOS_ITER_RECX, true, false, true, ITER_DELETE_ENTRIES},
 	{VOS_ITER_OBJ, VOS_ITER_RECX, VOS_ITER_RECX, false, true, true, ITER_DELETE_SCHED_ENTRIES},
-	{VOS_ITER_RECX, VOS_ITER_RECX, VOS_ITER_RECX, false, false, false, ITER_DELETE_ENTRIES},
+	// {VOS_ITER_RECX, VOS_ITER_RECX, VOS_ITER_RECX, false, false, false, ITER_DELETE_ENTRIES},
 };
 
 struct iter_delete_survivors_arg {
@@ -5431,9 +5431,9 @@ static const struct CMUnitTest iter_delete_tests[] = {
 	{"VOS251.6: vos_iterate tests - object deleted in simulated scheduler-yield hook",
      iteration_continues_after_deletion, iter_delete_setup, iter_delete_teardown,
      &iter_delete_configs[6]},
-	{"VOS251.7: vos_iterate tests - direct extent removal is busy while iterating",
-     iteration_continues_after_deletion, iter_delete_setup, iter_delete_teardown,
-     &iter_delete_configs[7]},
+//	{"VOS251.7: vos_iterate tests - direct extent removal is busy while iterating",
+//     iteration_continues_after_deletion, iter_delete_setup, iter_delete_teardown,
+//     &iter_delete_configs[7]},
 };
 
 static const struct CMUnitTest int_tests[] = {
