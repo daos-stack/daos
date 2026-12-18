@@ -2521,6 +2521,429 @@ rebuild_ec_fi_teardown(void **state)
 	return test_teardown(state);
 }
 
+/*
+ * REBUILD25: reclaim leaves nothing of a shard which is out of the layout.
+ *
+ * While a rank is reintegrated, the spare of its shard still gets the updates. They are
+ * newer than the epoch taken when the rebuild was scheduled, and reclaim has to discard
+ * them as well. Otherwise a punch does not reach them, and they are valid records when
+ * the spare is the shard again: here the parity of a punched dkey, from which the rebuild
+ * of a data shard generates data that the application then reads.
+ *
+ * The same for an update which the spare accepted with the old pool map before the rebuild
+ * was done, and which is stored only later. It is the first update of its object, so the
+ * reclaim scan cannot see the object before. The test runs twice, for an update which is
+ * held on the spare:
+ * - after it is stored, before its DTX is committed: reclaim has to wait for it;
+ * - before its DTX starts: it has to be rejected after the reclaim scan.
+ *
+ * Only the timing is controlled: DAOS_REBUILD_TGT_REBUILD_HANG holds the rebuild back while
+ * the dkeys are written, DAOS_OBJ_UPDATE_HANG or DAOS_OBJ_ATTACH_HANG holds one update back
+ * on the spare, DAOS_FORCE_EC_AGG lets the aggregation drop the punched dkeys.
+ *
+ * How to read a run when checking a change of the reclaim:
+ * - "none" for a stale copy is also reported if the punch was not aggregated within
+ *   RSB_AGG_WAIT: the punch is migrated then and hides the copy. So a run without the fix
+ *   must report "VISIBLE" on the same cluster and configuration, and even then "none"
+ *   alone does not prove that the reclaim removed the copy in that run.
+ * - The second part passes only if the held update is rejected for its pool map version
+ *   (-DER_NOTREPLICA). When it fails because the update succeeded, check the spare's engine
+ *   log for "the update which was held is done": only DER_SUCCESS there, for the DTX ID of
+ *   "held before the DTX starts", means the held update was accepted. An error means it
+ *   was retried later, and the run did not get the timing.
+ */
+/*
+ * seconds for the aggregation to drop the punched dkeys: the EC aggregation, and then the
+ * VOS aggregation up to its boundary. Longer than the 30 s of the helper for the EC aggregation:
+ * with the punch still there the test does not fail, it passes without testing anything,
+ * as the punch is migrated to the spare and hides the stale parity.
+ */
+#define RSB_AGG_WAIT     60
+/* seconds for the scan of a rebuild to be done, with its migration held back */
+#define RSB_SCAN_WAIT    60
+/* seconds for a rebuild whose migration is released to be done (4 seconds seen) */
+#define RSB_REBUILD_WAIT 15
+/*
+ * seconds for the reclaim after a rebuild to scan the objects, if it does not wait for the
+ * update which is held back: it is scheduled 5 seconds after the rebuild, and starts after
+ * the DTX resync (9 to 10 seconds seen). Together with the time before, the update must be
+ * held for less than an RPC timeout.
+ */
+#define RSB_RECLAIM_WAIT 25
+/* seconds for a held update to complete, at most an RPC timeout for DAOS_OBJ_ATTACH_HANG */
+#define RSB_HELD_WAIT    70
+
+/* the update which is held back, with all it refers to */
+struct rsb_held {
+	daos_event_t ev;
+	d_iov_t      dkey_iov;
+	d_iov_t      sg_iov;
+	d_sg_list_t  sgl;
+	daos_iod_t   iod;
+	daos_recx_t  recx;
+	char         dkey[32];
+	char        *buf;
+};
+
+/* whether the parity of the stripe is visible on the shard */
+static bool
+rsb_parity_visible(struct ioreq *req, const char *dkey, int s, uint32_t shard)
+{
+	d_sg_list_t sgl;
+	d_iov_t     sg_iov;
+	d_iov_t     dkey_iov;
+	daos_iod_t  iod = {0};
+	daos_recx_t recx;
+	tse_task_t *task;
+	char       *buf;
+	int         retry, rc;
+
+	buf = malloc(CELL_SIZE);
+	assert_non_null(buf);
+	recx.rx_idx = DAOS_EC_PARITY_BIT | ((uint64_t)s * CELL_SIZE);
+	recx.rx_nr  = CELL_SIZE;
+	d_iov_set(&dkey_iov, (void *)dkey, strlen(dkey));
+	d_iov_set(&sg_iov, buf, CELL_SIZE);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &sg_iov;
+	d_iov_set(&iod.iod_name, "a_key", strlen("a_key"));
+	iod.iod_nr    = 1;
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	for (retry = 0; retry < 60; retry++) {
+		task         = NULL;
+		iod.iod_size = 1;
+		rc           = dc_obj_fetch_task_create(req->oh, DAOS_TX_NONE, 0, &dkey_iov, 1,
+							DIOF_TO_SPEC_SHARD, &iod, &sgl, NULL, &shard, NULL,
+							NULL, NULL, &task);
+		assert_rc_equal(rc, 0);
+		rc = dc_task_schedule(task, true);
+		if (rc != -DER_INPROGRESS)
+			break;
+		sleep(1);
+	}
+	free(buf);
+	assert_rc_equal(rc, 0);
+	return iod.iod_size != 0;
+}
+
+/* whether an application reads nothing from the stripe */
+static bool
+rsb_stripe_empty(struct ioreq *req, const char *dkey, int s, char *buf)
+{
+	d_sg_list_t sgl;
+	d_iov_t     sg_iov;
+	d_iov_t     dkey_iov;
+	daos_iod_t  iod = {0};
+	daos_recx_t recx;
+	int         rc;
+
+	memset(buf, 0, RCL_STRIPE_SIZE);
+	d_iov_set(&dkey_iov, (void *)dkey, strlen(dkey));
+	d_iov_set(&sg_iov, buf, RCL_STRIPE_SIZE);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &sg_iov;
+	d_iov_set(&iod.iod_name, "a_key", strlen("a_key"));
+	iod.iod_nr    = 1;
+	iod.iod_size  = 1;
+	recx.rx_idx   = (uint64_t)s * RCL_STRIPE_SIZE;
+	recx.rx_nr    = RCL_STRIPE_SIZE;
+	iod.iod_recxs = &recx;
+	iod.iod_type  = DAOS_IOD_ARRAY;
+	rc = daos_obj_fetch(req->oh, DAOS_TX_NONE, 0, &dkey_iov, 1, &iod, &sgl, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	return rcl_is_zero(buf, RCL_STRIPE_SIZE);
+}
+
+static void
+rsb_stale_copy(test_arg_t *arg, bool before_dtx)
+{
+	struct ioreq     req;
+	struct ioreq     req3;
+	daos_obj_id_t    oid;
+	daos_obj_id_t    oid3;
+	daos_recx_t      recx;
+	d_rank_t         rank_p;
+	d_rank_t         rank_s;
+	d_rank_t         rank_s3;
+	struct rsb_held *held;
+	daos_pool_info_t pinfo = {0};
+	uint32_t         map_ver;
+	char             dkey[32];
+	char             dkey2[32];
+	char            *buf;
+	uint32_t         dshard = 0;
+	uint32_t         pshard;
+	int              d, c, i, rc;
+	bool             done = false;
+	bool             in_time;
+	uint32_t         tgt_s;
+	uint32_t         tgt_s3;
+	bool             stale;
+	bool             stale3;
+	bool             accepted = false;
+
+	/* two dkeys with the cells on the same shards, a data cell on shard 0 */
+	for (d = 0;; d++) {
+		rcl_dkey(d, dkey, sizeof(dkey));
+		for (c = 0; c < RCL_DATA_NR; c++)
+			if (rcl_cell2shard(dkey, c) == dshard)
+				break;
+		if (c < RCL_DATA_NR)
+			break;
+	}
+	for (d++;; d++) {
+		rcl_dkey(d, dkey2, sizeof(dkey2));
+		if (rcl_cell2shard(dkey2, 0) == rcl_cell2shard(dkey, 0))
+			break;
+	}
+	/* On the heap, and not freed if the test fails while the update is on its way. */
+	D_ALLOC_PTR(held);
+	assert_non_null(held);
+	held->buf = malloc(RCL_STRIPE_SIZE);
+	assert_non_null(held->buf);
+	for (d++;; d++) {
+		rcl_dkey(d, held->dkey, sizeof(held->dkey));
+		if (rcl_cell2shard(held->dkey, 0) == rcl_cell2shard(dkey, 0))
+			break;
+	}
+	pshard = rcl_cell2shard(dkey, RCL_P0);
+	oid    = daos_test_oid_gen(arg->coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+	rank_p = get_rank_by_oid_shard(arg, oid, pshard);
+	print_message("%s/%s: parity shard %u on rank %u\n", dkey, dkey2, pshard, rank_p);
+	/* another object with that shard on the same rank, it is not written for now */
+	for (i = 0; i < 1000; i++) {
+		oid3 = daos_test_oid_gen(arg->coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+		if (get_rank_by_oid_shard(arg, oid3, pshard) == rank_p)
+			break;
+	}
+	assert_true(i < 1000);
+
+	buf = malloc(RCL_STRIPE_SIZE);
+	assert_non_null(buf);
+	ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
+	ioreq_init(&req3, arg->coh, oid3, DAOS_IOD_ARRAY, arg);
+	/* the object is there before, and stays */
+	memset(buf, 'a', RCL_STRIPE_SIZE);
+	recx.rx_idx = 0;
+	recx.rx_nr  = RCL_STRIPE_SIZE;
+	insert_recxs(dkey, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf, RCL_STRIPE_SIZE, &req);
+
+	print_message("exclude rank %u: the parity shard goes to its spare\n", rank_p);
+	rebuild_pools_ranks(&arg, 1, &rank_p, 1, false);
+
+	rank_s  = get_rank_by_oid_shard(arg, oid, pshard);
+	tgt_s   = get_tgt_idx_by_oid_shard(arg, oid, pshard);
+	rank_s3 = get_rank_by_oid_shard(arg, oid3, pshard);
+	tgt_s3  = get_tgt_idx_by_oid_shard(arg, oid3, pshard);
+
+	/*
+	 * The migration is held back on the rank which comes back, so the spares stay in the
+	 * layout and get the updates:
+	 * - dkey2 is written while the rebuild is running, after the epoch of its reclaim was
+	 *   taken;
+	 * - dkey3, the first update of the other object, is accepted by its spare before the
+	 *   rebuild is done, but is held back there, and is stored only when the reclaim would
+	 *   have scanned: an object which is not there, or not committed, is not scanned.
+	 */
+	print_message("reintegrate rank %u, its migration is held back\n", rank_p);
+	rc = daos_debug_set_params(arg->group, rank_p, DMG_KEY_FAIL_LOC,
+				   DAOS_REBUILD_TGT_REBUILD_HANG | DAOS_FAIL_ALWAYS, 0, NULL);
+	assert_rc_equal(rc, 0);
+	for (i = 0; i < 60; i++) {
+		rc = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank_p,
+					  -1);
+		if (rc == 0)
+			break;
+		sleep(2);
+	}
+	assert_rc_equal(rc, 0);
+	sleep(RSB_SCAN_WAIT);
+
+	print_message("write %s\n", dkey2);
+	memset(buf, 'b', RCL_STRIPE_SIZE);
+	insert_recxs(dkey2, "a_key", 1, DAOS_TX_NONE, &recx, 1, buf, RCL_STRIPE_SIZE, &req);
+
+	print_message("write %s of the other object, held back on its spare (rank %u)\n",
+		      held->dkey, rank_s3);
+	if (before_dtx) {
+		/*
+		 * Hold one update of this object only, not its retry or other updates. The
+		 * fail value must be passed with the fail_loc, which always sets it.
+		 */
+		rc = daos_debug_set_params(arg->group, rank_s3, DMG_KEY_FAIL_LOC,
+					   DAOS_OBJ_ATTACH_HANG | DAOS_FAIL_ONCE, oid3.lo, NULL);
+	} else {
+		rc = daos_debug_set_params(arg->group, rank_s3, DMG_KEY_FAIL_LOC,
+					   DAOS_OBJ_UPDATE_HANG | DAOS_FAIL_ALWAYS, 0, NULL);
+	}
+	assert_rc_equal(rc, 0);
+	memset(held->buf, 'c', RCL_STRIPE_SIZE);
+	held->recx = recx;
+	d_iov_set(&held->dkey_iov, held->dkey, strlen(held->dkey));
+	d_iov_set(&held->sg_iov, held->buf, RCL_STRIPE_SIZE);
+	held->sgl.sg_nr     = 1;
+	held->sgl.sg_nr_out = 0;
+	held->sgl.sg_iovs   = &held->sg_iov;
+	d_iov_set(&held->iod.iod_name, "a_key", strlen("a_key"));
+	held->iod.iod_nr    = 1;
+	held->iod.iod_size  = 1;
+	held->iod.iod_recxs = &held->recx;
+	held->iod.iod_type  = DAOS_IOD_ARRAY;
+	rc                  = daos_event_init(&held->ev, DAOS_HDL_INVAL, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_update(req3.oh, DAOS_TX_NONE, 0, &held->dkey_iov, 1, &held->iod, &held->sgl,
+			     &held->ev);
+	assert_rc_equal(rc, 0);
+	/*
+	 * From here until the update is done, a failed assertion leaves it on its way: the
+	 * teardown lets it go on, and what it uses is not on the stack.
+	 */
+	sleep(3);
+	rc = daos_event_test(&held->ev, DAOS_EQ_NOWAIT, &done);
+	assert_rc_equal(rc, 0);
+	/* otherwise the spare does not get the update, and this part tests nothing */
+	assert_false(done);
+
+	/*
+	 * The update must not be held for longer than an RPC timeout: wait for the pool map
+	 * of the end of the rebuild, and then only for the reclaim to scan.
+	 */
+	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	map_ver = pinfo.pi_map_ver;
+	print_message("the rebuild goes on\n");
+	rc = daos_debug_set_params(arg->group, rank_p, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+	for (i = 0; i < RSB_REBUILD_WAIT; i++) {
+		rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+		assert_rc_equal(rc, 0);
+		if (pinfo.pi_map_ver > map_ver)
+			break;
+		sleep(1);
+	}
+	in_time = (i < RSB_REBUILD_WAIT);
+	if (before_dtx) {
+		/* the spare releases the update itself, after its reclaim scan */
+		print_message("the rebuild is %s after %d s, wait for the update of %s\n",
+			      in_time ? "done" : "NOT done", i, held->dkey);
+	} else {
+		if (in_time) {
+			print_message("the rebuild is done after %d s, %d s for its reclaim\n", i,
+				      RSB_RECLAIM_WAIT);
+			sleep(RSB_RECLAIM_WAIT);
+		}
+
+		print_message("the update of %s goes on\n", held->dkey);
+		rc = daos_debug_set_params(arg->group, rank_s3, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+		assert_rc_equal(rc, 0);
+	}
+	for (i = 0; i < RSB_HELD_WAIT && !done; i++) {
+		rc = daos_event_test(&held->ev, 1000 * 1000 /* 1 s */, &done);
+		assert_rc_equal(rc, 0);
+	}
+	assert_true(done);
+	rc = held->ev.ev_error;
+	if (before_dtx) {
+		int rc2;
+
+		print_message("the update of %s is done after %d s: " DF_RC "\n", held->dkey, i,
+			      DP_RC(rc));
+		/* this also resets the fail value */
+		rc2 = daos_debug_set_params(arg->group, rank_s3, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+		assert_rc_equal(rc2, 0);
+		/* see DAOS_OBJ_ATTACH_HANG for the errors */
+		if (rc == -DER_NOTAPPLICABLE)
+			fail_msg("no reclaim scanned on the spare while the update was held");
+		if (rc == 0) {
+			/*
+			 * Not rejected for its pool map version: a failure. Go on, to see
+			 * whether a stale copy is left on the spare.
+			 */
+			accepted = true;
+		} else {
+			assert_rc_equal(rc, -DER_NOTREPLICA);
+			rc2 = daos_event_fini(&held->ev);
+			assert_rc_equal(rc2, 0);
+			/* retry, as the client does itself for -DER_STALE */
+			rc = daos_obj_update(req3.oh, DAOS_TX_NONE, 0, &held->dkey_iov, 1,
+					     &held->iod, &held->sgl, NULL);
+			assert_rc_equal(rc, 0);
+			rc = daos_event_init(&held->ev, DAOS_HDL_INVAL, NULL);
+		}
+	}
+	assert_rc_equal(rc, 0);
+	rc = daos_event_fini(&held->ev);
+	assert_rc_equal(rc, 0);
+	/* otherwise the update was stored before the reclaim, and that part tests nothing */
+	if (!in_time)
+		fail_msg("the rebuild is not done %d seconds after its migration went on",
+			 RSB_REBUILD_WAIT);
+	/* pool query reports the rebuild in progress until its reclaim is done */
+	test_rebuild_wait(&arg, 1);
+
+	print_message("punch %s and %s, %d s for the aggregation to drop them\n", dkey2, held->dkey,
+		      RSB_AGG_WAIT);
+	punch_dkey(dkey2, DAOS_TX_NONE, &req);
+	punch_dkey(held->dkey, DAOS_TX_NONE, &req3);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+				   DAOS_FORCE_EC_AGG | DAOS_FAIL_ALWAYS, 0, NULL);
+	assert_rc_equal(rc, 0);
+	sleep(RSB_AGG_WAIT);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	assert_rc_equal(rc, 0);
+	assert_true(rsb_stripe_empty(&req, dkey2, 0, buf));
+	assert_true(rsb_stripe_empty(&req3, held->dkey, 0, buf));
+
+	print_message("exclude rank %u again: the spare is the parity shard again\n", rank_p);
+	rebuild_pools_ranks(&arg, 1, &rank_p, 1, false);
+	/* the same spares as before, where the stale copies would be */
+	assert_int_equal(get_rank_by_oid_shard(arg, oid, pshard), rank_s);
+	assert_int_equal(get_tgt_idx_by_oid_shard(arg, oid, pshard), tgt_s);
+	assert_int_equal(get_rank_by_oid_shard(arg, oid3, pshard), rank_s3);
+	assert_int_equal(get_tgt_idx_by_oid_shard(arg, oid3, pshard), tgt_s3);
+	stale = rsb_parity_visible(&req, dkey2, 0, pshard);
+	print_message("parity of the punched %s on the spare: %s\n", dkey2,
+		      stale ? "VISIBLE" : "none");
+	stale3 = rsb_parity_visible(&req3, held->dkey, 0, pshard);
+	print_message("parity of the punched %s (held back) on the spare: %s\n", held->dkey,
+		      stale3 ? "VISIBLE" : "none");
+	if (before_dtx)
+		print_message("the update of %s which was held back: %s\n", held->dkey,
+			      accepted ? "NOT REJECTED for its pool map" : "rejected");
+
+	reintegrate_pools_ranks(&arg, 1, &rank_p, 1, false);
+	ioreq_fini(&req3);
+	ioreq_fini(&req);
+	free(held->buf);
+	D_FREE(held);
+	free(buf);
+	assert_false(stale);
+	assert_false(stale3);
+	assert_false(accepted);
+}
+
+static void
+rebuild_ec_reclaim_stale_copy(void **state)
+{
+	test_arg_t *arg = *state;
+
+	FAULT_INJECTION_REQUIRED();
+	print_message("BEGIN %s\n", __FUNCTION__);
+	/* the rebuild helpers are collective, and the test is for one process */
+	test_runnable_or_skip(arg, 8);
+	if (arg->rank_size > 1)
+		skip();
+
+	print_message("part 1: an update is held on the spare before its DTX is committed\n");
+	rsb_stale_copy(arg, false);
+	print_message("part 2: an update is held on the spare before its DTX starts\n");
+	rsb_stale_copy(arg, true);
+	print_message("END %s\n", __FUNCTION__);
+}
+
 static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD0: rebuild all update types with data tgt fail", rebuild_fail_data,
      rebuild_ec_8nodes_rf1_setup, test_teardown},
@@ -2571,6 +2994,8 @@ static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD23: EC parity below a newer update after rebuild", rebuild_ec_parity_below_newer,
      rebuild_ec_8nodes_setup, test_teardown},
     {"REBUILD24: EC rebuild waits for global EC aggregation pause", rebuild_ec_global_agg_pause,
+     rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
+    {"REBUILD25: reclaim leaves no stale copy on the spare", rebuild_ec_reclaim_stale_copy,
      rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
 };
 

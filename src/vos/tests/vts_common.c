@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2016-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -139,6 +139,47 @@ vts_ctx_init(struct vos_test_ctx *tcx, uint64_t scm_sz, uint64_t meta_sz, uint64
  failed:
 	vts_ctx_fini(tcx);
 	return rc;
+}
+
+int
+vts_ctx_reopen(struct vos_test_ctx *tcx)
+{
+	int rc;
+
+	D_ASSERT(tcx->tc_step == TCX_READY);
+
+	rc = vos_cont_close(tcx->tc_co_hdl);
+	if (rc != 0)
+		return rc;
+	tcx->tc_co_hdl = DAOS_HDL_INVAL;
+	tcx->tc_step   = TCX_CO_CREATE;
+
+	rc = vos_pool_close(tcx->tc_po_hdl);
+	if (rc != 0)
+		return rc;
+	tcx->tc_po_hdl = DAOS_HDL_INVAL;
+	tcx->tc_step   = TCX_NONE;
+
+	rc = vos_pool_open(tcx->tc_po_name, tcx->tc_po_uuid, 0, &tcx->tc_po_hdl);
+	if (rc != 0) {
+		print_error("vpool open %s failed with error : %d\n", tcx->tc_po_name, rc);
+		/* Nothing is open for vts_ctx_fini(), remove the pool file here. */
+		(void)vos_pool_destroy(tcx->tc_po_name, tcx->tc_po_uuid);
+		free(tcx->tc_po_name);
+		memset(tcx, 0, sizeof(*tcx));
+		return rc;
+	}
+	tcx->tc_step = TCX_CO_CREATE;
+
+	rc = vos_cont_open(tcx->tc_po_hdl, tcx->tc_co_uuid, &tcx->tc_co_hdl);
+	if (rc != 0) {
+		print_error("vos container open error: " DF_RC "\n", DP_RC(rc));
+		tcx->tc_co_hdl = DAOS_HDL_INVAL;
+		return rc;
+	}
+	tcx->tc_step = TCX_READY;
+
+	return 0;
 }
 
 void
