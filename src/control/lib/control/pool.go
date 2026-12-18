@@ -24,8 +24,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	pbUtil "github.com/daos-stack/daos/src/control/common/proto"
@@ -895,10 +893,6 @@ type PoolRankResult struct {
 type PoolRanksResp struct {
 	ID      string            `json:"id"`
 	Results []*PoolRankResult `json:"results"`
-	// PerRankFallback is set if a multi-rank reintegration had to be issued as one request
-	// per rank because the server does not support reintegrating them in a single request.
-	// The ranks were then not reintegrated as a whole.
-	PerRankFallback bool `json:"per_rank_fallback,omitempty"`
 }
 
 // Errors returns either a generic failure based on the requested rankset failure or a rank-specific
@@ -1103,40 +1097,24 @@ func PoolExtend(ctx context.Context, rpcClient UnaryInvoker, req *PoolExtendReq)
 	return errors.Wrap(err, "pool extend failed")
 }
 
-// Implements poolRankOpSig.
-func poolReintegrateRank(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq, rank ranklist.Rank) (*PoolRankResult, error) {
-	pbReq := new(mgmtpb.PoolReintReq)
-	if err := convert.Types(req, pbReq); err != nil {
-		return nil, errors.Wrapf(err, "convert %T->%T", req, pbReq)
-	}
-	pbReq.Sys = req.getSystem(rpcClient)
-	pbReq.Rank = rank.Uint32()
-
-	req.setRPC(func(ctx context.Context, conn *grpc.ClientConn) (proto.Message, error) {
-		return mgmtpb.NewMgmtSvcClient(conn).PoolReintegrate(ctx, pbReq)
-	})
-
-	rpcClient.Debugf("Reintegrate DAOS pool-rank targets request: %s\n", pbUtil.Debug(pbReq))
-	ur, err := rpcClient.InvokeUnaryRPC(ctx, req)
-	if err != nil {
+// PoolReintegrate will set pool targets on specified ranks back to up state which should
+// automatically start the reintegration process. Returns pool-ranks response and error.
+//
+// All the ranks are sent in a single request, which the pool service processes in one pool map
+// update: either all the ranks are reintegrated or none is, unless an error is raised after the
+// pool map update. The requested target indexes, if any, apply to each of the ranks.
+func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq) (*PoolRanksResp, error) {
+	if err := checkPoolRanksReq(req); err != nil {
 		return nil, err
 	}
-
-	resp := new(mgmtpb.PoolReintResp)
-	if err := convertMSResponse(ur, resp); err != nil {
-		return nil, err
+	// The engine takes this index as all the targets of a rank, which is requested with an
+	// empty index list.
+	for _, idx := range req.TargetIdx {
+		if idx == math.MaxUint32 {
+			return nil, errors.Errorf("invalid target index %d", idx)
+		}
 	}
-	rpcClient.Debugf("Reintegrate DAOS pool-rank targets response: %+v\n", pbUtil.Debug(resp))
 
-	return getPoolRankResult(resp.Status, rank), nil
-}
-
-// poolReintegrateRanks issues a single request to reintegrate all the ranks in the request, which
-// the pool service then processes in one pool map update: either all the ranks are reintegrated
-// or none is, unless an error is raised after the pool map update. The requested target indexes, if
-// any, apply to each of the ranks. The returned error is only set if the server doesn't support
-// the request.
-func poolReintegrateRanks(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq) (*PoolRanksResp, error) {
 	pbReq := &mgmtpb.PoolReintReq{
 		Sys: req.getSystem(rpcClient),
 		Id:  req.ID,
@@ -1149,7 +1127,7 @@ func poolReintegrateRanks(ctx context.Context, rpcClient UnaryInvoker, req *Pool
 	}
 
 	req.setRPC(func(ctx context.Context, conn *grpc.ClientConn) (proto.Message, error) {
-		return mgmtpb.NewMgmtSvcClient(conn).PoolReintegrateRanks(ctx, pbReq)
+		return mgmtpb.NewMgmtSvcClient(conn).PoolReintegrate(ctx, pbReq)
 	})
 
 	rpcClient.Debugf("Reintegrate DAOS pool-ranks targets request: %s", pbUtil.Debug(pbReq))
@@ -1158,10 +1136,6 @@ func poolReintegrateRanks(ctx context.Context, rpcClient UnaryInvoker, req *Pool
 	if err == nil {
 		err = convertMSResponse(ur, pbResp)
 	}
-	if err != nil && status.Code(errors.Cause(err)) == codes.Unimplemented {
-		return nil, err
-	}
-
 	if err == nil {
 		rpcClient.Debugf("Reintegrate DAOS pool-ranks targets response: %+v", pbResp)
 		if daos.Status(pbResp.Status) != daos.Success {
@@ -1187,46 +1161,6 @@ func poolReintegrateRanks(ctx context.Context, rpcClient UnaryInvoker, req *Pool
 			Msg:     msg,
 		})
 	}
-
-	return resp, nil
-}
-
-// PoolReintegrate will set pool targets on specified ranks back to up state which should
-// automatically start the reintegration process. Returns pool-ranks response and error.
-//
-// Multiple ranks are reintegrated as a whole with a single request. If the server is too old to
-// support that, one request per rank is issued instead and PerRankFallback is set in the response.
-func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq) (*PoolRanksResp, error) {
-	if err := checkPoolRanksReq(req); err != nil {
-		return nil, err
-	}
-	// The engine takes this index as all the targets of a rank, which is requested with an
-	// empty index list. Reject it here, as a server without that check may be contacted.
-	for _, idx := range req.TargetIdx {
-		if idx == math.MaxUint32 {
-			return nil, errors.Errorf("invalid target index %d", idx)
-		}
-	}
-
-	fallback := false
-	if len(req.Ranks) > 1 {
-		resp, err := poolReintegrateRanks(ctx, rpcClient, req)
-		if err == nil {
-			return resp, nil
-		}
-		if status.Code(errors.Cause(err)) != codes.Unimplemented {
-			return nil, err
-		}
-		rpcClient.Debugf("pool %s: multi-rank reintegrate unsupported by server, "+
-			"reintegrating ranks %v one at a time", req.ID, req.Ranks)
-		fallback = true
-	}
-
-	resp, err := getPoolRanksResp(ctx, rpcClient, req, poolReintegrateRank)
-	if err != nil {
-		return nil, err
-	}
-	resp.PerRankFallback = fallback
 
 	return resp, nil
 }

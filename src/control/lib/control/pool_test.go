@@ -22,8 +22,6 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/daos-stack/daos/src/control/common/proto/convert"
 	mgmtpb "github.com/daos-stack/daos/src/control/common/proto/mgmt"
@@ -256,8 +254,7 @@ func TestControl_PoolRanksReq_Convert(t *testing.T) {
 		Force:     true,
 	}
 
-	cmpOpt := cmpopts.IgnoreUnexported(mgmtpb.PoolDrainReq{}, mgmtpb.PoolReintReq{},
-		mgmtpb.PoolExcludeReq{})
+	cmpOpt := cmpopts.IgnoreUnexported(mgmtpb.PoolDrainReq{}, mgmtpb.PoolExcludeReq{})
 
 	drainPB := new(mgmtpb.PoolDrainReq)
 	if err := convert.Types(req, drainPB); err != nil {
@@ -269,18 +266,6 @@ func TestControl_PoolRanksReq_Convert(t *testing.T) {
 	}
 	if diff := cmp.Diff(expDrainPB, drainPB, cmpOpt); diff != "" {
 		t.Fatalf("Unexpected drain request (-want, +got):\n%s\n", diff)
-	}
-
-	reintPB := new(mgmtpb.PoolReintReq)
-	if err := convert.Types(req, reintPB); err != nil {
-		t.Fatal(err)
-	}
-	expReintPB := &mgmtpb.PoolReintReq{
-		Id:        "foo",
-		TargetIdx: []uint32{1, 2},
-	}
-	if diff := cmp.Diff(expReintPB, reintPB, cmpOpt); diff != "" {
-		t.Fatalf("Unexpected reint request (-want, +got):\n%s\n", diff)
 	}
 
 	excludePB := new(mgmtpb.PoolExcludeReq)
@@ -711,6 +696,21 @@ func TestControl_PoolReintegrate(t *testing.T) {
 				Results: []*PoolRankResult{{Rank: 2}},
 			},
 		},
+		"success; single rank": {
+			req: &PoolRanksReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponse: MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{}),
+			},
+			expResp: &PoolRanksResp{
+				ID:      test.MockUUID(),
+				Results: []*PoolRankResult{{Rank: 2}},
+			},
+			expInvokeCount: 1,
+			expLogMsg:      "reintegrate rank/targets: 2/[]",
+		},
 		"success": {
 			req: &PoolRanksReq{
 				ID:        test.MockUUID(),
@@ -784,47 +784,6 @@ func TestControl_PoolReintegrate(t *testing.T) {
 				},
 			},
 			expInvokeCount: 1,
-		},
-		"multiple ranks unsupported by server; one request per rank": {
-			req: &PoolRanksReq{
-				ID:    test.MockUUID(),
-				Ranks: []ranklist.Rank{0, 1, 2, 3},
-			},
-			mic: &MockInvokerConfig{
-				// Old server: no PoolReintegrateRanks handler, then PoolReintegrate
-				// handler returns different resp for each rank call.
-				UnaryResponseSet: []*UnaryResponse{
-					MockMSResponse("host1",
-						status.Error(codes.Unimplemented, "unknown method"), nil),
-					MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{}),
-					MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{
-						Status: int32(daos.MiscError),
-					}),
-					MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{}),
-					MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{
-						Status: int32(daos.IOError),
-					}),
-				},
-			},
-			expResp: &PoolRanksResp{
-				ID: test.MockUUID(),
-				Results: []*PoolRankResult{
-					{Rank: 0},
-					{
-						Rank:    1,
-						Errored: true,
-						Msg:     "DER_MISC(-1025): Miscellaneous error",
-					},
-					{Rank: 2},
-					{
-						Rank:    3,
-						Errored: true,
-						Msg:     "DER_IO(-2001): I / O error",
-					},
-				},
-				PerRankFallback: true,
-			},
-			expInvokeCount: 5,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

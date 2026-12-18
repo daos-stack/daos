@@ -1042,11 +1042,28 @@ func (svc *mgmtSvc) checkRanksExist(rl ...uint32) error {
 	return nil
 }
 
-// poolReintegrate forwards a reintegrate request for one or more ranks to the pool service, which
-// handles all the ranks in a single pool map update.
-func (svc *mgmtSvc) poolReintegrate(ctx context.Context, req *mgmtpb.PoolReintReq, ranks []uint32) (*mgmtpb.PoolReintResp, error) {
+// PoolReintegrate implements the method defined for the Management Service. It reintegrates the
+// targets of all the ranks in the request as a whole, in a single pool map update: either all
+// or none of them.
+func (svc *mgmtSvc) PoolReintegrate(ctx context.Context, req *mgmtpb.PoolReintReq) (*mgmtpb.PoolReintResp, error) {
 	if err := svc.checkLeaderRequest(req); err != nil {
 		return nil, err
+	}
+	if len(req.GetRankTargets()) == 0 {
+		return nil, errors.New("no ranks in request")
+	}
+
+	ranks := make([]uint32, 0, len(req.RankTargets))
+	seen := make(map[uint32]struct{})
+	for _, rt := range req.RankTargets {
+		if rt == nil {
+			return nil, errors.New("nil rank targets in request")
+		}
+		if _, found := seen[rt.Rank]; found {
+			return nil, errors.Errorf("rank %d specified more than once", rt.Rank)
+		}
+		seen[rt.Rank] = struct{}{}
+		ranks = append(ranks, rt.Rank)
 	}
 	if err := svc.checkRanksExist(ranks...); err != nil {
 		return nil, err
@@ -1070,49 +1087,10 @@ func (svc *mgmtSvc) poolReintegrate(ctx context.Context, req *mgmtpb.PoolReintRe
 		return nil, err
 	}
 
-	return resp, nil
-}
-
-// PoolReintegrate implements the method defined for the Management Service. It reintegrates the
-// single rank in the request's rank field.
-func (svc *mgmtSvc) PoolReintegrate(ctx context.Context, req *mgmtpb.PoolReintReq) (*mgmtpb.PoolReintResp, error) {
-	// Only PoolReintegrateRanks accepts a list of ranks. Don't fall back to the rank field,
-	// which the caller most likely left unset (rank 0).
-	if len(req.GetRankTargets()) != 0 {
-		return nil, errors.New("rank_targets is only supported by PoolReintegrateRanks")
-	}
-
-	return svc.poolReintegrate(ctx, req, []uint32{req.GetRank()})
-}
-
-// PoolReintegrateRanks implements the method defined for the Management Service. It reintegrates
-// all the ranks in the request's rank_targets field as a whole: either all or none of them.
-func (svc *mgmtSvc) PoolReintegrateRanks(ctx context.Context, req *mgmtpb.PoolReintReq) (*mgmtpb.PoolReintResp, error) {
-	if len(req.GetRankTargets()) == 0 {
-		return nil, errors.New("no ranks in request")
-	}
-
-	ranks := make([]uint32, 0, len(req.RankTargets))
-	seen := make(map[uint32]struct{})
-	for _, rt := range req.RankTargets {
-		if rt == nil {
-			return nil, errors.New("nil rank targets in request")
-		}
-		if _, found := seen[rt.Rank]; found {
-			return nil, errors.Errorf("rank %d specified more than once", rt.Rank)
-		}
-		seen[rt.Rank] = struct{}{}
-		ranks = append(ranks, rt.Rank)
-	}
-
-	resp, err := svc.poolReintegrate(ctx, req, ranks)
-	if err != nil {
-		return nil, err
-	}
-
 	// A response with a failure status is turned into an error and its other fields don't
-	// reach the client, so tell which ranks made the pool service reject the request here.
-	if resp.Status != 0 && len(resp.FailedRanks) > 0 {
+	// reach the client, so tell here which of the ranks made the request fail. With a single
+	// rank in the request there is nothing to tell apart: the status is returned as is.
+	if resp.Status != 0 && len(resp.FailedRanks) > 0 && len(ranks) > 1 {
 		return nil, FaultPoolReintRanksRejected(daos.Status(resp.Status),
 			ranklist.RanksFromUint32(resp.FailedRanks))
 	}

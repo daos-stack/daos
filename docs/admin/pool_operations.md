@@ -1416,12 +1416,6 @@ reintegration, the error names them and states that no rank was reintegrated; fi
 run the command again. For any other error, for example one raised when starting the rebuild after
 the pool map was updated, check the state of the ranks with `dmg pool query` before retrying.
 
-!!! note
-    If the `dmg` version is newer than the DAOS servers and the servers do not support
-    reintegrating multiple ranks in a single request, `dmg` prints a notice (and sets
-    `per_rank_fallback` in the JSON output) and reintegrates the ranks one at a time instead.
-    The ranks are then not reintegrated as a whole: some may fail while others succeed.
-
 When rebuild is triggered it will list the operations and their related engines/targets
 by their engine rank and target index.
 

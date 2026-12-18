@@ -1443,17 +1443,16 @@ func (x *PoolRankTargets) GetTargetIdx() []uint32 {
 	return nil
 }
 
-// PoolReintReq supplies pool identifier, rank(s), and target_idxs.
+// PoolReintReq supplies pool identifier and the targets to reintegrate.
 type PoolReintReq struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Sys       string                 `protobuf:"bytes,1,opt,name=sys,proto3" json:"sys,omitempty"`                                      // DAOS system identifier
 	Id        string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`                                        // uuid or label of pool to add target up to
-	Rank      uint32                 `protobuf:"varint,3,opt,name=rank,proto3" json:"rank,omitempty"`                                   // rank to move to the up state, ignored if rank_targets is set
-	TargetIdx []uint32               `protobuf:"varint,4,rep,packed,name=target_idx,json=targetIdx,proto3" json:"target_idx,omitempty"` // target indexes on rank, ignored if rank_targets is set
 	SvcRanks  []uint32               `protobuf:"varint,5,rep,packed,name=svc_ranks,json=svcRanks,proto3" json:"svc_ranks,omitempty"`    // List of pool service ranks
 	TierBytes []uint64               `protobuf:"varint,6,rep,packed,name=tier_bytes,json=tierBytes,proto3" json:"tier_bytes,omitempty"` // Size in bytes of storage tiers
 	MemRatio  float32                `protobuf:"fixed32,7,opt,name=mem_ratio,json=memRatio,proto3" json:"mem_ratio,omitempty"`          // Fraction of meta-blob-sz to use as mem-file-sz
-	// Targets to move to the up state in a single pool map update: all of them or none.
+	// Targets of one or more ranks to move to the up state in a single pool map update:
+	// all of them or none.
 	RankTargets   []*PoolRankTargets `protobuf:"bytes,8,rep,name=rank_targets,json=rankTargets,proto3" json:"rank_targets,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1501,20 +1500,6 @@ func (x *PoolReintReq) GetId() string {
 		return x.Id
 	}
 	return ""
-}
-
-func (x *PoolReintReq) GetRank() uint32 {
-	if x != nil {
-		return x.Rank
-	}
-	return 0
-}
-
-func (x *PoolReintReq) GetTargetIdx() []uint32 {
-	if x != nil {
-		return x.TargetIdx
-	}
-	return nil
 }
 
 func (x *PoolReintReq) GetSvcRanks() []uint32 {
@@ -4446,18 +4431,16 @@ const file_mgmt_pool_proto_rawDesc = "" +
 	"\x0fPoolRankTargets\x12\x12\n" +
 	"\x04rank\x18\x01 \x01(\rR\x04rank\x12\x1d\n" +
 	"\n" +
-	"target_idx\x18\x02 \x03(\rR\ttargetIdx\"\xf6\x01\n" +
+	"target_idx\x18\x02 \x03(\rR\ttargetIdx\"\xe1\x01\n" +
 	"\fPoolReintReq\x12\x10\n" +
 	"\x03sys\x18\x01 \x01(\tR\x03sys\x12\x0e\n" +
-	"\x02id\x18\x02 \x01(\tR\x02id\x12\x12\n" +
-	"\x04rank\x18\x03 \x01(\rR\x04rank\x12\x1d\n" +
-	"\n" +
-	"target_idx\x18\x04 \x03(\rR\ttargetIdx\x12\x1b\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\x12\x1b\n" +
 	"\tsvc_ranks\x18\x05 \x03(\rR\bsvcRanks\x12\x1d\n" +
 	"\n" +
 	"tier_bytes\x18\x06 \x03(\x04R\ttierBytes\x12\x1b\n" +
 	"\tmem_ratio\x18\a \x01(\x02R\bmemRatio\x128\n" +
-	"\frank_targets\x18\b \x03(\v2\x15.mgmt.PoolRankTargetsR\vrankTargets\"J\n" +
+	"\frank_targets\x18\b \x03(\v2\x15.mgmt.PoolRankTargetsR\vrankTargetsJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05R\x04rankR\n" +
+	"target_idx\"J\n" +
 	"\rPoolReintResp\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\x05R\x06status\x12!\n" +
 	"\ffailed_ranks\x18\x02 \x03(\rR\vfailedRanks\"\x86\x01\n" +

@@ -3399,7 +3399,7 @@ const ProtobufCMessageDescriptor mgmt__pool_rank_targets__descriptor =
   (ProtobufCMessageInit) mgmt__pool_rank_targets__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor mgmt__pool_reint_req__field_descriptors[8] =
+static const ProtobufCFieldDescriptor mgmt__pool_reint_req__field_descriptors[6] =
 {
   {
     "sys",
@@ -3423,30 +3423,6 @@ static const ProtobufCFieldDescriptor mgmt__pool_reint_req__field_descriptors[8]
     NULL,
     &protobuf_c_empty_string,
     0,             /* flags */
-    0,NULL,NULL    /* reserved1,reserved2, etc */
-  },
-  {
-    "rank",
-    3,
-    PROTOBUF_C_LABEL_NONE,
-    PROTOBUF_C_TYPE_UINT32,
-    0,   /* quantifier_offset */
-    offsetof(Mgmt__PoolReintReq, rank),
-    NULL,
-    NULL,
-    0,             /* flags */
-    0,NULL,NULL    /* reserved1,reserved2, etc */
-  },
-  {
-    "target_idx",
-    4,
-    PROTOBUF_C_LABEL_REPEATED,
-    PROTOBUF_C_TYPE_UINT32,
-    offsetof(Mgmt__PoolReintReq, n_target_idx),
-    offsetof(Mgmt__PoolReintReq, target_idx),
-    NULL,
-    NULL,
-    0 | PROTOBUF_C_FIELD_FLAG_PACKED,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
   {
@@ -3500,18 +3476,17 @@ static const ProtobufCFieldDescriptor mgmt__pool_reint_req__field_descriptors[8]
 };
 static const unsigned mgmt__pool_reint_req__field_indices_by_name[] = {
   1,   /* field[1] = id */
-  6,   /* field[6] = mem_ratio */
-  2,   /* field[2] = rank */
-  7,   /* field[7] = rank_targets */
-  4,   /* field[4] = svc_ranks */
+  4,   /* field[4] = mem_ratio */
+  5,   /* field[5] = rank_targets */
+  2,   /* field[2] = svc_ranks */
   0,   /* field[0] = sys */
-  3,   /* field[3] = target_idx */
-  5,   /* field[5] = tier_bytes */
+  3,   /* field[3] = tier_bytes */
 };
-static const ProtobufCIntRange mgmt__pool_reint_req__number_ranges[1 + 1] =
+static const ProtobufCIntRange mgmt__pool_reint_req__number_ranges[2 + 1] =
 {
   { 1, 0 },
-  { 0, 8 }
+  { 5, 2 },
+  { 0, 6 }
 };
 const ProtobufCMessageDescriptor mgmt__pool_reint_req__descriptor =
 {
@@ -3521,10 +3496,10 @@ const ProtobufCMessageDescriptor mgmt__pool_reint_req__descriptor =
   "Mgmt__PoolReintReq",
   "mgmt",
   sizeof(Mgmt__PoolReintReq),
-  8,
+  6,
   mgmt__pool_reint_req__field_descriptors,
   mgmt__pool_reint_req__field_indices_by_name,
-  1,  mgmt__pool_reint_req__number_ranges,
+  2,  mgmt__pool_reint_req__number_ranges,
   (ProtobufCMessageInit) mgmt__pool_reint_req__init,
   NULL,NULL,NULL    /* reserved[123] */
 };

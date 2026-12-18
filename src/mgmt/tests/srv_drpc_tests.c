@@ -2278,23 +2278,35 @@ test_drpc_reint_bad_uuid(void **state)
 	D_FREE(resp.body.data);
 }
 
+/* Pack a request to reintegrate the targets \a idxs (all of them if \a n_idxs is 0) of one rank. */
+static void
+setup_reint_one_rank_drpc_call(Drpc__Call *call, uint32_t rank, uint32_t *idxs, size_t n_idxs)
+{
+	Mgmt__PoolReintReq     req          = MGMT__POOL_REINT_REQ__INIT;
+	Mgmt__PoolRankTargets  rt           = MGMT__POOL_RANK_TARGETS__INIT;
+	Mgmt__PoolRankTargets *rts[]        = {&rt};
+	uint64_t               tier_bytes[] = {1000000000};
+
+	rt.rank         = rank;
+	rt.n_target_idx = n_idxs;
+	rt.target_idx   = idxs;
+
+	req.id             = TEST_UUID;
+	req.n_rank_targets = ARRAY_SIZE(rts);
+	req.rank_targets   = rts;
+	req.n_tier_bytes   = ARRAY_SIZE(tier_bytes);
+	req.tier_bytes     = tier_bytes;
+	pack_pool_reint_req(call, &req);
+}
+
 static void
 test_drpc_reint_single_rank(void **state)
 {
-	Drpc__Call         call         = DRPC__CALL__INIT;
-	Drpc__Response     resp         = DRPC__RESPONSE__INIT;
-	Mgmt__PoolReintReq req          = MGMT__POOL_REINT_REQ__INIT;
-	uint64_t           tier_bytes[] = {1000000000};
-	int                i;
+	Drpc__Call     call = DRPC__CALL__INIT;
+	Drpc__Response resp = DRPC__RESPONSE__INIT;
+	int            i;
 
-	/* A request without rank_targets, as sent for a single rank. */
-	req.id           = TEST_UUID;
-	req.rank         = 2;
-	req.n_target_idx = 3;
-	req.target_idx   = TEST_IDXS;
-	req.n_tier_bytes = ARRAY_SIZE(tier_bytes);
-	req.tier_bytes   = tier_bytes;
-	pack_pool_reint_req(&call, &req);
+	setup_reint_one_rank_drpc_call(&call, 2, TEST_IDXS, 3);
 
 	ds_mgmt_drpc_pool_reintegrate(&call, &resp);
 
@@ -2311,22 +2323,36 @@ test_drpc_reint_single_rank(void **state)
 }
 
 static void
-test_drpc_reint_reserved_target_idx(void **state)
+test_drpc_reint_no_rank(void **state)
 {
 	Drpc__Call         call         = DRPC__CALL__INIT;
 	Drpc__Response     resp         = DRPC__RESPONSE__INIT;
 	Mgmt__PoolReintReq req          = MGMT__POOL_REINT_REQ__INIT;
 	uint64_t           tier_bytes[] = {1000000000};
-	uint32_t           idxs[]       = {1, (uint32_t)-1};
 
-	/* An explicit index must not be taken as "all the targets of the rank". */
 	req.id           = TEST_UUID;
-	req.rank         = 2;
-	req.n_target_idx = ARRAY_SIZE(idxs);
-	req.target_idx   = idxs;
 	req.n_tier_bytes = ARRAY_SIZE(tier_bytes);
 	req.tier_bytes   = tier_bytes;
 	pack_pool_reint_req(&call, &req);
+
+	ds_mgmt_drpc_pool_reintegrate(&call, &resp);
+
+	expect_drpc_reint_resp_with_error(&resp, -DER_INVAL);
+	assert_int_equal(ds_mgmt_target_update_calls, 0);
+
+	D_FREE(call.body.data);
+	D_FREE(resp.body.data);
+}
+
+static void
+test_drpc_reint_reserved_target_idx(void **state)
+{
+	Drpc__Call     call   = DRPC__CALL__INIT;
+	Drpc__Response resp   = DRPC__RESPONSE__INIT;
+	uint32_t       idxs[] = {1, (uint32_t)-1};
+
+	/* An explicit index must not be taken as "all the targets of the rank". */
+	setup_reint_one_rank_drpc_call(&call, 2, idxs, ARRAY_SIZE(idxs));
 
 	ds_mgmt_drpc_pool_reintegrate(&call, &resp);
 
@@ -2354,7 +2380,6 @@ setup_reint_multi_rank_drpc_call(Drpc__Call *call, uint32_t rank_a, uint32_t ran
 	rt_b.target_idx   = idxs_b;
 
 	req.id             = TEST_UUID;
-	req.rank           = 7; /* must be ignored */
 	req.n_rank_targets = ARRAY_SIZE(rts);
 	req.rank_targets   = rts;
 	req.n_tier_bytes   = ARRAY_SIZE(tier_bytes);
@@ -4246,6 +4271,7 @@ main(void)
 	    POOL_EXTEND_TEST(test_drpc_extend_success),
 	    REINT_TEST(test_drpc_reint_bad_uuid),
 	    REINT_TEST(test_drpc_reint_single_rank),
+	    REINT_TEST(test_drpc_reint_no_rank),
 	    REINT_TEST(test_drpc_reint_reserved_target_idx),
 	    REINT_TEST(test_drpc_reint_multi_ranks),
 	    REINT_TEST(test_drpc_reint_multi_ranks_dup_rank),

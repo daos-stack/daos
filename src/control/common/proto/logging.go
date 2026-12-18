@@ -138,10 +138,6 @@ func Debug(msg proto.Message) string {
 		fmt.Fprintf(&bld, "drain rank:%d", m.Rank)
 	case *mgmtpb.PoolReintReq:
 		fmt.Fprintf(&bld, "%T pool:%s", m, m.Id)
-		if len(m.RankTargets) == 0 {
-			fmt.Fprintf(&bld, "reintegrate rank:%d", m.Rank)
-			break
-		}
 		fmt.Fprint(&bld, "reintegrate rank/targets:")
 		for _, rt := range m.RankTargets {
 			fmt.Fprintf(&bld, " %d/%v", rt.GetRank(), rt.GetTargetIdx())

@@ -1655,6 +1655,25 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 	missingSB.harness.instances[0].(*EngineInstance)._superblock = nil
 	notAP := newTestMgmtSvc(t, log)
 
+	oneRank := []*mgmtpb.PoolRankTargets{
+		{Rank: 1, TargetIdx: []uint32{1, 2}},
+	}
+	twoRanks := []*mgmtpb.PoolRankTargets{
+		{Rank: 2},
+		{Rank: 1, TargetIdx: []uint32{0, 4}},
+	}
+	// The request forwarded to the engine has the params from the PS entry.
+	expDrpcReq := func(rankTargets []*mgmtpb.PoolRankTargets) *mgmtpb.PoolReintReq {
+		return &mgmtpb.PoolReintReq{
+			Sys:         build.DefaultSystemName,
+			SvcRanks:    mockSvcRanks,
+			Id:          mockUUID,
+			RankTargets: rankTargets,
+			TierBytes:   mockTierBytes,
+			MemRatio:    mockMemRatio,
+		}
+	}
+
 	for name, tc := range map[string]struct {
 		nilReq      bool
 		getMockDrpc func(error) *mockDrpcClient
@@ -1662,6 +1681,7 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 		members     system.Members
 		reqIn       *mgmtpb.PoolReintReq
 		drpcResp    *mgmtpb.PoolReintResp
+		drpcOK      bool // the dRPC itself succeeds, whatever is expected from the handler
 		expDrpcReq  *mgmtpb.PoolReintReq
 		expErr      error
 		expNoDrpc   bool
@@ -1671,7 +1691,7 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 			expErr: errors.New("nil request"),
 		},
 		"wrong system": {
-			reqIn:  &mgmtpb.PoolReintReq{Id: mockUUID, Sys: "bad"},
+			reqIn:  &mgmtpb.PoolReintReq{Id: mockUUID, Sys: "bad", RankTargets: oneRank},
 			expErr: FaultWrongSystem("bad", build.DefaultSystemName),
 		},
 		"missing superblock": {
@@ -1695,7 +1715,7 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 			expErr: errors.New("unmarshal"),
 		},
 		"missing uuid": {
-			reqIn:  &mgmtpb.PoolReintReq{Rank: 1},
+			reqIn:  &mgmtpb.PoolReintReq{RankTargets: oneRank},
 			expErr: errors.New("empty pool id"),
 		},
 		"invalid rank": {
@@ -1706,26 +1726,52 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 			},
 			expErr: errors.New("ranks with invalid state: 1"),
 		},
-		"rank targets rejected": {
+		"no ranks": {
+			reqIn:     &mgmtpb.PoolReintReq{Id: mockUUID},
+			expErr:    errors.New("no ranks in request"),
+			expNoDrpc: true,
+		},
+		"duplicate rank": {
 			reqIn: &mgmtpb.PoolReintReq{
 				Id:          mockUUID,
-				RankTargets: []*mgmtpb.PoolRankTargets{{Rank: 2}, {Rank: 3}},
+				RankTargets: []*mgmtpb.PoolRankTargets{{Rank: 2}, {Rank: 2}},
 			},
-			expErr:    errors.New("rank_targets is only supported by PoolReintegrateRanks"),
+			expErr:    errors.New("rank 2 specified more than once"),
+			expNoDrpc: true,
+		},
+		"one rank not in the system fails the request": {
+			reqIn: &mgmtpb.PoolReintReq{
+				Id:          mockUUID,
+				RankTargets: []*mgmtpb.PoolRankTargets{{Rank: 2}, {Rank: 7}},
+			},
+			expErr:    FaultPoolInvalidRanks([]ranklist.Rank{7}),
 			expNoDrpc: true,
 		},
 		"successfully reintegrated": {
-			drpcResp: &mgmtpb.PoolReintResp{},
-			// Expect that the last request contains updated params from ps entry.
-			expDrpcReq: &mgmtpb.PoolReintReq{
-				Sys:       build.DefaultSystemName,
-				SvcRanks:  mockSvcRanks,
-				Id:        mockUUID,
-				Rank:      1,
-				TargetIdx: []uint32{1, 2},
-				TierBytes: mockTierBytes,
-				MemRatio:  mockMemRatio,
+			drpcResp:   &mgmtpb.PoolReintResp{},
+			expDrpcReq: expDrpcReq(oneRank),
+		},
+		"multiple ranks forwarded in one dRPC": {
+			reqIn:      &mgmtpb.PoolReintReq{Id: mockUUID, RankTargets: twoRanks},
+			drpcResp:   &mgmtpb.PoolReintResp{},
+			expDrpcReq: expDrpcReq(twoRanks),
+		},
+		"multiple ranks; failed ranks reported in error": {
+			reqIn: &mgmtpb.PoolReintReq{Id: mockUUID, RankTargets: twoRanks},
+			drpcResp: &mgmtpb.PoolReintResp{
+				Status:      int32(daos.Busy),
+				FailedRanks: []uint32{1},
 			},
+			drpcOK: true,
+			expErr: FaultPoolReintRanksRejected(daos.Busy, []ranklist.Rank{1}),
+		},
+		"single rank; failure status returned as is": {
+			drpcResp: &mgmtpb.PoolReintResp{
+				Status:      int32(daos.Busy),
+				FailedRanks: []uint32{1},
+			},
+			drpcOK:     true,
+			expDrpcReq: expDrpcReq(oneRank),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1734,9 +1780,8 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 
 			if tc.reqIn == nil && !tc.nilReq {
 				tc.reqIn = &mgmtpb.PoolReintReq{
-					Id:        mockUUID,
-					Rank:      1,
-					TargetIdx: []uint32{1, 2},
+					Id:          mockUUID,
+					RankTargets: oneRank,
 				}
 			}
 			if tc.members == nil {
@@ -1762,7 +1807,11 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 					return getMockDrpcClient(tc.drpcResp, err)
 				}
 			}
-			mdc := tc.getMockDrpc(tc.expErr)
+			drpcErr := tc.expErr
+			if tc.drpcOK {
+				drpcErr = nil
+			}
+			mdc := tc.getMockDrpc(drpcErr)
 			setupSvcDrpcClient(tc.ms, 0, mdc)
 
 			if tc.reqIn != nil && tc.reqIn.Sys == "" {
@@ -1783,116 +1832,14 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 				t.Fatalf("unexpected response (-want, +got)\n%s\n", diff)
 			}
 
-			// Check extend gets called with correct params from PS entry.
-			lastReq := new(mgmtpb.PoolReintReq)
-			if err := proto.Unmarshal(getLastMockCall(mdc).Body, lastReq); err != nil {
-				t.Fatal(err)
-			}
-			if diff := cmp.Diff(tc.expDrpcReq, lastReq, test.DefaultCmpOpts()...); diff != "" {
-				t.Fatalf("unexpected final dRPC request (-want, +got):\n%s\n", diff)
-			}
-		})
-	}
-}
-
-func TestServer_MgmtSvc_PoolReintegrateRanks(t *testing.T) {
-	log, buf := logging.NewTestLogger(t.Name())
-
-	rankTargets := []*mgmtpb.PoolRankTargets{
-		{Rank: 2},
-		{Rank: 1, TargetIdx: []uint32{0, 4}},
-	}
-
-	for name, tc := range map[string]struct {
-		members    system.Members
-		reqIn      *mgmtpb.PoolReintReq
-		drpcResp   *mgmtpb.PoolReintResp
-		expDrpcReq *mgmtpb.PoolReintReq
-		expErr     error
-	}{
-		"no rank targets; rank field not used": {
-			reqIn:  &mgmtpb.PoolReintReq{Id: mockUUID, Rank: 1},
-			expErr: errors.New("no ranks in request"),
-		},
-		"duplicate rank": {
-			reqIn: &mgmtpb.PoolReintReq{
-				Id:          mockUUID,
-				RankTargets: []*mgmtpb.PoolRankTargets{{Rank: 2}, {Rank: 2}},
-			},
-			expErr: errors.New("rank 2 specified more than once"),
-		},
-		"one invalid rank fails the request": {
-			reqIn: &mgmtpb.PoolReintReq{
-				Id:          mockUUID,
-				RankTargets: []*mgmtpb.PoolRankTargets{{Rank: 2}, {Rank: 7}},
-			},
-			expErr: FaultPoolInvalidRanks([]ranklist.Rank{7}),
-		},
-		"all ranks forwarded in one dRPC": {
-			drpcResp: &mgmtpb.PoolReintResp{},
-			expDrpcReq: &mgmtpb.PoolReintReq{
-				Sys:         build.DefaultSystemName,
-				SvcRanks:    mockSvcRanks,
-				Id:          mockUUID,
-				RankTargets: rankTargets,
-				TierBytes:   mockTierBytes,
-				MemRatio:    mockMemRatio,
-			},
-		},
-		"failed ranks reported in error": {
-			drpcResp: &mgmtpb.PoolReintResp{
-				Status:      int32(daos.Busy),
-				FailedRanks: []uint32{1},
-			},
-			expErr: FaultPoolReintRanksRejected(daos.Busy, []ranklist.Rank{1}),
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			buf.Reset()
-			defer test.ShowBufferOnFailure(t, buf)
-
-			if tc.reqIn == nil {
-				tc.reqIn = &mgmtpb.PoolReintReq{
-					Id:          mockUUID,
-					RankTargets: rankTargets,
-				}
-			}
-			tc.reqIn.Sys = build.DefaultSystemName
-			if tc.members == nil {
-				tc.members = system.Members{
-					mockMember(t, 1, 2, "joined"),
-					mockMember(t, 2, 2, "joined"),
-					mockMember(t, 3, 1, "joined"),
-				}
-			}
-			ms := mgmtSystemTestSetup(t, log, tc.members, nil)
-			addTestPoolService(t, ms.sysdb, mockPoolService)
-
-			mdc := getMockDrpcClient(tc.drpcResp, nil)
-			setupSvcDrpcClient(ms, 0, mdc)
-
-			gotResp, gotErr := ms.PoolReintegrateRanks(test.Context(t), tc.reqIn)
-			test.CmpErr(t, tc.expErr, gotErr)
-			if tc.expErr != nil {
-				expCalls := 0
-				if tc.drpcResp != nil {
-					expCalls = 1
-				}
-				test.AssertEqual(t, expCalls, len(mdc.calls.get()), "unexpected dRPC calls")
-				return
-			}
-
-			if diff := cmp.Diff(tc.drpcResp, gotResp, test.DefaultCmpOpts()...); diff != "" {
-				t.Fatalf("unexpected response (-want, +got)\n%s\n", diff)
-			}
-
+			// All the ranks are forwarded to the engine in a single dRPC.
 			test.AssertEqual(t, 1, len(mdc.calls.get()), "unexpected number of dRPC calls")
 			lastReq := new(mgmtpb.PoolReintReq)
 			if err := proto.Unmarshal(getLastMockCall(mdc).Body, lastReq); err != nil {
 				t.Fatal(err)
 			}
 			if diff := cmp.Diff(tc.expDrpcReq, lastReq, test.DefaultCmpOpts()...); diff != "" {
-				t.Fatalf("unexpected dRPC request (-want, +got):\n%s\n", diff)
+				t.Fatalf("unexpected final dRPC request (-want, +got):\n%s\n", diff)
 			}
 		})
 	}

@@ -645,7 +645,7 @@ struct  _Mgmt__PoolRankTargets
 
 
 /*
- * PoolReintReq supplies pool identifier, rank(s), and target_idxs.
+ * PoolReintReq supplies pool identifier and the targets to reintegrate.
  */
 struct  _Mgmt__PoolReintReq
 {
@@ -658,15 +658,6 @@ struct  _Mgmt__PoolReintReq
    * uuid or label of pool to add target up to
    */
   char *id;
-  /*
-   * rank to move to the up state, ignored if rank_targets is set
-   */
-  uint32_t rank;
-  /*
-   * target indexes on rank, ignored if rank_targets is set
-   */
-  size_t n_target_idx;
-  uint32_t *target_idx;
   /*
    * List of pool service ranks
    */
@@ -682,14 +673,15 @@ struct  _Mgmt__PoolReintReq
    */
   float mem_ratio;
   /*
-   * Targets to move to the up state in a single pool map update: all of them or none.
+   * Targets of one or more ranks to move to the up state in a single pool map update:
+   * all of them or none.
    */
   size_t n_rank_targets;
   Mgmt__PoolRankTargets **rank_targets;
 };
 #define MGMT__POOL_REINT_REQ__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_reint_req__descriptor) \
-    , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string, 0, 0,NULL, 0,NULL, 0,NULL, 0, 0,NULL }
+    , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string, 0,NULL, 0,NULL, 0, 0,NULL }
 
 
 /*

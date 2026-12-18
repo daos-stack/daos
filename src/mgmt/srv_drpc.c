@@ -975,14 +975,11 @@ out:
 
 /*
  * Convert the targets of a reintegrate request into one address list, so that all of them are
- * handled by a single PS request. A request without rank_targets carries a single rank in the
- * rank and target_idx fields.
+ * handled by a single PS request.
  */
 static int
 pool_reint_req_addrs(Mgmt__PoolReintReq *req, struct pool_target_addr_list *list)
 {
-	Mgmt__PoolRankTargets   single    = MGMT__POOL_RANK_TARGETS__INIT;
-	Mgmt__PoolRankTargets  *singlep   = &single;
 	Mgmt__PoolRankTargets **rts       = req->rank_targets;
 	size_t                  n_rts     = req->n_rank_targets;
 	int                     num_addrs = 0;
@@ -990,11 +987,8 @@ pool_reint_req_addrs(Mgmt__PoolReintReq *req, struct pool_target_addr_list *list
 	int                     rc;
 
 	if (n_rts == 0) {
-		single.rank         = req->rank;
-		single.n_target_idx = req->n_target_idx;
-		single.target_idx   = req->target_idx;
-		rts                 = &singlep;
-		n_rts               = 1;
+		D_ERROR("%s: no rank to reintegrate\n", req->id);
+		return -DER_INVAL;
 	}
 
 	for (i = 0; i < n_rts; i++) {
