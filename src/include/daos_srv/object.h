@@ -46,6 +46,8 @@ struct ds_obj_enum_arg {
 		};
 	};
 	daos_size_t		inline_thres;	/* type == S||R || chk_key2big*/
+	/* Also inline array (recx) data up to inline_thres, not just single values */
+	bool			inline_recx;
 	int			rnum;		/* records num (type == S||R) */
 	daos_size_t		rsize;		/* record size (type == S||R) */
 	daos_unit_oid_t		oid;		/* for unpack */

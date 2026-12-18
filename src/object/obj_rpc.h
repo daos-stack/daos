@@ -195,8 +195,13 @@ enum obj_rpc_flags {
 	ORF_CPD_RDONLY		= (1 << 25),
 	/* Use for rebuild fetch epoch selection */
 	ORF_FETCH_EPOCH_EC_AGG_BOUNDARY = (1 << 26),
+	/* Enumeration: inline single values up to OBJ_ENUM_INLINE_THRES_BIG bytes */
+	ORF_ENUM_INLINE		= (1 << 27),
 };
 /* clang-format on */
+
+/* Inline threshold (bytes) for an ORF_ENUM_INLINE enumeration; DFS inode values are ~90 bytes */
+#define OBJ_ENUM_INLINE_THRES_BIG 128
 
 /* common for update/fetch */
 #define DAOS_ISEQ_OBJ_RW	/* input fields */		 \

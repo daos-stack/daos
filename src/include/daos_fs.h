@@ -766,6 +766,52 @@ dfs_readdirplus(dfs_t *dfs, dfs_obj_t *obj, daos_anchor_t *anchor, uint32_t *nr,
  */
 typedef int (*dfs_filler_cb_t)(dfs_t *dfs, dfs_obj_t *obj, const char name[], void *arg);
 
+/** Entry returned by dfs_readdir_x(). */
+struct dfs_dirent_x {
+	/** Entry name. */
+	char          dx_name[DFS_MAX_NAME + 1];
+	/** Mode, valid if \a dx_inline. */
+	mode_t        dx_mode;
+	/** Object ID of the entry, valid if \a dx_inline and it is not a symlink. */
+	daos_obj_id_t dx_oid;
+	/** True if the server returned the inode with the name; false means look the entry up. */
+	bool          dx_inline;
+};
+
+/** Opaque iterator state for dfs_readdir_x(); it holds three anchors and a staging buffer. */
+struct dfs_xiter;
+
+/** Create an iterator for dfs_readdir_x(). */
+int
+dfs_xiter_create(struct dfs_xiter **it);
+
+/** Destroy an iterator. */
+void
+dfs_xiter_destroy(struct dfs_xiter *it);
+
+/** True once dfs_readdir_x() has returned every entry. */
+bool
+dfs_xiter_eof(struct dfs_xiter *it);
+
+/**
+ * Like dfs_readdir(), but asks the server to return each entry's mode and object ID inline with
+ * the enumeration, so a caller that only needs the type and inode number avoids one fetch per
+ * entry.  Falls back to names only (dx_inline false) against a server that does not inline.
+ *
+ * \param[in]	dfs	Pointer to the mounted file system.
+ * \param[in]	obj	Opened directory object.
+ * \param[in]	it	Iterator from dfs_xiter_create(), used for one pass over one directory.
+ * \param[in,out]
+ *		nr	[in]: size of \a out.  [out]: entries returned (0 with dfs_xiter_eof() true
+ *			means done).
+ * \param[out]	out	Array of entries.
+ *
+ * \return		0 on success, errno code on failure.
+ */
+int
+dfs_readdir_x(dfs_t *dfs, dfs_obj_t *obj, struct dfs_xiter *it, uint32_t *nr,
+	      struct dfs_dirent_x *out);
+
 /**
  * Same as dfs_readdir, but this also adds a buffer size limitation when
  * enumerating. On every entry, it issues a user defined callback. If size
