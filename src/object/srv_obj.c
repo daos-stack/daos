@@ -374,19 +374,42 @@ obj_bulk_bypass(d_sg_list_t *sgl, crt_bulk_op_t bulk_op)
 	}
 }
 
+/* A client can bind a bulk before sending it to the leader. Binding alone
+ * does not mean that the RPC has already been forwarded.
+ */
+static bool
+bulk_is_forwarded(crt_rpc_t *rpc)
+{
+	struct obj_cpd_in *oci;
+
+	switch (opc_get(rpc->cr_opc)) {
+	case DAOS_OBJ_RPC_TGT_UPDATE:
+		return true;
+	case DAOS_OBJ_RPC_CPD:
+		oci = crt_req_get(rpc);
+		return !(oci->oci_flags & ORF_LEADER);
+	default:
+		return false;
+	}
+}
+
 /* BIO prepares one cache context for the entire descriptor, primary only. */
 static crt_context_t
 bulk_cache_ctx(crt_rpc_t *rpc, const crt_bulk_t *bulks, size_t nr)
 {
 	uint32_t idx;
 	size_t   i;
+	bool     forwarded;
 	bool     found = false;
 
 	if (bulks == NULL || !crt_context_is_primary(rpc->cr_ctx))
 		return NULL;
+	forwarded = bulk_is_forwarded(rpc);
 	for (i = 0; i < nr; i++) {
 		if (bulks[i] == CRT_BULK_NULL)
 			continue;
+		if (!forwarded)
+			return rpc->cr_ctx;
 		if (crt_bulk_get_provider_index(bulks[i], &idx) != 0 || idx != 0)
 			return NULL;
 		found = true;
@@ -400,21 +423,24 @@ bulk_transfer_ctx(crt_rpc_t *rpc, crt_bulk_t bulk, bool bound, crt_context_t *ct
 	uint32_t idx;
 	int      rc;
 
+	/* Direct transfers use the receiving context, including bound client bulks. */
+	*ctx = rpc->cr_ctx;
+	if (!bulk_is_forwarded(rpc))
+		return 0;
+
+	/* The leader forwards over primary, retaining the client's bound handle. */
+	if (!bound || !crt_context_is_primary(rpc->cr_ctx))
+		return -DER_INVAL;
 	rc = crt_bulk_get_provider_index(bulk, &idx);
 	if (rc != 0)
 		return rc;
-	if (idx > 1)
-		return -DER_INVAL;
-	if (crt_context_is_primary(rpc->cr_ctx) == (idx == 0)) {
-		*ctx = rpc->cr_ctx;
+	if (idx == 0)
 		return 0;
-	}
-
-	/* Only a bound handle carries an address independent of the forwarding RPC. */
-	if (!bound)
+	if (idx != 1)
 		return -DER_INVAL;
-	*ctx = idx == 0 ? dss_get_module_info()->dmi_ctx : dss_get_secondary_ctx();
-	if (*ctx == NULL || crt_context_is_primary(*ctx) != (idx == 0))
+
+	*ctx = dss_get_secondary_ctx();
+	if (*ctx == NULL || crt_context_is_primary(*ctx))
 		return -DER_UNREACH;
 	return 0;
 }
