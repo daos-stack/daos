@@ -1804,6 +1804,11 @@ out:
 	return rc;
 }
 
+/*
+ * Create the pool handle of pic on this engine, unless it exists already. Any
+ * change to what a pool handle gets from pic must be reflected in
+ * pool_iv_conn_pack, which packs pool handles back into connections.
+ */
 int
 ds_pool_tgt_connect(struct ds_pool *pool, struct pool_iv_conn *pic)
 {
@@ -1887,7 +1892,6 @@ pool_tgt_disconnect(struct ds_pool_hdl *hdl)
 		DP_UUID(hdl->sph_uuid));
 	pool_hdl_delete(hdl);
 	d_list_del_init(&hdl->sph_pool_entry);
-	ds_pool_iv_conn_hdl_invalidate(hdl->sph_pool, hdl->sph_uuid);
 }
 
 void
