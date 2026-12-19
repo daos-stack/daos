@@ -2126,10 +2126,18 @@ agg_process_stripe(struct ec_agg_param *agg_param, struct ec_agg_entry *entry)
 	iter_param.ip_hdl		= agg_param->ap_cont_handle;
 	/* set epr_lo as zero to pass-through possibly existed snapshot
 	 * between agg_param->ap_epr.epr_lo and .epr_hi.
+	 *
+	 * This must be a standalone iteration. A nested iterator (ip_ih) takes the
+	 * epoch range of its parent, which is the range of this round, so ip_epr
+	 * would be ignored and a parity extent older than a snapshot would not be
+	 * found. The stripe would then be taken as having no parity and its parity
+	 * would never be updated for the replicas written after the snapshot.
 	 */
+	iter_param.ip_oid		= entry->ae_oid;
+	iter_param.ip_dkey		= entry->ae_dkey;
+	iter_param.ip_akey		= entry->ae_akey;
 	iter_param.ip_epr.epr_lo	= 0;
 	iter_param.ip_epr.epr_hi	= agg_param->ap_epr.epr_hi;
-	iter_param.ip_ih		= entry->ae_thdl;
 	iter_param.ip_flags		= VOS_IT_RECX_VISIBLE;
 	iter_param.ip_recx.rx_nr	= ec_age2cs(entry);
 	iter_param.ip_recx.rx_idx	= PARITY_INDICATOR |
