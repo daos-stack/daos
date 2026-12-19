@@ -1187,11 +1187,3 @@ vos_iterate(vos_iter_param_t *param, vos_iter_type_t type, bool recursive,
 	return vos_iterate_internal(param, type, recursive, false, anchors, pre_cb, post_cb, arg,
 				    dth);
 }
-
-int
-vos_iter_check(daos_handle_t ih, struct checker *ck)
-{
-	struct vos_iterator *iter = vos_hdl2iter(ih);
-
-	return iter->it_ops->iop_check(iter, ck);
-}

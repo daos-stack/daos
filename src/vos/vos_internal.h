@@ -876,6 +876,12 @@ int obj_tree_init(struct vos_object *obj);
 int obj_tree_fini(struct vos_object *obj);
 int obj_tree_register(void);
 
+/** Parameters for vos_cont_df btree */
+struct cont_df_args {
+	struct vos_cont_df *ca_cont_df;
+	struct vos_pool    *ca_pool;
+};
+
 /**
  * Single value key
  */
@@ -1214,10 +1220,7 @@ struct vos_iter_ops {
 	int	(*iop_copy)(struct vos_iterator *iter,
 			    vos_iter_entry_t *it_entry, d_iov_t *iov_out);
 	/** Delete the record that the cursor points to */
-	int	(*iop_process)(struct vos_iterator *iter, vos_iter_proc_op_t op,
-			       void *args);
-	/** Check the current record */
-	int (*iop_check)(struct vos_iterator *iter, struct checker *ck);
+	int (*iop_process)(struct vos_iterator *iter, vos_iter_proc_op_t op, void *args);
 	/**
 	 * Optional, the iterator has no element.
 	 *
@@ -1931,6 +1934,15 @@ vos_pool_is_p2(struct vos_pool *pool)
 	struct umem_store	*store = vos_pool2store(pool);
 
 	return store->store_type == DAOS_MD_BMEM_V2;
+}
+
+static inline unsigned int
+vos_obj_df_size(struct vos_pool *pool)
+{
+	if (vos_pool_is_p2(pool))
+		return sizeof(struct vos_obj_p2_df);
+
+	return sizeof(struct vos_obj_df);
 }
 
 static inline bool
