@@ -65,18 +65,21 @@ Check oid: 1185667690.2136093645.0.0...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb01820)... ok.
--- Record fetch (off=0xb017c0)... ok.
---- DKEY[0]...
----- ILOG... ok.
---- DKEY[0]: ok.
--- Record fetch (off=0xb01700)... ok.
---- DKEY[1]...
----- ILOG... ok.
---- DKEY[1]: ok.
--- Record fetch (off=0xb018e0)... ok.
---- DKEY[2]...
----- ILOG... ok.
---- DKEY[2]: ok.
+-- DKEY[0]...
+--- Record fetch (off=0xb017c0)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- DKEY[0]: ok.
+-- DKEY[1]...
+--- Record fetch (off=0xb01700)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- DKEY[1]: ok.
+-- DKEY[2]...
+--- Record fetch (off=0xb018e0)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- DKEY[2]: ok.
 - Dkey tree: ok.
 Check oid: 1185667690.2136093645.0.0: ok.
 Check dkey[0]...
@@ -84,14 +87,16 @@ Check dkey[0]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb01a00)... ok.
--- Record fetch (off=0xb019a0)... ok.
---- AKEY[0]...
----- ILOG... ok.
---- AKEY[0]: ok.
--- Record fetch (off=0xb01880)... ok.
---- AKEY[1]...
----- ILOG... ok.
---- AKEY[1]: ok.
+-- AKEY[0]...
+--- Record fetch (off=0xb019a0)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- AKEY[0]: ok.
+-- AKEY[1]...
+--- Record fetch (off=0xb01880)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- AKEY[1]: ok.
 - Akey tree: ok.
 Check dkey[0]: ok.
 Check dkey[1]...
@@ -99,10 +104,11 @@ Check dkey[1]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
---- Record fetch (off=0xb01760)... ok.
----- AKEY[0]...
------ ILOG... ok.
----- AKEY[0]: ok.
+--- AKEY[0]...
+---- Record fetch (off=0xb01760)... ok.
+---- ILOG... ok.
+---- Record type... ok.
+--- AKEY[0]: ok.
 - Akey tree: ok.
 Check dkey[1]: ok.
 Check dkey[2]...
@@ -110,10 +116,11 @@ Check dkey[2]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
---- Record fetch (off=0xb01940)... ok.
----- AKEY[0]...
------ ILOG... ok.
----- AKEY[0]: ok.
+--- AKEY[0]...
+---- Record fetch (off=0xb01940)... ok.
+---- ILOG... ok.
+---- Record type... ok.
+--- AKEY[0]: ok.
 - Akey tree: ok.
 Check dkey[2]: ok.
 Check oid: 471378945.1581695481.0.0...
@@ -121,18 +128,21 @@ Check oid: 471378945.1581695481.0.0...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb01ac0)... ok.
--- Record fetch (off=0xb01a60)... ok.
---- DKEY[0]...
----- ILOG... ok.
---- DKEY[0]: ok.
--- Record fetch (off=0xb01b80)... ok.
---- DKEY[1]...
----- ILOG... ok.
---- DKEY[1]: ok.
--- Record fetch (off=0xb01580)... ok.
---- DKEY[2]...
----- ILOG... ok.
---- DKEY[2]: ok.
+-- DKEY[0]...
+--- Record fetch (off=0xb01a60)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- DKEY[0]: ok.
+-- DKEY[1]...
+--- Record fetch (off=0xb01b80)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- DKEY[1]: ok.
+-- DKEY[2]...
+--- Record fetch (off=0xb01580)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- DKEY[2]: ok.
 - Dkey tree: ok.
 Check oid: 471378945.1581695481.0.0: ok.
 Check dkey[0]...
@@ -140,10 +150,11 @@ Check dkey[0]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
---- Record fetch (off=0xb01b20)... ok.
----- AKEY[0]...
------ ILOG... ok.
----- AKEY[0]: ok.
+--- AKEY[0]...
+---- Record fetch (off=0xb01b20)... ok.
+---- ILOG... ok.
+---- Record type... ok.
+--- AKEY[0]: ok.
 - Akey tree: ok.
 Check dkey[0]: ok.
 Check dkey[1]...
@@ -151,10 +162,11 @@ Check dkey[1]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
---- Record fetch (off=0xb01be0)... ok.
----- AKEY[0]...
------ ILOG... ok.
----- AKEY[0]: ok.
+--- AKEY[0]...
+---- Record fetch (off=0xb01be0)... ok.
+---- ILOG... ok.
+---- Record type... ok.
+--- AKEY[0]: ok.
 - Akey tree: ok.
 Check dkey[1]: ok.
 Check dkey[2]...
@@ -162,13 +174,15 @@ Check dkey[2]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb016a0)... ok.
--- Record fetch (off=0xb015e0)... ok.
---- AKEY[0]...
----- ILOG... ok.
---- AKEY[0]: ok.
--- Record fetch (off=0xb01640)... ok.
---- AKEY[1]...
----- ILOG... ok.
---- AKEY[1]: ok.
+-- AKEY[0]...
+--- Record fetch (off=0xb015e0)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- AKEY[0]: ok.
+-- AKEY[1]...
+--- Record fetch (off=0xb01640)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- AKEY[1]: ok.
 - Akey tree: ok.
 Check dkey[2]: ok.

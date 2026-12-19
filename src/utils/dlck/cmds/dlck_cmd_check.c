@@ -111,8 +111,9 @@ dkey_check(struct vos_krec_df *krec, struct bundle *bndl)
 {
 	bool           fi_reenable;
 	const uint64_t exp_fail_locs[] = {
-	    DLCK_FAULT_AKEY_TREE_INV_CLASS, DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
-	    DLCK_FAULT_AKEY_TREE_FEATURES, DLCK_FAULT_AKEY_ILOG_MAGIC, 0};
+	    DLCK_FAULT_AKEY_TREE_INV_CLASS,    DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
+	    DLCK_FAULT_AKEY_TREE_FEATURES,     DLCK_FAULT_AKEY_ILOG_MAGIC,
+	    DLCK_FAULT_AKEY_WRONG_RECORD_TYPE, 0};
 	struct checker  *ck   = bndl->ck;
 	struct vos_pool *pool = vos_hdl2pool(bndl->poh);
 	int              rc;
@@ -204,8 +205,9 @@ obj_check(struct vos_obj_df *obj, struct bundle *bndl)
 {
 	bool           fi_reenable;
 	const uint64_t exp_fail_locs[] = {
-	    DLCK_FAULT_DKEY_TREE_INV_CLASS, DLCK_FAULT_DKEY_TREE_UNREG_CLASS,
-	    DLCK_FAULT_DKEY_TREE_FEATURES, DLCK_FAULT_DKEY_ILOG_MAGIC, 0};
+	    DLCK_FAULT_DKEY_TREE_INV_CLASS,    DLCK_FAULT_DKEY_TREE_UNREG_CLASS,
+	    DLCK_FAULT_DKEY_TREE_FEATURES,     DLCK_FAULT_DKEY_ILOG_MAGIC,
+	    DLCK_FAULT_DKEY_WRONG_RECORD_TYPE, 0};
 	struct vos_pool *pool = vos_hdl2pool(bndl->poh);
 	struct checker  *ck   = bndl->ck;
 	int              rc;

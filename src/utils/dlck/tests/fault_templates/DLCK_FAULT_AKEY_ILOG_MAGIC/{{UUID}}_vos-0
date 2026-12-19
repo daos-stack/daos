@@ -7,14 +7,15 @@ Check dkey[0]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb01a00)... ok.
--- Record fetch (off=0xb019a0)... ok.
---- AKEY[0]...
----- ILOG... error: invalid magic (0x46).
---- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
--- Record fetch (off=0xb01880)... ok.
---- AKEY[1]...
----- ILOG... ok.
---- AKEY[1]: ok.
+-- AKEY[0]...
+--- Record fetch (off=0xb019a0)... ok.
+--- ILOG... error: invalid magic (0x46).
+-- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+-- AKEY[1]...
+--- Record fetch (off=0xb01880)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- AKEY[1]: ok.
 - error: Akey tree: DER_DF_INVAL(-2022): 'Unsupported durable format'
 error: Check dkey[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check dkey[1]...
@@ -22,10 +23,10 @@ Check dkey[1]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
---- Record fetch (off=0xb01760)... ok.
----- AKEY[0]...
------ ILOG... error: invalid magic (0x46).
----- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+--- AKEY[0]...
+---- Record fetch (off=0xb01760)... ok.
+---- ILOG... error: invalid magic (0x46).
+--- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 - error: Akey tree: DER_DF_INVAL(-2022): 'Unsupported durable format'
 error: Check dkey[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check dkey[2]...
@@ -33,10 +34,10 @@ Check dkey[2]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
---- Record fetch (off=0xb01940)... ok.
----- AKEY[0]...
------ ILOG... error: invalid magic (0x46).
----- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+--- AKEY[0]...
+---- Record fetch (off=0xb01940)... ok.
+---- ILOG... error: invalid magic (0x46).
+--- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 - error: Akey tree: DER_DF_INVAL(-2022): 'Unsupported durable format'
 error: Check dkey[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check oid: skipped.
@@ -45,10 +46,10 @@ Check dkey[0]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
---- Record fetch (off=0xb01b20)... ok.
----- AKEY[0]...
------ ILOG... error: invalid magic (0x36).
----- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+--- AKEY[0]...
+---- Record fetch (off=0xb01b20)... ok.
+---- ILOG... error: invalid magic (0x36).
+--- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 - error: Akey tree: DER_DF_INVAL(-2022): 'Unsupported durable format'
 error: Check dkey[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check dkey[1]...
@@ -56,10 +57,10 @@ Check dkey[1]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Embedded value:
---- Record fetch (off=0xb01be0)... ok.
----- AKEY[0]...
------ ILOG... error: invalid magic (0x36).
----- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+--- AKEY[0]...
+---- Record fetch (off=0xb01be0)... ok.
+---- ILOG... error: invalid magic (0x36).
+--- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 - error: Akey tree: DER_DF_INVAL(-2022): 'Unsupported durable format'
 error: Check dkey[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check dkey[2]...
@@ -67,13 +68,14 @@ Check dkey[2]...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb016a0)... ok.
--- Record fetch (off=0xb015e0)... ok.
---- AKEY[0]...
----- ILOG... error: invalid magic (0x46).
---- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
--- Record fetch (off=0xb01640)... ok.
---- AKEY[1]...
----- ILOG... ok.
---- AKEY[1]: ok.
+-- AKEY[0]...
+--- Record fetch (off=0xb015e0)... ok.
+--- ILOG... error: invalid magic (0x46).
+-- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+-- AKEY[1]...
+--- Record fetch (off=0xb01640)... ok.
+--- ILOG... ok.
+--- Record type... ok.
+-- AKEY[1]: ok.
 - error: Akey tree: DER_DF_INVAL(-2022): 'Unsupported durable format'
 error: Check dkey[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'

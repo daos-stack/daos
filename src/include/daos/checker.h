@@ -300,6 +300,10 @@ checker_fi_proxy(uint64_t fail_loc_in)
 		return DAOS_FAULT_BTREE_FEATURES;
 	case DLCK_FAULT_AKEY_ILOG_MAGIC:
 		return DAOS_FAULT_ILOG_MAGIC;
+	case DLCK_FAULT_DKEY_WRONG_RECORD_TYPE:
+		return DAOS_FAULT_XKEY_WRONG_RECORD_TYPE;
+	case DLCK_FAULT_AKEY_WRONG_RECORD_TYPE:
+		return DAOS_FAULT_XKEY_WRONG_RECORD_TYPE;
 	default:
 		D_ASSERTF(0, "Unknown fail location: %lu\n", fail_loc_in);
 		return 0;

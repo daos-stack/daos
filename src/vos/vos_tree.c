@@ -377,12 +377,17 @@ ktr_df_rec_check(struct btr_instance *tins, struct btr_record *rec, struct check
 	d_iov_t               key  = {0};
 	struct dcs_csum_info  csum = {0};
 	struct vos_krec_df   *krec;
-	const char           *XKEY;
+	bool                  tree_is_dkey = (tins->ti_root->tr_class == VOS_BTR_DKEY);
+	bool                  record_is_dkey;
+	const char           *XKEY = tree_is_dkey ? "DKEY" : "AKEY";
 	int                   rc;
 
 	tree_rec_bundle2iov(&rbund, &val_iov);
 	rbund.rb_iov  = &key;
 	rbund.rb_csum = &csum;
+
+	CK_PRINTF(ck, REP_XKEY_FMT "...\n", XKEY, ck->ck_idx);
+	checker_print_indent_inc(ck);
 
 	CK_PRINTF(ck, "Record fetch (off=%#lx)... ", rec->rec_off);
 	rc = tins->ti_ops->to_rec_fetch(tins, rec, &key_iov, &val_iov);
@@ -396,19 +401,31 @@ ktr_df_rec_check(struct btr_instance *tins, struct btr_record *rec, struct check
 	}
 
 	krec = rbund.rb_krec;
+	record_is_dkey = ((krec->kr_bmap & KREC_BF_DKEY) != 0);
 
 	if (krec->kr_bmap & KREC_BF_NO_AKEY) {
 		CK_PRINTF_ERR(ck, "KREC_BF_NO_AKEY is not supported\n");
-		return rc;
-	} else {
-		XKEY = (krec->kr_bmap & KREC_BF_DKEY) ? "DKEY" : "AKEY";
+		goto cleanup_and_exit;
 	}
 
-	checker_print_indent_inc(ck);
-	CK_PRINTF(ck, REP_XKEY_FMT "...\n", XKEY, ck->ck_idx);
-	CK_INDENT(ck, rc = ilog_root_is_valid(&krec->kr_ilog, ck));
-	CK_PRINTFL_RC(ck, rc, REP_XKEY_FMT, XKEY, ck->ck_idx);
+	rc = ilog_root_is_valid(&krec->kr_ilog, ck);
+	if (rc != DER_SUCCESS) {
+		goto cleanup_and_exit;
+	}
+
+	CK_PRINTF(ck, "Record type... ");
+	if (tree_is_dkey != record_is_dkey ||
+	    (DAOS_FAIL_CHECK(DAOS_FAULT_XKEY_WRONG_RECORD_TYPE))) {
+		CK_APPENDFL_ERR(ck, "%s != %s (expected).\n", (record_is_dkey ? "DKEY" : "AKEY"),
+				XKEY);
+		rc = -DER_DF_INVAL;
+	} else {
+		CK_APPENDL_OK(ck);
+	}
+
+cleanup_and_exit:
 	checker_print_indent_dec(ck);
+	CK_PRINTFL_RC(ck, rc, REP_XKEY_FMT, XKEY, ck->ck_idx);
 
 	return rc;
 }
