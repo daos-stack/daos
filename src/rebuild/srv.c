@@ -3137,6 +3137,7 @@ rebuild_tgt_fini(struct rebuild_tgt_pool_tracker *rpt)
 {
 	struct rebuild_pool_tls	*pool_tls;
 	int			 rc;
+	int                      i;
 
 	D_INFO(DF_RB " finishing rebuild rpt refcount %u, pool refcount %u\n", DP_RB_RPT(rpt),
 	       rpt->rt_refcount, daos_lru_ref_count(&rpt->rt_pool->sp_entry));
@@ -3171,8 +3172,20 @@ rebuild_tgt_fini(struct rebuild_tgt_pool_tracker *rpt)
 	rc = dss_task_collective(rebuild_fini_one, rpt, 0);
 	if (rc != 0)
 		DL_WARN(rc, DF_RB " rebuild fini one failed", DP_RB_RPT(rpt));
-	/* destroy the migrate_tls of 0-xstream */
-	ds_migrate_stop(rpt->rt_pool, rpt->rt_rebuild_ver, rpt->rt_rebuild_gen);
+	/*
+	 * Stop the migration of this task. Until it is, the tracker is kept: that the tracker is
+	 * gone is taken as "nothing of this task runs here anymore".
+	 */
+	for (i = 0;; i++) {
+		rc = ds_migrate_stop(rpt->rt_pool, rpt->rt_rebuild_ver, rpt->rt_rebuild_gen);
+		if (rc == 0 || rpt->rt_pool->sp_stopping)
+			break;
+		if (i % 30 == 0)
+			DL_WARN(rc, DF_RB " migration not stopped, try %d", DP_RB_RPT(rpt), i + 1);
+		dss_sleep(1000);
+	}
+	if (rc != 0)
+		DL_ERROR(rc, DF_RB " migration not stopped, the pool is", DP_RB_RPT(rpt));
 	/* No one should access rpt after rebuild_fini_one. */
 	D_INFO(DF_RB " Finalized rebuild\n", DP_RB_RPT(rpt));
 	rpt_delete(rpt);

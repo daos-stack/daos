@@ -1029,6 +1029,8 @@ enum {
  * migration: no epoch if the second byte is 0, else an epoch above the range of the migration.
  */
 #define DAOS_REBUILD_WR_EPOCH              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x103)
+/** The migration of a rebuild task cannot be stopped, with -DER_BUSY: it is to be stopped again */
+#define DAOS_MIGRATE_STOP_FAIL             (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x104)
 
 /** DLCK fault injection */
 #define DLCK_DECOMMISSIONED_00             (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x100)
