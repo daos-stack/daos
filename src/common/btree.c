@@ -4828,11 +4828,15 @@ btr_recs_check(struct btr_context *tcx, struct checker *ck)
 	int                rc;
 	struct btr_record *rec;
 
+	D_ASSERT(ck != NULL);
+
 	btr_context_set_depth(tcx, tcx->tc_tins.ti_root->tr_depth);
 
 	if (btr_root_empty(tcx)) {
 		return DER_SUCCESS;
 	}
+
+	ck->ck_idx = 0;
 
 	if (btr_has_embedded_value(tcx)) {
 		CK_PRINTF(ck, "Embedded value:\n");
@@ -4869,6 +4873,8 @@ btr_recs_check(struct btr_context *tcx, struct checker *ck)
 		if (rc != DER_SUCCESS && rc_final == DER_SUCCESS) {
 			rc_final = rc;
 		}
+
+		++ck->ck_idx;
 	} while (btr_probe_next(tcx));
 
 	return rc_final;

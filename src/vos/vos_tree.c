@@ -366,11 +366,68 @@ ktr_node_alloc(struct btr_instance *tins, int size)
 	return vos_obj_alloc(&tins->ti_umm, tins->ti_priv, size, true);
 }
 
+#define REP_XKEY_FMT "%s" CK_IDX_FMT
+
 static int
 ktr_df_rec_check(struct btr_instance *tins, struct btr_record *rec, struct checker *ck)
 {
-	/** NOP. TBD. */
-	return 0;
+	d_iov_t               key_iov;
+	d_iov_t               val_iov;
+	struct vos_rec_bundle rbund;
+	d_iov_t               key  = {0};
+	struct dcs_csum_info  csum = {0};
+	struct vos_krec_df   *krec;
+	bool                  tree_is_dkey = (tins->ti_root->tr_class == VOS_BTR_DKEY);
+	bool                  record_is_dkey;
+	const char           *XKEY = tree_is_dkey ? "DKEY" : "AKEY";
+	int                   rc;
+
+	tree_rec_bundle2iov(&rbund, &val_iov);
+	rbund.rb_iov  = &key;
+	rbund.rb_csum = &csum;
+
+	CK_PRINTF(ck, REP_XKEY_FMT "...\n", XKEY, ck->ck_idx);
+	checker_print_indent_inc(ck);
+
+	CK_PRINTF(ck, "Record fetch (off=%#lx)... ", rec->rec_off);
+	rc = tins->ti_ops->to_rec_fetch(tins, rec, &key_iov, &val_iov);
+	if (rc == DER_SUCCESS && rbund.rb_krec == NULL) {
+		CK_APPENDFL_ERR(ck, "Invalid record: buffer is NULL\n");
+		return -DER_IO_INVAL;
+	}
+	CK_APPENDL_RC(ck, rc);
+	if (rc != DER_SUCCESS) {
+		return rc;
+	}
+
+	krec           = rbund.rb_krec;
+	record_is_dkey = ((krec->kr_bmap & KREC_BF_DKEY) != 0);
+
+	if (krec->kr_bmap & KREC_BF_NO_AKEY) {
+		CK_PRINTF_ERR(ck, "KREC_BF_NO_AKEY is not supported\n");
+		goto cleanup_and_exit;
+	}
+
+	rc = ilog_root_is_valid(&krec->kr_ilog, ck);
+	if (rc != DER_SUCCESS) {
+		goto cleanup_and_exit;
+	}
+
+	CK_PRINTF(ck, "Record type... ");
+	if (tree_is_dkey != record_is_dkey ||
+	    (DAOS_FAIL_CHECK(DAOS_FAULT_XKEY_WRONG_RECORD_TYPE))) {
+		CK_APPENDFL_ERR(ck, "%s != %s (expected).\n", (record_is_dkey ? "DKEY" : "AKEY"),
+				XKEY);
+		rc = -DER_DF_INVAL;
+	} else {
+		CK_APPENDL_OK(ck);
+	}
+
+cleanup_and_exit:
+	checker_print_indent_dec(ck);
+	CK_PRINTFL_RC(ck, rc, REP_XKEY_FMT, XKEY, ck->ck_idx);
+
+	return rc;
 }
 
 static btr_ops_t key_btr_ops = {

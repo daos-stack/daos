@@ -45,6 +45,8 @@ struct bundle {
 	struct xstream_arg *xa;
 	struct checker     *ck;
 	daos_handle_t       poh;
+	/** indices for tracking the current position in the iteration */
+	uint64_t            dkey_idx;
 };
 
 typedef void (*iterate_cb_t)(d_iov_t *key, d_iov_t *value, struct bundle *bndl);
@@ -69,7 +71,6 @@ iterate(daos_handle_t th, d_iov_t *key, d_iov_t *value, iterate_cb_t callback, s
 	daos_handle_t ih;
 	int           rc;
 
-	D_ASSERT(key != NULL);
 	D_ASSERT(value != NULL);
 
 	rc = dbtree_iter_prepare(th, 0, &ih);
@@ -103,18 +104,119 @@ exit_finish:
 	return rc;
 }
 
+#define CK_AKEY_TREE_STR "Akey tree"
+
+static int
+dkey_check(struct vos_krec_df *krec, struct bundle *bndl)
+{
+	const uint64_t exp_fail_locs[] = {
+	    DLCK_FAULT_AKEY_TREE_INV_CLASS,    DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
+	    DLCK_FAULT_AKEY_TREE_FEATURES,     DLCK_FAULT_AKEY_ILOG_MAGIC,
+	    DLCK_FAULT_AKEY_WRONG_RECORD_TYPE, 0};
+	bool             fi_reenable;
+	struct checker  *ck   = bndl->ck;
+	struct vos_pool *pool = vos_hdl2pool(bndl->poh);
+	int              rc;
+
+	checker_fi_entry(exp_fail_locs, &fi_reenable);
+	CK_PRINTF(ck, CK_AKEY_TREE_STR "...\n");
+	CK_INDENT(ck, rc = dbtree_check_inplace(&krec->kr_btr, &pool->vp_uma, NULL, ck));
+	CK_PRINTFL_RC(ck, rc, CK_AKEY_TREE_STR);
+	checker_fi_exit(fi_reenable);
+
+	return rc;
+}
+
+#define DLCK_DKEY_FMT "Check dkey" CK_IDX_FMT
+
+/**
+ * Target thread (worker). Process a single DKEY.
+ *
+ * \param[in]	key	NULL pointer, not used.
+ * \param[in]	value	Value of the DKEY.
+ * \param[in]	bndl	Bundle of arguments.
+ */
+static void
+dkey_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
+{
+	struct vos_rec_bundle *rbund;
+	struct checker        *ck = bndl->ck;
+	int                    rc = 0;
+
+	D_ASSERT(value->iov_buf != NULL);
+	D_ASSERT(value->iov_len == sizeof(struct vos_rec_bundle));
+
+	rbund = value->iov_buf;
+
+	if (bndl->xa->ctrl->scope.dkeys) {
+		CK_PRINTF(ck, DLCK_DKEY_FMT "...\n", bndl->dkey_idx);
+		CK_INDENT(ck, rc = dkey_check(rbund->rb_krec, bndl));
+		CK_PRINTFL_RC(ck, rc, DLCK_DKEY_FMT, bndl->dkey_idx);
+		/** dkey_check() is fully instrumented, so rc is already accounted for in the
+		 * checker's status. */
+		dlck_status_set(&bndl->xa->status, &ck->ck_status);
+	} else {
+		CK_PRINTF(bndl->ck, "Check dkey: skipped.\n");
+		/** Continue with calling the iterator to go down the VOS tree. */
+	}
+
+	++bndl->dkey_idx;
+}
+
+/**
+ * Target thread (worker). Check DKEYs of a single object.
+ *
+ * \param[in]	obj	Object to check.
+ * \param[in]	bndl	Bundle of arguments.
+ */
+static void
+dkeys_process(struct vos_obj_df *obj, struct bundle *bndl)
+{
+	struct vos_pool      *pool = vos_hdl2pool(bndl->poh);
+	daos_handle_t         toh;
+	struct vos_rec_bundle rbund;
+	d_iov_t               value;
+	int                   rc;
+
+	/** reset the DKEY index for the object */
+	bndl->dkey_idx = 0;
+
+	rc = dbtree_open_inplace(&obj->vo_tree, &pool->vp_uma, &toh);
+	if (rc != 0) {
+		dlck_status_set_rc(&bndl->xa->status, rc);
+		return;
+	}
+
+	d_iov_set(&value, &rbund, sizeof(rbund));
+
+	rc = iterate(toh, NULL, &value, dkey_process, bndl);
+
+	(void)dbtree_close(toh);
+
+	/** Just in case there is a problem with the iterator. Most of the issues are accounted for
+	 * in the callback. */
+	dlck_status_set_rc(&bndl->xa->status, rc);
+}
+
 #define CK_DKEY_TREE_STR "Dkey tree"
 
 static int
 obj_check(struct vos_obj_df *obj, struct bundle *bndl)
 {
+	const uint64_t exp_fail_locs[] = {
+	    DLCK_FAULT_DKEY_TREE_INV_CLASS,    DLCK_FAULT_DKEY_TREE_UNREG_CLASS,
+	    DLCK_FAULT_DKEY_TREE_FEATURES,     DLCK_FAULT_DKEY_ILOG_MAGIC,
+	    DLCK_FAULT_DKEY_WRONG_RECORD_TYPE, 0};
+	bool             fi_reenable;
 	struct vos_pool *pool = vos_hdl2pool(bndl->poh);
 	struct checker  *ck   = bndl->ck;
 	int              rc;
 
+	checker_fi_entry(exp_fail_locs, &fi_reenable);
 	CK_PRINTF(ck, CK_DKEY_TREE_STR "...\n");
 	CK_INDENT(ck, rc = dbtree_check_inplace(&obj->vo_tree, &pool->vp_uma, NULL, ck));
 	CK_PRINTFL_RC(ck, rc, CK_DKEY_TREE_STR);
+	checker_fi_exit(fi_reenable);
 
 	return rc;
 }
@@ -122,10 +224,10 @@ obj_check(struct vos_obj_df *obj, struct bundle *bndl)
 #define CK_OID_FMT "Check oid: " DF_UOID
 
 /**
- * Target thread (worker). Check a single object.
+ * Target thread (worker). Process a single object.
  *
- * \param[in]	key	Empty.
- * \param[in]	value	Value of the container.
+ * \param[in]	key	Empty IOV, not used.
+ * \param[in]	value	Value of the object.
  * \param[in]	bndl	Bundle of arguments.
  */
 static void
@@ -133,7 +235,7 @@ obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 {
 	struct vos_obj_df *obj;
 	struct checker *ck   = bndl->ck;
-	int             rc;
+	int                rc   = DER_SUCCESS;
 
 	D_ASSERT(value->iov_buf != NULL);
 	D_ASSERT(value->iov_len == vos_obj_df_size(vos_hdl2pool(bndl->poh)));
@@ -144,10 +246,15 @@ obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 		CK_PRINTF(ck, CK_OID_FMT "...\n", DP_UOID(obj->vo_id));
 		CK_INDENT(ck, rc = obj_check(obj, bndl));
 		CK_PRINTFL_RC(ck, rc, CK_OID_FMT, DP_UOID(obj->vo_id));
+		/** obj_check() is fully instrumented, so rc is already accounted for in the
+		 * checker's status. */
 		dlck_status_set(&bndl->xa->status, &ck->ck_status);
 	} else {
 		CK_PRINTF(bndl->ck, "Check oid: skipped.\n");
 		/** Continue with calling the iterator to go down the VOS tree. */
+	}
+	if (rc == DER_SUCCESS) {
+		dkeys_process(obj, bndl);
 	}
 }
 
@@ -192,7 +299,8 @@ cont_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 	struct checker     *ck      = bndl->ck;
 	struct checker      *eff_ck  = NULL;
 	bool                fi_reenable;
-	const uint64_t       exp_fail_locs[] = {DLCK_FAULT_CONT_DOES_NOT_EXIST, 0};
+	const uint64_t exp_fail_locs[] = {DLCK_FAULT_CONT_DOES_NOT_EXIST, DLCK_FAULT_OBJ_ILOG_MAGIC,
+					  0};
 	daos_handle_t       coh;
 	int                 rc;
 
@@ -309,7 +417,7 @@ pool_process(struct xstream_arg *xa, struct dlck_file *file, struct checker *ck)
 	}
 
 	if (!xa->ctrl->scope.pools) {
-		CK_PRINTF(ck, "Check pool(s): skipped.\n");
+		CK_PRINTF(ck, "Check pool: skipped.\n");
 		/** Continue with going down the VOS tree. */
 	}
 

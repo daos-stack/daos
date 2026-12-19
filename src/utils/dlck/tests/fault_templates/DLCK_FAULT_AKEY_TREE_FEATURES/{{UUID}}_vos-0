@@ -1,0 +1,41 @@
+VOS file allocation: ok.
+Check pool: skipped.
+Check container: skipped.
+Check oid: skipped.
+Check dkey[0]...
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... error: Unsupported features 14/17
+- error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
+error: Check dkey[0]: DER_PROTO(-1014): 'Incompatible protocol'
+Check dkey[1]...
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... error: Unsupported features 34/17
+- error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
+error: Check dkey[1]: DER_PROTO(-1014): 'Incompatible protocol'
+Check dkey[2]...
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... error: Unsupported features 34/17
+- error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
+error: Check dkey[2]: DER_PROTO(-1014): 'Incompatible protocol'
+Check oid: skipped.
+Check dkey[0]...
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... error: Unsupported features 34/17
+- error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
+error: Check dkey[0]: DER_PROTO(-1014): 'Incompatible protocol'
+Check dkey[1]...
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... error: Unsupported features 34/17
+- error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
+error: Check dkey[1]: DER_PROTO(-1014): 'Incompatible protocol'
+Check dkey[2]...
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... error: Unsupported features 14/17
+- error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
+error: Check dkey[2]: DER_PROTO(-1014): 'Incompatible protocol'
