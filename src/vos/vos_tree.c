@@ -400,7 +400,7 @@ ktr_df_rec_check(struct btr_instance *tins, struct btr_record *rec, struct check
 		return rc;
 	}
 
-	krec = rbund.rb_krec;
+	krec           = rbund.rb_krec;
 	record_is_dkey = ((krec->kr_bmap & KREC_BF_DKEY) != 0);
 
 	if (krec->kr_bmap & KREC_BF_NO_AKEY) {
