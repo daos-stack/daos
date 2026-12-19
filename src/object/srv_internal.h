@@ -211,9 +211,10 @@ enum latency_type {
 	VOS_LATENCY,
 };
 
+/* Retry transient object conflicts for aggregation, migration and EC operations. */
 #define OBJ_CHECK_EAGAIN(result, ts, func, oid, label)                                             \
 	do {                                                                                       \
-		if (unlikely((result) == -DER_AGAIN)) {                                            \
+		if (unlikely((result) == -DER_AGAIN || (result) == -DER_BUSY)) {                   \
 			uint64_t now = daos_gettime_coarse();                                      \
                                                                                                    \
 			if (now - ts > 30) {                                                       \

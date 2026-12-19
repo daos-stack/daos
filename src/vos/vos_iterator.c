@@ -266,6 +266,12 @@ vos_iter_prepare(vos_iter_type_t type, vos_iter_param_t *param,
 
 	*ih = vos_iter2hdl(iter);
 out:
+	if (rc == 0 && type >= VOS_ITER_DKEY && type <= VOS_ITER_RECX &&
+	    param->ip_flags != VOS_IT_KEY_TREE) {
+		iter = vos_hdl2iter(*ih);
+		vos_obj_iter_hold(vos_iter2oiter(iter)->it_obj);
+		iter->it_obj_pinned = 1;
+	}
 	if (rc == -DER_NONEXIST && dtx_is_valid_handle(dth)) {
 		if (vos_ts_wcheck(ts_set, dth->dth_epoch, dth->dth_epoch_bound))
 			rc = -DER_TX_RESTART;
@@ -290,6 +296,8 @@ iter_decref(struct vos_iterator *iter)
 
 	vos_ts_set_free(iter->it_ts_set);
 	D_ASSERT(iter->it_ops != NULL);
+	if (iter->it_obj_pinned)
+		vos_obj_iter_release(vos_iter2oiter(iter)->it_obj);
 	return iter->it_ops->iop_finish(iter);
 }
 
@@ -351,6 +359,76 @@ vos_iter_sched_check(struct vos_iterator *iter)
 	return ret;
 }
 
+/* Return true when eviction has invalidated a nested iterator's object-tree cursor. */
+static inline bool
+vos_iter_obj_evicted(struct vos_iterator *iter)
+{
+	struct vos_obj_iter *oiter;
+
+	switch (iter->it_type) {
+	case VOS_ITER_DKEY:
+	case VOS_ITER_AKEY:
+	case VOS_ITER_SINGLE:
+	case VOS_ITER_RECX:
+		break;
+	default:
+		return false;
+	}
+
+	oiter = vos_iter2oiter(iter);
+	if (oiter->it_flags == VOS_IT_KEY_TREE || oiter->it_obj == NULL)
+		return false;
+
+	return vos_obj_is_evicted(oiter->it_obj);
+}
+
+static int
+vos_iter_validate_current(struct vos_iterator *iter)
+{
+	daos_anchor_t     *anchor;
+	daos_anchor_t      saved;
+	vos_iter_entry_t   ent;
+	struct dtx_handle *old;
+	int                rc;
+
+	switch (iter->it_type) {
+	case VOS_ITER_OBJ:
+		anchor = &iter->it_anchors->ia_obj;
+		break;
+	case VOS_ITER_DKEY:
+		anchor = &iter->it_anchors->ia_dkey;
+		break;
+	case VOS_ITER_AKEY:
+		anchor = &iter->it_anchors->ia_akey;
+		break;
+	case VOS_ITER_SINGLE:
+		anchor = &iter->it_anchors->ia_sv;
+		break;
+	case VOS_ITER_RECX:
+		anchor = &iter->it_anchors->ia_ev;
+		break;
+	default:
+		D_ASSERTF(0, "Unexpected iterator type %d\n", iter->it_type);
+	}
+
+	saved = *anchor;
+	old   = vos_dth_get(!!iter->it_for_sysdb);
+	vos_dth_set(iter->it_dth, !!iter->it_for_sysdb);
+	rc = iter->it_ops->iop_probe(iter, anchor, VOS_ITER_PROBE_AGAIN);
+	if (rc == 0 && (iter->it_type == VOS_ITER_SINGLE || iter->it_type == VOS_ITER_RECX))
+		rc = iter->it_ops->iop_fetch(iter, &ent, anchor);
+	vos_dth_set(old, !!iter->it_for_sysdb);
+
+	if (rc == 0 && !vos_anchor_is_zero(&saved) &&
+	    memcmp(saved.da_buf, anchor->da_buf, sizeof(saved.da_buf)) != 0)
+		rc = -DER_NONEXIST;
+	if (rc == 0)
+		return 0;
+
+	iter->it_anchors->ia_probe_level = iter->it_type;
+	return iter->it_type;
+}
+
 static int
 vos_iter_validate_internal(struct vos_iterator *iter)
 {
@@ -362,6 +440,15 @@ vos_iter_validate_internal(struct vos_iterator *iter)
 	bool               is_sysdb = !!iter->it_for_sysdb;
 
 	D_ASSERT(iter->it_anchors != NULL);
+
+	/* Nested anchors point into volatile object trees; eviction invalidates them even
+	 * when no scheduler yield changed the sequence. Ask the recursive walk to restart
+	 * from the object level before touching those anchors again.
+	 */
+	if (vos_iter_obj_evicted(iter)) {
+		iter->it_anchors->ia_probe_level = VOS_ITER_OBJ;
+		return VOS_ITER_OBJ;
+	}
 
 	if (!vos_iter_sched_check(iter))
 		return 0; /* No interleaving operations so no need to revalidate */
@@ -788,6 +875,11 @@ vos_iter_cb(vos_iter_cb_t iter_cb, daos_handle_t ih, vos_iter_entry_t *iter_ent,
 	vos_iter_sched_sync(iter);
 	D_ASSERT(iter_cb != NULL);
 	rc = iter_cb(ih, iter_ent, type, param, arg, acts);
+	/* A callback may aggregate and evict its object without yielding to the scheduler. */
+	if (rc == 0 && vos_iter_obj_evicted(iter)) {
+		iter->it_anchors->ia_probe_level = VOS_ITER_OBJ;
+		*acts |= VOS_ITER_CB_YIELD;
+	}
 	if (vos_iter_sched_check(iter)) {
 		*acts |= VOS_ITER_CB_YIELD;
 		if (rc == 0 && iter->it_parent != NULL &&
@@ -798,6 +890,11 @@ vos_iter_cb(vos_iter_cb_t iter_cb, daos_handle_t ih, vos_iter_entry_t *iter_ent,
 			rc = vos_iter_validate_internal(iter->it_parent);
 			if (rc > 0)
 				rc = 0;
+			if (rc == 0 && iter->it_anchors->ia_probe_level == 0) {
+				rc = vos_iter_validate_current(iter);
+				if (rc > 0)
+					rc = 0;
+			}
 		}
 	}
 
@@ -980,8 +1077,17 @@ probe:
 					 recursive, anchors, pre_cb, post_cb,
 					 arg, dth);
 
+			/* Child callbacks may evict this object's tree without changing the scheduler
+			 * sequence, so propagate the object-level restart independently of that check.
+			 */
+			if (rc == 0 && vos_iter_obj_evicted(iter)) {
+				anchors->ia_probe_level = VOS_ITER_OBJ;
+				acts |= VOS_ITER_CB_YIELD;
+			}
+
+			/* Preserve an eviction-triggered yield when also recording scheduler yields. */
 			if (evictable && vos_iter_sched_check(iter))
-				acts = VOS_ITER_CB_YIELD;
+				acts |= VOS_ITER_CB_YIELD;
 
 			if (rc != 0)
 				D_GOTO(out, rc);
@@ -991,6 +1097,15 @@ probe:
 			if (anchors->ia_probe_level != 0 &&
 			    anchors->ia_probe_level != iter->it_type)
 				goto finish;
+
+			if (anchors->ia_probe_level == VOS_ITER_OBJ && type == VOS_ITER_OBJ) {
+				/* Re-probe the current object in case eviction did not delete it. */
+				anchors->ia_probe_level = 0;
+				need_reprobe(type, anchors);
+				stage       = VOS_ITER_STAGE_FILTER;
+				probe_flags = 0;
+				goto probe;
+			}
 
 			rc = advance_stage(type, acts, param, anchors, anchor, &stage,
 					   VOS_ITER_STAGE_POST, &probe_flags);

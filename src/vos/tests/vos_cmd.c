@@ -5,6 +5,8 @@
 #include <abt.h>
 #include <gurt/atomic.h>
 
+#include "../../object/srv_internal.h" // for OBJ_CHECK_EAGAIN() macro
+
 static pthread_once_t     once_control = PTHREAD_ONCE_INIT;
 static struct known_pool *current_open;
 D_LIST_HEAD(pool_list);
@@ -254,7 +256,8 @@ create_pool(struct cmd_info *cinfo)
 		return rc;
 	}
 
-	fd = open(known_pool->kp_path, O_CREAT | O_RDWR, 0600);
+	/* Repeated VOS999 runs must start with a clean pool backing file. */
+	fd = open(known_pool->kp_path, O_CREAT | O_TRUNC | O_RDWR, 0600);
 	if (fd < 0) {
 		rc = daos_errno2der(errno);
 		D_ERROR("Could not create pool file %s, rc=" DF_RC "\n", known_pool->kp_path,
@@ -529,6 +532,8 @@ write_key(struct cmd_info *cinfo)
 	d_sg_list_t       *sglp     = &sgl;
 	char               akey_val = '\0';
 	daos_unit_oid_t    oid;
+	/* Track conflict warnings across one write-key operation. */
+	uint64_t           ts       = daos_gettime_coarse();
 
 	memset(&rex, 0, sizeof(rex));
 	memset(&iod, 0, sizeof(iod));
@@ -574,8 +579,11 @@ write_key(struct cmd_info *cinfo)
 		if (cinfo->type == REMOVE_ONE || cinfo->type == REMOVE_ALL) {
 			D_INFO("epoch range is " DF_X64 "-" DF_X64 "\n", epr.epr_lo, epr.epr_hi);
 			/* Remove range */
+again:
+			/* Yield and retry transient object conflicts instead of ending the stress operation. */
 			rc = vos_obj_array_remove(current_open->kp_coh, oid, &epr, &dkey,
 						  &iod.iod_name, &rex);
+			OBJ_CHECK_EAGAIN(rc, ts, "vos_obj_array_remove", oid, again);
 		} else {
 			/* Write the original value (under) */
 			rc = vos_obj_update(current_open->kp_coh, oid, epr.epr_hi, 0, 0, &dkey, 1,
