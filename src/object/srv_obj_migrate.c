@@ -2987,6 +2987,20 @@ migrate_enum_unpack_cb(struct dc_obj_enum_unpack_io *io, void *data)
 	uint32_t		layout_ver;
 	int			i;
 
+	/*
+	 * The punch of the object which comes with a dkey is the next one after the epoch
+	 * the dkey was enumerated at. No client punches at DAOS_EPOCH_MAX: that one was
+	 * replayed on the source by a rebuild of an older version, and is not to be replayed
+	 * here, nor to make the batch look punched.
+	 */
+	if (io->ui_obj_punch_eph == DAOS_EPOCH_MAX) {
+		D_DEBUG(DB_REBUILD,
+			DF_RB ": " DF_UOID " dkey " DF_KEY ": the object punch at DAOS_EPOCH_MAX "
+			      "of the source is ignored\n",
+			DP_RB_MPT(tls), DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey));
+		io->ui_obj_punch_eph = 0;
+	}
+
 	if (!daos_oclass_is_ec(&arg->oc_attr))
 		return migrate_one_create(arg, io);
 
@@ -3697,7 +3711,13 @@ migrate_obj_ult(void *data)
 			D_GOTO(free, rc);
 	}
 
-	if (arg->snap_cnt > 0 && arg->punched_epoch != 0 && arg->punched_epoch > stable_epoch) {
+	/*
+	 * Replay the punch which covers the object, at its own epoch. A report with a punch at
+	 * DAOS_EPOCH_MAX is refused when it arrives, see migrate_try_obj_insert(); it is never
+	 * replayed.
+	 */
+	if (arg->snap_cnt > 0 && arg->punched_epoch != 0 && arg->punched_epoch != DAOS_EPOCH_MAX &&
+	    arg->punched_epoch > stable_epoch) {
 		rc = migrate_obj_punch(arg);
 		if (rc)
 			D_GOTO(free, rc);
@@ -3816,7 +3836,8 @@ migrate_object(daos_unit_oid_t oid, daos_epoch_t eph, daos_epoch_t punched_eph, 
 		goto free;
 	}
 
-	val.epoch = eph;
+	val.epoch         = eph;
+	val.punched_epoch = punched_eph;
 	val.shard = shard;
 	val.tgt_idx = tgt_idx;
 
@@ -4152,6 +4173,30 @@ migrate_try_create_object_tree(struct migrate_pool_tls *tls)
 	return 0;
 }
 
+/*
+ * Every replica reports an object, and the report which enters the trees first decides how
+ * the object is migrated. Count and log a later report which says something else: whether
+ * the object is visible, or when it was punched.
+ */
+static void
+migrate_obj_report_check(struct migrate_pool_tls *tls, uuid_t co_uuid, daos_unit_oid_t oid,
+			 struct migrate_obj_val *first, struct migrate_obj_val *later,
+			 const char *tree)
+{
+	if (first->epoch == later->epoch && first->punched_epoch == later->punched_epoch)
+		return;
+
+	tls->mpt_report_conflicts++;
+	D_CDEBUG(tls->mpt_report_conflicts <= 64, DLOG_INFO, DB_REBUILD,
+		 DF_RB ": " DF_UUID "/" DF_UOID " conflict " DF_U64 ": the first report (%s) is "
+		       "epoch " DF_X64 " punch " DF_X64
+		       " shard %u tgt %u, this one is epoch " DF_X64 " punch " DF_X64
+		       " shard %u tgt %u, not used\n",
+		 DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), tls->mpt_report_conflicts, tree,
+		 first->epoch, first->punched_epoch, first->shard, first->tgt_idx, later->epoch,
+		 later->punched_epoch, later->shard, later->tgt_idx);
+}
+
 /**
  * Only insert objects if the objects does not exist in both
  * tobe-migrated tree and migrated tree.
@@ -4163,6 +4208,7 @@ migrate_try_obj_insert(struct migrate_pool_tls *tls, uuid_t co_uuid,
 		       unsigned int tgt_idx)
 {
 	struct migrate_obj_val	val;
+	struct migrate_obj_val  found;
 	daos_handle_t		toh = tls->mpt_root_hdl;
 	daos_handle_t		migrated_toh = tls->mpt_migrated_root_hdl;
 	d_iov_t			val_iov;
@@ -4180,11 +4226,27 @@ migrate_try_obj_insert(struct migrate_pool_tls *tls, uuid_t co_uuid,
 		DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), epoch, punched_epoch, shard,
 		tgt_idx);
 
-	d_iov_set(&val_iov, &val, sizeof(struct migrate_obj_val));
+	/*
+	 * A punch at DAOS_EPOCH_MAX is not the punch of an object: the scan of an older version
+	 * reports the upper bound of its view for a covered object. With such a report the
+	 * object would get no data later than its last snapshot, so the rebuild is to fail and
+	 * be tried again rather than go on.
+	 */
+	if (punched_epoch == DAOS_EPOCH_MAX) {
+		D_ERROR(DF_RB ": " DF_UUID "/" DF_UOID " is reported as punched at DAOS_EPOCH_MAX, "
+			      "by an engine of an older version: refused\n",
+			DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid));
+		return -DER_STALE;
+	}
+
+	/* The lookups copy what they find, the report which entered first, into found. */
+	d_iov_set(&val_iov, &found, sizeof(found));
 	rc = obj_tree_lookup(toh, co_uuid, oid, &val_iov);
 	if (rc != -DER_NONEXIST) {
 		D_DEBUG(DB_REBUILD, DF_RB ": " DF_UUID "/" DF_UOID " no insert needed: " DF_RC "\n",
 			DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), DP_RC(rc));
+		if (rc == 0)
+			migrate_obj_report_check(tls, co_uuid, oid, &found, &val, "to migrate");
 		return rc;
 	}
 
@@ -4192,8 +4254,12 @@ migrate_try_obj_insert(struct migrate_pool_tls *tls, uuid_t co_uuid,
 	if (rc != -DER_NONEXIST) {
 		D_DEBUG(DB_REBUILD, DF_RB ": " DF_UUID "/" DF_UOID " no insert needed: " DF_RC "\n",
 			DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), DP_RC(rc));
+		if (rc == 0)
+			migrate_obj_report_check(tls, co_uuid, oid, &found, &val, "migrated");
 		return rc;
 	}
+
+	d_iov_set(&val_iov, &val, sizeof(val));
 
 	rc = obj_tree_insert(toh, co_uuid, -1, oid, &val_iov);
 

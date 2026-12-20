@@ -85,7 +85,18 @@ Manual path:
 6. Every engine: `src/rebuild/scan.c::rebuild_tgt_scan_handler` -> `rebuild_scan_leader()` waits
    for DTX resync, then `src/rebuild/scan.c::rebuild_scanner` on every target walks local objects
    and asks placement (`src/placement/pl_map.c::pl_obj_find_rebuild`) which shards were on the
-   `DOWN` targets and where they now go.
+   `DOWN` targets and where they now go. The scan of an ordinary migration (`RB_OP_REBUILD`;
+   not reclaim, not `RB_OP_UPGRADE`, which keep their views) looks up to `REBUILD_SCAN_EPOCH`
+   (`DAOS_EPOCH_MAX - 1`). `src/rebuild/scan.c::rebuild_object` reports a visible object as
+   (`DAOS_EPOCH_MAX`, 0) and an object covered by a punch (containers with snapshots only) as
+   (0, epoch of that punch, from `ie_prior_punch` of the VOS object iterator; 0 when
+   unknown). The destination (`src/object/srv_obj_migrate.c::migrate_obj_ult`) replays that
+   punch on its own, once the migration of the snapshot ranges of the object is submitted
+   (not once it is written), and only if the container has snapshots and the epoch is known,
+   is not `DAOS_EPOCH_MAX` and is above the lower bound of the object. It refuses a report
+   whose punch epoch is `DAOS_EPOCH_MAX` (`src/object/srv_obj_migrate.c::migrate_try_obj_insert`),
+   and `src/object/srv_obj_migrate.c::migrate_enum_unpack_cb` drops an object punch at
+   `DAOS_EPOCH_MAX` which comes with an enumerated dkey.
 7. Scanner sends object lists: `src/object/srv_obj_migrate.c::ds_object_migrate_send`
    (`DAOS_OBJ_RPC_MIGRATE`).
 8. Destination: `src/object/srv_obj_migrate.c::ds_obj_migrate_handler` -> `ds_migrate_object()` ->
