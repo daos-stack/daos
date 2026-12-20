@@ -340,6 +340,7 @@ ktr_rec_fetch(struct btr_instance *tins, struct btr_record *rec,
 
 	rbund->rb_krec = krec;
 
+	/** DLCK relies on this behavior to ensure the record isn’t read before it’s validated. */
 	if (key_iov != NULL)
 		ktr_rec_load(tins, rec, key_iov, rbund);
 

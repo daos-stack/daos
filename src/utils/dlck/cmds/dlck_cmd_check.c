@@ -189,6 +189,8 @@ dkeys_process(struct vos_obj_df *obj, struct bundle *bndl)
 
 	d_iov_set(&value, &rbund, sizeof(rbund));
 
+	/** A NULL key IOV is required to prevent the fetch from reading the object for the key
+	 * before DLCK validates it. */
 	rc = iterate(toh, NULL, &value, dkey_process, bndl);
 
 	(void)dbtree_close(toh);
