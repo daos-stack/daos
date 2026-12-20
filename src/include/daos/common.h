@@ -1024,6 +1024,11 @@ enum {
 #define DAOS_WAL_NO_REPLAY		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x100)
 #define DAOS_WAL_FAIL_REPLAY		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x101)
 #define DAOS_MEM_FAIL_CHECKPOINT	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x102)
+/*
+ * Spoil the epoch at which the dkey of the fail value (its first byte) is written back by the
+ * migration: no epoch if the second byte is 0, else an epoch above the range of the migration.
+ */
+#define DAOS_REBUILD_WR_EPOCH              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x103)
 
 /** DLCK fault injection */
 #define DLCK_DECOMMISSIONED_00             (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x100)
