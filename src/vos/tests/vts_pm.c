@@ -3010,6 +3010,171 @@ test_multiple_key_conditionals_tx(void **state)
 	test_multiple_key_conditionals_common(state, true);
 }
 
+struct oi_prior_arg {
+	daos_unit_oid_t opa_oid;
+	int             opa_seen;
+	bool            opa_covered;
+	daos_epoch_t    opa_prior;
+};
+
+static int
+oi_prior_cb(daos_handle_t ih, vos_iter_entry_t *ent, vos_iter_type_t type, vos_iter_param_t *param,
+	    void *cb_arg, unsigned int *acts)
+{
+	struct oi_prior_arg *arg = cb_arg;
+
+	if (type != VOS_ITER_OBJ || daos_unit_oid_compare(ent->ie_oid, arg->opa_oid) != 0)
+		return 0;
+	arg->opa_seen++;
+	arg->opa_covered = (ent->ie_vis_flags & VOS_VIS_FLAG_COVERED) != 0;
+	arg->opa_prior   = ent->ie_prior_punch;
+	return 0;
+}
+
+/*
+ * Iterate the objects up to \a hi the way the scan of a rebuild does, punched ones included,
+ * and check what is returned for \a oid: not at all (\a seen 0), or covered or not, and the
+ * epoch of the punch which covers it.
+ */
+static void
+oi_prior_check(daos_handle_t coh, daos_unit_oid_t oid, daos_epoch_t hi, int seen, bool covered,
+	       daos_epoch_t prior)
+{
+	struct oi_prior_arg     arg     = {0};
+	struct vos_iter_anchors anchors = {0};
+	vos_iter_param_t        param   = {0};
+	int                     rc;
+
+	arg.opa_oid         = oid;
+	param.ip_hdl        = coh;
+	param.ip_epr.epr_hi = hi;
+	param.ip_flags      = VOS_IT_FOR_MIGRATION | VOS_IT_PUNCHED;
+	rc = vos_iterate(&param, VOS_ITER_OBJ, false, &anchors, oi_prior_cb, NULL, &arg, NULL);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(arg.opa_seen, seen);
+	if (seen == 0)
+		return;
+	assert_int_equal(arg.opa_covered, covered);
+	assert_int_equal(arg.opa_prior, prior);
+}
+
+/*
+ * The object iterator tells when a covered object was punched (ie_prior_punch): the epoch of
+ * the committed punch which covers it, never DAOS_EPOCH_MAX. An object punch at
+ * DAOS_EPOCH_MAX is what a rebuild of an older version replayed; an iteration up to
+ * DAOS_EPOCH_MAX - 1, which is what the scan of a rebuild uses, does not see it.
+ */
+static void
+oi_prior_punch(void **state)
+{
+	struct io_test_args *arg = *state;
+	daos_handle_t        coh;
+	daos_key_t           dkey;
+	daos_key_t           akey;
+	d_sg_list_t          sgl;
+	char                 dkey_buf[UPDATE_DKEY_SIZE];
+	char                 akey_buf[UPDATE_AKEY_SIZE];
+	char                *val = "Hello";
+	daos_unit_oid_t      oid[8];
+	struct dtx_id        xid;
+	daos_epoch_t         e;
+	const daos_epoch_t   top = DAOS_EPOCH_MAX - 1;
+	int                  i;
+	int                  rc;
+
+	test_args_reset(arg, VPOOL_SIZE, 0, VPOOL_SIZE, 0);
+	coh = arg->ctx.tc_co_hdl;
+	e   = d_hlc_get();
+	rc  = d_sgl_init(&sgl, 1);
+	assert_rc_equal(rc, 0);
+	vts_key_gen(&dkey_buf[0], arg->dkey_size, true, arg);
+	set_iov(&dkey, &dkey_buf[0], is_daos_obj_type_set(arg->otype, DAOS_OT_DKEY_UINT64));
+	vts_key_gen(&akey_buf[0], arg->akey_size, false, arg);
+	set_iov(&akey, &akey_buf[0], is_daos_obj_type_set(arg->otype, DAOS_OT_AKEY_UINT64));
+	for (i = 0; i < 8; i++)
+		oid[i] = gen_oid(arg->otype);
+
+#define OI_WR(o, epc) execute_op(coh, oid[o], epc, &dkey, &akey, &sgl, val, 5, true, TX_OP_UPDATE1)
+#define OI_PUNCH(o, epc)                                                                           \
+	execute_op(coh, oid[o], epc, NULL, NULL, NULL, NULL, 0, true, TX_OP_PUNCH_OBJ)
+#define OI_PUNCH_MAX(o)                                                                            \
+	do {                                                                                       \
+		rc = vos_obj_punch(coh, oid[o], DAOS_EPOCH_MAX, 0, VOS_OF_REPLAY_PC, NULL, 0,      \
+				   NULL, NULL);                                                    \
+		assert_rc_equal(rc, 0);                                                            \
+	} while (0)
+
+	/* 0: written. Visible, at either upper bound. */
+	OI_WR(0, e + 10);
+	oi_prior_check(coh, oid[0], top, 1, false, 0);
+	oi_prior_check(coh, oid[0], DAOS_EPOCH_MAX, 1, false, 0);
+
+	/* 1: written, punched. Covered, by that punch; not yet covered before it. */
+	OI_WR(1, e + 10);
+	OI_PUNCH(1, e + 20);
+	oi_prior_check(coh, oid[1], top, 1, true, e + 20);
+	oi_prior_check(coh, oid[1], DAOS_EPOCH_MAX, 1, true, e + 20);
+	/* An upper bound which is the epoch of the punch: that epoch, as the punch it is. */
+	oi_prior_check(coh, oid[1], e + 20, 1, true, e + 20);
+	oi_prior_check(coh, oid[1], e + 15, 1, false, 0);
+
+	/* 2: written, punched, written again. Visible. */
+	OI_WR(2, e + 10);
+	OI_PUNCH(2, e + 20);
+	OI_WR(2, e + 30);
+	oi_prior_check(coh, oid[2], top, 1, false, 0);
+	oi_prior_check(coh, oid[2], e + 25, 1, true, e + 20);
+
+	/* 3: written, then the punch at DAOS_EPOCH_MAX only. The scan sees a visible object;
+	 * up to DAOS_EPOCH_MAX it is covered, and that is not reported as the time of a punch.
+	 */
+	OI_WR(3, e + 10);
+	OI_PUNCH_MAX(3);
+	oi_prior_check(coh, oid[3], top, 1, false, 0);
+	oi_prior_check(coh, oid[3], DAOS_EPOCH_MAX, 1, true, 0);
+
+	/* 4: written, punched, written again, the punch at DAOS_EPOCH_MAX. Visible to the scan. */
+	OI_WR(4, e + 10);
+	OI_PUNCH(4, e + 20);
+	OI_WR(4, e + 30);
+	OI_PUNCH_MAX(4);
+	oi_prior_check(coh, oid[4], top, 1, false, 0);
+	oi_prior_check(coh, oid[4], DAOS_EPOCH_MAX, 1, true, 0);
+	oi_prior_check(coh, oid[4], e + 25, 1, true, e + 20);
+
+	/* 5: written, punched, the punch at DAOS_EPOCH_MAX. Covered by the real punch. */
+	OI_WR(5, e + 10);
+	OI_PUNCH(5, e + 20);
+	OI_PUNCH_MAX(5);
+	oi_prior_check(coh, oid[5], top, 1, true, e + 20);
+	oi_prior_check(coh, oid[5], DAOS_EPOCH_MAX, 1, true, 0);
+
+	/* 6: punched twice. The last punch which is not later than the upper bound. */
+	OI_WR(6, e + 10);
+	OI_PUNCH(6, e + 20);
+	OI_WR(6, e + 30);
+	OI_PUNCH(6, e + 40);
+	oi_prior_check(coh, oid[6], top, 1, true, e + 40);
+	oi_prior_check(coh, oid[6], e + 35, 1, false, 0);
+	oi_prior_check(coh, oid[6], e + 25, 1, true, e + 20);
+	oi_prior_check(coh, oid[6], e + 15, 1, false, 0);
+
+	/* 7: a punch which is not committed is not the time the object was punched; it is
+	 * once it is committed.
+	 */
+	OI_WR(7, e + 10);
+	xid = execute_op(coh, oid[7], e + 20, NULL, NULL, NULL, NULL, 0, false, TX_OP_PUNCH_OBJ);
+	oi_prior_check(coh, oid[7], top, 1, false, 0);
+	rc = vos_dtx_commit(coh, &xid, 1, false, NULL);
+	assert_rc_equal(rc, 1);
+	oi_prior_check(coh, oid[7], top, 1, true, e + 20);
+
+#undef OI_WR
+#undef OI_PUNCH
+#undef OI_PUNCH_MAX
+	d_sgl_fini(&sgl, false);
+}
+
 static const struct CMUnitTest punch_model_tests_pmdk[] = {
     {"VOS860: Conditionals test", cond_test, NULL, NULL},
     {"VOS861: Multiple oid cond test", multiple_oid_cond_test, NULL, NULL},
@@ -3020,6 +3185,8 @@ static const struct CMUnitTest punch_model_tests_pmdk[] = {
     {"VOS866: Uncommitted parent punch", uncommitted_parent, NULL, NULL},
     {"VOS867: Aggregate committed key punch with subsequent in-flight update", test_uncommitted_key,
      NULL, NULL},
+    {"VOS868: The object iterator tells when a covered object was punched", oi_prior_punch, NULL,
+     NULL},
 };
 
 static const struct CMUnitTest punch_model_tests_all[] = {
