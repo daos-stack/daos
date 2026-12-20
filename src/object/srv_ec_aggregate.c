@@ -2133,11 +2133,11 @@ agg_process_stripe(struct ec_agg_param *agg_param, struct ec_agg_entry *entry)
 	 * found. The stripe would then be taken as having no parity and its parity
 	 * would never be updated for the replicas written after the snapshot.
 	 */
-	iter_param.ip_oid		= entry->ae_oid;
-	iter_param.ip_dkey		= entry->ae_dkey;
-	iter_param.ip_akey		= entry->ae_akey;
+	iter_param.ip_oid               = entry->ae_oid;
+	iter_param.ip_dkey              = entry->ae_dkey;
+	iter_param.ip_akey              = entry->ae_akey;
 	iter_param.ip_epr.epr_lo	= 0;
-	iter_param.ip_epr.epr_hi	= agg_param->ap_epr.epr_hi;
+	iter_param.ip_epr.epr_hi        = agg_param->ap_epr.epr_hi;
 	iter_param.ip_flags		= VOS_IT_RECX_VISIBLE;
 	iter_param.ip_recx.rx_nr	= ec_age2cs(entry);
 	iter_param.ip_recx.rx_idx	= PARITY_INDICATOR |
