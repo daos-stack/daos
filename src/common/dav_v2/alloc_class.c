@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/*
- * Copyright 2016-2024, Intel Corporation
- */
+/* Copyright 2016-2024, Intel Corporation */
 /* (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP */
 
 /*

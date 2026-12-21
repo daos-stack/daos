@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/*
- * Copyright 2016-2023, Intel Corporation
- */
+/* Copyright 2016-2023, Intel Corporation */
 /* (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP */
 
 /*
@@ -47,6 +45,7 @@ struct alloc_class {
 	uint8_t              *alt_ids;
 	uint8_t               alt_cnt;
 };
+D_CASSERT(MAX_ALLOCATION_CLASSES <= UINT8_MAX); /* alt_cnt */
 
 struct alloc_class_collection                     *
 alloc_class_collection_new(bool evictable_mb);
