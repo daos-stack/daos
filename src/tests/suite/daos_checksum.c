@@ -2377,6 +2377,84 @@ test_enumerate_object(void **state)
 	D_FREE(kds);
 }
 
+struct enum_unpack_punch_test {
+	const char	*expected_dkeys[2];
+	daos_epoch_t	expected_epochs[2];
+	unsigned int	callbacks;
+};
+
+static int
+test_enum_unpack_punch_cb(struct dc_obj_enum_unpack_io *io, void *arg)
+{
+	struct enum_unpack_punch_test *test = arg;
+	unsigned int			 idx = test->callbacks;
+
+	assert_true(idx < ARRAY_SIZE(test->expected_dkeys));
+	assert_int_equal(io->ui_iods_top, -1);
+	assert_int_equal(io->ui_dkey_punch_eph, test->expected_epochs[idx]);
+	assert_int_equal(io->ui_dkey.iov_len, strlen(test->expected_dkeys[idx]));
+	assert_memory_equal(io->ui_dkey.iov_buf, test->expected_dkeys[idx],
+			    io->ui_dkey.iov_len);
+	test->callbacks++;
+	return 0;
+}
+
+static void
+test_enum_unpack_punch_only_dkeys(void **state)
+{
+	char				dkey_first[] = "punch-first";
+	char				dkey_middle[] = "middle";
+	char				dkey_last[] = "punch-last";
+	char				enum_buf[256] = {0};
+	char				*ptr = enum_buf;
+	const daos_epoch_t	 first_punch_epoch = 10;
+	const daos_epoch_t	 last_punch_epoch = 20;
+	daos_unit_oid_t		 oid = {0};
+	daos_key_desc_t		 kds[6] = {0};
+	d_iov_t			 iov;
+	d_sg_list_t		 sgl = {.sg_nr = 1, .sg_nr_out = 1, .sg_iovs = &iov};
+	struct enum_unpack_punch_test test = {
+		.expected_dkeys = {dkey_first, dkey_last},
+		.expected_epochs = {first_punch_epoch, last_punch_epoch},
+	};
+	int				rc;
+
+	(void)state;
+	oid.id_pub.lo = 1;
+
+	kds[0].kd_key_len = sizeof(oid);
+	kds[0].kd_val_type = OBJ_ITER_OBJ;
+	memcpy(ptr, &oid, sizeof(oid));
+	ptr += sizeof(oid);
+	kds[1].kd_key_len = strlen(dkey_first);
+	kds[1].kd_val_type = OBJ_ITER_DKEY;
+	memcpy(ptr, dkey_first, kds[1].kd_key_len);
+	ptr += kds[1].kd_key_len;
+	kds[2].kd_key_len = sizeof(first_punch_epoch);
+	kds[2].kd_val_type = OBJ_ITER_DKEY_EPOCH;
+	memcpy(ptr, &first_punch_epoch, sizeof(first_punch_epoch));
+	ptr += sizeof(first_punch_epoch);
+	kds[3].kd_key_len = strlen(dkey_middle);
+	kds[3].kd_val_type = OBJ_ITER_DKEY;
+	memcpy(ptr, dkey_middle, kds[3].kd_key_len);
+	ptr += kds[3].kd_key_len;
+	kds[4].kd_key_len = strlen(dkey_last);
+	kds[4].kd_val_type = OBJ_ITER_DKEY;
+	memcpy(ptr, dkey_last, kds[4].kd_key_len);
+	ptr += kds[4].kd_key_len;
+	kds[5].kd_key_len = sizeof(last_punch_epoch);
+	kds[5].kd_val_type = OBJ_ITER_DKEY_EPOCH;
+	memcpy(ptr, &last_punch_epoch, sizeof(last_punch_epoch));
+	ptr += sizeof(last_punch_epoch);
+
+	d_iov_set(&iov, enum_buf, sizeof(enum_buf));
+	iov.iov_len = ptr - enum_buf;
+	rc = dc_obj_enum_unpack(oid, kds, ARRAY_SIZE(kds), &sgl, NULL,
+				test_enum_unpack_punch_cb, &test);
+	assert_success(rc);
+	assert_int_equal(test.callbacks, ARRAY_SIZE(test.expected_dkeys));
+}
+
 static uint32_t
 get_csum_count(d_iov_t *csum_iov)
 {
@@ -2814,6 +2892,7 @@ static const struct CMUnitTest csum_tests[] = {
     CSUM_TEST("DAOS_CSUM10: Enumerate A Keys", test_enumerate_a_key),
     CSUM_TEST("DAOS_CSUM11: Enumerate D Keys", test_enumerate_d_key),
     CSUM_TEST("DAOS_CSUM12: Enumerate objects", test_enumerate_object),
+	CSUM_TEST("DAOS_CSUM12.2: Unpack punch-only dkeys", test_enum_unpack_punch_only_dkeys),
     CSUM_TEST("DAOS_CSUM12.1: Enumerate objects with overlapping "
 	      "extents",
 	      test_enumerate_object2),

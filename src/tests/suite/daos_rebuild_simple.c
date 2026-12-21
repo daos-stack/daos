@@ -751,6 +751,35 @@ rebuild_objects(void **state)
 }
 
 static void
+rebuild_punched_dkey(void **state)
+{
+	test_arg_t	*arg = *state;
+	daos_obj_id_t	oid;
+	int		tgt = DEFAULT_FAIL_TGT;
+	int		rc;
+
+	test_runnable_or_skip(arg, 4);
+
+	T_BEGIN();
+	oid = daos_test_oid_gen(arg->coh, arg->obj_class, 0, 0, arg->myrank);
+	oid = dts_oid_set_rank(oid, ranks_to_kill[0]);
+	oid = dts_oid_set_tgt(oid, tgt);
+
+	/* Keep the large key and middle-dkey punch from the multi-object fixture. */
+	rebuild_io(arg, &oid, 1);
+	rebuild_single_pool_target(arg, ranks_to_kill[0], tgt, false);
+	rc = daos_obj_verify(arg->coh, oid, DAOS_EPOCH_MAX);
+	if (rc != 0)
+		assert_rc_equal(rc, -DER_NOSYS);
+
+	reintegrate_with_inflight_io(arg, &oid, ranks_to_kill[0], tgt);
+	rc = daos_obj_verify(arg->coh, oid, DAOS_EPOCH_MAX);
+	if (rc != 0)
+		assert_rc_equal(rc, -DER_NOSYS);
+	T_END();
+}
+
+static void
 rebuild_sx_object_internal(void **state, daos_oclass_id_t oclass,
 			   bool verify, bool wait_rebuild)
 {
@@ -2004,6 +2033,8 @@ static const struct CMUnitTest rebuild_tests[] = {
 	 rebuild_snap_punch_keys, rebuild_small_sub_setup, test_teardown},
 	{"REBUILD10: rebuild multiple objects",
 	 rebuild_objects, rebuild_sub_setup, test_teardown},
+	{"REBUILD10.1: rebuild punch-only dkey",
+	 rebuild_punched_dkey, rebuild_sub_setup, test_teardown},
 	{"REBUILD11: rebuild snapshotted punched object",
 	 rebuild_snap_punch_empty, rebuild_small_sub_setup, test_teardown},
 	{"REBUILD12: rebuild sx object",
