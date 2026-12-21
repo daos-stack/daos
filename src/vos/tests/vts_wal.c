@@ -660,6 +660,7 @@ struct wal_iter_aggregation_test {
 	daos_unit_oid_t     wit_oid;
 	unsigned int        wit_seen_dkeys;
 	bool                wit_aggregation_triggered;
+	bool                wit_page_stopped;
 };
 
 static bool
@@ -697,7 +698,7 @@ wal_iter_aggregate_active_dkey(daos_handle_t ih, vos_iter_entry_t *entry,
 		return 0;
 	}
 
-	if (type != VOS_ITER_AKEY || test->wit_aggregation_triggered)
+	if (type != VOS_ITER_SINGLE || test->wit_aggregation_triggered)
 		return 0;
 
 	assert_int_equal(test->wit_seen_dkeys, 1);
@@ -714,7 +715,8 @@ wal_iter_aggregate_active_dkey(daos_handle_t ih, vos_iter_entry_t *entry,
 					    test->wit_oid));
 	assert_true(vos_obj_is_evicted(obj_iter->it_obj));
 	test->wit_aggregation_triggered = true;
-	return 0;
+	test->wit_page_stopped = true;
+	return 1;
 }
 
 static void
@@ -733,6 +735,7 @@ wal_iter_resumes_after_md_aggregation(void **state)
 	daos_key_t akey;
 	unsigned int iter_calls = 0;
 	int index;
+	int rc;
 
 	arg->otype = 0;
 	test.wit_oid = gen_oid(arg->otype);
@@ -755,9 +758,11 @@ wal_iter_resumes_after_md_aggregation(void **state)
 	param.ip_flags = VOS_IT_RECX_VISIBLE;
 	while (test.wit_seen_dkeys != 7) {
 		assert_true(++iter_calls <= 4);
-		assert_success(vos_iterate(&param, VOS_ITER_DKEY, true, &anchors,
-					   wal_iter_aggregate_active_dkey, NULL, &test, NULL));
+		rc = vos_iterate(&param, VOS_ITER_DKEY, true, &anchors,
+				 wal_iter_aggregate_active_dkey, NULL, &test, NULL);
+		assert_true(rc == 0 || (rc == 1 && test.wit_page_stopped));
 	}
+	assert_true(test.wit_page_stopped);
 	assert_true(test.wit_aggregation_triggered);
 }
 
