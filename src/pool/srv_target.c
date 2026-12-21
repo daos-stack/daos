@@ -2066,6 +2066,7 @@ ds_pool_lookup_map_bc(struct ds_pool *pool, crt_context_t ctx, struct ds_pool_ma
 {
 	struct ds_pool_map_bc *map_bc;
 	uint32_t               map_version;
+	bool                   primary = crt_context_is_primary(ctx);
 
 	D_ASSERT(dss_get_module_info()->dmi_xs_id == 0);
 
@@ -2077,18 +2078,23 @@ ds_pool_lookup_map_bc(struct ds_pool *pool, crt_context_t ctx, struct ds_pool_ma
 		return -DER_NONEXIST;
 	}
 
-	if (pool->sp_map_bc == NULL) {
+	/* Only primary registrations can be shared through the pool cache. */
+	map_bc = primary ? pool->sp_map_bc : NULL;
+	if (map_bc == NULL) {
 		int rc;
 
-		rc = map_bc_create(ctx, pool->sp_map, &pool->sp_map_bc);
+		rc = map_bc_create(ctx, pool->sp_map, &map_bc);
 		if (rc != 0) {
 			ABT_rwlock_unlock(pool->sp_lock);
 			return rc;
 		}
+		if (primary)
+			pool->sp_map_bc = map_bc;
 	}
 
-	map_bc_get(pool->sp_map_bc);
-	map_bc      = pool->sp_map_bc;
+	/* For an uncached registration the caller owns the initial reference. */
+	if (primary)
+		map_bc_get(map_bc);
 	map_version = pool_map_get_version(pool->sp_map);
 
 	ABT_rwlock_unlock(pool->sp_lock);
