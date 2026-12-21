@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2019-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  * (C) Copyright 2025 Google LLC
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -218,12 +218,15 @@ vos_parse_ilog(struct vos_ilog_info *info, const daos_epoch_range_t *epr,
 			info->ii_prior_punch.pr_epc = entry.ie_id.id_epoch;
 			info->ii_prior_punch.pr_minor_epc =
 				entry.ie_id.id_punch_minor_eph;
-			if (!ilog_is_punch(&entry))
-				info->ii_create = entry.ie_id.id_epoch;
+			if (!ilog_is_punch(&entry)) {
+				info->ii_create       = entry.ie_id.id_epoch;
+				info->ii_create_minor = entry.ie_id.id_update_minor_eph;
+			}
 			break;
 		}
 
-		info->ii_create = entry.ie_id.id_epoch;
+		info->ii_create       = entry.ie_id.id_epoch;
+		info->ii_create_minor = entry.ie_id.id_update_minor_eph;
 	}
 
 	if (epr->epr_lo != 0) {
@@ -285,6 +288,7 @@ vos_ilog_fetch_internal(struct umem_instance *umm, daos_handle_t coh, uint32_t i
 init:
 	info->ii_uncommitted = 0;
 	info->ii_create = 0;
+	info->ii_create_minor                 = 0;
 	info->ii_full_scan = true;
 	info->ii_next_punch = 0;
 	info->ii_uncertain_create = 0;
@@ -366,7 +370,9 @@ vos_ilog_check_(struct vos_ilog_info *info, const daos_epoch_range_t *epr_in,
 static inline int
 vos_ilog_update_check(struct vos_ilog_info *info, const daos_epoch_range_t *epr)
 {
-	if (info->ii_create <= info->ii_prior_any_punch.pr_epc)
+	/* Punch and update may share a major epoch, e.g. in a CPD transaction. */
+	if (info->ii_create == 0 ||
+	    vos_epc_punched(info->ii_create, info->ii_create_minor, &info->ii_prior_any_punch))
 		return -DER_NONEXIST;
 
 	return 0;
