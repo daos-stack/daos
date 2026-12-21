@@ -12,6 +12,7 @@
 #include <daos/checksum.h>
 #include <daos/tests_lib.h>
 #include <daos/test_perf.h>
+#include <daos/object.h>
 #include "../cli_csum.h"
 
 struct cli_checksum_test_state {
@@ -121,6 +122,62 @@ cct_setup(void **state)
 	return 0;
 }
 
+struct enum_unpack_punch_test {
+	unsigned int callbacks;
+};
+
+static int
+enum_unpack_punch_callback(struct dc_obj_enum_unpack_io *io, void *arg)
+{
+	struct enum_unpack_punch_test *test = arg;
+	char dkey[] = "dkey_0_1";
+
+	assert_int_equal(io->ui_iods_top, -1);
+	assert_int_equal(io->ui_dkey.iov_len, sizeof(dkey) - 1);
+	assert_memory_equal(io->ui_dkey.iov_buf, dkey, sizeof(dkey) - 1);
+	assert_int_equal(io->ui_dkey_punch_eph, 10);
+	test->callbacks++;
+	return 0;
+}
+
+static void
+unit_enum_unpack_punch_only_dkey(void **state)
+{
+	char buffer[256] = {0};
+	char dkey[] = "dkey_0_1";
+	daos_epoch_t punch_epoch = 10;
+	daos_unit_oid_t oid = {0};
+	daos_key_desc_t kds[3] = {0};
+	d_iov_t iov;
+	d_sg_list_t sgl = {.sg_nr = 1, .sg_nr_out = 1, .sg_iovs = &iov};
+	struct enum_unpack_punch_test test = {0};
+	char *ptr = buffer;
+
+	(void)state;
+	oid.id_pub.lo = 1;
+
+	kds[0].kd_key_len = sizeof(oid);
+	kds[0].kd_val_type = OBJ_ITER_OBJ;
+	memcpy(ptr, &oid, sizeof(oid));
+	ptr += sizeof(oid);
+
+	kds[1].kd_key_len = sizeof(dkey) - 1;
+	kds[1].kd_val_type = OBJ_ITER_DKEY;
+	memcpy(ptr, dkey, sizeof(dkey) - 1);
+	ptr += sizeof(dkey) - 1;
+
+	kds[2].kd_key_len = sizeof(punch_epoch);
+	kds[2].kd_val_type = OBJ_ITER_DKEY_EPOCH;
+	memcpy(ptr, &punch_epoch, sizeof(punch_epoch));
+	ptr += sizeof(punch_epoch);
+
+	d_iov_set(&iov, buffer, sizeof(buffer));
+	iov.iov_len = ptr - buffer;
+	assert_success(dc_obj_enum_unpack(oid, kds, ARRAY_SIZE(kds), &sgl, NULL,
+				  enum_unpack_punch_callback, &test));
+	assert_int_equal(test.callbacks, 1);
+}
+
 static int
 cct_teardown(void **state)
 {
@@ -141,6 +198,7 @@ static const struct CMUnitTest srv_csum_tests[] = {
 	TA(timing_obj_csum_update),
 	TA(timing_obj_csum_fetch),
 	TA(timiing_obj_csums_verify),
+	cmocka_unit_test(unit_enum_unpack_punch_only_dkey),
 };
 
 int

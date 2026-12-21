@@ -2383,6 +2383,7 @@ struct enum_unpack_punch_test {
 	unsigned int	callbacks;
 };
 
+/* Migration callback: a punch-only dkey has no IOD but still needs to migrate its punch epoch. */
 static int
 test_enum_unpack_punch_cb(struct dc_obj_enum_unpack_io *io, void *arg)
 {
@@ -2422,6 +2423,7 @@ test_enum_unpack_punch_only_dkeys(void **state)
 	(void)state;
 	oid.id_pub.lo = 1;
 
+	/* First punch is followed by another dkey; the last punch is the final entry in the buffer. */
 	kds[0].kd_key_len = sizeof(oid);
 	kds[0].kd_val_type = OBJ_ITER_OBJ;
 	memcpy(ptr, &oid, sizeof(oid));
