@@ -999,10 +999,10 @@ migrate_wr_epoch_check(struct migrate_pool_tls *tls, struct migrate_one *mrone)
 
 	if (unlikely(migrate_fail_dkey(&mrone->mo_dkey) &&
 		     DAOS_FAIL_CHECK(DAOS_REBUILD_WR_EPOCH))) {
-		/* the second byte of the fail value: 0 for no epoch, else one above the range */
-		if ((daos_fail_value_get() >> 8) == 0)
+		/* the second byte of the fail value: 1 for no epoch, 2 for one above the range */
+		if ((daos_fail_value_get() >> 8) == 1)
 			mrone->mo_max_epoch = 0;
-		else
+		else if ((daos_fail_value_get() >> 8) == 2)
 			mrone->mo_max_epoch = mrone->mo_epoch + 1;
 	}
 
@@ -1034,6 +1034,8 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 	int			 iod_cnt = 0;
 	int			 start;
 	char                     iov_buf[OBJ_ENUM_UNPACK_MAX_IODS][MAX_BUF_SIZE];
+	daos_iod_t               drop_iod;
+	int                      drop  = -1;
 	bool			 fetch = false;
 	int			 i;
 	int			 rc = 0;
@@ -1097,6 +1099,19 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 					      &mrone->mo_oca, mrone->mo_oid.id_shard))
 		mrone_recx_daos2_vos(mrone, mrone->mo_iods, mrone->mo_iod_num);
 
+	/*
+	 * Test only, the second byte of the fail value is 3: the akey in the middle is taken as
+	 * not fetched, so that the akeys before it and after it are written by two updates. Its
+	 * packed checksum is skipped below, where its turn is.
+	 */
+	if (unlikely(mrone->mo_iod_num >= 3 && (daos_fail_value_get() >> 8) == 3 &&
+		     migrate_fail_dkey(&mrone->mo_dkey) &&
+		     DAOS_FAIL_CHECK(DAOS_REBUILD_WR_EPOCH))) {
+		drop                          = mrone->mo_iod_num / 2;
+		drop_iod                      = mrone->mo_iods[drop];
+		mrone->mo_iods[drop].iod_size = 0;
+	}
+
 	if (!daos_oclass_is_ec(&mrone->mo_oca))
 		packed_csum_iov = fetch ? csum_iov : mrone->mo_csum_iov;
 
@@ -1113,6 +1128,13 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 		if (iod_cnt == 0) {
 			D_DEBUG(DB_TRACE, DF_RB ": i %d iod_size = 0\n", DP_RB_MRO(mrone), i);
 			start = i + 1;
+			if (unlikely(i == drop)) {
+				rc = migrate_csum_calc(csummer, mrone, &drop_iod, 1, &sgls[i],
+						       &packed_csum_iov, &iod_csums);
+				daos_csummer_free_ic(csummer, &iod_csums);
+				if (rc != 0)
+					break;
+			}
 			continue;
 		}
 
@@ -1140,6 +1162,13 @@ again1:
 		}
 		iod_cnt = 0;
 		start = i + 1;
+		if (unlikely(i == drop)) {
+			rc = migrate_csum_calc(csummer, mrone, &drop_iod, 1, &sgls[i],
+					       &packed_csum_iov, &iod_csums);
+			daos_csummer_free_ic(csummer, &iod_csums);
+			if (rc != 0)
+				break;
+		}
 	}
 
 	if (iod_cnt > 0) {

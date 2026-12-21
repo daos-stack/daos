@@ -1025,8 +1025,9 @@ enum {
 #define DAOS_WAL_FAIL_REPLAY		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x101)
 #define DAOS_MEM_FAIL_CHECKPOINT	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x102)
 /*
- * Spoil the epoch at which the dkey of the fail value (its first byte) is written back by the
- * migration: no epoch if the second byte is 0, else an epoch above the range of the migration.
+ * For the dkey of the fail value (its first byte), by the second byte: 1, the migration has no
+ * epoch to write it back at; 2, it has one above its epoch range; 3, the akey in the middle of
+ * its inline batch is taken as not fetched.
  */
 #define DAOS_REBUILD_WR_EPOCH              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x103)
 /** The migration of a rebuild task cannot be stopped, with -DER_BUSY: it is to be stopped again */

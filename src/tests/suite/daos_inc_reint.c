@@ -329,6 +329,1264 @@ inc_reint5(void **state)
 	ir_race(arg, false);
 }
 
+/*
+ * Data tests of the incremental reintegration: replicated objects with one single value per
+ * dkey, verified on every replica.
+ */
+#define IR_OBJ_NR      32
+/* Seconds for the global stable epoch of a container to pass what was just written. */
+#define IR_STABLE_WAIT 50
+
+/*
+ * The data tests are for one client: only client rank 0 runs the tests of this suite, while
+ * the setup of a data test creates its pool together with the other clients, and
+ * test_runnable_or_skip() talks to them. With more than one client the data tests are
+ * skipped, before a pool is created.
+ */
+static int ir_client_nr = 1;
+
+#define IR_ONE_CLIENT_OR_SKIP()                                                                    \
+	do {                                                                                       \
+		if (ir_client_nr > 1) {                                                            \
+			print_message("IR: a test for one client, %d clients: skipping\n",         \
+				      ir_client_nr);                                               \
+			skip();                                                                    \
+		}                                                                                  \
+	} while (0)
+
+struct ir_objs {
+	daos_handle_t io_coh;
+	daos_obj_id_t io_oids[IR_OBJ_NR];
+	/* 0 for none */
+	daos_epoch_t  io_snap;
+};
+
+static void
+ir_iod_set(char *key, char *val, d_iov_t *dkey, daos_iod_t *iod, d_iov_t *sg_iov, d_sg_list_t *sgl)
+{
+	memset(iod, 0, sizeof(*iod));
+	d_iov_set(dkey, key, 1);
+	d_iov_set(&iod->iod_name, "k", 1);
+	iod->iod_nr   = 1;
+	iod->iod_type = DAOS_IOD_SINGLE;
+	d_iov_set(sg_iov, val, 1);
+	sgl->sg_nr     = 1;
+	sgl->sg_nr_out = 0;
+	sgl->sg_iovs   = sg_iov;
+}
+
+/* Write the value key - 'A' + 'a' to dkey \a key (one byte) of all the objects. */
+static void
+ir_objs_update(struct ir_objs *objs, char key)
+{
+	char          val = key - 'A' + 'a';
+	daos_handle_t oh;
+	d_iov_t       dkey;
+	d_iov_t       sg_iov;
+	d_sg_list_t   sgl;
+	daos_iod_t    iod;
+	int           i;
+	int           rc;
+
+	for (i = 0; i < IR_OBJ_NR; i++) {
+		rc = daos_obj_open(objs->io_coh, objs->io_oids[i], DAOS_OO_RW, &oh, NULL);
+		assert_rc_equal(rc, 0);
+		ir_iod_set(&key, &val, &dkey, &iod, &sg_iov, &sgl);
+		iod.iod_size = 1;
+		rc           = daos_obj_update(oh, DAOS_TX_NONE, 0, &dkey, 1, &iod, &sgl, NULL);
+		assert_rc_equal(rc, 0);
+		rc = daos_obj_close(oh, NULL);
+		assert_rc_equal(rc, 0);
+	}
+}
+
+/* Set (or clear, with 0) a fail_loc and its value on \a rank, -1 for all the ranks. */
+static void
+ir_fail_loc_set(test_arg_t *arg, d_rank_t rank, uint64_t fail_loc, uint64_t fail_value)
+{
+	int rc;
+
+	/* The fail value is set together with the fail_loc, as its extra value. */
+	rc = daos_debug_set_params(arg->group, rank, DMG_KEY_FAIL_LOC, fail_loc, fail_value, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/* Exclude \a rank from the pool, its engine keeps running. */
+static void
+ir_pool_exclude(test_arg_t *arg, d_rank_t rank)
+{
+	int rc;
+
+	print_message("IR: excluding rank %u from the pool\n", rank);
+	rc = ctl_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank, -1);
+	assert_rc_equal(rc, 0);
+}
+
+static void
+ir_pool_reint(test_arg_t *arg, d_rank_t rank)
+{
+	int rc;
+
+	print_message("IR: reintegrating rank %u\n", rank);
+	rc = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, rank, -1);
+	assert_rc_equal(rc, 0);
+}
+
+/* The index of the array record which the helpers below read and write. */
+static uint64_t ir_rx_idx;
+
+/* An akey of one byte of dkey \a dkey: a single value of one byte, or one record at ir_rx_idx. */
+static void
+ir_ak_iod_set(char *dkey_c, char *akey_c, bool array, char *val, d_iov_t *dkey, daos_iod_t *iod,
+	      daos_recx_t *recx, d_iov_t *sg_iov, d_sg_list_t *sgl)
+{
+	memset(iod, 0, sizeof(*iod));
+	d_iov_set(dkey, dkey_c, 1);
+	d_iov_set(&iod->iod_name, akey_c, 1);
+	iod->iod_nr = 1;
+	if (array) {
+		recx->rx_idx   = ir_rx_idx;
+		recx->rx_nr    = 1;
+		iod->iod_type  = DAOS_IOD_ARRAY;
+		iod->iod_recxs = recx;
+	} else {
+		iod->iod_type = DAOS_IOD_SINGLE;
+	}
+	d_iov_set(sg_iov, val, 1);
+	sgl->sg_nr     = 1;
+	sgl->sg_nr_out = 0;
+	sgl->sg_iovs   = sg_iov;
+}
+
+/* Write \a val to akey \a akey of dkey \a dkey of all the objects. */
+static void
+ir_ak_update(struct ir_objs *objs, char dkey_c, char akey_c, bool array, char val)
+{
+	daos_handle_t oh;
+	d_iov_t       dkey;
+	d_iov_t       sg_iov;
+	d_sg_list_t   sgl;
+	daos_iod_t    iod;
+	daos_recx_t   recx;
+	int           i;
+	int           rc;
+
+	for (i = 0; i < IR_OBJ_NR; i++) {
+		rc = daos_obj_open(objs->io_coh, objs->io_oids[i], DAOS_OO_RW, &oh, NULL);
+		assert_rc_equal(rc, 0);
+		ir_ak_iod_set(&dkey_c, &akey_c, array, &val, &dkey, &iod, &recx, &sg_iov, &sgl);
+		iod.iod_size = 1;
+		rc           = daos_obj_update(oh, DAOS_TX_NONE, 0, &dkey, 1, &iod, &sgl, NULL);
+		assert_rc_equal(rc, 0);
+		rc = daos_obj_close(oh, NULL);
+		assert_rc_equal(rc, 0);
+	}
+}
+
+/*
+ * Read akey \a akey of dkey \a dkey of all the objects from each of their replicas at the
+ * head. Return the number of reads from \a rank which are not \a val, and in \a others the
+ * number of those from the other ranks.
+ */
+static int
+ir_ak_verify(struct ir_objs *objs, char dkey_c, char akey_c, bool array, char val, d_rank_t rank,
+	     int *others, daos_epoch_t epoch)
+{
+	daos_handle_t           th = DAOS_TX_NONE;
+	struct daos_obj_layout *layout;
+	daos_handle_t           oh;
+	d_iov_t                 dkey;
+	d_iov_t                 sg_iov;
+	d_sg_list_t             sgl;
+	daos_iod_t              iod;
+	daos_recx_t             recx;
+	int                     bad = 0;
+	int                     i, s;
+	int                     rc;
+
+	*others = 0;
+	if (epoch != 0) {
+		rc = daos_tx_open_snap(objs->io_coh, epoch, &th, NULL);
+		assert_rc_equal(rc, 0);
+	}
+	for (i = 0; i < IR_OBJ_NR; i++) {
+		rc = daos_obj_layout_get(objs->io_coh, objs->io_oids[i], &layout);
+		assert_rc_equal(rc, 0);
+		rc = daos_obj_open(objs->io_coh, objs->io_oids[i], DAOS_OO_RO, &oh, NULL);
+		assert_rc_equal(rc, 0);
+
+		for (s = 0; s < layout->ol_shards[0]->os_replica_nr; s++) {
+			d_rank_t r   = layout->ol_shards[0]->os_shard_loc[s].sd_rank;
+			char     got = 0;
+
+			/* At an epoch: only what the rank has there is of interest. */
+			if (epoch != 0 && r != rank)
+				continue;
+
+			daos_fail_value_set(s);
+			daos_fail_loc_set(DAOS_OBJ_SPECIAL_SHARD | DAOS_FAIL_ALWAYS);
+			ir_ak_iod_set(&dkey_c, &akey_c, array, &got, &dkey, &iod, &recx, &sg_iov,
+				      &sgl);
+			iod.iod_size = array ? 1 : DAOS_REC_ANY;
+			rc           = daos_obj_fetch(oh, th, 0, &dkey, 1, &iod, &sgl, NULL, NULL);
+			daos_fail_loc_set(0);
+			if (rc == 0 && got == val)
+				continue;
+
+			if (r == rank)
+				bad++;
+			else
+				(*others)++;
+			if (epoch != 0)
+				continue;
+			print_message("IR: " DF_OID " shard %d rank %u dkey %c akey %c: value "
+				      "'%c' (%d) for '%c', " DF_RC "\n",
+				      DP_OID(objs->io_oids[i]), s, r, dkey_c, akey_c,
+				      got != 0 ? got : '-', got, val, DP_RC(rc));
+		}
+
+		rc = daos_obj_close(oh, NULL);
+		assert_rc_equal(rc, 0);
+		daos_obj_layout_free(layout);
+	}
+	if (epoch != 0) {
+		rc = daos_tx_close(th, NULL);
+		assert_rc_equal(rc, 0);
+	}
+
+	return bad;
+}
+
+/* The index of the replica of \a oid on \a rank, -1 if it has none. */
+static int
+ir_oid_shard_of_rank(daos_handle_t coh, daos_obj_id_t oid, d_rank_t rank)
+{
+	struct daos_obj_layout *layout;
+	int                     shard = -1;
+	int                     i;
+	int                     rc;
+
+	rc = daos_obj_layout_get(coh, oid, &layout);
+	assert_rc_equal(rc, 0);
+	for (i = 0; i < layout->ol_shards[0]->os_replica_nr; i++) {
+		if (layout->ol_shards[0]->os_shard_loc[i].sd_rank == rank)
+			shard = i;
+	}
+	daos_obj_layout_free(layout);
+
+	return shard;
+}
+
+/* Count what \a rank returns for akey b of dkey \a dkey_c, at \a epoch (0 for the head). */
+static void
+ir_ak_count(struct ir_objs *objs, char dkey_c, bool array, d_rank_t rank, daos_epoch_t epoch,
+	    const char *what, int *n_p, int *o_p)
+{
+	int others;
+	int n;
+	int o;
+
+	n = IR_OBJ_NR - ir_ak_verify(objs, dkey_c, 'b', array, 'n', rank, &others, epoch);
+	o = IR_OBJ_NR - ir_ak_verify(objs, dkey_c, 'b', array, 'o', rank, &others, epoch);
+	print_message("IR: %s: dkey %c akey b from rank %u %s: 'n' %d, 'o' %d, of %d objects\n",
+		      what, dkey_c, rank, epoch != 0 ? "at the mark" : "at the head", n, o,
+		      IR_OBJ_NR);
+	if (n_p != NULL)
+		*n_p = n;
+	if (o_p != NULL)
+		*o_p = o;
+}
+
+/* The records of a big array: more than the migration handles inline. */
+#define IR_BIG_NR 3000
+
+static void
+ir_ak_update_ext(struct ir_objs *objs, char dkey_c, char akey_c, uint64_t idx, int nr, char val);
+
+enum ir_read_res {
+	IR_RD_VAL,   /* the value which is asked for */
+	IR_RD_EMPTY, /* no value */
+	IR_RD_OTHER, /* another value */
+	IR_RD_ERR,   /* the fetch failed */
+	IR_RD_NR,
+};
+
+static enum ir_read_res
+ir_read1(struct ir_objs *objs, int i, char dkey_c, char akey_c, bool array, int shard,
+	 daos_epoch_t epoch, char val);
+
+/*
+ * Read akey \a akey_c of every object from shard 1 at \a epoch and sort the reads: the
+ * value \a val, nothing (with success), another value, an error.
+ */
+static void
+ir_rd_count(struct ir_objs *objs, char dkey_c, char akey_c, bool array, daos_epoch_t epoch,
+	    char val, const char *what, int *cnt)
+{
+	int i;
+
+	memset(cnt, 0, sizeof(*cnt) * IR_RD_NR);
+	for (i = 0; i < IR_OBJ_NR; i++)
+		cnt[ir_read1(objs, i, dkey_c, akey_c, array, 1, epoch, val)]++;
+	print_message("IR: %s: dkey %c akey %c from shard 1 at " DF_X64 ": '%c' %d, nothing %d, "
+		      "another value %d, error %d\n",
+		      what, dkey_c, akey_c, epoch, val, cnt[IR_RD_VAL], cnt[IR_RD_EMPTY],
+		      cnt[IR_RD_OTHER], cnt[IR_RD_ERR]);
+}
+
+static void
+ir_sr_update(struct ir_objs *objs, char dkey_c, char akey_c, bool array, char val, bool big)
+{
+	if (array && big)
+		ir_ak_update_ext(objs, dkey_c, akey_c, 0, IR_BIG_NR, val);
+	else
+		ir_ak_update(objs, dkey_c, akey_c, array, val);
+}
+
+/* The objects of which rank 1 has replica 1: that shard index is its spare when it is excluded. */
+static void
+ir_objs_select_r1(test_arg_t *arg, struct ir_objs *objs)
+{
+	daos_obj_id_t oid;
+	int           tried = 0;
+	int           nr    = 0;
+
+	memset(objs, 0, sizeof(*objs));
+	objs->io_coh = arg->coh;
+	while (nr < IR_OBJ_NR) {
+		assert_true(++tried <= IR_OBJ_NR * 512);
+		oid = daos_test_oid_gen(arg->coh, OC_RP_3G1, 0, 0, arg->myrank);
+		if (ir_oid_shard_of_rank(arg->coh, oid, 1) != 1)
+			continue;
+		objs->io_oids[nr++] = oid;
+	}
+}
+
+/* Punch akey \a akey_c of dkey \a dkey_c of all the objects. */
+static void
+ir_ak_punch(struct ir_objs *objs, char dkey_c, char akey_c)
+{
+	daos_handle_t oh;
+	d_iov_t       dkey;
+	d_iov_t       akey;
+	int           i;
+	int           rc;
+
+	d_iov_set(&dkey, &dkey_c, 1);
+	d_iov_set(&akey, &akey_c, 1);
+	for (i = 0; i < IR_OBJ_NR; i++) {
+		rc = daos_obj_open(objs->io_coh, objs->io_oids[i], DAOS_OO_RW, &oh, NULL);
+		assert_rc_equal(rc, 0);
+		rc = daos_obj_punch_akeys(oh, DAOS_TX_NONE, 0, &dkey, 1, &akey, NULL);
+		assert_rc_equal(rc, 0);
+		rc = daos_obj_close(oh, NULL);
+		assert_rc_equal(rc, 0);
+	}
+}
+
+/* What every replica is to return: \a ie_val of an akey at \a ie_epoch, 0 for no value / the head.
+ */
+struct ir_expect {
+	char         ie_dkey;
+	char         ie_akey;
+	bool         ie_array;
+	uint64_t     ie_idx;
+	daos_epoch_t ie_epoch;
+	char         ie_val;
+};
+
+/*
+ * Read what \a exp tells from every replica of all the objects. Return the number of wrong
+ * reads, in \a on_r1 those of them from rank 1.
+ */
+static int
+ir_expect_check(struct ir_objs *objs, struct ir_expect *exp, int nr, const char *what, int *on_r1)
+{
+	struct daos_obj_layout *layout;
+	daos_handle_t           oh;
+	daos_handle_t           th;
+	d_iov_t                 dkey;
+	d_iov_t                 sg_iov;
+	d_sg_list_t             sgl;
+	daos_iod_t              iod;
+	daos_recx_t             recx;
+	int                     bad = 0;
+	int                     shown;
+	int                     e, i, s;
+	int                     rc;
+
+	*on_r1 = 0;
+	for (e = 0; e < nr; e++) {
+		int bad_e = 0;
+		int r1_e  = 0;
+
+		shown = 0;
+		th    = DAOS_TX_NONE;
+		if (exp[e].ie_epoch != 0) {
+			rc = daos_tx_open_snap(objs->io_coh, exp[e].ie_epoch, &th, NULL);
+			assert_rc_equal(rc, 0);
+		}
+		for (i = 0; i < IR_OBJ_NR; i++) {
+			rc = daos_obj_layout_get(objs->io_coh, objs->io_oids[i], &layout);
+			assert_rc_equal(rc, 0);
+			rc = daos_obj_open(objs->io_coh, objs->io_oids[i], DAOS_OO_RO, &oh, NULL);
+			assert_rc_equal(rc, 0);
+			for (s = 0; s < layout->ol_shards[0]->os_replica_nr; s++) {
+				d_rank_t r   = layout->ol_shards[0]->os_shard_loc[s].sd_rank;
+				char     got = 0;
+
+				ir_rx_idx = exp[e].ie_idx;
+				ir_ak_iod_set(&exp[e].ie_dkey, &exp[e].ie_akey, exp[e].ie_array,
+					      &got, &dkey, &iod, &recx, &sg_iov, &sgl);
+				ir_rx_idx    = 0;
+				iod.iod_size = DAOS_REC_ANY;
+				daos_fail_value_set(s);
+				daos_fail_loc_set(DAOS_OBJ_SPECIAL_SHARD | DAOS_FAIL_ALWAYS);
+				rc = daos_obj_fetch(oh, th, 0, &dkey, 1, &iod, &sgl, NULL, NULL);
+				daos_fail_loc_set(0);
+				if (rc == 0 && iod.iod_size == 0)
+					got = 0;
+				if (rc == 0 && got == exp[e].ie_val)
+					continue;
+
+				bad_e++;
+				if (r == 1)
+					r1_e++;
+				if (shown++ < 3)
+					print_message(
+					    "IR: %s: " DF_OID " shard %d rank %u dkey %c "
+					    "akey %c[" DF_U64 "] at " DF_X64 ": '%c' (%d) "
+					    "for '%c', " DF_RC "\n",
+					    what, DP_OID(objs->io_oids[i]), s, r, exp[e].ie_dkey,
+					    exp[e].ie_akey, exp[e].ie_idx, exp[e].ie_epoch,
+					    got != 0 ? got : '-', got,
+					    exp[e].ie_val != 0 ? exp[e].ie_val : '-', DP_RC(rc));
+			}
+			rc = daos_obj_close(oh, NULL);
+			assert_rc_equal(rc, 0);
+			daos_obj_layout_free(layout);
+		}
+		if (exp[e].ie_epoch != 0) {
+			rc = daos_tx_close(th, NULL);
+			assert_rc_equal(rc, 0);
+		}
+		if (bad_e != 0)
+			print_message("IR: %s: dkey %c akey %c[" DF_U64 "] at " DF_X64 " for '%c': "
+				      "%d wrong reads, %d of them from rank 1\n",
+				      what, exp[e].ie_dkey, exp[e].ie_akey, exp[e].ie_idx,
+				      exp[e].ie_epoch, exp[e].ie_val != 0 ? exp[e].ie_val : '-',
+				      bad_e, r1_e);
+		bad += bad_e;
+		*on_r1 += r1_e;
+	}
+	print_message("IR: RESULT: %s: %d wrong reads, %d of them from rank 1\n", what, bad,
+		      *on_r1);
+
+	return bad;
+}
+
+/* Write \a val to \a nr records from index \a idx of an array akey of all the objects. */
+static void
+ir_ak_update_ext(struct ir_objs *objs, char dkey_c, char akey_c, uint64_t idx, int nr, char val)
+{
+	daos_handle_t oh;
+	d_iov_t       dkey;
+	d_iov_t       sg_iov;
+	d_sg_list_t   sgl;
+	daos_iod_t    iod;
+	daos_recx_t   recx;
+	char         *buf;
+	int           i;
+	int           rc;
+
+	D_ALLOC(buf, nr);
+	assert_non_null(buf);
+	memset(buf, val, nr);
+	for (i = 0; i < IR_OBJ_NR; i++) {
+		rc = daos_obj_open(objs->io_coh, objs->io_oids[i], DAOS_OO_RW, &oh, NULL);
+		assert_rc_equal(rc, 0);
+		ir_ak_iod_set(&dkey_c, &akey_c, true, buf, &dkey, &iod, &recx, &sg_iov, &sgl);
+		recx.rx_idx  = idx;
+		recx.rx_nr   = nr;
+		iod.iod_size = 1;
+		d_iov_set(&sg_iov, buf, nr);
+		rc = daos_obj_update(oh, DAOS_TX_NONE, 0, &dkey, 1, &iod, &sgl, NULL);
+		assert_rc_equal(rc, 0);
+		rc = daos_obj_close(oh, NULL);
+		assert_rc_equal(rc, 0);
+	}
+	D_FREE(buf);
+}
+
+/* The version of the pool map. */
+static uint32_t
+ir_map_ver(test_arg_t *arg)
+{
+	daos_pool_info_t info = {0};
+	int              rc;
+
+	rc = test_pool_get_info(arg, &info, NULL);
+	assert_rc_equal(rc, 0);
+	return info.pi_map_ver;
+}
+
+/*
+ * Wait for the rebuild of pool map version \a ver, or of a later one, to end, with or without
+ * an error. Return its error.
+ */
+static int
+ir_rebuild_wait_ver(test_arg_t *arg, uint32_t ver)
+{
+	daos_pool_info_t info = {.pi_bits = DPI_REBUILD_STATUS};
+	int              i;
+	int              rc;
+
+	for (i = 0; i < 300; i++) {
+		rc = test_pool_get_info(arg, &info, NULL);
+		assert_rc_equal(rc, 0);
+		if (info.pi_rebuild_st.rs_version >= ver &&
+		    (info.pi_rebuild_st.rs_errno != 0 ||
+		     info.pi_rebuild_st.rs_state == DRS_COMPLETED)) {
+			print_message("IR: the rebuild of version %u (asked for %u) ended after %d "
+				      "seconds: state %d, " DF_RC "\n",
+				      info.pi_rebuild_st.rs_version, ver, i,
+				      info.pi_rebuild_st.rs_state,
+				      DP_RC(info.pi_rebuild_st.rs_errno));
+			return info.pi_rebuild_st.rs_errno;
+		}
+		sleep(1);
+	}
+	fail_msg("no rebuild of version %u in 300 seconds", ver);
+	return 0;
+}
+
+/* Wait until no rebuild runs and the pool map does not change any more. */
+static void
+ir_rebuild_quiesce(test_arg_t *arg)
+{
+	uint32_t ver;
+	int      i;
+
+	/* At most ten rounds: what follows from a failed rebuild is a few tasks. */
+	for (i = 0; i < 10; i++) {
+		ver = ir_map_ver(arg);
+		test_rebuild_wait(&arg, 1);
+		sleep(15);
+		test_rebuild_wait(&arg, 1);
+		if (ver == ir_map_ver(arg))
+			return;
+	}
+	fail_msg("the pool map still changes after %d rounds of rebuild", i);
+}
+
+/* The number of targets of \a rank which are UPIN, and in \a total the number it has. */
+static int
+ir_rank_upin(test_arg_t *arg, d_rank_t rank, int *total)
+{
+	daos_pool_info_t   info = {0};
+	daos_target_info_t tinfo;
+	int                upin = 0;
+	int                t;
+	int                rc;
+
+	rc = test_pool_get_info(arg, &info, NULL);
+	assert_rc_equal(rc, 0);
+	*total = info.pi_ntargets / info.pi_nnodes;
+	for (t = 0; t < *total; t++) {
+		rc = daos_pool_query_target(arg->pool.poh, t, rank, &tinfo, NULL);
+		assert_rc_equal(rc, 0);
+		if (tinfo.ta_state == DAOS_TS_UP_IN)
+			upin++;
+	}
+	return upin;
+}
+
+/* The number of the objects of which \a rank has shard \a shard. */
+static int
+ir_objs_on_rank(struct ir_objs *objs, d_rank_t rank, int shard)
+{
+	int nr = 0;
+	int i;
+
+	for (i = 0; i < IR_OBJ_NR; i++) {
+		if (ir_oid_shard_of_rank(objs->io_coh, objs->io_oids[i], rank) == shard)
+			nr++;
+	}
+	return nr;
+}
+
+/* Write akey \a akey_c of object \a i in a transaction: return the epoch of its commit. */
+static daos_epoch_t
+ir_tx_write(struct ir_objs *objs, int i, char dkey_c, char akey_c, bool array, char val)
+{
+	daos_handle_t oh;
+	daos_handle_t th;
+	daos_epoch_t  epoch;
+	d_iov_t       dkey;
+	d_iov_t       sg_iov;
+	d_sg_list_t   sgl;
+	daos_iod_t    iod;
+	daos_recx_t   recx;
+	int           rc;
+
+	rc = daos_tx_open(objs->io_coh, &th, 0, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_open(objs->io_coh, objs->io_oids[i], DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+	ir_ak_iod_set(&dkey_c, &akey_c, array, &val, &dkey, &iod, &recx, &sg_iov, &sgl);
+	iod.iod_size = 1;
+	rc           = daos_obj_update(oh, th, 0, &dkey, 1, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_commit(th, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dc_tx_hdl2epoch(th, &epoch);
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_tx_close(th, NULL);
+	assert_rc_equal(rc, 0);
+
+	return epoch;
+}
+
+/*
+ * Fetch akey \a akey_c of object \a i at \a epoch (0 for the head), from shard \a shard or
+ * by an ordinary fetch if it is -1, and compare with \a val.
+ */
+static enum ir_read_res
+ir_read1(struct ir_objs *objs, int i, char dkey_c, char akey_c, bool array, int shard,
+	 daos_epoch_t epoch, char val)
+{
+	daos_handle_t oh;
+	daos_handle_t th = DAOS_TX_NONE;
+	d_iov_t       dkey;
+	d_iov_t       sg_iov;
+	d_sg_list_t   sgl;
+	daos_iod_t    iod;
+	daos_recx_t   recx;
+	char          got = 0;
+	int           rc;
+	int           rc2;
+
+	if (epoch != 0) {
+		rc = daos_tx_open_snap(objs->io_coh, epoch, &th, NULL);
+		assert_rc_equal(rc, 0);
+	}
+	rc = daos_obj_open(objs->io_coh, objs->io_oids[i], DAOS_OO_RO, &oh, NULL);
+	assert_rc_equal(rc, 0);
+	ir_ak_iod_set(&dkey_c, &akey_c, array, &got, &dkey, &iod, &recx, &sg_iov, &sgl);
+	iod.iod_size = DAOS_REC_ANY;
+	if (shard != -1) {
+		daos_fail_value_set(shard);
+		daos_fail_loc_set(DAOS_OBJ_SPECIAL_SHARD | DAOS_FAIL_ALWAYS);
+	}
+	rc = daos_obj_fetch(oh, th, 0, &dkey, 1, &iod, &sgl, NULL, NULL);
+	daos_fail_loc_set(0);
+	rc2 = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc2, 0);
+	if (epoch != 0) {
+		rc2 = daos_tx_close(th, NULL);
+		assert_rc_equal(rc2, 0);
+	}
+
+	if (rc != 0)
+		return IR_RD_ERR;
+	if (iod.iod_size == 0 || got == 0)
+		return IR_RD_EMPTY;
+	return got == val ? IR_RD_VAL : IR_RD_OTHER;
+}
+
+/* One set of objects of the stale read test */
+struct ir_sr_set {
+	struct ir_objs objs;
+	/* dkey P has the arrays and dkey Q the single values; else the other way */
+	bool           p_array;
+	/* the arrays have IR_BIG_NR records, more than the migration handles inline */
+	bool           big;
+};
+
+/* The spares of rank 1 after its rebuild: what they have at the head and before the new value. */
+static void
+ir_sr_check_rebuilt(struct ir_sr_set *set, daos_epoch_t mark)
+{
+	const char *dkeys = "PQ";
+	int         cnt[IR_RD_NR];
+	int         others;
+	int         i;
+
+	/* Replica 1 is now on the spare, of whatever rank: -2 is no rank of an object. */
+	for (i = 0; dkeys[i] != '\0'; i++) {
+		bool array = (dkeys[i] == 'Q') != set->p_array;
+
+		ir_ak_verify(&set->objs, dkeys[i], 'b', array, 'n', -2, &others, 0);
+		print_message("IR: rebuilt: dkey %c akey b at the head, replicas which are not "
+			      "'n': %d\n",
+			      dkeys[i], others);
+		assert_int_equal(others, 0);
+		/*
+		 * The mark is before the new value: the spare, which got the new value at the
+		 * highest epoch of its batch, has nothing there, and every read of it succeeds.
+		 * The rebuild did not lower it.
+		 */
+		ir_rd_count(&set->objs, dkeys[i], 'b', array, mark, 'n', "rebuilt, the spares",
+			    cnt);
+		assert_int_equal(cnt[IR_RD_EMPTY], IR_OBJ_NR);
+		/*
+		 * The spare got the whole dkey in one batch: akey a, older than the mark, is
+		 * there at the epoch of the new value. The lowest epoch of the batch was not
+		 * its highest, and the batch was written at the highest.
+		 */
+		ir_rd_count(&set->objs, dkeys[i], 'a', array, mark, '1', "rebuilt, the spares",
+			    cnt);
+		assert_int_equal(cnt[IR_RD_EMPTY], IR_OBJ_NR);
+	}
+}
+
+/* Rank 1 after its reintegration; returns the number of wrong reads. */
+static int
+ir_sr_check_reint(struct ir_sr_set *set, daos_epoch_t mark)
+{
+	const char *dkeys = "PQ";
+	int         cnt[IR_RD_NR];
+	int         bad[2];
+	int         others;
+	int         total = 0;
+	int         i;
+
+	for (i = 0; dkeys[i] != '\0'; i++) {
+		bool array = (dkeys[i] == 'Q') != set->p_array;
+		int  bad_a;
+
+		/*
+		 * The new value was not lowered to before the mark on rank 1 either: akey b
+		 * is the old value there, or nothing; no other value, no error.
+		 */
+		ir_rd_count(&set->objs, dkeys[i], 'b', array, mark, 'o', "reintegrated, rank 1",
+			    cnt);
+		assert_int_equal(cnt[IR_RD_OTHER], 0);
+		assert_int_equal(cnt[IR_RD_ERR], 0);
+		/*
+		 * Akey a is older than the mark. An incremental reintegration discards nothing
+		 * which is committed: rank 1 keeps its own record of it, pulled again or not.
+		 */
+		ir_rd_count(&set->objs, dkeys[i], 'a', array, mark, '1', "reintegrated, rank 1",
+			    cnt);
+		assert_int_equal(cnt[IR_RD_VAL], IR_OBJ_NR);
+		bad_a = ir_ak_verify(&set->objs, dkeys[i], 'a', array, '1', 1, &others, 0);
+		total += others;
+		bad[i] = ir_ak_verify(&set->objs, dkeys[i], 'b', array, 'n', 1, &others, 0);
+		total += others;
+		print_message("IR: dkey %c (%s): on rank 1, %d wrong reads of akey a, %d of "
+			      "akey b\n",
+			      dkeys[i], array ? "array" : "single value", bad_a, bad[i]);
+		total += bad_a + bad[i];
+	}
+	if (set->big) {
+		const uint64_t pos[] = {IR_BIG_NR / 2, IR_BIG_NR - 1};
+		int            b;
+
+		/* The arrays were read at their first record: also in the middle and at the end. */
+		for (i = 0; i < ARRAY_SIZE(pos); i++) {
+			ir_rx_idx = pos[i];
+			b = ir_ak_verify(&set->objs, set->p_array ? 'P' : 'Q', 'b', true, 'n', 1,
+					 &others, 0);
+			ir_rx_idx = 0;
+			print_message("IR: record " DF_U64 " of akey b: %d wrong reads on rank 1, "
+				      "%d on the others\n",
+				      pos[i], b, others);
+			total += b + others;
+		}
+	}
+	print_message("IR: RESULT (%s%s): old value read from rank 1: P %d, Q %d; %d wrong reads "
+		      "in all\n",
+		      set->p_array ? "types swapped" : "types not swapped",
+		      set->big ? ", big arrays" : "", bad[0], bad[1], total);
+
+	return total;
+}
+
+/*
+ * The migration writes at the highest epoch of a batch: a stale read after an incremental
+ * reintegration.
+ *
+ * Dkey P (single values) and Q (arrays), all written with one pool map version, later than
+ * the stable epoch of rank 1: akey a, akey b = 'o', then akey b = 'n' while rank 1 ignores
+ * the commit of its transactions: rank 1 has b = 'o', and b = 'n' only prepared. The other
+ * replicas commit b = 'n'. Rank 1 is excluded and its replicas are rebuilt on spares, then it
+ * is reintegrated: its prepared entry is aborted, and b = 'n' is pulled together with akey a.
+ * Rank 1 must return b = 'n'.
+ *
+ * Rank 1 is the DTX leader of one of the two dkeys and commits what it leads: only the other
+ * dkey shows the stale read. So three sets of objects go through it together: single values
+ * in that dkey; arrays in it; and arrays of IR_BIG_NR records, which the migration does not
+ * handle inline.
+ */
+static void
+inc_reint6(void **state)
+{
+	test_arg_t        *arg    = *state;
+	struct ir_sr_set   sets[] = {{.p_array = false, .big = false},
+				     {.p_array = true, .big = false},
+				     {.p_array = true, .big = true}};
+	struct ir_sr_set  *set;
+	daos_epoch_t       mark;
+	daos_epoch_range_t epr;
+	int                total = 0;
+	int                tgts;
+	int                upin;
+	int                n;
+	int                o;
+	int                s;
+	int                rc;
+
+	FAULT_INJECTION_REQUIRED();
+	IR_ONE_CLIENT_OR_SKIP();
+	test_runnable_or_skip(arg, 6);
+
+	for (s = 0; s < ARRAY_SIZE(sets); s++) {
+		ir_objs_select_r1(arg, &sets[s].objs);
+		ir_objs_update(&sets[s].objs, 'A');
+	}
+	print_message("IR: wait %d seconds for the stable epoch\n", IR_STABLE_WAIT);
+	sleep(IR_STABLE_WAIT);
+
+	for (s = 0; s < ARRAY_SIZE(sets); s++) {
+		set = &sets[s];
+		ir_sr_update(&set->objs, 'P', 'a', set->p_array, '1', set->big);
+		ir_sr_update(&set->objs, 'Q', 'a', !set->p_array, '1', set->big);
+		ir_sr_update(&set->objs, 'P', 'b', set->p_array, 'o', set->big);
+		ir_sr_update(&set->objs, 'Q', 'b', !set->p_array, 'o', set->big);
+	}
+	/* Only to have an epoch between the two values of akey b. */
+	rc = daos_cont_create_snap(arg->coh, &mark, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	epr.epr_lo = epr.epr_hi = mark;
+	rc                      = daos_cont_destroy_snap(arg->coh, epr, NULL);
+	assert_rc_equal(rc, 0);
+
+	ir_fail_loc_set(arg, 1, DAOS_DTX_MISS_COMMIT | DAOS_FAIL_ALWAYS, 0);
+	for (s = 0; s < ARRAY_SIZE(sets); s++) {
+		set = &sets[s];
+		ir_sr_update(&set->objs, 'P', 'b', set->p_array, 'n', set->big);
+		ir_sr_update(&set->objs, 'Q', 'b', !set->p_array, 'n', set->big);
+		/*
+		 * Rank 1 missed the commit of the dkey it does not lead: it still returns the
+		 * old value of all the objects, whatever the type of that dkey is.
+		 */
+		ir_ak_count(&set->objs, 'P', set->p_array, 1, 0, "commit missed", &n, &o);
+		assert_int_equal(o, IR_OBJ_NR);
+		assert_int_equal(n, 0);
+	}
+
+	ir_pool_exclude(arg, 1);
+	test_rebuild_wait(&arg, 1);
+	print_message("IR: mark " DF_X64 "\n", mark);
+	for (s = 0; s < ARRAY_SIZE(sets); s++)
+		ir_sr_check_rebuilt(&sets[s], mark);
+
+	ir_fail_loc_set(arg, 1, 0, 0);
+	ir_pool_reint(arg, 1);
+	test_rebuild_wait(&arg, 1);
+	/* Rank 1 has its shards again: the reads below are from it, not from its spares. */
+	upin = ir_rank_upin(arg, 1, &tgts);
+	assert_int_equal(upin, tgts);
+	for (s = 0; s < ARRAY_SIZE(sets); s++)
+		assert_int_equal(ir_objs_on_rank(&sets[s].objs, 1, 1), IR_OBJ_NR);
+
+	for (s = 0; s < ARRAY_SIZE(sets); s++)
+		total += ir_sr_check_reint(&sets[s], mark);
+	assert_int_equal(total, 0);
+}
+
+/* The EC objects of inc_reint7() and what was written to them */
+struct ir_ec_set {
+	struct ir_objs objs;
+	/* a dkey for single values and one for arrays, their first data cell on the same shard */
+	char           dk[2];
+	int            shard;
+	/* the epochs of akey a to e, by dkey and object */
+	daos_epoch_t   ep[2][IR_OBJ_NR][5];
+};
+
+/*
+ * EC 2+2 objects of which rank 1 has the shard with the first data cell of two dkeys: an
+ * ordinary fetch of them reads the shard of rank 1.
+ */
+static void
+ir_ec_select(test_arg_t *arg, struct ir_ec_set *ec)
+{
+	daos_obj_id_t oid;
+	int           tried = 0;
+	int           nr    = 0;
+	char          c;
+
+	memset(ec, 0, sizeof(*ec));
+	ec->shard = -1;
+	/*
+	 * The first data cell of a dkey is on the shard its hash gives, see daos_obj_ec.c.
+	 * Not dkey D and N, which the test uses for the objects which are not EC.
+	 */
+	for (c = 'B'; c <= 'Z' && ec->dk[1] == 0; c++) {
+		int sh = d_hash_murmur64((unsigned char *)&c, 1, 5731) % 4;
+
+		if (c == 'D' || c == 'N')
+			continue;
+		if (ec->dk[0] == 0) {
+			ec->dk[0] = c;
+			ec->shard = sh;
+		} else if (sh == ec->shard) {
+			ec->dk[1] = c;
+		}
+	}
+	assert_true(ec->dk[1] != 0);
+	print_message("IR: EC: single values in dkey %c, arrays in dkey %c, both on shard %d\n",
+		      ec->dk[0], ec->dk[1], ec->shard);
+
+	ec->objs.io_coh = arg->coh;
+	while (nr < IR_OBJ_NR) {
+		assert_true(++tried <= IR_OBJ_NR * 1024);
+		oid = daos_test_oid_gen(arg->coh, OC_EC_2P2G1, 0, 0, arg->myrank);
+		if (ir_oid_shard_of_rank(arg->coh, oid, 1) != ec->shard)
+			continue;
+		ec->objs.io_oids[nr++] = oid;
+	}
+	ir_objs_update(&ec->objs, 'A');
+}
+
+/*
+ * The migration of EC objects is not changed. Akey a, b, c, d, e were written while rank 1
+ * was excluded, each by a transaction of which the epoch is kept. After the reintegration,
+ * for every object:
+ * - everything is there at the head;
+ * - single values: akey e appears at the epoch of akey a, the lowest of the batch, and not one
+ *   epoch earlier. The single value path is shared with the objects which are not EC, and
+ *   keeps the lowest epoch for EC;
+ * - arrays: akey e appears at its own epoch, and not one epoch earlier; and at least one of
+ *   akey b, c, d, e appears at the epoch of akey a: the inline path, shared as well, writes
+ *   the akeys which are batched with akey a at the lowest epoch of that batch.
+ * The reads are not at snapshots.
+ */
+static void
+ir_ec_check(struct ir_ec_set *ec)
+{
+	const char *ak                 = "abcde";
+	int         head[2][IR_RD_NR]  = {{0}};
+	int         e_low[2][IR_RD_NR] = {{0}};
+	int         e_pre[2][IR_RD_NR] = {{0}};
+	int         e_own[2][IR_RD_NR] = {{0}};
+	int         e_bfr[2][IR_RD_NR] = {{0}};
+	int         lowered            = 0;
+	int         low[IR_RD_NR]      = {0};
+	int         n;
+	int         rc;
+	int         d;
+	int         i;
+	int         k;
+
+	for (d = 0; d < 2; d++) {
+		bool array = (d == 1);
+		char dk    = ec->dk[d];
+
+		for (i = 0; i < IR_OBJ_NR; i++) {
+			daos_epoch_t *ep = ec->ep[d][i];
+
+			for (k = 0; k < 5; k++)
+				head[d][ir_read1(&ec->objs, i, dk, ak[k], array, -1, 0, '1' + k)]++;
+			/* Akey e: at the epoch of akey a and before it, at its own and before. */
+			e_low[d][ir_read1(&ec->objs, i, dk, 'e', array, -1, ep[0], '5')]++;
+			e_pre[d][ir_read1(&ec->objs, i, dk, 'e', array, -1, ep[0] - 1, '5')]++;
+			e_own[d][ir_read1(&ec->objs, i, dk, 'e', array, -1, ep[4], '5')]++;
+			e_bfr[d][ir_read1(&ec->objs, i, dk, 'e', array, -1, ep[4] - 1, '5')]++;
+			if (!array)
+				continue;
+			/* Which of akey b to e are there at the epoch of akey a already. */
+			for (k = 1, n = 0; k < 5; k++) {
+				rc = ir_read1(&ec->objs, i, dk, ak[k], true, -1, ep[0], '1' + k);
+				low[rc]++;
+				n += (rc == IR_RD_VAL);
+			}
+			lowered += (n > 0);
+		}
+		print_message("IR: RESULT: EC %s (value / empty / other value / error): at the "
+			      "head %d/%d/%d/%d; akey e at the epoch of akey a %d/%d/%d/%d, one "
+			      "before %d/%d/%d/%d, at its own epoch %d/%d/%d/%d, one before "
+			      "%d/%d/%d/%d\n",
+			      array ? "arrays" : "single values", head[d][0], head[d][1],
+			      head[d][2], head[d][3], e_low[d][0], e_low[d][1], e_low[d][2],
+			      e_low[d][3], e_pre[d][0], e_pre[d][1], e_pre[d][2], e_pre[d][3],
+			      e_own[d][0], e_own[d][1], e_own[d][2], e_own[d][3], e_bfr[d][0],
+			      e_bfr[d][1], e_bfr[d][2], e_bfr[d][3]);
+	}
+	for (d = 0; d < 2; d++) {
+		assert_int_equal(head[d][IR_RD_VAL], 5 * IR_OBJ_NR);
+		assert_int_equal(e_own[d][IR_RD_VAL], IR_OBJ_NR);
+	}
+	/* Single values: at the lowest epoch of the batch. */
+	assert_int_equal(e_low[0][IR_RD_VAL], IR_OBJ_NR);
+	assert_int_equal(e_pre[0][IR_RD_EMPTY], IR_OBJ_NR);
+	/* Arrays: akey e at its own epoch, the batch of akey a at the epoch of akey a. */
+	print_message("IR: RESULT: EC arrays: objects with another akey at the epoch of akey a: "
+		      "%d of %d; akey b to e there (value / empty / other value / error): "
+		      "%d/%d/%d/%d\n",
+		      lowered, IR_OBJ_NR, low[0], low[1], low[2], low[3]);
+	/* Each of them is there or is not: no other value, no error. */
+	assert_int_equal(low[IR_RD_OTHER], 0);
+	assert_int_equal(low[IR_RD_ERR], 0);
+	assert_int_equal(low[IR_RD_VAL] + low[IR_RD_EMPTY], 4 * IR_OBJ_NR);
+	assert_int_equal(e_bfr[1][IR_RD_EMPTY], IR_OBJ_NR);
+	assert_int_equal(lowered, IR_OBJ_NR);
+}
+
+/*
+ * The two updates of the inline path of the migration both write at the highest epoch of the
+ * batch. Dkey N, arrays, akey a, b, c, d, e were written while rank 1 was excluded, each by
+ * a transaction whose epoch is in \a ep, and the akey in the middle of the batch was taken as
+ * not fetched (DAOS_REBUILD_WR_EPOCH): the two akeys before it are written by the update in
+ * the middle, the two after it by the update at the end. On rank 1, for every object:
+ * - one akey is missing: the injection was hit;
+ * - the other four are there: both updates were done;
+ * - each of them appears at the epoch of akey e, the highest of the batch, and not one epoch
+ *   earlier: both updates used it. Those reads are not at snapshots.
+ */
+static void
+ir_inline_check(struct ir_objs *objs, daos_epoch_t ep[][5])
+{
+	const char *ak               = "abcde";
+	int         head[IR_RD_NR]   = {0};
+	int         at_max[IR_RD_NR] = {0};
+	int         before[IR_RD_NR] = {0};
+	int         hit              = 0;
+	int         i;
+	int         k;
+
+	for (i = 0; i < IR_OBJ_NR; i++) {
+		int empty = 0;
+
+		for (k = 0; k < 5; k++) {
+			enum ir_read_res res;
+
+			res = ir_read1(objs, i, 'N', ak[k], true, 1, 0, '1' + k);
+			if (res == IR_RD_EMPTY) {
+				/* The akey which was dropped. */
+				empty++;
+				continue;
+			}
+			head[res]++;
+			at_max[ir_read1(objs, i, 'N', ak[k], true, 1, ep[i][4], '1' + k)]++;
+			before[ir_read1(objs, i, 'N', ak[k], true, 1, ep[i][4] - 1, '1' + k)]++;
+		}
+		if (empty == 1)
+			hit++;
+	}
+	print_message("IR: RESULT: objects of which rank 1 misses one akey: %d of %d\n", hit,
+		      IR_OBJ_NR);
+	print_message("IR: RESULT: the other akeys on rank 1 (value / empty / other value / "
+		      "error): at the head %d/%d/%d/%d, at the highest epoch %d/%d/%d/%d, one "
+		      "epoch before it %d/%d/%d/%d\n",
+		      head[IR_RD_VAL], head[IR_RD_EMPTY], head[IR_RD_OTHER], head[IR_RD_ERR],
+		      at_max[IR_RD_VAL], at_max[IR_RD_EMPTY], at_max[IR_RD_OTHER],
+		      at_max[IR_RD_ERR], before[IR_RD_VAL], before[IR_RD_EMPTY],
+		      before[IR_RD_OTHER], before[IR_RD_ERR]);
+	assert_int_equal(hit, IR_OBJ_NR);
+	assert_int_equal(head[IR_RD_VAL], 4 * IR_OBJ_NR);
+	assert_int_equal(at_max[IR_RD_VAL], 4 * IR_OBJ_NR);
+	assert_int_equal(before[IR_RD_EMPTY], 4 * IR_OBJ_NR);
+}
+
+/*
+ * One exclusion and reintegration of rank 1 for three things which the migration at the
+ * highest epoch of a batch has to get right:
+ *
+ * - An extent written while rank 1 is excluded, next to an older extent of the same akey, and
+ *   enumerated together with it under the pool map version of the older one. Dkey D, arrays,
+ *   later than the stable epoch of rank 1: akey a, akey b record 0 = 'x', record 1 = 'o'.
+ *   Rank 1 is excluded, and before the rebuild scans, record 1 of akey b is written 'n'.
+ * - The two updates of the inline path, see ir_inline_check(): dkey N of the same objects.
+ * - EC objects, which keep the lowest epoch, see ir_ec_check().
+ */
+static void
+inc_reint7(void **state)
+{
+	test_arg_t       *arg = *state;
+	struct ir_objs    objs;
+	struct ir_ec_set *ec;
+	struct ir_expect  exp[] = {
+            {'D', 'a', true, 0, 0, '1'},
+            {'D', 'b', true, 0, 0, 'x'},
+            {'D', 'b', true, 1, 0, 'n'},
+        };
+	const char  *ak = "abcde";
+	daos_epoch_t ep[IR_OBJ_NR][5];
+	int          total;
+	int          upin;
+	int          on_r1;
+	int          bad;
+	int          d;
+	int          i;
+	int          k;
+
+	FAULT_INJECTION_REQUIRED();
+	IR_ONE_CLIENT_OR_SKIP();
+	test_runnable_or_skip(arg, 6);
+
+	D_ALLOC_PTR(ec);
+	assert_non_null(ec);
+	ir_objs_select_r1(arg, &objs);
+	ir_objs_update(&objs, 'A');
+	ir_ec_select(arg, ec);
+	print_message("IR: wait %d seconds for the stable epoch\n", IR_STABLE_WAIT);
+	sleep(IR_STABLE_WAIT);
+
+	ir_ak_update(&objs, 'D', 'a', true, '1');
+	ir_ak_update(&objs, 'D', 'b', true, 'x');
+	ir_rx_idx = 1;
+	ir_ak_update(&objs, 'D', 'b', true, 'o');
+	ir_rx_idx = 0;
+
+	/* Hold the scan of the rebuild: its epoch is later than the write below. */
+	ir_fail_loc_set(arg, -1, DAOS_REBUILD_TGT_SCAN_HANG | DAOS_FAIL_ALWAYS, 0);
+	ir_pool_exclude(arg, 1);
+	ir_rx_idx = 1;
+	ir_ak_update(&objs, 'D', 'b', true, 'n');
+	ir_rx_idx = 0;
+	print_message("IR: record 1 of akey b is written again, rank 1 is excluded\n");
+	sleep(5);
+	ir_fail_loc_set(arg, -1, 0, 0);
+	test_rebuild_wait(&arg, 1);
+
+	bad = ir_expect_check(&objs, exp, ARRAY_SIZE(exp), "rebuilt", &on_r1);
+	assert_int_equal(bad, 0);
+
+	for (i = 0; i < IR_OBJ_NR; i++) {
+		for (k = 0; k < 5; k++)
+			ep[i][k] = ir_tx_write(&objs, i, 'N', ak[k], true, '1' + k);
+		/* The lowest epoch of the batch is not its highest. */
+		assert_true(ep[i][0] < ep[i][4]);
+		for (d = 0; d < 2; d++) {
+			for (k = 0; k < 5; k++)
+				ec->ep[d][i][k] =
+				    ir_tx_write(&ec->objs, i, ec->dk[d], ak[k], d == 1, '1' + k);
+			assert_true(ec->ep[d][i][0] < ec->ep[d][i][4]);
+		}
+	}
+
+	ir_fail_loc_set(arg, 1, DAOS_REBUILD_WR_EPOCH | DAOS_FAIL_ALWAYS, 'N' | (3 << 8));
+	ir_pool_reint(arg, 1);
+	test_rebuild_wait(&arg, 1);
+	ir_fail_loc_set(arg, 1, 0, 0);
+	upin = ir_rank_upin(arg, 1, &total);
+	assert_int_equal(upin, total);
+	assert_int_equal(ir_objs_on_rank(&objs, 1, 1), IR_OBJ_NR);
+	assert_int_equal(ir_objs_on_rank(&ec->objs, 1, ec->shard), IR_OBJ_NR);
+
+	bad = ir_expect_check(&objs, exp, ARRAY_SIZE(exp), "reintegrated", &on_r1);
+	assert_int_equal(bad, 0);
+	ir_inline_check(&objs, ep);
+	ir_ec_check(ec);
+	D_FREE(ec);
+}
+
+/*
+ * The migration refuses to write a batch of a replicated object whose epoch is not above 0
+ * (dkey V, single values) or is above its epoch range (dkey W, arrays): each of these two
+ * reintegrations fails, with the error of the check, and rank 1 is not left UPIN. With the
+ * injection removed the reintegration is started again and completes: rank 1 has its shards
+ * again and returns what was written.
+ *
+ * Akey p, which rank 1 has, is punched while rank 1 is excluded. Without a snapshot between
+ * its value and its punch, no batch carries that punch.
+ */
+static void
+inc_reint8(void **state)
+{
+	test_arg_t      *arg = *state;
+	struct ir_objs   objs;
+	struct ir_expect exp[3];
+	const char      *dks = "VW";
+	uint32_t         ver;
+	int              total;
+	int              upin;
+	int              on_r1;
+	int              bad;
+	int              m;
+	int              i;
+	int              rc;
+
+	FAULT_INJECTION_REQUIRED();
+	IR_ONE_CLIENT_OR_SKIP();
+	test_runnable_or_skip(arg, 6);
+
+	ir_objs_select_r1(arg, &objs);
+	ir_objs_update(&objs, 'A');
+	print_message("IR: wait %d seconds for the stable epoch\n", IR_STABLE_WAIT);
+	sleep(IR_STABLE_WAIT);
+
+	/* Dkey V has single values, dkey W arrays. */
+	for (m = 0; m < 2; m++) {
+		ir_ak_update(&objs, dks[m], 'a', m == 1, '1');
+		ir_ak_update(&objs, dks[m], 'p', m == 1, '1');
+	}
+	ir_pool_exclude(arg, 1);
+	test_rebuild_wait(&arg, 1);
+	for (m = 0; m < 2; m++) {
+		ir_ak_update(&objs, dks[m], 'b', m == 1, '2');
+		ir_ak_punch(&objs, dks[m], 'p');
+	}
+
+	/* The second byte of the fail value: 1 for no epoch, 2 for an epoch above the range. */
+	for (m = 0; m < 2; m++) {
+		ir_fail_loc_set(arg, 1, DAOS_REBUILD_WR_EPOCH | DAOS_FAIL_ALWAYS,
+				dks[m] | ((m + 1) << 8));
+		ver = ir_map_ver(arg);
+		ir_pool_reint(arg, 1);
+		/* The error of this reintegration, not one which an earlier rebuild left. */
+		rc = ir_rebuild_wait_ver(arg, ver + 1);
+		assert_rc_equal(rc, -DER_INVAL);
+
+		/* It is not retried: rank 1 is taken back, and what follows from that completes. */
+		ir_rebuild_quiesce(arg);
+		upin = ir_rank_upin(arg, 1, &total);
+		print_message("IR: after the refused batch of dkey %c (%s): %d of the %d targets "
+			      "of rank 1 are UPIN, rank 1 has shard 1 of %d objects\n",
+			      dks[m], m == 0 ? "no epoch" : "epoch above the range", upin, total,
+			      ir_objs_on_rank(&objs, 1, 1));
+		assert_int_equal(upin, 0);
+	}
+
+	ir_fail_loc_set(arg, 1, 0, 0);
+	ver = ir_map_ver(arg);
+	ir_pool_reint(arg, 1);
+	rc = ir_rebuild_wait_ver(arg, ver + 1);
+	assert_rc_equal(rc, 0);
+	ir_rebuild_quiesce(arg);
+	upin = ir_rank_upin(arg, 1, &total);
+	print_message("IR: reintegrated again: %d of the %d targets of rank 1 are UPIN, rank 1 "
+		      "has shard 1 of %d objects\n",
+		      upin, total, ir_objs_on_rank(&objs, 1, 1));
+	assert_int_equal(upin, total);
+	assert_int_equal(ir_objs_on_rank(&objs, 1, 1), IR_OBJ_NR);
+
+	for (m = 0; m < 2; m++) {
+		bool array = (m == 1);
+
+		exp[0] = (struct ir_expect){dks[m], 'a', array, 0, 0, '1'};
+		exp[1] = (struct ir_expect){dks[m], 'b', array, 0, 0, '2'};
+		exp[2] = (struct ir_expect){dks[m], 'p', array, 0, 0, 0};
+		bad    = ir_expect_check(&objs, exp, ARRAY_SIZE(exp),
+                                      m == 0 ? "no epoch" : "epoch above the range", &on_r1);
+		assert_int_equal(bad, 0);
+		/* And rank 1 itself returns them. */
+		for (i = 0; i < IR_OBJ_NR; i++) {
+			assert_int_equal(ir_read1(&objs, i, dks[m], 'a', array, 1, 0, '1'),
+					 IR_RD_VAL);
+			assert_int_equal(ir_read1(&objs, i, dks[m], 'b', array, 1, 0, '2'),
+					 IR_RD_VAL);
+			assert_int_equal(ir_read1(&objs, i, dks[m], 'p', array, 1, 0, '1'),
+					 IR_RD_EMPTY);
+		}
+	}
+}
+
 static int
 ir_sub_setup(void **state)
 {
@@ -338,6 +1596,40 @@ ir_sub_setup(void **state)
 	save_group_state(state);
 
 	rc = test_setup(state, SETUP_POOL_CONNECT, false, REBUILD_SMALL_POOL_SIZE, 0, NULL);
+	if (rc != 0)
+		return rc;
+
+	arg = *state;
+	rc  = daos_pool_set_prop(arg->pool.pool_uuid, "reintegration", "incremental");
+
+	print_message("SETUP incremental reintegration: " DF_RC "\n", DP_RC(rc));
+
+	return rc;
+}
+
+/* A container with the redundancy factor 2 in a pool of the incremental reintegration */
+static int
+ir_data_sub_setup(void **state)
+{
+	test_arg_t *arg;
+	int         rc;
+
+	/* No pool for a test which is skipped, see ir_client_nr. */
+	if (ir_client_nr > 1)
+		return 0;
+
+	/*
+	 * A data test which failed may have ended the whole run (CMOCKA_TEST_ABORT) without
+	 * its teardown, see ir_data_sub_teardown(): clear what it left set on the engines.
+	 */
+	arg = *state;
+	rc  = daos_debug_set_params(arg != NULL ? arg->group : NULL, -1, DMG_KEY_FAIL_LOC, 0, 0,
+				   NULL);
+	if (rc != 0)
+		print_message("IR: clearing the fault injection of the engines: " DF_RC "\n",
+			      DP_RC(rc));
+
+	rc = rebuild_small_sub_setup(state);
 	if (rc != 0)
 		return rc;
 
@@ -360,6 +1652,34 @@ ir_sub_teardown(void **state)
 	return rc;
 }
 
+/*
+ * A data test which failed may have left what it set: the fault injection of the engines, and
+ * that of this client with which it read one replica. Clear them before the pool is destroyed,
+ * so that the next test is not affected; the test itself clears them as soon as it can.
+ */
+static int
+ir_data_sub_teardown(void **state)
+{
+	test_arg_t *arg = *state;
+	int         rc;
+	int         rc2;
+
+	if (ir_client_nr > 1)
+		return 0;
+
+	ir_rx_idx = 0;
+	daos_fail_loc_set(0);
+	daos_fail_value_set(0);
+	rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	if (rc != 0)
+		print_message("IR: clearing the fault injection of the engines: " DF_RC "\n",
+			      DP_RC(rc));
+
+	rc2 = ir_sub_teardown(state);
+
+	return rc2 != 0 ? rc2 : rc;
+}
+
 /* clang-format off */
 static const struct CMUnitTest ir_tests[] = {
 	{"INC_REINT1: verify container recovery for incremental reintegration",
@@ -372,6 +1692,12 @@ static const struct CMUnitTest ir_tests[] = {
 	 inc_reint4, ir_sub_setup, ir_sub_teardown},
 	{"INC_REINT5: race between container recovery and container destroy",
 	 inc_reint5, ir_sub_setup, ir_sub_teardown},
+	{"INC_REINT6: a prepared update aborted by the reintegration",
+	 inc_reint6, ir_data_sub_setup, ir_data_sub_teardown},
+	{"INC_REINT7: an extent next to an older one, an inline batch, EC objects",
+	 inc_reint7, ir_data_sub_setup, ir_data_sub_teardown},
+	{"INC_REINT8: a batch without epoch or above its range is refused",
+	 inc_reint8, ir_data_sub_setup, ir_data_sub_teardown},
 };
 /* clang-format on */
 
@@ -386,6 +1712,7 @@ run_daos_inc_reint_test(int rank, int size, int *sub_tests, int sub_tests_size)
 {
 	int rc = 0;
 
+	ir_client_nr = size;
 	if (rank == 0) {
 		if (sub_tests_size == 0)
 			rc = cmocka_run_group_tests_name("DAOS_Inc_Reint", ir_tests, ir_setup,
