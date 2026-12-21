@@ -1,5 +1,5 @@
 VOS file allocation: ok.
-Check pool(s): skipped.
+Check pool: skipped.
 Check container:
 	uuid: {{UUID}}
 - uuid... ok.
@@ -41,4 +41,10 @@ Check container:
 - Active DTX blob list: ok.
 Check container: ok.
 Check oid: skipped.
+Check dkey: skipped.
+Check dkey: skipped.
+Check dkey: skipped.
 Check oid: skipped.
+Check dkey: skipped.
+Check dkey: skipped.
+Check dkey: skipped.
