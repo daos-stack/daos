@@ -2812,6 +2812,146 @@ test_tx_fail_no_abort(void **state)
 	assert_int_equal(rc, 0);
 }
 
+/*
+ * Alt-class fallback around the NEMB threshold. Small allocations use the
+ * 768-byte HEADER_NONE slab; large (2K) ones have no slab, so the allocator
+ * picks their class, and that class can also take small allocations.
+ */
+#define ALT_NEMB_PCT 80 /* must match PALLOC_NEMB_ALT_CLASS_PCT */
+#define ALT_SMALL    0
+#define ALT_LARGE    1
+#define ALT_KEEP     32 /* large allocations tracked in the second EMB */
+
+static const size_t alt_size[] = {768, 2048};
+
+static umem_off_t
+alt_alloc(struct umem_instance *umm, int c, umem_bucket_req_t *req)
+{
+	umem_off_t off;
+	int        rc;
+
+	if (c == ALT_LARGE)
+		return umem_atomic_alloc_from_bucket(umm, alt_size[c], UMEM_TYPE_ANY, req);
+
+	/* Only tx allocations map a size to its slab class */
+	rc = umem_tx_begin(umm, NULL);
+	assert_int_equal(rc, 0);
+	off = umem_alloc_verb(umm, UMEM_FLAG_NO_ABORT, alt_size[c], req);
+	rc  = umem_tx_end(umm, 0);
+	assert_int_equal(rc, 0);
+	return off;
+}
+
+static int
+alt_nemb_pct(struct umem_instance *umm)
+{
+	daos_size_t allotted, maxsz;
+
+	assert_int_equal(umempobj_get_mbusage(umm->umm_pool, 0, &allotted, &maxsz), 0);
+	return (int)(allotted * 100 / maxsz);
+}
+
+/* Allocate from the NEMB, alternating sizes 'c0' and 'c1', until it is 'pct' full. */
+static void
+alt_fill_nemb(struct umem_instance *umm, int c0, int c1, int pct)
+{
+	int c = c0, n;
+
+	for (n = 0; alt_nemb_pct(umm) < pct; n++, c = (c == c0) ? c1 : c0)
+		assert_false(UMOFF_IS_NULL(alt_alloc(umm, c, NULL)));
+	print_message("NEMB at %d%% after %d allocations\n", alt_nemb_pct(umm), n);
+}
+
+/*
+ * Allocate with 'req', alternating sizes, until both spill to the NEMB.
+ * The first 'nkeep' large allocations landing in 'keep_mb' are returned.
+ */
+static void
+alt_fill_embs(struct umem_instance *umm, umem_bucket_req_t *req, uint32_t keep_mb, umem_off_t *keep,
+	      int nkeep)
+{
+	bool       spilled[2] = {false, false};
+	umem_off_t off;
+	uint32_t   mb;
+	int        c, n = 0, kept = 0;
+
+	for (c = ALT_SMALL; !spilled[ALT_SMALL] || !spilled[ALT_LARGE]; c ^= 1) {
+		if (spilled[c])
+			continue;
+		off = alt_alloc(umm, c, req);
+		assert_false(UMOFF_IS_NULL(off));
+		mb = umem_get_mb_from_offset(umm, off);
+		if (mb == UMEM_DEFAULT_MBKT_ID) {
+			spilled[c] = true;
+			continue;
+		}
+		n++;
+		if (c == ALT_LARGE && mb == keep_mb && kept < nkeep)
+			keep[kept++] = off;
+	}
+	print_message("%d EMB allocations before both sizes spilled\n", n);
+	assert_int_equal(kept, nkeep);
+}
+
+static void
+test_alt_class_fallback(void **state)
+{
+	char                *name;
+	uint64_t             scm_size   = 48 * 1024 * 1024;
+	struct umem_store    ustore_tmp = {.stor_size  = 64 * 1024 * 1024,
+					   .stor_ops   = &_store_ops_v2,
+					   .store_type = DAOS_MD_BMEM_V2,
+					   .stor_priv  = (void *)(UINT64_MAX)};
+	struct umem_attr     uma;
+	struct umem_instance umm;
+	umem_off_t           keep[ALT_KEEP], off;
+	uint32_t             mb_ids[2];
+	umem_bucket_req_t    req2 = {.ubr_bkt_ids = mb_ids, .ubr_bkt_cnt = 2, .ubr_bkt_max = 2};
+	int                  i;
+
+	/* Heap of 4 zones and cache of 3: one NEMB zone, both EMBs stay in the cache */
+	uma.uma_id = umempobj_backend_type2class_id(ustore_tmp.store_type);
+	D_ASPRINTF(name, "/mnt/daos/umem-test-tmp-%d", 0);
+	assert_non_null(name);
+	setenv("DAOS_MD_ON_SSD_NEMB_PCT", "40", 1);
+	uma.uma_pool =
+	    umempobj_create(name, "alt_class", UMEMPOBJ_ENABLE_STATS, scm_size, 0666, &ustore_tmp);
+	unsetenv("DAOS_MD_ON_SSD_NEMB_PCT");
+	assert_non_null(uma.uma_pool);
+	umem_class_init(&uma, &umm);
+
+	/* NEMB below the threshold */
+	alt_fill_nemb(&umm, ALT_SMALL, ALT_LARGE, ALT_NEMB_PCT - 10);
+
+	/* Fill both EMBs; the second one is allotted once the first is full */
+	mb_ids[0] = umem_allot_mb_evictable(&umm, 0);
+	assert_true(mb_ids[0] > 0);
+	alt_fill_embs(&umm, BKT_REQ(mb_ids[0]), 0, NULL, 0);
+	mb_ids[1] = umem_allot_mb_evictable(&umm, 0);
+	assert_true(mb_ids[1] > 0 && mb_ids[1] != mb_ids[0]);
+	alt_fill_embs(&umm, &req2, mb_ids[1], keep, ALT_KEEP);
+
+	/* Free a few large allocations in the second EMB */
+	for (i = 0; i < ALT_KEEP; i += 8)
+		umem_atomic_free(&umm, keep[i]);
+
+	/* NEMB below the threshold: a small allocation spills to the NEMB */
+	assert_true(alt_nemb_pct(&umm) < ALT_NEMB_PCT);
+	off = alt_alloc(&umm, ALT_SMALL, &req2);
+	assert_false(UMOFF_IS_NULL(off));
+	assert_int_equal(umem_get_mb_from_offset(&umm, off), UMEM_DEFAULT_MBKT_ID);
+
+	/* NEMB above the threshold: a small allocation goes to the large class in the EMB */
+	alt_fill_nemb(&umm, ALT_LARGE, ALT_LARGE, ALT_NEMB_PCT + 10);
+	off = alt_alloc(&umm, ALT_SMALL, &req2);
+	assert_false(UMOFF_IS_NULL(off));
+	assert_int_equal(umem_get_mb_from_offset(&umm, off), mb_ids[1]);
+
+	umempobj_close(uma.uma_pool);
+	unlink(name);
+	D_FREE(name);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2896,6 +3036,8 @@ main(int argc, char **argv)
 	    {"BMEM023: Test umempobj get MB stats", test_umempobj_heap_mb_stats, NULL, NULL},
 	    {"BMEM024: Test TX failure with NO_ABORT on bmem_v2", test_tx_fail_no_abort,
 	     setup_pmem_v2, teardown_pmem},
+	    {"BMEM025: Test alt-class fallback around the NEMB threshold", test_alt_class_fallback,
+	     NULL, NULL},
 	    {NULL, NULL, NULL, NULL}};
 
 	rc = daos_debug_init(DAOS_LOG_DEFAULT);

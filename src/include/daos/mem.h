@@ -752,7 +752,9 @@ struct umem_instance;
  * The buckets listed in ubr_bkt_ids are tried first, in order. Once they are
  * all full, the allocation spills over to the active spill-over evictable (SOE)
  * buckets as long as the object occupies fewer than ubr_bkt_max evictable
- * buckets, and falls back to the non-evictable bucket after that.
+ * buckets, and falls back to the non-evictable bucket after that. A
+ * multi-bucket object that has used all its buckets first tries an alternative
+ * allocation class in them when the non-evictable bucket is under pressure.
  *
  * TEMP FIX: ubr_bkt_max == 0 permits unbounded spill-over to SOE buckets,
  * preserving the legacy single-bucket behavior. This will not be allowed in the

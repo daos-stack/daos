@@ -91,6 +91,8 @@ struct bucket *
 mbrt_bucket_acquire(struct mbrt *mb, uint8_t class_id);
 void
 mbrt_bucket_release(struct bucket *b);
+bool
+heap_mbrt_aclass_active(struct mbrt *mb, uint8_t class_id);
 void
 heap_set_root_ptrs(struct palloc_heap *heap, uint64_t **offp, uint64_t **sizep);
 void
@@ -98,6 +100,8 @@ heap_set_stats_ptr(struct palloc_heap *heap, struct stats_persistent **sp);
 
 int
 heap_get_bestfit_block(struct palloc_heap *heap, struct bucket *b, struct memory_block *m);
+int
+heap_get_bestfit_block_fastp(struct palloc_heap *heap, struct bucket *b, struct memory_block *m);
 pthread_mutex_t *
 heap_get_run_lock(struct palloc_heap *heap, uint32_t chunk_id);
 

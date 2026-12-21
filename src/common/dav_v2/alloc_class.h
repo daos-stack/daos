@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright 2016-2023, Intel Corporation */
-/* (C) Copyright 2025 Hewlett Packard Enterprise Development LP */
+/* (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP */
 
 /*
  * alloc_class.h -- internal definitions for allocation classes
@@ -40,7 +40,12 @@ struct alloc_class {
 
 	/* run-specific data */
 	struct run_descriptor rdsc;
+
+	/* Cached alt-class list (HEADER_NONE classes only) */
+	uint8_t              *alt_ids;
+	uint8_t               alt_cnt;
 };
+D_CASSERT(MAX_ALLOCATION_CLASSES <= UINT8_MAX); /* alt_cnt */
 
 struct alloc_class_collection                     *
 alloc_class_collection_new(bool evictable_mb);
@@ -69,5 +74,9 @@ alloc_class_new(int id, struct alloc_class_collection *ac,
 
 void alloc_class_delete(struct alloc_class_collection *ac,
 	struct alloc_class *c);
+
+int
+alloc_class_get_alt_list(struct alloc_class_collection *ac, size_t size, uint8_t class_id,
+			 uint8_t *buf, const uint8_t **ids);
 
 #endif /* __DAOS_COMMON_ALLOC_CLASS_H */

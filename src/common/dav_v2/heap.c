@@ -275,6 +275,17 @@ mbrt_is_laf(struct mbrt *mb, int c_id)
 	return mb->laf[c_id];
 }
 
+/*
+ * heap_mbrt_aclass_active -- true if 'class_id' is in use in 'mb' and its last
+ *	allocation there did not fail.
+ */
+bool
+heap_mbrt_aclass_active(struct mbrt *mb, uint8_t class_id)
+{
+	D_ASSERT(class_id < MAX_ALLOCATION_CLASSES);
+	return (mb->recyclers[class_id] != NULL) && !mbrt_is_laf(mb, class_id);
+}
+
 static void
 mbrt_qbs_init(struct mbrt_qbs *qb)
 {
@@ -1901,6 +1912,51 @@ heap_get_bestfit_block(struct palloc_heap *heap, struct bucket *b,
 		}
 	}
 
+	ASSERT(m->size_idx >= units);
+
+	if (units != m->size_idx)
+		heap_split_block(heap, b, m, units);
+
+	m->m_ops->ensure_header_type(m, aclass->header_type);
+	m->header_type = aclass->header_type;
+
+	return 0;
+}
+
+/*
+ * heap_get_bestfit_block_fastp -- like heap_get_bestfit_block(), but only uses
+ *	space the bucket's class already has.
+ */
+int
+heap_get_bestfit_block_fastp(struct palloc_heap *heap, struct bucket *b, struct memory_block *m)
+{
+	struct alloc_class *aclass = bucket_alloc_class(b);
+	struct mbrt        *mb     = bucket_get_mbrt(b);
+	uint32_t            units  = m->size_idx;
+	struct memory_block run    = MEMORY_BLOCK_NONE;
+	struct recycler    *r;
+
+	if (bucket_alloc_block(b, m) == 0)
+		goto out;
+
+	if (aclass->type != CLASS_RUN || mbrt_is_laf(mb, aclass->id))
+		return ENOMEM;
+
+	r = mb->recyclers[aclass->id];
+	if (r == NULL)
+		return ENOMEM;
+
+	if (heap_detach_and_try_discard_run(heap, b) != 0)
+		return ENOMEM;
+
+	run.size_idx = units;
+	if (recycler_get(r, &run) != 0)
+		return ENOMEM;
+
+	bucket_attach_run(b, &run);
+	if (bucket_alloc_block(b, m) != 0)
+		return ENOMEM;
+out:
 	ASSERT(m->size_idx >= units);
 
 	if (units != m->size_idx)
