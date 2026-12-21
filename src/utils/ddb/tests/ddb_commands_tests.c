@@ -296,6 +296,10 @@ load_cmd_tests(void **state)
 		DP_OID(g_oids[0].id_pub));
 	opt.dst = buf;
 	assert_rc_equal(-DDBER_INVALID_CONT, ddb_run_value_load(&g_ctx, &opt));
+
+	/* same with a path that parses: the keys it set must not leak (memcheck) */
+	sprintf(buf, "%s/[0]/'dkey_new'/'akey_new'", g_invalid_uuid_str);
+	assert_rc_equal(-DDBER_INVALID_CONT, ddb_run_value_load(&g_ctx, &opt));
 }
 
 static void
@@ -620,6 +624,13 @@ csum_dump_error_tests(void **state)
 	rc       = ddb_run_csum_dump(&ctx, &opt);
 	assert_rc_equal(-DER_INVAL, rc);
 	assert_string_contains(dvt_fake_print_buffer, "Container is invalid");
+	dvt_fake_print_reset();
+
+	/* closed pool */
+	ctx.dc_poh = DAOS_HDL_INVAL;
+	rc         = ddb_run_csum_dump(&ctx, &opt);
+	assert_rc_equal(-DER_NO_HDL, rc);
+	assert_string_contains(dvt_fake_print_buffer, "Cannot operate on a closed pool");
 	dvt_fake_print_reset();
 }
 
@@ -1294,6 +1305,28 @@ csum_check_error_tests(void **state)
 	rc = ddb_run_csum_check(&ctx, &opt);
 	assert_rc_equal(-DDBER_INCOMPLETE_PATH_VALUE, rc);
 	assert_string_contains(dvt_fake_print_buffer, "is incomplete");
+	dvt_fake_print_reset();
+
+	/* unknown akey: the path fails to verify once its keys were set, nothing must leak */
+	csum_test_sv_path_init(path, sizeof(path), &g_oids[DVT_FAKE_CSUM_OID_VALID],
+			       "no-such-akey");
+	rc = ddb_run_csum_check(&ctx, &opt);
+	assert_rc_equal(-DER_INVAL, rc);
+	assert_string_contains(dvt_fake_print_buffer, "AKEY is invalid");
+	dvt_fake_print_reset();
+
+	/* bad recx: the path fails to parse once its keys were set, nothing must leak */
+	opt.path = "/[0]/[0]/dkey-1/akey-1/zzz";
+	rc       = ddb_run_csum_check(&ctx, &opt);
+	assert_rc_equal(-DER_INVAL, rc);
+	assert_string_contains(dvt_fake_print_buffer, "RECX is invalid");
+	dvt_fake_print_reset();
+
+	/* closed pool */
+	ctx.dc_poh = DAOS_HDL_INVAL;
+	rc         = ddb_run_csum_check(&ctx, &opt);
+	assert_rc_equal(-DER_NO_HDL, rc);
+	assert_string_contains(dvt_fake_print_buffer, "Cannot operate on a closed pool");
 	dvt_fake_print_reset();
 }
 

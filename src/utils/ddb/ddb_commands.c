@@ -120,8 +120,12 @@ struct ls_ctx {
 #define DF_IDX "[%d]"
 #define DP_IDX(idx) idx
 
+/*
+ * Parse and verify @path. On failure @itp keeps the parts resolved so far: the caller must call
+ * itp_free() on it whatever the result.
+ */
 static int
-init_path(struct ddb_ctx *ctx, char *path, struct dv_indexed_tree_path *itp)
+init_path_partial(struct ddb_ctx *ctx, char *path, struct dv_indexed_tree_path *itp)
 {
 	int rc;
 
@@ -135,6 +139,18 @@ init_path(struct ddb_ctx *ctx, char *path, struct dv_indexed_tree_path *itp)
 	if (!SUCCESS(rc))
 		return itp_handle_path_parse_error(ctx, rc);
 	return 0;
+}
+
+/* Parse and verify @path. On failure nothing is left allocated in @itp. */
+static int
+init_path(struct ddb_ctx *ctx, char *path, struct dv_indexed_tree_path *itp)
+{
+	int rc;
+
+	rc = init_path_partial(ctx, path, itp);
+	if (!SUCCESS(rc))
+		itp_free(itp);
+	return rc;
 }
 
 static int
@@ -737,6 +753,8 @@ ddb_run_csum_dump(struct ddb_ctx *ctx, struct csum_dump_options *opt)
 	dv_dump_csum_cb             cb  = NULL;
 	int                         rc;
 
+	DDB_POOL_SHOULD_OPEN(ctx);
+
 	if (!opt->path) {
 		ddb_error(ctx, "A VOS path to dump is required.\n");
 		rc = -DER_INVAL;
@@ -807,6 +825,8 @@ ddb_run_csum_check(struct ddb_ctx *ctx, struct csum_check_options *opt)
 	struct check_csum_args      cca = {0};
 	dv_check_csum_cb            cb;
 	int                         rc;
+
+	DDB_POOL_SHOULD_OPEN(ctx);
 
 	if (!opt->path) {
 		ddb_error(ctx, "A VOS path to check is required.\n");
@@ -1042,7 +1062,7 @@ ddb_run_value_load(struct ddb_ctx *ctx, struct value_load_options *opt)
 		return -DER_INVAL;
 	}
 
-	rc = init_path(ctx, opt->dst, &itp);
+	rc = init_path_partial(ctx, opt->dst, &itp);
 
 	if (!SUCCESS(rc)) {
 		/* It's okay that the path doesn't exist as long as the container does */
@@ -1050,6 +1070,7 @@ ddb_run_value_load(struct ddb_ctx *ctx, struct value_load_options *opt)
 			rc = 0;
 		} else {
 			D_ERROR("Must at least have a valid container\n");
+			itp_free(&itp);
 			return -DDBER_INVALID_CONT;
 		}
 	}
