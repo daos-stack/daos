@@ -818,6 +818,39 @@ ir_ak_update_ext(struct ir_objs *objs, char dkey_c, char akey_c, uint64_t idx, i
 	D_FREE(buf);
 }
 
+/* Punch all the objects. */
+static void
+ir_objs_punch(struct ir_objs *objs)
+{
+	daos_handle_t oh;
+	int           i;
+	int           rc;
+
+	for (i = 0; i < IR_OBJ_NR; i++) {
+		rc = daos_obj_open(objs->io_coh, objs->io_oids[i], DAOS_OO_RW, &oh, NULL);
+		assert_rc_equal(rc, 0);
+		rc = daos_obj_punch(oh, DAOS_TX_NONE, 0, NULL);
+		assert_rc_equal(rc, 0);
+		rc = daos_obj_close(oh, NULL);
+		assert_rc_equal(rc, 0);
+	}
+}
+
+/* Akey \a akey_c of dkey K (single values) and L (arrays) is \a val at \a epoch. */
+static void
+ir_kl_expect(struct ir_expect *exp, int *nr, daos_epoch_t epoch, char akey_c, char val)
+{
+	exp[(*nr)++] = (struct ir_expect){'K', akey_c, false, 0, epoch, val};
+	exp[(*nr)++] = (struct ir_expect){'L', akey_c, true, 0, epoch, val};
+}
+
+static void
+ir_kl_update(struct ir_objs *objs, char akey_c, char val)
+{
+	ir_ak_update(objs, 'K', akey_c, false, val);
+	ir_ak_update(objs, 'L', akey_c, true, val);
+}
+
 /* The version of the pool map. */
 static uint32_t
 ir_map_ver(test_arg_t *arg)
@@ -996,6 +1029,56 @@ ir_read1(struct ir_objs *objs, int i, char dkey_c, char akey_c, bool array, int 
 	return got == val ? IR_RD_VAL : IR_RD_OTHER;
 }
 
+/*
+ * Wait, for 10 minutes at most, for a rebuild of version \a ver or later which completed
+ * without error. An error which is reported before that is not the end: the rebuild may be
+ * tried again.
+ */
+static void
+ir_rebuild_wait_ok(test_arg_t *arg, uint32_t ver)
+{
+	daos_pool_info_t info;
+	int              i;
+	int              rc;
+
+	for (i = 0; i < 600; i++) {
+		memset(&info, 0, sizeof(info));
+		info.pi_bits = DPI_REBUILD_STATUS;
+		rc           = test_pool_get_info(arg, &info, NULL);
+		if (rc == 0 && info.pi_rebuild_st.rs_version >= ver &&
+		    info.pi_rebuild_st.rs_state == DRS_COMPLETED &&
+		    info.pi_rebuild_st.rs_errno == 0) {
+			print_message("IR: the rebuild of version %u (asked for %u) completed "
+				      "without error after %d seconds\n",
+				      info.pi_rebuild_st.rs_version, ver, i);
+			return;
+		}
+		sleep(1);
+	}
+	fail_msg("no rebuild of version %u completed without error in 600 seconds", ver);
+}
+
+/* The number of targets of \a rank which are DOWNOUT; \a total is the number it has. */
+static int
+ir_rank_downout(test_arg_t *arg, d_rank_t rank, int *total)
+{
+	daos_pool_info_t   info = {0};
+	daos_target_info_t tinfo;
+	int                nr = 0;
+	int                t;
+	int                rc;
+
+	rc = test_pool_get_info(arg, &info, NULL);
+	assert_rc_equal(rc, 0);
+	*total = info.pi_ntargets / info.pi_nnodes;
+	for (t = 0; t < *total; t++) {
+		rc = daos_pool_query_target(arg->pool.poh, t, rank, &tinfo, NULL);
+		assert_rc_equal(rc, 0);
+		if (tinfo.ta_state == DAOS_TS_DOWN_OUT)
+			nr++;
+	}
+	return nr;
+}
 /* One set of objects of the stale read test */
 struct ir_sr_set {
 	struct ir_objs objs;
@@ -1587,6 +1670,148 @@ inc_reint8(void **state)
 	}
 }
 
+/*
+ * The punch epoch which the scan of a rebuild reports for a covered object, through one
+ * exclusion and reintegration of rank 1, with three sets of objects; dkey K (single values)
+ * and L (arrays) of each:
+ *
+ * - set 0 and 1, punched more than once with snapshots between: akey x = '1', snapshot 1, the
+ *   objects are punched, snapshot 2, akey y = '2' only, snapshot 3, the objects are punched
+ *   again; set 1 gets akey x = '5' after that. Every replica has at each snapshot and at the
+ *   head what the objects had there: the first punch is not lost behind the second one.
+ * - set 2, punched while rank 1 is excluded: its data and a snapshot of it are written
+ *   before the wait for the stable epoch of rank 1 and nothing is written to it later. The
+ *   case is meant for objects of which the incremental reintegration has no new record to
+ *   pull, so that rank 1 learns of the punch, and of its time, from the report of the scan;
+ *   that no other path carries the punch here is not verified. Rank 1 must have the objects
+ *   at the snapshots and not at the head.
+ *
+ * The exclusion: a report which says that an object is punched at DAOS_EPOCH_MAX, as an
+ * engine of an older version sends it (DAOS_REBUILD_SCAN_MAX_PUNCH), is refused: with it
+ * the object would get nothing later than its last snapshot. The rebuild fails with
+ * -DER_STALE and is tried again; once the scans report the time of the punch it completes.
+ */
+static void
+inc_reint9(void **state)
+{
+	test_arg_t      *arg = *state;
+	struct ir_objs   objs[3];
+	struct ir_expect exp[2][16];
+	struct ir_expect exp2[8];
+	daos_epoch_t     snap;
+	daos_epoch_t     snaps[3];
+	int              nr[2] = {0};
+	int              nr2   = 0;
+	uint32_t         ver;
+	int              total;
+	int              upin;
+	int              on_r1;
+	int              bad = 0;
+	int              s;
+	int              i;
+	int              k;
+	int              rc;
+
+	FAULT_INJECTION_REQUIRED();
+	IR_ONE_CLIENT_OR_SKIP();
+	test_runnable_or_skip(arg, 6);
+
+	for (s = 0; s < 3; s++) {
+		ir_objs_select_r1(arg, &objs[s]);
+		ir_objs_update(&objs[s], 'A');
+	}
+	ir_kl_update(&objs[2], 'x', '1');
+	rc = daos_cont_create_snap(arg->coh, &snap, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	print_message("IR: wait %d seconds for the stable epoch\n", IR_STABLE_WAIT);
+	sleep(IR_STABLE_WAIT);
+
+	/* Set 0 and 1 are later than the stable epoch of rank 1: it pulls them again. */
+	for (s = 0; s < 2; s++)
+		ir_kl_update(&objs[s], 'x', '1');
+	rc = daos_cont_create_snap(arg->coh, &snaps[0], NULL, NULL);
+	assert_rc_equal(rc, 0);
+	for (s = 0; s < 2; s++)
+		ir_objs_punch(&objs[s]);
+	rc = daos_cont_create_snap(arg->coh, &snaps[1], NULL, NULL);
+	assert_rc_equal(rc, 0);
+	for (s = 0; s < 2; s++)
+		ir_kl_update(&objs[s], 'y', '2');
+	rc = daos_cont_create_snap(arg->coh, &snaps[2], NULL, NULL);
+	assert_rc_equal(rc, 0);
+	for (s = 0; s < 2; s++)
+		ir_objs_punch(&objs[s]);
+	ir_kl_update(&objs[1], 'x', '5');
+
+	for (s = 0; s < 2; s++) {
+		ir_kl_expect(exp[s], &nr[s], snaps[0], 'x', '1');
+		ir_kl_expect(exp[s], &nr[s], snaps[0], 'y', 0);
+		ir_kl_expect(exp[s], &nr[s], snaps[1], 'x', 0);
+		ir_kl_expect(exp[s], &nr[s], snaps[1], 'y', 0);
+		ir_kl_expect(exp[s], &nr[s], snaps[2], 'x', 0);
+		ir_kl_expect(exp[s], &nr[s], snaps[2], 'y', '2');
+		ir_kl_expect(exp[s], &nr[s], 0, 'x', s == 1 ? '5' : 0);
+		ir_kl_expect(exp[s], &nr[s], 0, 'y', 0);
+	}
+
+	ir_fail_loc_set(arg, -1, DAOS_REBUILD_SCAN_MAX_PUNCH | DAOS_FAIL_ALWAYS, 0);
+	ver = ir_map_ver(arg);
+	ir_pool_exclude(arg, 1);
+	rc = ir_rebuild_wait_ver(arg, ver + 1);
+	assert_rc_equal(rc, -DER_STALE);
+	/* It is tried again, and refused again as long as the reports are the old ones. */
+	sleep(10);
+	ir_fail_loc_set(arg, -1, 0, 0);
+	/*
+	 * One of the next tries completes: only then the targets of rank 1 go from DOWN to
+	 * DOWNOUT, and the spares of rank 1 have its shards.
+	 */
+	ir_rebuild_wait_ok(arg, ver + 1);
+	test_rebuild_wait(&arg, 1);
+	for (k = 0; k < 120 && ir_rank_downout(arg, 1, &total) < total; k++)
+		sleep(1);
+	assert_int_equal(ir_rank_downout(arg, 1, &total), total);
+	for (s = 0; s < 3; s++)
+		assert_int_equal(ir_objs_on_rank(&objs[s], 1, 1), 0);
+	bad += ir_expect_check(&objs[0], exp[0], nr[0], "punched twice, refused, then rebuilt",
+			       &on_r1);
+	bad += ir_expect_check(&objs[1], exp[1], nr[1],
+			       "punched twice and written again, refused, then rebuilt", &on_r1);
+	assert_int_equal(bad, 0);
+
+	ir_objs_punch(&objs[2]);
+	ver = ir_map_ver(arg);
+	ir_pool_reint(arg, 1);
+	/* Not a rebuild which failed and was reverted: the layout would read right. */
+	ir_rebuild_wait_ok(arg, ver + 1);
+	test_rebuild_wait(&arg, 1);
+	/* The targets of rank 1 are UPIN again only after a success. */
+	for (k = 0; k < 120; k++) {
+		upin = ir_rank_upin(arg, 1, &total);
+		if (upin == total)
+			break;
+		sleep(1);
+	}
+	assert_int_equal(upin, total);
+	for (s = 0; s < 3; s++)
+		assert_int_equal(ir_objs_on_rank(&objs[s], 1, 1), IR_OBJ_NR);
+
+	bad += ir_expect_check(&objs[0], exp[0], nr[0], "punched twice, reintegrated", &on_r1);
+	bad += ir_expect_check(&objs[1], exp[1], nr[1],
+			       "punched twice and written again, reintegrated", &on_r1);
+	ir_kl_expect(exp2, &nr2, snap, 'x', '1');
+	ir_kl_expect(exp2, &nr2, snaps[2], 'x', '1');
+	ir_kl_expect(exp2, &nr2, 0, 'x', 0);
+	bad += ir_expect_check(&objs[2], exp2, nr2, "punched while rank 1 was excluded", &on_r1);
+	assert_int_equal(bad, 0);
+	for (i = 0; i < IR_OBJ_NR; i++) {
+		assert_int_equal(ir_read1(&objs[2], i, 'K', 'x', false, 1, 0, '1'), IR_RD_EMPTY);
+		assert_int_equal(ir_read1(&objs[2], i, 'L', 'x', true, 1, 0, '1'), IR_RD_EMPTY);
+		assert_int_equal(ir_read1(&objs[2], i, 'K', 'x', false, 1, snap, '1'), IR_RD_VAL);
+		assert_int_equal(ir_read1(&objs[2], i, 'L', 'x', true, 1, snap, '1'), IR_RD_VAL);
+	}
+}
+
 static int
 ir_sub_setup(void **state)
 {
@@ -1698,6 +1923,8 @@ static const struct CMUnitTest ir_tests[] = {
 	 inc_reint7, ir_data_sub_setup, ir_data_sub_teardown},
 	{"INC_REINT8: a batch without epoch or above its range is refused",
 	 inc_reint8, ir_data_sub_setup, ir_data_sub_teardown},
+	{"INC_REINT9: the punch epoch which the scan reports",
+	 inc_reint9, ir_data_sub_setup, ir_data_sub_teardown},
 };
 /* clang-format on */
 

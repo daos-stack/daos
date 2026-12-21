@@ -809,6 +809,8 @@ rebuild_object(struct rebuild_tgt_pool_tracker *rpt, uuid_t co_uuid, daos_unit_o
 		 */
 		eph         = 0;
 		punched_eph = ent->ie_prior_punch;
+		if (unlikely(DAOS_FAIL_CHECK(DAOS_REBUILD_SCAN_MAX_PUNCH)))
+			punched_eph = DAOS_EPOCH_MAX;
 	} else {
 		/* A visible object is reported at DAOS_EPOCH_MAX, the migration counts it so. */
 		eph         = ent->ie_epoch == REBUILD_SCAN_EPOCH ? DAOS_EPOCH_MAX : ent->ie_epoch;
