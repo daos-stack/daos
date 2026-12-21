@@ -182,7 +182,7 @@ alloc_prep_block(struct palloc_heap *heap, const struct memory_block *m,
  *
  * Returns 0 on success or an errno value on failure. ENOMEM indicates the
  * bucket has no suitable free space and the caller may retry from a different
- * bucket; any other value is a hard failure. With 'fastp' only space the class
+ * bucket; any other value is a hard failure. With 'fastp' only the space the class
  * already has in the bucket is used.
  */
 static int
@@ -267,7 +267,7 @@ out:
  *	allocate from the in-use class, other than 'class_id', that fits the
  *	request with the least wastage.
  *
- * Returns 0 on success, ENOMEM if no alternate class could take the request,
+ * Returns 0 on success, ENOMEM if no alternative class could take the request,
  * or another errno value on a hard failure.
  */
 static int
@@ -287,7 +287,7 @@ palloc_reservation_try_alt_classes(struct palloc_heap *heap, size_t size, palloc
 
 	/*
 	 * DAOS always allocates with type number 0 (UMEM_TYPE_ANY) and no object
-	 * flags. Alternate classes may be HEADER_NONE, which cannot store either,
+	 * flags. Alternative classes may be HEADER_NONE, which cannot store either,
 	 * so such requests skip them and fall back to the NEMB. Revisit if DAOS
 	 * starts using type numbers or flags.
 	 */
@@ -331,7 +331,7 @@ palloc_nemb_usage_high(struct palloc_heap *heap)
 	uint64_t allotted;
 	uint64_t maxsz;
 
-	if (heap_mbrt_getmb_usage(heap, UMEM_DEFAULT_MBKT_ID, &allotted, &maxsz) != 0 || maxsz == 0)
+	if (heap_mbrt_getmb_usage(heap, UMEM_DEFAULT_MBKT_ID, &allotted, &maxsz) != 0)
 		return false;
 
 	return allotted * 100 > maxsz * PALLOC_NEMB_ALT_CLASS_PCT;
@@ -345,7 +345,7 @@ palloc_nemb_usage_high(struct palloc_heap *heap)
  * spill-over evictable buckets (when the object may grow beyond the requested
  * set, or ubr_bkt_max == 0 as a temporary fix), and finally the non-evictable
  * bucket. A multi-bucket object that has used all its buckets first tries an
- * alternate allocation class when the non-evictable bucket is under pressure.
+ * alternative allocation class when the non-evictable bucket is under pressure.
  */
 static int
 palloc_reservation_create(struct palloc_heap *heap, size_t size, palloc_constr constructor,
@@ -427,7 +427,7 @@ palloc_reservation_create(struct palloc_heap *heap, size_t size, palloc_constr c
 
 	/*
 	 * Multi-bucket object has used all its buckets and the NEMB is under
-	 * pressure: try an alternate allocation class before spilling to the NEMB.
+	 * pressure: try an alternative allocation class before spilling to the NEMB.
 	 */
 	if (bkt_max != 0 && bkt_cnt > 1 && bkt_cnt >= bkt_max && palloc_nemb_usage_high(heap)) {
 		err = palloc_reservation_try_alt_classes(heap, size, constructor, arg, extra_field,

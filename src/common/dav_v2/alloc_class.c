@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Copyright 2016-2024 Intel Corporation.
+ * Copyright 2016-2024, Intel Corporation
  */
 /* (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP */
 
@@ -678,14 +678,20 @@ alt_class_cand_cmp(const void *a, const void *b)
 /*
  * alloc_class_build_alt_list -- (internal) lists the run classes, other than
  *	'class_id', that can hold 'size', in order of least wastage.
+ *
+ * Returns the number of classes listed, or -1 if out of memory.
  */
 static int
 alloc_class_build_alt_list(struct alloc_class_collection *ac, size_t size, uint8_t class_id,
 			   uint8_t *out_ids)
 {
-	struct alt_class_cand cand[MAX_ALLOCATION_CLASSES];
-	int                   cnt = 0;
-	int                   i;
+	struct alt_class_cand *cand;
+	int                    cnt = 0;
+	int                    i;
+
+	D_ALLOC_ARRAY(cand, MAX_ALLOCATION_CLASSES);
+	if (cand == NULL)
+		return -1;
 
 	for (i = 0; i < MAX_ALLOCATION_CLASSES; i++) {
 		struct alloc_class *c = ac->aclasses[i];
@@ -709,12 +715,16 @@ alloc_class_build_alt_list(struct alloc_class_collection *ac, size_t size, uint8
 	for (i = 0; i < cnt; i++)
 		out_ids[i] = cand[i].id;
 
+	D_FREE(cand);
 	return cnt;
 }
 
 /*
- * alloc_class_get_alt_list -- returns the alternate classes for a 'class_id'
- *	request of 'size' bytes. Lists of HEADER_NONE classes are cached.
+ * alloc_class_get_alt_list -- returns the alternative classes for a 'class_id'
+ *	request of 'size' bytes. Lists of HEADER_NONE classes are cached because
+ *	they do not depend on the size of the requested allocation. If the list
+ *	cannot be built due to lack of memory, an empty list is returned and
+ *	nothing is cached.
  */
 int
 alloc_class_get_alt_list(struct alloc_class_collection *ac, size_t size, uint8_t class_id,
@@ -729,8 +739,11 @@ alloc_class_get_alt_list(struct alloc_class_collection *ac, size_t size, uint8_t
 		return c->alt_cnt;
 	}
 
-	n    = alloc_class_build_alt_list(ac, cacheable ? c->unit_size : size, class_id, buf);
 	*ids = buf;
+	n    = alloc_class_build_alt_list(ac, cacheable ? c->unit_size : size, class_id, buf);
+	/* not cached, so that a later call can retry */
+	if (n < 0)
+		return 0;
 
 	if (cacheable) {
 		/* also cache an empty list */

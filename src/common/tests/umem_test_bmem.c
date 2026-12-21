@@ -2912,12 +2912,12 @@ test_alt_class_fallback(void **state)
 	/* Heap of 4 zones and cache of 3: one NEMB zone, both EMBs stay in the cache */
 	uma.uma_id = umempobj_backend_type2class_id(ustore_tmp.store_type);
 	D_ASPRINTF(name, "/mnt/daos/umem-test-tmp-%d", 0);
-	assert_true(name != NULL);
+	assert_non_null(name);
 	setenv("DAOS_MD_ON_SSD_NEMB_PCT", "40", 1);
 	uma.uma_pool =
 	    umempobj_create(name, "alt_class", UMEMPOBJ_ENABLE_STATS, scm_size, 0666, &ustore_tmp);
 	unsetenv("DAOS_MD_ON_SSD_NEMB_PCT");
-	assert_ptr_not_equal(uma.uma_pool, NULL);
+	assert_non_null(uma.uma_pool);
 	umem_class_init(&uma, &umm);
 
 	/* NEMB below the threshold */
