@@ -422,3 +422,8 @@ func (ctx *DdbContext) WalOpen(path string, dbPath string, writeMode bool) error
 func (ctx *DdbContext) WalClose() error {
 	return daosError(ddb_run_wal_close(&ctx.ctx))
 }
+
+// WalDumpHdr prints the header of the WAL opened by the current WAL session.
+func (ctx *DdbContext) WalDumpHdr() error {
+	return daosError(ddb_run_wal_dump_hdr(&ctx.ctx))
+}
