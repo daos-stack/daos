@@ -37,113 +37,6 @@ struct chk_query_args {
 	uint64_t		 cqa_gen;
 };
 
-struct chk_rank_rec {
-	/* Link into chk_instance::ci_rank_list. */
-	d_list_t             crr_link;
-	d_rank_t             crr_rank;
-	uint32_t             crr_phase;
-	struct chk_instance *crr_ins;
-};
-
-struct chk_rank_bundle {
-	d_rank_t		 crb_rank;
-	uint32_t		 crb_phase;
-	struct chk_instance	*crb_ins;
-};
-
-static int
-chk_rank_hkey_size(void)
-{
-	return sizeof(d_rank_t);
-}
-
-static void
-chk_rank_hkey_gen(struct btr_instance *tins, d_iov_t *key_iov, void *hkey)
-{
-	D_ASSERT(key_iov->iov_len == sizeof(d_rank_t));
-
-	memcpy(hkey, key_iov->iov_buf, key_iov->iov_len);
-}
-
-static int
-chk_rank_alloc(struct btr_instance *tins, d_iov_t *key_iov, d_iov_t *val_iov,
-	       struct btr_record *rec, d_iov_t *val_out)
-{
-	struct chk_rank_bundle	*crb = val_iov->iov_buf;
-	struct chk_rank_rec	*crr;
-	int			 rc = 0;
-
-	D_ASSERT(crb != NULL);
-
-	D_ALLOC_PTR(crr);
-	if (crr == NULL)
-		D_GOTO(out, rc = -DER_NOMEM);
-
-	crr->crr_rank = crb->crb_rank;
-	crr->crr_phase = crb->crb_phase;
-	crr->crr_ins = crb->crb_ins;
-
-	rec->rec_off = umem_ptr2off(&tins->ti_umm, crr);
-	d_list_add_tail(&crr->crr_link, &crb->crb_ins->ci_rank_list);
-
-out:
-	return rc;
-}
-
-static int
-chk_rank_free(struct btr_instance *tins, struct btr_record *rec, void *args)
-{
-	d_iov_t			*val_iov = args;
-	struct chk_rank_rec	*crr;
-
-	crr = (struct chk_rank_rec *)umem_off2ptr(&tins->ti_umm, rec->rec_off);
-	rec->rec_off = UMOFF_NULL;
-	d_list_del_init(&crr->crr_link);
-
-	if (val_iov != NULL)
-		d_iov_set(val_iov, crr, sizeof(*crr));
-	else
-		D_FREE(crr);
-
-	return 0;
-}
-
-static int
-chk_rank_fetch(struct btr_instance *tins, struct btr_record *rec,
-	       d_iov_t *key_iov, d_iov_t *val_iov)
-{
-	struct chk_rank_rec	*crr;
-
-	D_ASSERT(val_iov != NULL);
-
-	crr = umem_off2ptr(&tins->ti_umm, rec->rec_off);
-	d_iov_set(val_iov, crr, sizeof(*crr));
-
-	return 0;
-}
-
-static int
-chk_rank_update(struct btr_instance *tins, struct btr_record *rec,
-		d_iov_t *key, d_iov_t *val, d_iov_t *val_out)
-{
-	struct chk_rank_bundle  *crb = val->iov_buf;
-	struct chk_rank_rec	*crr;
-
-	crr = (struct chk_rank_rec *)umem_off2ptr(&tins->ti_umm, rec->rec_off);
-	crr->crr_phase = crb->crb_phase;
-
-	return 0;
-}
-
-btr_ops_t chk_rank_ops = {
-	.to_hkey_size	= chk_rank_hkey_size,
-	.to_hkey_gen	= chk_rank_hkey_gen,
-	.to_rec_alloc	= chk_rank_alloc,
-	.to_rec_free	= chk_rank_free,
-	.to_rec_fetch	= chk_rank_fetch,
-	.to_rec_update  = chk_rank_update,
-};
-
 bool
 chk_is_on_leader(uint64_t gen, d_rank_t leader, bool known_leader)
 {
@@ -165,22 +58,6 @@ chk_leader_get_iv_ns(void)
 		ds_iv_ns_get(ns);
 
 	return ns;
-}
-
-static int
-chk_rank_del(struct chk_instance *ins, d_rank_t rank)
-{
-	d_iov_t riov;
-	d_iov_t kiov;
-	int     rc;
-
-	d_iov_set(&riov, NULL, 0);
-	d_iov_set(&kiov, &rank, sizeof(rank));
-	rc = dbtree_delete(ins->ci_rank_hdl, BTR_PROBE_EQ, &kiov, &riov);
-	if (rc == -DER_NONEXIST || rc == -DER_NO_HDL)
-		rc = 0;
-
-	return rc;
 }
 
 static inline void
@@ -2131,7 +2008,7 @@ chk_leader_mark_rank_dead(struct chk_instance *ins, struct chk_dead_rank *cdr)
 	if (rc != 0)
 		goto out;
 
-	rc = chk_rank_del(ins, cdr->cdr_rank);
+	rc = chk_rank_del(ins->ci_rank_hdl, cdr->cdr_rank, NULL);
 	if (rc != 0)
 		goto out;
 
@@ -2565,7 +2442,7 @@ init:
 		 * is not 'DONE'. If it is DONE, it will be refreshed via chk_leader_start_post().
 		 */
 		rbund.crb_phase = cbk->cb_phase;
-		rbund.crb_ins = ins;
+		rbund.crb_list  = &ins->ci_rank_list;
 
 		d_iov_set(&riov, &rbund, sizeof(rbund));
 		d_iov_set(&kiov, &ins->ci_ranks->rl_ranks[i], sizeof(d_rank_t));
@@ -2827,7 +2704,7 @@ chk_leader_start_cb(struct chk_co_rpc_cb_args *cb_args)
 
 	/* The engine has completed the check, remove it from the rank list. */
 	if (cb_args->cb_result > 0) {
-		rc = chk_rank_del(ins, cb_args->cb_rank);
+		rc = chk_rank_del(ins->ci_rank_hdl, cb_args->cb_rank, NULL);
 		goto out;
 	}
 
@@ -3061,7 +2938,7 @@ chk_leader_stop_cb(struct chk_co_rpc_cb_args *cb_args)
 		ins->ci_pool_stopped = 1;
 
 	/* The engine has stop on the rank, remove it from the rank list. */
-	rc = chk_rank_del(ins, cb_args->cb_rank);
+	rc = chk_rank_del(ins->ci_rank_hdl, cb_args->cb_rank, NULL);
 	if (rc != 0)
 		D_ERROR(DF_LEADER" failed to handle stop CB with rank %u: "DF_RC"\n",
 			DP_LEADER(ins), cb_args->cb_rank, DP_RC(rc));
@@ -3535,9 +3412,9 @@ chk_leader_notify(struct chk_iv *iv)
 		if (unlikely(iv->ci_phase < cbk->cb_phase)) {
 			rc = -DER_NOTAPPLICABLE;
 		} else if (iv->ci_phase != cbk->cb_phase) {
-			rbund.crb_rank = iv->ci_rank;
+			rbund.crb_rank  = iv->ci_rank;
 			rbund.crb_phase = iv->ci_phase;
-			rbund.crb_ins = ins;
+			rbund.crb_list  = &ins->ci_rank_list;
 
 			d_iov_set(&riov, &rbund, sizeof(rbund));
 			d_iov_set(&kiov, &iv->ci_rank, sizeof(iv->ci_rank));
@@ -3553,11 +3430,11 @@ chk_leader_notify(struct chk_iv *iv)
 			     iv->ci_phase != CHK__CHECK_SCAN_PHASE__CSP_DONE))
 			rc = -DER_INVAL;
 		else
-			rc = chk_rank_del(ins, iv->ci_rank);
+			rc = chk_rank_del(ins->ci_rank_hdl, iv->ci_rank, NULL);
 		break;
 	case CHK__CHECK_INST_STATUS__CIS_FAILED:
 		chk_ins_set_fail(ins, iv->ci_phase);
-		rc = chk_rank_del(ins, iv->ci_rank);
+		rc = chk_rank_del(ins->ci_rank_hdl, iv->ci_rank, NULL);
 		if (rc != 0 || !(prop->cp_flags & CHK__CHECK_FLAG__CF_FAILOUT))
 			D_GOTO(out, rc = (rc == -DER_NONEXIST || rc == -DER_NO_HDL ? 0 : rc));
 

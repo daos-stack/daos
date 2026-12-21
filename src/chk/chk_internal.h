@@ -634,6 +634,13 @@ struct chk_pool_rec {
 	ABT_mutex		 cpr_mutex;
 	ABT_cond		 cpr_cond;
 	uint32_t                 cpr_query_status;
+	uint32_t                 cpr_act_rank_cnt;
+	uint32_t                 cpr_dtx_resync_cnt;
+	uint32_t                 cpr_dtx_cleanup_cnt;
+	uint32_t                 cpr_data_verify_cnt;
+	struct btr_root          cpr_rank_btr;
+	daos_handle_t            cpr_rank_hdl;
+	d_list_t                 cpr_rank_list;
 };
 
 struct chk_pending_rec {
@@ -652,6 +659,35 @@ struct chk_pending_rec {
 	uint32_t  cpr_options[CHK_INTERACT_OPTION_MAX];
 	ABT_mutex cpr_mutex;
 	ABT_cond  cpr_cond;
+};
+
+struct chk_rank_rec {
+	/* Link into chk_instance::ci_rank_list or chk_pool_rec::cpr_rank_list. */
+	d_list_t crr_link;
+	d_rank_t crr_rank;
+	uint32_t crr_phase;
+	int      crr_dtx_resync_result;
+	int      crr_dtx_cleanup_result;
+	int      crr_data_verify_result;
+	bool     crr_dtx_resync_done;
+	bool     crr_dtx_cleanup_done;
+	bool     crr_data_verify_done;
+};
+
+enum chk_rank_bundle_flags {
+	CRBF_NONE        = 0,
+	CRBF_DTX_RESYNC  = 1,
+	CRBF_DTX_CLEANUP = 2,
+	CRBF_DATA_VERIFY = 3,
+};
+
+struct chk_rank_bundle {
+	d_rank_t  crb_rank;
+	uint32_t  crb_phase;
+	int       crb_result;
+	uint32_t  crb_flag;
+	uint32_t *crb_cnt;
+	d_list_t *crb_list;
 };
 
 struct chk_report_unit {
@@ -710,6 +746,8 @@ extern btr_ops_t		chk_cont_ops;
 void chk_ranks_dump(uint32_t rank_nr, d_rank_t *ranks);
 
 void chk_pools_dump(d_list_t *head, int pool_nr, uuid_t pools[]);
+
+void chk_pool_put(struct chk_pool_rec *cpr);
 
 void  chk_pool_remove_nowait(struct chk_pool_rec *cpr);
 
@@ -963,6 +1001,28 @@ chk_remove_rank_from_list(d_rank_list_t *rlist, d_rank_t rank)
 	return found;
 }
 
+static inline int
+chk_rank_del(daos_handle_t toh, d_rank_t rank, struct chk_rank_rec **crrp)
+{
+	d_iov_t riov;
+	d_iov_t kiov;
+	int     rc;
+
+	if (crrp != NULL) {
+		*crrp = NULL;
+		d_iov_set(&riov, NULL, 0);
+	}
+
+	d_iov_set(&kiov, &rank, sizeof(rank));
+	rc = dbtree_delete(toh, BTR_PROBE_EQ, &kiov, crrp != NULL ? &riov : NULL);
+	if (rc == -DER_NONEXIST || rc == -DER_NO_HDL)
+		rc = 0;
+	else if (rc == 0 && crrp != NULL)
+		*crrp = riov.iov_buf;
+
+	return rc;
+}
+
 static inline void
 chk_destroy_tree(daos_handle_t *toh, struct btr_root *root)
 {
@@ -1035,54 +1095,6 @@ chk_pool_get(struct chk_pool_rec *cpr)
 
 	D_DEBUG(DB_TRACE, "Get ref on pool rec %p for "DF_UUIDF", ref %d\n",
 		cpr, DP_UUID(cpr->cpr_uuid), cpr->cpr_refs);
-}
-
-static inline void
-chk_pool_put(struct chk_pool_rec *cpr)
-{
-	struct chk_pool_shard	*cps;
-	int			 i;
-
-	/* NOTE: Before being destroyed, keep it in the list. */
-	D_ASSERT(!d_list_empty(&cpr->cpr_link));
-
-	D_DEBUG(DB_TRACE, "Pet ref on pool rec %p for "DF_UUIDF", ref %d\n",
-		cpr, DP_UUID(cpr->cpr_uuid), cpr->cpr_refs);
-
-	if (--(cpr->cpr_refs) == 0) {
-		d_list_del(&cpr->cpr_link);
-		D_ASSERT(cpr->cpr_thread == ABT_THREAD_NULL);
-		D_ASSERT(d_list_empty(&cpr->cpr_pending_list));
-		D_ASSERT(d_list_empty(&cpr->cpr_shutdown_link));
-		D_ASSERT(d_list_empty(&cpr->cpr_ult_list));
-
-		while ((cps = d_list_pop_entry(&cpr->cpr_shard_list, struct chk_pool_shard,
-					       cps_link)) != NULL) {
-			if (cps->cps_free_cb != NULL)
-				cps->cps_free_cb(cps->cps_data);
-			else
-				D_FREE(cps->cps_data);
-			D_FREE(cps);
-		}
-		D_FREE(cpr->cpr_clues.pcs_array);
-
-		if (cpr->cpr_mutex != ABT_MUTEX_NULL)
-			ABT_mutex_free(&cpr->cpr_mutex);
-		if (cpr->cpr_cond != ABT_COND_NULL)
-			ABT_cond_free(&cpr->cpr_cond);
-
-		if (!cpr->cpr_ins->ci_is_leader && cpr->cpr_mbs != NULL) {
-			for (i = 0; i < cpr->cpr_shard_nr; i++)
-				D_FREE(cpr->cpr_mbs[i].cpm_tgt_status);
-		}
-
-		D_DEBUG(DB_TRACE, "Destroy pool rec %p for "DF_UUIDF"\n",
-			cpr, DP_UUID(cpr->cpr_uuid));
-
-		D_FREE(cpr->cpr_mbs);
-		D_FREE(cpr->cpr_label);
-		D_FREE(cpr);
-	}
 }
 
 static inline void

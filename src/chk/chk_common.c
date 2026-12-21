@@ -110,6 +110,9 @@ chk_pool_alloc(struct btr_instance *tins, d_iov_t *key_iov, d_iov_t *val_iov,
 			(*cpb->cpb_shard_nr)++;
 	}
 
+	cpr->cpr_rank_hdl = DAOS_HDL_INVAL;
+	D_INIT_LIST_HEAD(&cpr->cpr_rank_list);
+
 	d_iov_set(val_out, cpr, sizeof(*cpr));
 
 out:
@@ -358,6 +361,137 @@ btr_ops_t chk_pending_ops = {
 	.to_rec_update  = chk_pending_update,
 };
 
+static int
+chk_rank_hkey_size(void)
+{
+	return sizeof(d_rank_t);
+}
+
+static void
+chk_rank_hkey_gen(struct btr_instance *tins, d_iov_t *key_iov, void *hkey)
+{
+	D_ASSERT(key_iov->iov_len == sizeof(d_rank_t));
+
+	memcpy(hkey, key_iov->iov_buf, key_iov->iov_len);
+}
+
+static void
+chk_rank_set_done(struct chk_rank_rec *crr, struct chk_rank_bundle *crb)
+{
+	bool *done;
+	int  *result;
+
+	switch (crb->crb_flag) {
+	case CRBF_DTX_RESYNC:
+		done   = &crr->crr_dtx_resync_done;
+		result = &crr->crr_dtx_resync_result;
+		break;
+	case CRBF_DTX_CLEANUP:
+		done   = &crr->crr_dtx_cleanup_done;
+		result = &crr->crr_dtx_cleanup_result;
+		break;
+	case CRBF_DATA_VERIFY:
+		done   = &crr->crr_data_verify_done;
+		result = &crr->crr_data_verify_result;
+		break;
+	default:
+		return;
+	}
+
+	if (!*done) {
+		D_ASSERT(crb->crb_cnt != NULL);
+
+		*done   = true;
+		*result = crb->crb_result;
+		(*crb->crb_cnt)++;
+	}
+}
+
+static int
+chk_rank_alloc(struct btr_instance *tins, d_iov_t *key_iov, d_iov_t *val_iov,
+	       struct btr_record *rec, d_iov_t *val_out)
+{
+	struct chk_rank_rec    *crr;
+	struct chk_rank_bundle *crb = val_iov->iov_buf;
+	int                     rc  = 0;
+
+	D_ASSERT(crb != NULL);
+
+	D_ALLOC_PTR(crr);
+	if (crr == NULL) {
+		rc = -DER_NOMEM;
+	} else {
+		crr->crr_rank  = crb->crb_rank;
+		crr->crr_phase = crb->crb_phase;
+
+		chk_rank_set_done(crr, crb);
+
+		rec->rec_off = umem_ptr2off(&tins->ti_umm, crr);
+		d_list_add_tail(&crr->crr_link, crb->crb_list);
+	}
+
+	return rc;
+}
+
+static int
+chk_rank_free(struct btr_instance *tins, struct btr_record *rec, void *args)
+{
+	d_iov_t             *val_iov = args;
+	struct chk_rank_rec *crr;
+
+	crr = (struct chk_rank_rec *)umem_off2ptr(&tins->ti_umm, rec->rec_off);
+
+	rec->rec_off = UMOFF_NULL;
+	d_list_del_init(&crr->crr_link);
+
+	if (val_iov != NULL)
+		d_iov_set(val_iov, crr, sizeof(*crr));
+	else
+		D_FREE(crr);
+
+	return 0;
+}
+
+static int
+chk_rank_fetch(struct btr_instance *tins, struct btr_record *rec, d_iov_t *key_iov,
+	       d_iov_t *val_iov)
+{
+	struct chk_rank_rec *crr;
+
+	D_ASSERT(val_iov != NULL);
+
+	crr = umem_off2ptr(&tins->ti_umm, rec->rec_off);
+	d_iov_set(val_iov, crr, sizeof(*crr));
+
+	return 0;
+}
+
+static int
+chk_rank_update(struct btr_instance *tins, struct btr_record *rec, d_iov_t *key, d_iov_t *val,
+		d_iov_t *val_out)
+{
+	struct chk_rank_bundle *crb = val->iov_buf;
+	struct chk_rank_rec    *crr;
+
+	crr = (struct chk_rank_rec *)umem_off2ptr(&tins->ti_umm, rec->rec_off);
+
+	if (crr->crr_phase < crb->crb_phase)
+		crr->crr_phase = crb->crb_phase;
+
+	chk_rank_set_done(crr, crb);
+
+	return 0;
+}
+
+btr_ops_t chk_rank_ops = {
+    .to_hkey_size  = chk_rank_hkey_size,
+    .to_hkey_gen   = chk_rank_hkey_gen,
+    .to_rec_alloc  = chk_rank_alloc,
+    .to_rec_free   = chk_rank_free,
+    .to_rec_fetch  = chk_rank_fetch,
+    .to_rec_update = chk_rank_update,
+};
+
 void
 chk_ranks_dump(uint32_t rank_nr, d_rank_t *ranks)
 {
@@ -410,6 +544,57 @@ chk_pools_dump(d_list_t *head, int pool_nr, uuid_t pools[])
 		} while (i < pool_nr);
 	} else {
 		D_INFO("Pools List: all\n");
+	}
+}
+
+void
+chk_pool_put(struct chk_pool_rec *cpr)
+{
+	struct chk_pool_shard *cps;
+	int                    i;
+
+	/* NOTE: Before being destroyed, keep it in the list. */
+	D_ASSERT(!d_list_empty(&cpr->cpr_link));
+
+	D_DEBUG(DB_TRACE, "Put ref on pool rec %p for " DF_UUIDF ", ref %d\n", cpr,
+		DP_UUID(cpr->cpr_uuid), cpr->cpr_refs);
+
+	if (--(cpr->cpr_refs) == 0) {
+		d_list_del(&cpr->cpr_link);
+		D_ASSERT(cpr->cpr_thread == ABT_THREAD_NULL);
+		D_ASSERT(d_list_empty(&cpr->cpr_pending_list));
+		D_ASSERT(d_list_empty(&cpr->cpr_shutdown_link));
+		D_ASSERT(d_list_empty(&cpr->cpr_ult_list));
+
+		while ((cps = d_list_pop_entry(&cpr->cpr_shard_list, struct chk_pool_shard,
+					       cps_link)) != NULL) {
+			if (cps->cps_free_cb != NULL)
+				cps->cps_free_cb(cps->cps_data);
+			else
+				D_FREE(cps->cps_data);
+			D_FREE(cps);
+		}
+		D_FREE(cpr->cpr_clues.pcs_array);
+
+		chk_destroy_tree(&cpr->cpr_rank_hdl, &cpr->cpr_rank_btr);
+		D_ASSERT(d_list_empty(&cpr->cpr_rank_list));
+
+		if (cpr->cpr_mutex != ABT_MUTEX_NULL)
+			ABT_mutex_free(&cpr->cpr_mutex);
+		if (cpr->cpr_cond != ABT_COND_NULL)
+			ABT_cond_free(&cpr->cpr_cond);
+
+		if (!cpr->cpr_ins->ci_is_leader && cpr->cpr_mbs != NULL) {
+			for (i = 0; i < cpr->cpr_shard_nr; i++)
+				D_FREE(cpr->cpr_mbs[i].cpm_tgt_status);
+		}
+
+		D_DEBUG(DB_TRACE, "Destroy pool rec %p for " DF_UUIDF "\n", cpr,
+			DP_UUID(cpr->cpr_uuid));
+
+		D_FREE(cpr->cpr_mbs);
+		D_FREE(cpr->cpr_label);
+		D_FREE(cpr);
 	}
 }
 

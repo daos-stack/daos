@@ -1968,6 +1968,58 @@ chk_engine_wait_ults(struct chk_pool_rec *cpr)
 	return rc;
 }
 
+static int
+chk_engine_prep_ranks(struct chk_pool_rec *cpr, struct pool_map *map)
+{
+	struct chk_instance   *ins   = cpr->cpr_ins;
+	d_rank_list_t          ranks = {0};
+	struct chk_rank_bundle crb   = {0};
+	struct umem_attr       uma   = {0};
+	d_iov_t                kiov;
+	d_iov_t                riov;
+	uint32_t               cnt;
+	int                    rc;
+	int                    i;
+
+	D_ASSERT(map != NULL);
+
+	rc = map_ranks_init(map, PO_COMP_ST_UP | PO_COMP_ST_UPIN | PO_COMP_ST_DRAIN, &ranks);
+	if (rc != 0 || unlikely(ranks.rl_nr == 0))
+		goto out;
+
+	uma.uma_id = UMEM_CLASS_VMEM;
+	rc         = dbtree_create_inplace(DBTREE_CLASS_CHK_RANK, 0, CHK_BTREE_ORDER, &uma,
+					   &cpr->cpr_rank_btr, &cpr->cpr_rank_hdl);
+	if (rc != 0)
+		goto out;
+
+	d_iov_set(&riov, &crb, sizeof(crb));
+	crb.crb_phase = cpr->cpr_bk.cb_phase;
+	crb.crb_list  = &cpr->cpr_rank_list;
+
+	for (i = 0, cnt = 0; i < ranks.rl_nr; i++) {
+		if (ins->ci_ranks != NULL && !d_rank_in_rank_list(ins->ci_ranks, ranks.rl_ranks[i]))
+			continue;
+
+		crb.crb_rank = ranks.rl_ranks[i];
+		d_iov_set(&kiov, &crb.crb_rank, sizeof(d_rank_t));
+
+		rc = dbtree_upsert(cpr->cpr_rank_hdl, BTR_PROBE_EQ, DAOS_INTENT_UPDATE, &kiov,
+				   &riov, NULL);
+		if (rc != 0)
+			goto out;
+
+		cnt++;
+	}
+
+	cpr->cpr_act_rank_cnt = cnt;
+
+out:
+	map_ranks_fini(&ranks);
+
+	return rc;
+}
+
 static void
 chk_engine_pool_ult(void *args)
 {
@@ -2031,7 +2083,7 @@ chk_engine_pool_ult(void *args)
 	/* Wait for the ULTs that handle orphan, dangling and unknown pool map components. */
 	rc = chk_engine_wait_ults(cpr);
 	if (rc != 0)
-		goto out;
+		goto nowait;
 
 	if (cpr->cpr_map_refreshed) {
 		/*
@@ -2074,6 +2126,9 @@ chk_engine_pool_ult(void *args)
 		goto out;
 
 cont:
+	if (cbk->cb_phase > CHK__CHECK_SCAN_PHASE__CSP_CONT_CLEANUP)
+		goto dtx;
+
 	if (cbk->cb_phase < CHK__CHECK_SCAN_PHASE__CSP_CONT_LIST) {
 		cbk->cb_phase = CHK__CHECK_SCAN_PHASE__CSP_CONT_LIST;
 		chk_engine_pool_notify(cpr);
@@ -2083,9 +2138,6 @@ cont:
 		if (rc != 0 || cpr->cpr_stop)
 			goto out;
 	}
-
-	if (unlikely(cbk->cb_phase > CHK__CHECK_SCAN_PHASE__CSP_CONT_CLEANUP))
-		goto out;
 
 	rc = chk_engine_cont_list_init(cpr->cpr_uuid, &aggregator);
 	if (rc != 0)
@@ -2111,11 +2163,35 @@ cont:
 	if (rc == 0 && !cpr->cpr_immutable)
 		rc = ds_pool_svc_schedule_reconf(svc);
 
+	rc1 = chk_engine_wait_ults(cpr);
+	if (rc == 0)
+		rc = rc1;
+
+	if (rc != 0 || cpr->cpr_stop)
+		goto nowait;
+
+dtx:
+	if (cbk->cb_phase > CHK__CHECK_SCAN_PHASE__CSP_DTX_RESYNC)
+		goto out;
+
+	if (map == NULL) {
+		rc = ds_pool_svc_load_map(svc, &map);
+		if (rc != 0)
+			goto nowait;
+	}
+
+	rc = chk_engine_prep_ranks(cpr, map);
+	if (rc != 0 || cpr->cpr_stop)
+		goto nowait;
+
+	/* NOTE: more handle for DTX resync, cleanup, data verification. */
+
 out:
 	rc1 = chk_engine_wait_ults(cpr);
 	if (rc == 0)
 		rc = rc1;
 
+nowait:
 	chk_engine_cont_list_fini(&aggregator);
 	if (map != NULL)
 		pool_map_decref(map);
@@ -2964,11 +3040,51 @@ chk_engine_mark_rank_dead(uint64_t gen, d_rank_t rank, uint32_t version)
 	 */
 
 out:
-	if (rc != -DER_NOTAPPLICABLE)
+	if (rc != -DER_NOTAPPLICABLE) {
+		struct chk_pool_rec *cpr;
+		struct chk_rank_rec *crr;
+		int                  rc1;
+
+		d_list_for_each_entry(cpr, &ins->ci_pool_list, cpr_link) {
+			rc1 = chk_rank_del(cpr->cpr_rank_hdl, rank, &crr);
+			if (rc1 != 0) {
+				D_ERROR(DF_ENGINE " on rank %u failed to remove dead rank %u for "
+						  "pool " DF_UUID ": " DF_RC "\n",
+					DP_ENGINE(ins), dss_self_rank(), rank,
+					DP_UUID(cpr->cpr_uuid), DP_RC(rc1));
+				if (rc == 0)
+					rc = rc1;
+				/* Go ahead to handle the other pools. */
+				continue;
+			}
+
+			if (crr == NULL)
+				continue;
+
+			D_ASSERT(cpr->cpr_act_rank_cnt > 0);
+			cpr->cpr_act_rank_cnt--;
+
+			if (crr->crr_dtx_resync_done) {
+				D_ASSERT(cpr->cpr_dtx_resync_cnt > 0);
+				cpr->cpr_dtx_resync_cnt--;
+			}
+			if (crr->crr_dtx_cleanup_done) {
+				D_ASSERT(cpr->cpr_dtx_cleanup_cnt > 0);
+				cpr->cpr_dtx_cleanup_cnt--;
+			}
+			if (crr->crr_data_verify_done) {
+				D_ASSERT(cpr->cpr_data_verify_cnt > 0);
+				cpr->cpr_data_verify_cnt--;
+			}
+
+			D_FREE(crr);
+		}
+
 		D_CDEBUG(rc != 0, DLOG_ERR, DLOG_INFO,
 			 DF_ENGINE" on rank %u mark rank %u as dead with gen "
 			 DF_X64", version %u: "DF_RC"\n",
 			 DP_ENGINE(ins), dss_self_rank(), rank, gen, version, DP_RC(rc));
+	}
 
 	return rc;
 }
