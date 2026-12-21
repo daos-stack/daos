@@ -372,7 +372,6 @@ ktr_node_alloc(struct btr_instance *tins, int size)
 static int
 ktr_df_rec_check(struct btr_instance *tins, struct btr_record *rec, struct checker *ck)
 {
-	d_iov_t               key_iov;
 	d_iov_t               val_iov;
 	struct vos_rec_bundle rbund;
 	d_iov_t               key  = {0};
@@ -391,7 +390,9 @@ ktr_df_rec_check(struct btr_instance *tins, struct btr_record *rec, struct check
 	checker_print_indent_inc(ck);
 
 	CK_PRINTF(ck, "Record fetch (off=%#lx)... ", rec->rec_off);
-	rc = tins->ti_ops->to_rec_fetch(tins, rec, &key_iov, &val_iov);
+	/** A NULL key IOV is required to prevent the fetch from reading the object for the key
+	 * before it is validated. */
+	rc = tins->ti_ops->to_rec_fetch(tins, rec, NULL, &val_iov);
 	if (rc == DER_SUCCESS && rbund.rb_krec == NULL) {
 		CK_APPENDFL_ERR(ck, "Invalid record: buffer is NULL\n");
 		return -DER_IO_INVAL;
