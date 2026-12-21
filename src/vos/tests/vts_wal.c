@@ -655,6 +655,112 @@ setup_mb_io(void **state)
 	return rc;
 }
 
+struct wal_iter_aggregation_test {
+	struct io_test_args *wit_arg;
+	daos_unit_oid_t     wit_oid;
+	unsigned int        wit_seen_dkeys;
+	bool                wit_aggregation_triggered;
+};
+
+static bool
+wal_iter_key_matches(const daos_key_t *key, const char *expected)
+{
+	size_t expected_len = strlen(expected);
+
+	return key->iov_len == expected_len &&
+	       memcmp(key->iov_buf, expected, expected_len) == 0;
+}
+
+static int
+wal_iter_aggregate_active_dkey(daos_handle_t ih, vos_iter_entry_t *entry,
+			       vos_iter_type_t type, vos_iter_param_t *param,
+			       void *arg, unsigned int *acts)
+{
+	struct wal_iter_aggregation_test *test = arg;
+	struct vos_obj_iter *obj_iter;
+	daos_epoch_range_t agg_epr = {.epr_lo = 0, .epr_hi = 3};
+
+	(void)acts;
+	if (type == VOS_ITER_DKEY) {
+		if (wal_iter_key_matches(&entry->ie_key, "dkey_0_0")) {
+			assert_int_equal(test->wit_seen_dkeys, 0);
+			test->wit_seen_dkeys |= 1;
+		} else if (wal_iter_key_matches(&entry->ie_key, "dkey_0_1")) {
+			assert_int_equal(test->wit_seen_dkeys, 1);
+			test->wit_seen_dkeys |= 2;
+		} else if (wal_iter_key_matches(&entry->ie_key, "dkey_0_2")) {
+			assert_int_equal(test->wit_seen_dkeys, 3);
+			test->wit_seen_dkeys |= 4;
+		} else {
+			fail_msg("Unexpected dkey in MD-on-SSD iteration");
+		}
+		return 0;
+	}
+
+	if (type != VOS_ITER_AKEY || test->wit_aggregation_triggered)
+		return 0;
+
+	assert_int_equal(test->wit_seen_dkeys, 1);
+	assert_true(wal_iter_key_matches(&param->ip_dkey, "dkey_0_0"));
+	obj_iter = vos_iter2oiter(vos_hdl2iter(ih));
+	assert_non_null(obj_iter->it_obj);
+	assert_success(vos_obj_punch(test->wit_arg->ctx.tc_co_hdl, test->wit_oid, 2, 0, 0,
+				     &param->ip_dkey, 0, NULL, NULL));
+	assert_success(vos_aggregate(test->wit_arg->ctx.tc_co_hdl, &agg_epr, NULL, NULL,
+				     VOS_AGG_FL_FORCE_SCAN | VOS_AGG_FL_FORCE_MERGE));
+	while (!vos_gc_pool_idle(test->wit_arg->ctx.tc_po_hdl))
+		assert_success(vos_gc_pool(test->wit_arg->ctx.tc_po_hdl, -1, NULL, NULL));
+	assert_success(vos_obj_evict_by_oid(vos_hdl2cont(test->wit_arg->ctx.tc_co_hdl),
+					    test->wit_oid));
+	assert_true(vos_obj_is_evicted(obj_iter->it_obj));
+	test->wit_aggregation_triggered = true;
+	return 0;
+}
+
+static void
+wal_iter_resumes_after_md_aggregation(void **state)
+{
+	struct io_test_args *arg = *state;
+	struct wal_iter_aggregation_test test = {.wit_arg = arg};
+	vos_iter_param_t param = {0};
+	struct vos_iter_anchors anchors = {0};
+	char data[] = "wal iterator";
+	char akey_buf[] = "akey";
+	char dkey_buf[3][16] = {"dkey_0_0", "dkey_0_1", "dkey_0_2"};
+	d_iov_t value_iov;
+	d_sg_list_t sgl = {.sg_nr = 1, .sg_iovs = &value_iov};
+	daos_iod_t iod = {.iod_type = DAOS_IOD_SINGLE, .iod_size = sizeof(data), .iod_nr = 1};
+	daos_key_t akey;
+	unsigned int iter_calls = 0;
+	int index;
+
+	arg->otype = 0;
+	test.wit_oid = gen_oid(arg->otype);
+	arg->oid = test.wit_oid;
+	iod.iod_name = (daos_key_t){0};
+	d_iov_set(&akey, akey_buf, strlen(akey_buf));
+	iod.iod_name = akey;
+	d_iov_set(&value_iov, data, sizeof(data));
+	for (index = 0; index < 3; index++) {
+		daos_key_t dkey;
+
+		d_iov_set(&dkey, dkey_buf[index], strlen(dkey_buf[index]));
+		assert_success(io_test_obj_update(arg, 1, 0, &dkey, &iod, &sgl, NULL, true));
+	}
+
+	param.ip_hdl = arg->ctx.tc_co_hdl;
+	param.ip_oid = test.wit_oid;
+	param.ip_epr = (daos_epoch_range_t){.epr_lo = 0, .epr_hi = 3};
+	param.ip_epc_expr = VOS_IT_EPC_RE;
+	param.ip_flags = VOS_IT_RECX_VISIBLE;
+	while (test.wit_seen_dkeys != 7) {
+		assert_true(++iter_calls <= 4);
+		assert_success(vos_iterate(&param, VOS_ITER_DKEY, true, &anchors,
+					   wal_iter_aggregate_active_dkey, NULL, &test, NULL));
+	}
+	assert_true(test.wit_aggregation_triggered);
+}
+
 #define MDTEST_VOS_SIZE_V2       (1ul * 1024 * 1024 * 1024)
 #define MDTEST_META_BLOB_SIZE_V2 (2ul * 1024 * 1024 * 1024)
 #define MDTEST_DATA_BLOB_SIZE_V2 MDTEST_META_BLOB_SIZE_V2
@@ -3097,6 +3203,8 @@ static const struct CMUnitTest wal_io_int_tests[] = {
 };
 
 static const struct CMUnitTest wal_MB_tests[] = {
+	{"WAL44: MD-on-SSD DKEY iteration resumes after aggregation eviction",
+	wal_iter_resumes_after_md_aggregation, setup_mb_io, teardown_mb_io},
     {"WAL30: UMEM MB Basic Test", wal_mb_tests, setup_mb_io, teardown_mb_io},
     {"WAL31: UMEM MB EMB selection based on utilization Test", wal_mb_utilization_tests,
      setup_mb_io, teardown_mb_io},
