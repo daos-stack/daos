@@ -19,9 +19,9 @@ a different test suite for each of the following layers:
   correct.
 - The WAL tests check the WAL inspection of a VOS target: its meta and WAL
   blobs are opened without opening its pool, so that the WAL is not replayed.
-  On a MD-on-SSD pool they open and close a real WAL session and check that a
-  WAL header with a valid checksum but an inconsistent content is refused with
-  an error. On a PMEM pool, which has no WAL, they check that the open is
+  On a MD-on-SSD pool they open and close a real WAL session, read its header
+  and check that a WAL header with a valid checksum but an inconsistent content
+  is refused. On a PMEM pool, which has no WAL, they check that the open is
   refused. The tests specific to one kind of pool are skipped on the other
   kind: the `ddb_md_on_ssd` utest suite (utils/utest.yaml) runs the MD-on-SSD
   ones on an AIO bdev. Each WAL test group runs in its own process, as SPDK
