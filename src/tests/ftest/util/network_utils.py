@@ -264,7 +264,6 @@ def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose
         dict: a dictionary of interface keys with a dictionary value of a comma-separated string of
             providers key with a NodeSet value where the providers where detected.
     """
-    # pylint: disable=too-many-nested-blocks
     command = "hg_info"
     if hg_info_args:
         command += f" {hg_info_args}"
@@ -290,22 +289,12 @@ def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose
                     device = device.split(":")[0]
                 if filter_device and device not in filter_device:
                     continue
-                _class_protocols = []
-                if "_" in protocol:
-                    _protocol = protocol.split("_")
-                    if _protocol[0] in ("dc", "rc", "ud") and _protocol[1] in ("mlx5",):
-                        # Add ucx synonyms, e.g. convert ud_mlx5 => ud_mlx5, ud_x, ud
-                        for synonym in (f"{protocol}", f"{_protocol[0]}_x", f"{_protocol[0]}"):
-                            _class_protocols.append(f"{_class}+{synonym}")
-                else:
-                    _class_protocols.append(f"{_class}+{protocol}")
-
-                for provider in _class_protocols:
-                    if filter_provider and provider not in filter_provider:
-                        continue
-                    if device not in device_providers:
-                        device_providers[device] = set()
-                    device_providers[device].add(provider)
+                provider = f"{_class}+{protocol}"
+                if filter_provider and provider not in filter_provider:
+                    continue
+                if device not in device_providers:
+                    device_providers[device] = set()
+                device_providers[device].add(provider)
 
             for device, provider_set in device_providers.items():
                 if device not in providers:
@@ -357,12 +346,25 @@ def get_ucx_info(logger, hosts, supported=None, verbose=True):
                 if not transport or not device:
                     continue
 
-                # Add 'ucx+' to the provider and replace 'mlx[0-9]' with 'x'
-                transport = [
-                    "+".join(["ucx", re.sub(r"mlx[0-9]+", "x", item)]) for item in transport]
+                # Add 'ucx+' to the *_mlx5 provider
+                if transport[0].endswith("_mlx5"):
+                    transport[0] = f"ucx+{transport[0]}"
+
+                    aliases = get_hg_info(
+                        logger, hosts, filter_device=[device[0]], verbose=verbose,
+                        hg_info_args=f"-v {transport[0]}")
+                    logger.debug("Aliases for UCX device %s: %s", device[0], aliases)
+                    if device[0] in aliases:
+                        for key, node_set in aliases[device[0]].items():
+                            if node_set == data.hosts and key not in transport:
+                                transport.append(key)
 
                 # Only include supported providers if a supported list is provided
-                if supported and transport[0] not in supported:
+                if supported and not any(item in supported for item in transport):
+                    logger.debug(
+                        "Skipping transport %s for device %s as it is not in the supported list",
+                        transport, device[0]
+                    )
                     continue
 
                 if device[0] not in interface_providers:
