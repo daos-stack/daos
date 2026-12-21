@@ -1812,6 +1812,112 @@ inc_reint9(void **state)
 	}
 }
 
+/*
+ * Exclude rank \a rank, or reintegrate it (\a reint), and wait for a rebuild of the new pool
+ * map version which completed without error, not one which failed and was reverted: the
+ * layout would read right then as well. Only after a success all the targets of the rank are
+ * DOWNOUT, or UPIN again.
+ */
+static void
+ir_rank_change(test_arg_t *arg, d_rank_t rank, bool reint)
+{
+	uint32_t ver = ir_map_ver(arg);
+	int      total;
+	int      nr = 0;
+	int      k;
+
+	if (reint)
+		ir_pool_reint(arg, rank);
+	else
+		ir_pool_exclude(arg, rank);
+	ir_rebuild_wait_ok(arg, ver + 1);
+	test_rebuild_wait(&arg, 1);
+	for (k = 0; k < 120; k++) {
+		nr = reint ? ir_rank_upin(arg, rank, &total) : ir_rank_downout(arg, rank, &total);
+		if (nr == total)
+			break;
+		sleep(1);
+	}
+	assert_int_equal(nr, total);
+}
+
+/*
+ * An object which is written again after a rebuild replayed its punch.
+ *
+ * Dkey K (single values) and L (arrays), akey x = '1', a snapshot, and the objects are punched.
+ * Rank 1 is excluded and rebuilt: its spares get the objects at the snapshot and the punch.
+ * The objects are written again, x = '9' and akey y, a second snapshot, and x = '7' after it:
+ * only the head of the objects has that. Rank 2 is excluded, rebuilt and reintegrated, and
+ * rank 1 is reintegrated: those scans are also done by the spares of rank 1. Every replica
+ * has at each snapshot and at the head what the objects had there.
+ *
+ * No aggregation in this pool: the second snapshot is created while rank 1 is excluded, and an
+ * aggregation which runs on rank 1 before it has that snapshot could merge away what the
+ * snapshot holds.
+ */
+static void
+inc_reint10(void **state)
+{
+	test_arg_t      *arg = *state;
+	struct ir_objs   objs;
+	struct ir_expect exp[12];
+	daos_epoch_t     snaps[2];
+	int              nr = 0;
+	int              on_r1;
+	int              bad;
+	int              rc;
+
+	/* The reads of one replica need the fault injection of the client. */
+	FAULT_INJECTION_REQUIRED();
+	IR_ONE_CLIENT_OR_SKIP();
+	test_runnable_or_skip(arg, 6);
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "reclaim", "disabled");
+	assert_rc_equal(rc, 0);
+
+	ir_objs_select_r1(arg, &objs);
+	ir_objs_update(&objs, 'A');
+	print_message("IR: wait %d seconds for the stable epoch\n", IR_STABLE_WAIT);
+	sleep(IR_STABLE_WAIT);
+	ir_kl_update(&objs, 'x', '1');
+	rc = daos_cont_create_snap(arg->coh, &snaps[0], NULL, NULL);
+	assert_rc_equal(rc, 0);
+	ir_objs_punch(&objs);
+
+	ir_rank_change(arg, 1, false);
+	assert_int_equal(ir_objs_on_rank(&objs, 1, 1), 0);
+	ir_kl_expect(exp, &nr, snaps[0], 'x', '1');
+	ir_kl_expect(exp, &nr, 0, 'x', 0);
+	bad = ir_expect_check(&objs, exp, nr, "punched and rebuilt", &on_r1);
+	assert_int_equal(bad, 0);
+
+	ir_kl_update(&objs, 'x', '9');
+	ir_kl_update(&objs, 'y', '1');
+	rc = daos_cont_create_snap(arg->coh, &snaps[1], NULL, NULL);
+	assert_rc_equal(rc, 0);
+	ir_kl_update(&objs, 'x', '7');
+
+	nr = 0;
+	ir_kl_expect(exp, &nr, snaps[0], 'x', '1');
+	ir_kl_expect(exp, &nr, snaps[0], 'y', 0);
+	ir_kl_expect(exp, &nr, snaps[1], 'x', '9');
+	ir_kl_expect(exp, &nr, snaps[1], 'y', '1');
+	ir_kl_expect(exp, &nr, 0, 'x', '7');
+	ir_kl_expect(exp, &nr, 0, 'y', '1');
+	bad = ir_expect_check(&objs, exp, nr, "written again", &on_r1);
+	assert_int_equal(bad, 0);
+
+	/* Rank 2 does not have a replica of every object: how many it has is not asserted. */
+	ir_rank_change(arg, 2, false);
+	bad = ir_expect_check(&objs, exp, nr, "rank 2 rebuilt", &on_r1);
+	ir_rank_change(arg, 2, true);
+	bad += ir_expect_check(&objs, exp, nr, "rank 2 reintegrated", &on_r1);
+	ir_rank_change(arg, 1, true);
+	/* The reads below are from rank 1 again, not from its spares. */
+	assert_int_equal(ir_objs_on_rank(&objs, 1, 1), IR_OBJ_NR);
+	bad += ir_expect_check(&objs, exp, nr, "rank 1 reintegrated", &on_r1);
+	assert_int_equal(bad, 0);
+}
+
 static int
 ir_sub_setup(void **state)
 {
@@ -1925,6 +2031,8 @@ static const struct CMUnitTest ir_tests[] = {
 	 inc_reint8, ir_data_sub_setup, ir_data_sub_teardown},
 	{"INC_REINT9: the punch epoch which the scan reports",
 	 inc_reint9, ir_data_sub_setup, ir_data_sub_teardown},
+	{"INC_REINT10: an object written again after a rebuild replayed its punch",
+	 inc_reint10, ir_data_sub_setup, ir_data_sub_teardown},
 };
 /* clang-format on */
 
