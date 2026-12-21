@@ -1,5 +1,6 @@
 /*
  * (C) Copyright 2018-2023 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -38,6 +39,23 @@ struct d_ownership {
  *		-DER_MISC	Invalid response from agent
  */
 int dc_sec_request_creds(d_iov_t *creds);
+
+/**
+ * Request security credentials and the pool's node certificate from the agent.
+ *
+ * \param[out]	creds		Returned security credentials for current user.
+ * \param[in]	pool_uuid	Pool UUID.
+ * \param[in]	handle_uuid	Pool handle UUID the proof-of-possession is made for.
+ * \param[out]	node_cert	Returned PEM node certificate. Left empty when none is
+ *				deployed for the pool.
+ * \param[out]	pop_sig		Returned proof-of-possession signature.
+ * \param[out]	pop_payload	Returned payload the proof-of-possession signs.
+ *
+ * \return	Same as dc_sec_request_creds().
+ */
+int
+dc_sec_request_pool_creds(d_iov_t *creds, uuid_t pool_uuid, uuid_t handle_uuid, d_iov_t *node_cert,
+			  d_iov_t *pop_sig, d_iov_t *pop_payload);
 
 /**
  * Request a user's permissions for a specific pool.
