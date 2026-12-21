@@ -51,6 +51,16 @@ dw_close_mock(struct bio_meta_context *mc)
 	return mock_type(int);
 }
 
+/* Fake WAL header: only its magic is set, to a value that the tests can recognize. */
+static void
+dw_hdr_get_mock(struct bio_meta_context *mc, struct ddb_wal_hdr *hdr)
+{
+	assert_ptr_equal(mc, FAKE_WAL_MC);
+
+	memset(hdr, 0, sizeof(*hdr));
+	hdr->dwh_magic = 0x5a15a15a;
+}
+
 /*
  * ----------------------------------------------------------------
  * Setup & Teardown functions
@@ -62,6 +72,7 @@ wal_mock_setup(void **state)
 {
 	mock_dw_open_set(dw_open_mock);
 	mock_dw_close_set(dw_close_mock);
+	mock_dw_hdr_get_set(dw_hdr_get_mock);
 
 	return 0;
 }
@@ -69,6 +80,7 @@ wal_mock_setup(void **state)
 static int
 wal_mock_teardown(void **state)
 {
+	mock_dw_hdr_get_set(NULL);
 	mock_dw_close_set(NULL);
 	mock_dw_open_set(NULL);
 
@@ -457,6 +469,40 @@ wal_close_error_test(void **state)
 	assert_string_contains(fake_print_buf, exp);
 }
 
+/**
+ * ddb_run_wal_dump_hdr must fail with -DER_NO_HDL when no WAL session is open.
+ */
+static void
+wal_dump_hdr_not_open_test(void **state)
+{
+	struct ddb_ctx ctx;
+	int            rc;
+
+	wal_ctx_init(&ctx);
+
+	rc = ddb_run_wal_dump_hdr(&ctx);
+	assert_int_equal(rc, -DER_NO_HDL);
+	assert_string_contains(fake_print_buf, "No WAL session is open");
+}
+
+/**
+ * ddb_run_wal_dump_hdr prints the header of the WAL session and leaves the session open.
+ */
+static void
+wal_dump_hdr_test(void **state)
+{
+	struct ddb_ctx ctx;
+	int            rc;
+
+	wal_ctx_init(&ctx);
+	ctx.dc_wal_mc = FAKE_WAL_MC;
+
+	rc = ddb_run_wal_dump_hdr(&ctx);
+	assert_int_equal(rc, 0);
+	assert_string_contains(fake_print_buf, "Magic: 0x5a15a15a\n");
+	assert_ptr_equal(ctx.dc_wal_mc, FAKE_WAL_MC);
+}
+
 /*
  * ----------------------------------------------------------------
  * Suite registration
@@ -478,6 +524,8 @@ static const struct CMUnitTest ddb_commands_ut_cases[] = {
     TEST_WAL(wal_open_success),
     TEST_WAL(wal_open_error_mapping),
     TEST_WAL(wal_close_error),
+    TEST(wal_dump_hdr_not_open),
+    TEST_WAL(wal_dump_hdr),
 };
 
 int

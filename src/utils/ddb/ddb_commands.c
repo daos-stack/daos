@@ -2218,3 +2218,16 @@ ddb_run_wal_close(struct ddb_ctx *ctx)
 
 	return rc;
 }
+
+int
+ddb_run_wal_dump_hdr(struct ddb_ctx *ctx)
+{
+	struct ddb_wal_hdr hdr;
+
+	DDB_WAL_SHOULD_OPEN(ctx);
+
+	dw_hdr_get(ctx->dc_wal_mc, &hdr);
+	ddb_print_wal_hdr(ctx, &hdr);
+
+	return 0;
+}
