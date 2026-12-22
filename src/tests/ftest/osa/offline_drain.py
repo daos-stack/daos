@@ -96,9 +96,19 @@ class OSAOfflineDrain(OSAUtils, ServerFillUp):
                     self.delete_extra_container(self.pool)
                     self.simple_osa_reintegrate_loop(rank=rank, action="drain")
                 if (self.test_during_rebuild is True and val == 0):
+                    exclude_container = self.get_container(self.pool)
+                    reint_container = self.get_container(self.pool)
+                    exclude_container.write_objects()
+                    reint_container.write_objects()
                     # Exclude rank 3
                     self.pool.exclude([3])
                     self.pool.wait_for_rebuild_to_start()
+                    self.assertTrue(
+                        self.pool.has_rebuild_started(),
+                        "Exclude rebuild completed before container destruction")
+                    self.assertTrue(
+                        exclude_container.destroy(),
+                        "Failed to destroy container during exclude rebuild")
                 # If the pool is filled up just drain only a single rank.
                 if pool_fillup > 0 and index > 0:
                     continue
@@ -124,6 +134,13 @@ class OSAOfflineDrain(OSAUtils, ServerFillUp):
                 if (self.test_during_rebuild is True and val == 0):
                     # Reintegrate rank 3
                     output = self.pool.reintegrate("3")
+                    self.pool.wait_for_rebuild_to_start()
+                    self.assertTrue(
+                        self.pool.has_rebuild_started(),
+                        "Reintegration rebuild completed before container destruction")
+                    self.assertTrue(
+                        reint_container.destroy(),
+                        "Failed to destroy container during reintegration rebuild")
                     self.print_and_assert_on_rebuild_failure(output)
                     total_space_after_reintegration = self.pool.get_total_space(refresh=True)
                     self.assertGreater(
