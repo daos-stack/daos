@@ -43,20 +43,6 @@ updates:
     commit-message:
       prefix: "Doc-only: true \n"
 
-  - package-ecosystem: github-actions
-    target-branch: release/2.6
-    directory: /
-    schedule:
-      interval: weekly
-    groups:
-      gha-versions:
-        patterns:
-          - "*"
-    reviewers:
-      - daos-stack/actions-watchers
-    commit-message:
-      prefix: "Doc-only: true \n"
-
   - package-ecosystem: maven
     target-branch: master
     directory: /src/client/java/hadoop-daos

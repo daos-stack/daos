@@ -191,6 +191,12 @@ struct csum_dump_options {
 	daos_epoch_t epoch;
 };
 
+struct csum_check_options {
+	char        *path;
+	daos_epoch_t epoch;
+	bool         verbose;
+};
+
 struct wal_open_options {
 	bool  write_mode;
 	char *db_path;
@@ -257,6 +263,8 @@ int
 ddb_run_dtx_aggr(struct ddb_ctx *ctx, struct dtx_aggr_options *opt);
 int
 ddb_run_csum_dump(struct ddb_ctx *ctx, struct csum_dump_options *opt);
+int
+ddb_run_csum_check(struct ddb_ctx *ctx, struct csum_check_options *opt);
 bool
 ddb_wal_is_open(struct ddb_ctx *ctx);
 int

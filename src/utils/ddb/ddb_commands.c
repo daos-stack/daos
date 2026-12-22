@@ -120,8 +120,12 @@ struct ls_ctx {
 #define DF_IDX "[%d]"
 #define DP_IDX(idx) idx
 
+/*
+ * Parse and verify @path. On failure @itp keeps the parts resolved so far: the caller must call
+ * itp_free() on it whatever the result.
+ */
 static int
-init_path(struct ddb_ctx *ctx, char *path, struct dv_indexed_tree_path *itp)
+init_path_partial(struct ddb_ctx *ctx, char *path, struct dv_indexed_tree_path *itp)
 {
 	int rc;
 
@@ -135,6 +139,18 @@ init_path(struct ddb_ctx *ctx, char *path, struct dv_indexed_tree_path *itp)
 	if (!SUCCESS(rc))
 		return itp_handle_path_parse_error(ctx, rc);
 	return 0;
+}
+
+/* Parse and verify @path. On failure nothing is left allocated in @itp. */
+static int
+init_path(struct ddb_ctx *ctx, char *path, struct dv_indexed_tree_path *itp)
+{
+	int rc;
+
+	rc = init_path_partial(ctx, path, itp);
+	if (!SUCCESS(rc))
+		itp_free(itp);
+	return rc;
 }
 
 static int
@@ -406,7 +422,162 @@ print_csum_bufs(struct ddb_ctx *ctx, struct dcs_csum_info *ci)
 		for (j = 0; j < ci->cs_len; j++)
 			ddb_printf(ctx, "%02" PRIx8, csum_buf[j]);
 	}
+}
+
+/*
+ * Common code of print_csum_sv() (dump) and print_csum_check_sv() (check).
+ *
+ * Arguments:
+ * - ctx:       ddb context the output is printed to.
+ * - vtp:       path of the single value, printed above its checksum.
+ * - sv_epoch:  epoch of the single value.
+ * - cil:       checksum info list of the single value: empty when no checksum is stored.
+ * - got_csums: NULL for a plain dump. When checking, got_csums[0] is non-NULL if the checksum of
+ *              the single value failed to match, and then holds the recomputed value.
+ * - verbose:   only matters when checking (it is always true for a dump): when false, only
+ *              corrupted entries are printed -- matching entries and "no checksum stored" are
+ *              both fully suppressed (not even the path/header), so a clean check produces no
+ *              output at all.
+ */
+static int
+print_csum_sv_internal(struct ddb_ctx *ctx, struct dv_indexed_tree_path *vtp, daos_epoch_t sv_epoch,
+		       struct dcs_ci_list *cil, struct dcs_csum_info **got_csums, bool verbose)
+{
+	struct dcs_csum_info *ci;
+	struct hash_ft       *hf;
+
+	/* non-verbose check mode: only entries that are actually corrupted are printed */
+	if (got_csums != NULL && got_csums[0] == NULL && !verbose)
+		return 0;
+
+	if (cil->dcl_csum_infos_nr == 0) {
+		if (!verbose)
+			return 0;
+		ddb_print(ctx, "No checksum at ");
+		itp_print_full(ctx, vtp);
+		ddb_print(ctx, "\n");
+		return 0;
+	}
+	D_ASSERT(cil->dcl_csum_infos_nr == 1);
+
+	ci = dcs_csum_info_get(cil, 0);
+	D_ASSERT(ci_is_valid(ci));
+	D_ASSERT(ci->cs_nr == 1);
+
+	hf = daos_mhash_type2algo(ci->cs_type);
+
+	itp_print_full(ctx, vtp);
 	ddb_print(ctx, "\n");
+	ddb_printf(ctx, "Type: %s, Length: %" PRIu16 ", Epoch: %" PRIu64 ", Value: ", hf->cf_name,
+		   ci->cs_len, sv_epoch);
+	print_csum_bufs(ctx, ci);
+
+	if (got_csums == NULL) {
+		ddb_print(ctx, "\n");
+		return 0;
+	}
+
+	ddb_printf(ctx, ", State: %s", got_csums[0] ? "NOK" : "OK");
+	if (got_csums[0] != NULL) {
+		ddb_print(ctx, " (got=");
+		print_csum_bufs(ctx, got_csums[0]);
+		ddb_print(ctx, ")");
+	}
+	ddb_print(ctx, "\n");
+
+	return 0;
+}
+
+/*
+ * Common code of print_csum_recx() (dump) and print_csum_check_recx() (check).
+ *
+ * Arguments:
+ * - ctx:       ddb context the output is printed to.
+ * - vtp:       path of the array value, printed once above the first extent that is printed.
+ * - recx_rel:  record extents of the array value, one per entry of cil.
+ * - cil:       checksum info list of the array value: empty when no checksum is stored, else one
+ *              entry per extent of recx_rel.
+ * - got_csums: NULL for a plain dump. When checking, one slot per entry of cil: got_csums[i] is
+ *              non-NULL if the checksum of the i-th extent failed to match, and then holds the
+ *              recomputed value.
+ * - verbose:   only matters when checking (it is always true for a dump): when false, only
+ *              corrupted extents are printed -- matching extents and "no checksum stored" are
+ *              both fully suppressed (not even the path/header), so a clean check produces no
+ *              output at all.
+ */
+static int
+print_csum_recx_internal(struct ddb_ctx *ctx, struct dv_indexed_tree_path *vtp,
+			 struct daos_recx_ep_list *recx_rel, struct dcs_ci_list *cil,
+			 struct dcs_csum_info **got_csums, bool verbose)
+{
+	struct dcs_csum_info *ci;
+	struct hash_ft       *hf;
+	uint32_t              chunk_sz;
+	bool                  header_printed = false;
+	int                   i;
+
+	if (cil->dcl_csum_infos_nr == 0) {
+		if (!verbose)
+			return 0;
+		ddb_print(ctx, "No checksum at ");
+		itp_print_full(ctx, vtp);
+		ddb_print(ctx, "\n");
+		return 0;
+	}
+
+	D_ASSERT(recx_rel != NULL);
+	D_ASSERT(cil->dcl_csum_infos_nr == recx_rel->re_nr);
+
+	ci = dcs_csum_info_get(cil, 0);
+	D_ASSERT(ci_is_valid(ci));
+	hf       = daos_mhash_type2algo(ci->cs_type);
+	chunk_sz = ci->cs_chunksize;
+
+	/* dcl_csum_infos_nr can be > 1 for a single path: e.g. overlapping recx writes at
+	 * different epochs each contribute their own checksummed segment. */
+	for (i = 0; i < cil->dcl_csum_infos_nr; i++) {
+		struct daos_recx_ep *rep;
+
+		/* non-verbose check mode: only entries that are actually corrupted are printed */
+		if (got_csums != NULL && got_csums[i] == NULL && !verbose)
+			continue;
+
+		ci = dcs_csum_info_get(cil, i);
+		D_ASSERT(ci_is_valid(ci));
+		rep = &recx_rel->re_items[i];
+
+		if (!header_printed) {
+			itp_print_full(ctx, vtp);
+			ddb_print(ctx, "\n");
+			ddb_printf(ctx,
+				   "Checksum Type: %s, Checksum Length: %" PRIu16
+				   ", Chunk Size: %" PRIu32 ", Record Extent(s):\n",
+				   hf->cf_name, ci->cs_len, chunk_sz);
+			header_printed = true;
+		}
+
+		ddb_printf(ctx,
+			   "- Record Indexes: {%" PRIu64 "-%" PRIu64 "}, Record Size: %" PRIu32
+			   ", Epoch: %" PRIu64 ", Checksum Value(s): ",
+			   rep->re_recx.rx_idx, rep->re_recx.rx_idx + rep->re_recx.rx_nr - 1,
+			   rep->re_rec_size, rep->re_ep);
+		print_csum_bufs(ctx, ci);
+
+		if (got_csums == NULL) {
+			ddb_print(ctx, "\n");
+			continue;
+		}
+
+		ddb_printf(ctx, ", State: %s", got_csums[i] ? "NOK" : "OK");
+		if (got_csums[i] != NULL) {
+			ddb_print(ctx, " (got=");
+			print_csum_bufs(ctx, got_csums[i]);
+			ddb_print(ctx, ")");
+		}
+		ddb_print(ctx, "\n");
+	}
+
+	return 0;
 }
 
 struct dump_csum_args {
@@ -419,61 +590,9 @@ static int
 print_csum_recx(void *cb_args, struct daos_recx_ep_list *recx_rel, daos_epoch_t sv_epoch,
 		struct dcs_ci_list *cil)
 {
-	struct dump_csum_args *args;
-	struct ddb_ctx        *ctx;
-	struct dcs_csum_info  *ci;
-	struct hash_ft        *hf;
-	struct daos_recx_ep   *rep;
-	uint32_t               chunk_sz;
-	int                    i;
+	struct dump_csum_args *args = cb_args;
 
-	args = cb_args;
-	ctx  = args->dca_ctx;
-
-	if (cil->dcl_csum_infos_nr == 0) {
-		ddb_print(ctx, "No checksum at ");
-		itp_print_full(ctx, args->dca_vtp);
-		ddb_print(ctx, "\n");
-		return 0;
-	}
-
-	D_ASSERT(recx_rel != NULL);
-	D_ASSERT(cil->dcl_csum_infos_nr == recx_rel->re_nr);
-
-	ci = dcs_csum_info_get(cil, 0);
-	D_ASSERT(ci_is_valid(ci));
-	rep      = &recx_rel->re_items[0];
-	hf       = daos_mhash_type2algo(ci->cs_type);
-	chunk_sz = ci->cs_chunksize;
-
-	itp_print_full(ctx, args->dca_vtp);
-	ddb_print(ctx, "\n");
-	ddb_printf(ctx,
-		   "Checksum Type: %s, Checksum Length: %" PRIu16 ", Chunk Size: %" PRIu32
-		   ", Record Extent(s):\n",
-		   hf->cf_name, ci->cs_len, chunk_sz);
-
-	ddb_printf(ctx,
-		   "- Record Indexes: {%" PRIu64 "-%" PRIu64 "}, Record Size: %" PRIu32
-		   ", Epoch: %" PRIu64 ", Checksum Value(s): ",
-		   rep->re_recx.rx_idx, rep->re_recx.rx_idx + rep->re_recx.rx_nr - 1,
-		   rep->re_rec_size, rep->re_ep);
-	print_csum_bufs(ctx, ci);
-
-	for (i = 1; i < cil->dcl_csum_infos_nr; i++) {
-		ci = dcs_csum_info_get(cil, i);
-		D_ASSERT(ci_is_valid(ci));
-		rep = &recx_rel->re_items[i];
-
-		ddb_printf(ctx,
-			   "- Record Indexes: {%" PRIu64 "-%" PRIu64 "}, Record Size: %" PRIu32
-			   ", Epoch: %" PRIu64 ", Checksum Value(s): ",
-			   rep->re_recx.rx_idx, rep->re_recx.rx_idx + rep->re_recx.rx_nr - 1,
-			   rep->re_rec_size, rep->re_ep);
-		print_csum_bufs(ctx, ci);
-	}
-
-	return 0;
+	return print_csum_recx_internal(args->dca_ctx, args->dca_vtp, recx_rel, cil, NULL, true);
 }
 
 static int
@@ -577,34 +696,9 @@ static int
 print_csum_sv(void *cb_args, struct daos_recx_ep_list *recx_rel, daos_epoch_t sv_epoch,
 	      struct dcs_ci_list *cil)
 {
-	struct dump_csum_args *args;
-	struct ddb_ctx        *ctx;
-	struct dcs_csum_info  *ci;
-	struct hash_ft        *hf;
+	struct dump_csum_args *args = cb_args;
 
-	args = cb_args;
-	ctx  = args->dca_ctx;
-
-	if (cil->dcl_csum_infos_nr == 0) {
-		ddb_print(ctx, "No checksum at ");
-		itp_print_full(ctx, args->dca_vtp);
-		ddb_print(ctx, "\n");
-		return 0;
-	}
-	D_ASSERT(cil->dcl_csum_infos_nr == 1);
-
-	ci = dcs_csum_info_get(cil, 0);
-	D_ASSERT(ci_is_valid(ci));
-	D_ASSERT(ci->cs_nr == 1);
-	hf = daos_mhash_type2algo(ci->cs_type);
-
-	itp_print_full(ctx, args->dca_vtp);
-	ddb_print(ctx, "\n");
-	ddb_printf(ctx, "Type: %s, Length: %" PRIu16 ", Epoch: %" PRIu64 ", Value: ", hf->cf_name,
-		   ci->cs_len, sv_epoch);
-	print_csum_bufs(ctx, ci);
-
-	return 0;
+	return print_csum_sv_internal(args->dca_ctx, args->dca_vtp, sv_epoch, cil, NULL, true);
 }
 
 static int
@@ -659,6 +753,8 @@ ddb_run_csum_dump(struct ddb_ctx *ctx, struct csum_dump_options *opt)
 	dv_dump_csum_cb             cb  = NULL;
 	int                         rc;
 
+	DDB_POOL_SHOULD_OPEN(ctx);
+
 	if (!opt->path) {
 		ddb_error(ctx, "A VOS path to dump is required.\n");
 		rc = -DER_INVAL;
@@ -687,6 +783,81 @@ ddb_run_csum_dump(struct ddb_ctx *ctx, struct csum_dump_options *opt)
 	itp_to_vos_path(&itp, &vtp);
 
 	rc = dv_dump_csum(ctx->dc_poh, &vtp, opt->epoch, cb, &dca);
+
+out_itp:
+	itp_free(&itp);
+
+out:
+	return rc;
+}
+
+struct check_csum_args {
+	struct ddb_ctx              *cca_ctx;
+	struct dv_indexed_tree_path *cca_vtp;
+	bool                         cca_verbose;
+};
+
+static int
+print_csum_check_sv(void *cb_args, struct daos_recx_ep_list *recx_rel, daos_epoch_t sv_epoch,
+		    struct dcs_ci_list *cil, struct dcs_csum_info **got_csums)
+{
+	struct check_csum_args *args = cb_args;
+
+	return print_csum_sv_internal(args->cca_ctx, args->cca_vtp, sv_epoch, cil, got_csums,
+				      args->cca_verbose);
+}
+
+static int
+print_csum_check_recx(void *cb_args, struct daos_recx_ep_list *recx_rel, daos_epoch_t sv_epoch,
+		      struct dcs_ci_list *cil, struct dcs_csum_info **got_csums)
+{
+	struct check_csum_args *args = cb_args;
+
+	return print_csum_recx_internal(args->cca_ctx, args->cca_vtp, recx_rel, cil, got_csums,
+					args->cca_verbose);
+}
+
+int
+ddb_run_csum_check(struct ddb_ctx *ctx, struct csum_check_options *opt)
+{
+	struct dv_indexed_tree_path itp = {0};
+	struct dv_tree_path         vtp;
+	struct check_csum_args      cca = {0};
+	dv_check_csum_cb            cb;
+	int                         rc;
+
+	DDB_POOL_SHOULD_OPEN(ctx);
+
+	if (!opt->path) {
+		ddb_error(ctx, "A VOS path to check is required.\n");
+		rc = -DER_INVAL;
+		goto out;
+	}
+
+	rc = init_path(ctx, opt->path, &itp);
+	if (!SUCCESS(rc))
+		goto out;
+
+	if (!itp_has_value(&itp)) {
+		ddb_errorf(ctx, "Path [%s] is incomplete.\n", opt->path);
+		rc = -DDBER_INCOMPLETE_PATH_VALUE;
+		goto out_itp;
+	}
+
+	cb = itp_has_recx(&itp) ? print_csum_check_recx : print_csum_check_sv;
+
+	cca.cca_ctx     = ctx;
+	cca.cca_vtp     = &itp;
+	cca.cca_verbose = opt->verbose;
+
+	itp_to_vos_path(&itp, &vtp);
+
+	rc = dv_check_csum(ctx->dc_poh, &vtp, opt->epoch, cb, &cca);
+	if (SUCCESS(rc) && opt->verbose)
+		ddb_print(ctx, "OK: no corruption detected.\n");
+	if (rc == -DER_CSUM)
+		ddb_error(ctx, "Data corruption detected: one or more checksums do not match the "
+			       "stored data, or the checksum metadata is inconsistent.\n");
 
 out_itp:
 	itp_free(&itp);
@@ -891,7 +1062,7 @@ ddb_run_value_load(struct ddb_ctx *ctx, struct value_load_options *opt)
 		return -DER_INVAL;
 	}
 
-	rc = init_path(ctx, opt->dst, &itp);
+	rc = init_path_partial(ctx, opt->dst, &itp);
 
 	if (!SUCCESS(rc)) {
 		/* It's okay that the path doesn't exist as long as the container does */
@@ -899,6 +1070,7 @@ ddb_run_value_load(struct ddb_ctx *ctx, struct value_load_options *opt)
 			rc = 0;
 		} else {
 			D_ERROR("Must at least have a valid container\n");
+			itp_free(&itp);
 			return -DDBER_INVALID_CONT;
 		}
 	}
