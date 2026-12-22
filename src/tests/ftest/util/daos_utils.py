@@ -73,7 +73,7 @@ class DaosCommand(DaosCommandBase):
 
     def container_create(self, pool, sys_name=None, path=None, cont_type=None,
                          oclass=None, dir_oclass=None, file_oclass=None, chunk_size=None,
-                         properties=None, acl_file=None, label=None, attrs=None):
+                         properties=None, acl_file=None, label=None, attrs=None, mode=None):
         # pylint: disable=too-many-arguments
         """Create a container.
 
@@ -96,6 +96,8 @@ class DaosCommand(DaosCommandBase):
             label (str, optional): Container label. Defaults to None.
             attrs (str, optional): String of comma-separated <name>:<value> pairs defining the
                 container user attributes.  Defaults to None.
+            mode (str, optional): DFS consistency mode (relaxed or balanced).
+                Defaults to None.
 
         Returns:
             dict: the daos json command output converted to a python dictionary
@@ -114,7 +116,7 @@ class DaosCommand(DaosCommandBase):
             ("container", "create"), pool=pool, sys_name=sys_name, path=path,
             type=cont_type, oclass=oclass, dir_oclass=dir_oclass, file_oclass=file_oclass,
             chunk_size=chunk_size, properties=properties, acl_file=acl_file, label=label,
-            attrs=attrs)
+            attrs=attrs, mode=mode)
 
     def container_clone(self, src, dst):
         """Clone a container to a new container.

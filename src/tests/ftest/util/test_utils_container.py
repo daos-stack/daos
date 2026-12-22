@@ -404,6 +404,7 @@ class TestContainer(TestDaosApiBase):  # pylint: disable=too-many-public-methods
         # method when creating/destroying containers
         self.path = BasicParameter(None)
         self.type = BasicParameter(None)
+        self.mode = BasicParameter(None)
         self.oclass = BasicParameter(None)
         self.dir_oclass = BasicParameter(None)
         self.file_oclass = BasicParameter(None)
@@ -537,6 +538,7 @@ class TestContainer(TestDaosApiBase):  # pylint: disable=too-many-public-methods
                 "sys_name": self.pool.name.value,
                 "path": self.path.value,
                 "cont_type": self.type.value,
+                "mode": self.mode.value,
                 "oclass": self.oclass.value,
                 "dir_oclass": self.dir_oclass.value,
                 "file_oclass": self.file_oclass.value,
