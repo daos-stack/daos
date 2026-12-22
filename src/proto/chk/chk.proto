@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2022 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -85,6 +85,12 @@ enum CheckInconsistClass {
 	// Default action: CIA_TRUST_LATEST. Try to keep the latest data. If all have the same epoch,
 	// then ask the admin (CIA_INTERACT) to decide which one will be trusted.
 	CIC_OBJ_DATA_INCONSIST = 20;
+	// Some engine (rank) is dead (lost) during the check after related pool cleanup, then the
+	// pool map cannot be adjusted for it any more. It is reported by the check leader.
+	// Action: CIA_WAIT if the lost engine is not the PS leader that drives the pool check, the
+	// check that depends on it may be blocked until it is back or the check is stopped.
+        // Otherwise CIA_ABORT, the check for the pool is stopped automatically.
+	CIC_ENGINE_LOST = 21;
 
 	// Unknown inconsistency.
 	// Default action: CIA_IGNORE.
@@ -119,6 +125,13 @@ enum CheckInconsistAction {
 	CIA_TRUST_EC_PARITY = 11;
 	// Trust EC data shard.
 	CIA_TRUST_EC_DATA = 12;
+	// Wait for the lost engine to be back, related check may be blocked until then. If admin
+	// does not want to wait, then stop the check (for related pool) explicitly. If the lost
+	// engine is back, former report will be overwritten with CIA_IGNORE.
+	CIA_WAIT = 13;
+	// The check (for related pool) cannot continue, then it is stopped automatically. The
+	// admin can restart the check (for related pool) sometime later.
+	CIA_ABORT = 14;
 
 	// Stale unresolved interaction. The checker can no longer address this report without re-running on affected pool.
 	CIA_STALE = 0xffff;

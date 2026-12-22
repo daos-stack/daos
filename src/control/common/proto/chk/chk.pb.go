@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2022 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -100,6 +100,12 @@ const (
 	// Default action: CIA_TRUST_LATEST. Try to keep the latest data. If all have the same epoch,
 	// then ask the admin (CIA_INTERACT) to decide which one will be trusted.
 	CheckInconsistClass_CIC_OBJ_DATA_INCONSIST CheckInconsistClass = 20
+	// Some engine (rank) is dead (lost) during the check after related pool cleanup, then the
+	// pool map cannot be adjusted for it any more. It is reported by the check leader.
+	// Action: CIA_WAIT if the lost engine is not the PS leader that drives the pool check, the
+	// check that depends on it may be blocked until it is back or the check is stopped.
+	// Otherwise CIA_ABORT, the check for the pool is stopped automatically.
+	CheckInconsistClass_CIC_ENGINE_LOST CheckInconsistClass = 21
 	// Unknown inconsistency.
 	// Default action: CIA_IGNORE.
 	CheckInconsistClass_CIC_UNKNOWN CheckInconsistClass = 100
@@ -129,6 +135,7 @@ var (
 		18:  "CIC_OBJ_LOST_EC_SHARD",
 		19:  "CIC_OBJ_LOST_EC_DATA",
 		20:  "CIC_OBJ_DATA_INCONSIST",
+		21:  "CIC_ENGINE_LOST",
 		100: "CIC_UNKNOWN",
 	}
 	CheckInconsistClass_value = map[string]int32{
@@ -153,6 +160,7 @@ var (
 		"CIC_OBJ_LOST_EC_SHARD":            18,
 		"CIC_OBJ_LOST_EC_DATA":             19,
 		"CIC_OBJ_DATA_INCONSIST":           20,
+		"CIC_ENGINE_LOST":                  21,
 		"CIC_UNKNOWN":                      100,
 	}
 )
@@ -214,6 +222,13 @@ const (
 	CheckInconsistAction_CIA_TRUST_EC_PARITY CheckInconsistAction = 11
 	// Trust EC data shard.
 	CheckInconsistAction_CIA_TRUST_EC_DATA CheckInconsistAction = 12
+	// Wait for the lost engine to be back, related check may be blocked until then. If admin
+	// does not want to wait, then stop the check (for related pool) explicitly. If the lost
+	// engine is back, former report will be overwritten with CIA_IGNORE.
+	CheckInconsistAction_CIA_WAIT CheckInconsistAction = 13
+	// The check (for related pool) cannot continue, then it is stopped automatically. The
+	// admin can restart the check (for related pool) sometime later.
+	CheckInconsistAction_CIA_ABORT CheckInconsistAction = 14
 	// Stale unresolved interaction. The checker can no longer address this report without re-running on affected pool.
 	CheckInconsistAction_CIA_STALE CheckInconsistAction = 65535
 )
@@ -234,6 +249,8 @@ var (
 		10:    "CIA_TRUST_OLDEST",
 		11:    "CIA_TRUST_EC_PARITY",
 		12:    "CIA_TRUST_EC_DATA",
+		13:    "CIA_WAIT",
+		14:    "CIA_ABORT",
 		65535: "CIA_STALE",
 	}
 	CheckInconsistAction_value = map[string]int32{
@@ -250,6 +267,8 @@ var (
 		"CIA_TRUST_OLDEST":    10,
 		"CIA_TRUST_EC_PARITY": 11,
 		"CIA_TRUST_EC_DATA":   12,
+		"CIA_WAIT":            13,
+		"CIA_ABORT":           14,
 		"CIA_STALE":           65535,
 	}
 )
@@ -826,7 +845,7 @@ const file_chk_chk_proto_rawDesc = "" +
 	"actChoices\x12\x1f\n" +
 	"\vact_details\x18\x11 \x03(\tR\n" +
 	"actDetails\x12\x19\n" +
-	"\bact_msgs\x18\x12 \x03(\tR\aactMsgs*\xcc\x04\n" +
+	"\bact_msgs\x18\x12 \x03(\tR\aactMsgs*\xe1\x04\n" +
 	"\x13CheckInconsistClass\x12\f\n" +
 	"\bCIC_NONE\x10\x00\x12!\n" +
 	"\x1dCIC_POOL_LESS_SVC_WITH_QUORUM\x10\x01\x12$\n" +
@@ -849,8 +868,9 @@ const file_chk_chk_proto_rawDesc = "" +
 	"\x10CIC_OBJ_LOST_REP\x10\x11\x12\x19\n" +
 	"\x15CIC_OBJ_LOST_EC_SHARD\x10\x12\x12\x18\n" +
 	"\x14CIC_OBJ_LOST_EC_DATA\x10\x13\x12\x1a\n" +
-	"\x16CIC_OBJ_DATA_INCONSIST\x10\x14\x12\x0f\n" +
-	"\vCIC_UNKNOWN\x10d*\xa8\x02\n" +
+	"\x16CIC_OBJ_DATA_INCONSIST\x10\x14\x12\x13\n" +
+	"\x0fCIC_ENGINE_LOST\x10\x15\x12\x0f\n" +
+	"\vCIC_UNKNOWN\x10d*\xc5\x02\n" +
 	"\x14CheckInconsistAction\x12\x0f\n" +
 	"\vCIA_DEFAULT\x10\x00\x12\x10\n" +
 	"\fCIA_INTERACT\x10\x01\x12\x0e\n" +
@@ -866,7 +886,9 @@ const file_chk_chk_proto_rawDesc = "" +
 	"\x10CIA_TRUST_OLDEST\x10\n" +
 	"\x12\x17\n" +
 	"\x13CIA_TRUST_EC_PARITY\x10\v\x12\x15\n" +
-	"\x11CIA_TRUST_EC_DATA\x10\f\x12\x0f\n" +
+	"\x11CIA_TRUST_EC_DATA\x10\f\x12\f\n" +
+	"\bCIA_WAIT\x10\r\x12\r\n" +
+	"\tCIA_ABORT\x10\x0e\x12\x0f\n" +
 	"\tCIA_STALE\x10\xff\xff\x03*\x89\x01\n" +
 	"\tCheckFlag\x12\v\n" +
 	"\aCF_NONE\x10\x00\x12\r\n" +

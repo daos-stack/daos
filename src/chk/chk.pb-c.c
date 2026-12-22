@@ -311,7 +311,7 @@ const ProtobufCMessageDescriptor chk__check_report__descriptor =
   (ProtobufCMessageInit) chk__check_report__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCEnumValue chk__check_inconsist_class__enum_values_by_number[22] =
+static const ProtobufCEnumValue chk__check_inconsist_class__enum_values_by_number[23] =
 {
   { "CIC_NONE", "CHK__CHECK_INCONSIST_CLASS__CIC_NONE", 0 },
   { "CIC_POOL_LESS_SVC_WITH_QUORUM", "CHK__CHECK_INCONSIST_CLASS__CIC_POOL_LESS_SVC_WITH_QUORUM", 1 },
@@ -334,12 +334,13 @@ static const ProtobufCEnumValue chk__check_inconsist_class__enum_values_by_numbe
   { "CIC_OBJ_LOST_EC_SHARD", "CHK__CHECK_INCONSIST_CLASS__CIC_OBJ_LOST_EC_SHARD", 18 },
   { "CIC_OBJ_LOST_EC_DATA", "CHK__CHECK_INCONSIST_CLASS__CIC_OBJ_LOST_EC_DATA", 19 },
   { "CIC_OBJ_DATA_INCONSIST", "CHK__CHECK_INCONSIST_CLASS__CIC_OBJ_DATA_INCONSIST", 20 },
+  { "CIC_ENGINE_LOST", "CHK__CHECK_INCONSIST_CLASS__CIC_ENGINE_LOST", 21 },
   { "CIC_UNKNOWN", "CHK__CHECK_INCONSIST_CLASS__CIC_UNKNOWN", 100 },
 };
 static const ProtobufCIntRange chk__check_inconsist_class__value_ranges[] = {
-{0, 0},{100, 21},{0, 22}
+{0, 0},{100, 22},{0, 23}
 };
-static const ProtobufCEnumValueIndex chk__check_inconsist_class__enum_values_by_name[22] =
+static const ProtobufCEnumValueIndex chk__check_inconsist_class__enum_values_by_name[23] =
 {
   { "CIC_CONT_BAD_LABEL", 12 },
   { "CIC_CONT_NONEXIST_ON_PS", 11 },
@@ -349,6 +350,7 @@ static const ProtobufCEnumValueIndex chk__check_inconsist_class__enum_values_by_
   { "CIC_DTX_ORPHAN", 14 },
   { "CIC_ENGINE_DOWN_IN_MAP", 9 },
   { "CIC_ENGINE_HAS_NO_STORAGE", 10 },
+  { "CIC_ENGINE_LOST", 21 },
   { "CIC_ENGINE_NONEXIST_IN_MAP", 8 },
   { "CIC_NONE", 0 },
   { "CIC_OBJ_DATA_INCONSIST", 20 },
@@ -362,7 +364,7 @@ static const ProtobufCEnumValueIndex chk__check_inconsist_class__enum_values_by_
   { "CIC_POOL_MORE_SVC", 3 },
   { "CIC_POOL_NONEXIST_ON_ENGINE", 5 },
   { "CIC_POOL_NONEXIST_ON_MS", 4 },
-  { "CIC_UNKNOWN", 21 },
+  { "CIC_UNKNOWN", 22 },
 };
 const ProtobufCEnumDescriptor chk__check_inconsist_class__descriptor =
 {
@@ -371,15 +373,15 @@ const ProtobufCEnumDescriptor chk__check_inconsist_class__descriptor =
   "CheckInconsistClass",
   "Chk__CheckInconsistClass",
   "chk",
-  22,
+  23,
   chk__check_inconsist_class__enum_values_by_number,
-  22,
+  23,
   chk__check_inconsist_class__enum_values_by_name,
   2,
   chk__check_inconsist_class__value_ranges,
   NULL,NULL,NULL,NULL   /* reserved[1234] */
 };
-static const ProtobufCEnumValue chk__check_inconsist_action__enum_values_by_number[14] =
+static const ProtobufCEnumValue chk__check_inconsist_action__enum_values_by_number[16] =
 {
   { "CIA_DEFAULT", "CHK__CHECK_INCONSIST_ACTION__CIA_DEFAULT", 0 },
   { "CIA_INTERACT", "CHK__CHECK_INCONSIST_ACTION__CIA_INTERACT", 1 },
@@ -394,19 +396,22 @@ static const ProtobufCEnumValue chk__check_inconsist_action__enum_values_by_numb
   { "CIA_TRUST_OLDEST", "CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_OLDEST", 10 },
   { "CIA_TRUST_EC_PARITY", "CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_EC_PARITY", 11 },
   { "CIA_TRUST_EC_DATA", "CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_EC_DATA", 12 },
+  { "CIA_WAIT", "CHK__CHECK_INCONSIST_ACTION__CIA_WAIT", 13 },
+  { "CIA_ABORT", "CHK__CHECK_INCONSIST_ACTION__CIA_ABORT", 14 },
   { "CIA_STALE", "CHK__CHECK_INCONSIST_ACTION__CIA_STALE", 65535 },
 };
 static const ProtobufCIntRange chk__check_inconsist_action__value_ranges[] = {
-{0, 0},{65535, 13},{0, 14}
+{0, 0},{65535, 15},{0, 16}
 };
-static const ProtobufCEnumValueIndex chk__check_inconsist_action__enum_values_by_name[14] =
+static const ProtobufCEnumValueIndex chk__check_inconsist_action__enum_values_by_name[16] =
 {
+  { "CIA_ABORT", 14 },
   { "CIA_DEFAULT", 0 },
   { "CIA_DISCARD", 3 },
   { "CIA_IGNORE", 2 },
   { "CIA_INTERACT", 1 },
   { "CIA_READD", 4 },
-  { "CIA_STALE", 13 },
+  { "CIA_STALE", 15 },
   { "CIA_TRUST_EC_DATA", 12 },
   { "CIA_TRUST_EC_PARITY", 11 },
   { "CIA_TRUST_LATEST", 9 },
@@ -415,6 +420,7 @@ static const ProtobufCEnumValueIndex chk__check_inconsist_action__enum_values_by
   { "CIA_TRUST_OLDEST", 10 },
   { "CIA_TRUST_PS", 6 },
   { "CIA_TRUST_TARGET", 7 },
+  { "CIA_WAIT", 13 },
 };
 const ProtobufCEnumDescriptor chk__check_inconsist_action__descriptor =
 {
@@ -423,9 +429,9 @@ const ProtobufCEnumDescriptor chk__check_inconsist_action__descriptor =
   "CheckInconsistAction",
   "Chk__CheckInconsistAction",
   "chk",
-  14,
+  16,
   chk__check_inconsist_action__enum_values_by_number,
-  14,
+  16,
   chk__check_inconsist_action__enum_values_by_name,
   2,
   chk__check_inconsist_action__value_ranges,
