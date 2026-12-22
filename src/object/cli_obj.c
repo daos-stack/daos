@@ -5643,6 +5643,21 @@ dc_obj_ec_fetch_again_nr(void)
 	return atomic_load(&ec_fetch_again_nr);
 }
 
+/* A transactional read that is not recorded in the TX is not validated at commit, so fail it. */
+static void
+obj_tx_cache_read(tse_task_t *task, struct dc_object *obj, struct obj_auxi_args *obj_auxi)
+{
+	int rc;
+
+	rc = dc_tx_attach(obj_auxi->th, obj, obj_auxi->opc, task, 0, false);
+	if (rc == 0)
+		return;
+
+	task->dt_result = rc;
+	/* Keep obj_ec_comp_cb() from starting a data recovery for the failed read. */
+	obj_auxi->result = rc;
+}
+
 static int
 obj_comp_cb(tse_task_t *task, void *data)
 {
@@ -5930,7 +5945,7 @@ args_fini:
 			    !(args->extra_flags & DIOF_CHECK_EXISTENCE) &&
 			    (task->dt_result == 0 || task->dt_result == -DER_NONEXIST))
 				/* Cache transactional read if exist or not. */
-				dc_tx_attach(obj_auxi->th, obj, DAOS_OBJ_RPC_FETCH, task, 0, false);
+				obj_tx_cache_read(task, obj, obj_auxi);
 			break;
 		}
 		case DAOS_OBJ_RPC_COLL_PUNCH:
@@ -5944,11 +5959,13 @@ args_fini:
 		case DAOS_OBJ_RECX_RPC_ENUMERATE:
 		case DAOS_OBJ_AKEY_RPC_ENUMERATE:
 		case DAOS_OBJ_DKEY_RPC_ENUMERATE:
-		case DAOS_OBJ_RPC_KEY2ANCHOR:
 			if (daos_handle_is_valid(obj_auxi->th) &&
 			    (task->dt_result == 0 || task->dt_result == -DER_NONEXIST))
 				/* Cache transactional read if exist or not. */
-				dc_tx_attach(obj_auxi->th, obj, obj_auxi->opc, task, 0, false);
+				obj_tx_cache_read(task, obj, obj_auxi);
+			break;
+		case DAOS_OBJ_RPC_KEY2ANCHOR:
+			/* Not cached: dc_tx_attach() does not handle it and would fail the task. */
 			break;
 		case DAOS_OBJ_RPC_ENUMERATE:
 			/* XXX: For list dkey recursively, that is mainly used
