@@ -10,6 +10,7 @@
 #include <cmocka.h>
 #include <uuid/uuid.h>
 #include <daos_errno.h>
+#include <bio_wal.h>
 
 #include "ddb.h"
 #include "ddb_cmocka.h"
@@ -197,13 +198,67 @@ test_dw_open_004(void **state)
 	assert_null(mc);
 }
 
+/**
+ * dw_hdr_get() returns the header fields, plus the used blocks and next unused ID computed by BIO.
+ */
+static void
+test_dw_hdr_get_001(void **state)
+{
+	struct bio_meta_context mc      = {0};
+	struct wal_super_info  *si      = &mc.mc_wal_info;
+	struct wal_header      *wal_hdr = &si->si_header;
+	struct ddb_wal_hdr      hdr     = {0};
+	uuid_t                  uuid    = {0};
+
+	wal_hdr->wh_magic       = BIO_WAL_MAGIC;
+	wal_hdr->wh_version     = BIO_WAL_VERSION;
+	wal_hdr->wh_gen         = 3049215994;
+	wal_hdr->wh_blk_bytes   = 4096;
+	wal_hdr->wh_flags       = WAL_HDR_FL_NO_TAIL;
+	wal_hdr->wh_tot_blks    = 1024;
+	wal_hdr->wh_ckp_id      = seqoff2id(3, 16);
+	wal_hdr->wh_commit_id   = seqoff2id(3, 32);
+	wal_hdr->wh_ckp_blks    = 2;
+	wal_hdr->wh_commit_blks = 5;
+	assert_int_equal(uuid_parse(MOCK_POOL_UUID, wal_hdr->wh_pool_id), 0);
+	wal_hdr->wh_compat = 6;
+	wal_hdr->wh_vos_id = 7;
+	wal_hdr->wh_csum   = 0x1234abcd;
+
+	/* WAL state that the BIO open of a session derives from the header */
+	si->si_ckp_id      = wal_hdr->wh_ckp_id;
+	si->si_ckp_blks    = wal_hdr->wh_ckp_blks;
+	si->si_commit_id   = wal_hdr->wh_commit_id;
+	si->si_commit_blks = wal_hdr->wh_commit_blks;
+	si->si_unused_id   = seqoff2id(3, 37);
+
+	dw_hdr_get(&mc, &hdr);
+
+	assert_int_equal(hdr.dwh_magic, BIO_WAL_MAGIC);
+	assert_int_equal(hdr.dwh_version, BIO_WAL_VERSION);
+	assert_int_equal(hdr.dwh_gen, 3049215994);
+	assert_int_equal(hdr.dwh_blk_bytes, 4096);
+	assert_int_equal(hdr.dwh_flags, WAL_HDR_FL_NO_TAIL);
+	assert_int_equal(hdr.dwh_tot_blks, 1024);
+	assert_int_equal(hdr.dwh_ckp_id, seqoff2id(3, 16));
+	assert_int_equal(hdr.dwh_commit_id, seqoff2id(3, 32));
+	assert_int_equal(hdr.dwh_ckp_blks, 2);
+	assert_int_equal(hdr.dwh_commit_blks, 5);
+	assert_int_equal(uuid_parse(MOCK_POOL_UUID, uuid), 0);
+	assert_uuid_equal(hdr.dwh_pool_id, uuid);
+	assert_int_equal(hdr.dwh_compat, 6);
+	assert_int_equal(hdr.dwh_vos_id, 7);
+	assert_int_equal(hdr.dwh_csum, 0x1234abcd);
+	/* From the end of the check-pointed transaction (block 18) to the next unused block */
+	assert_int_equal(hdr.dwh_used_blks, 19);
+	assert_int_equal(hdr.dwh_unused_id, seqoff2id(3, 37));
+}
+
 #define TEST(x) {#x, test_##x, NULL, NULL}
 
 const struct CMUnitTest dw_test_cases[] = {
-    TEST(dw_open_001),
-    TEST(dw_open_002),
-    TEST(dw_open_003),
-    TEST(dw_open_004),
+    TEST(dw_open_001), TEST(dw_open_002),    TEST(dw_open_003),
+    TEST(dw_open_004), TEST(dw_hdr_get_001),
 };
 
 int
