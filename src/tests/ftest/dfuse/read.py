@@ -5,6 +5,8 @@
 """
 
 import os
+import shlex
+import textwrap
 import time
 
 from apricot import TestWithServers
@@ -273,3 +275,63 @@ class DFusePreReadTest(TestWithServers):
 
         if failures:
             self.fail(f"{len(failures)} corrupted reads after append:\n" + "\n".join(failures))
+
+
+class DFuseIOSizeTest(TestWithServers):
+    """Verify kernel splitting of I/O larger than the dfuse request buffers.
+
+    :avocado: recursive
+    """
+
+    def test_dfuse_large_io(self):
+        """Issue large direct reads and writes, including on 64 KiB-page kernels.
+
+        DAOS-19961: without request size caps, kernels with large pages can send
+        requests larger than the 1 MiB dfuse buffers and receive EIO. Use aligned
+        buffers and O_DIRECT so the page cache cannot hide the read path.
+
+        :avocado: tags=all,daily_regression
+        :avocado: tags=vm,dfuse
+        :avocado: tags=DFuseIOSizeTest,test_dfuse_large_io
+        """
+        pool = self.get_pool(connect=False)
+        container = self.get_container(pool)
+        dfuse = get_dfuse(self, self.hostlist_clients)
+        start_dfuse(self, dfuse, pool, container, disable_caching=True, disable_wb_cache=True)
+
+        script = textwrap.dedent("""\
+            import mmap
+            import os
+            import sys
+            import tempfile
+
+            print("Page size:", os.sysconf("SC_PAGESIZE"), flush=True)
+            with tempfile.TemporaryDirectory(dir=sys.argv[1]) as directory:
+                path = os.path.join(directory, "large-io")
+                for size in (1048576, 2097152, 16777216, 16842752):
+                    expected = bytes(range(256)) * (size // 256)
+                    with mmap.mmap(-1, size) as buffer:
+                        buffer[:] = expected
+                        fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_RDWR | os.O_DIRECT, 0o600)
+                        try:
+                            written = os.pwritev(fd, [buffer], 0)
+                            assert written == size, ("short write", size, written)
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                        assert os.stat(path).st_size == size, ("file size", size)
+                        buffer[:] = b"\\0" * size
+                        fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+                        try:
+                            read = os.preadv(fd, [buffer], 0)
+                            assert read == size, ("short read", size, read)
+                            assert buffer[:] == expected, ("data mismatch", size)
+                        finally:
+                            os.close(fd)
+                    print("Verified direct write/read:", size, flush=True)
+            """)
+        cmd = (f'env -u LD_PRELOAD python3 -c {shlex.quote(script)} '
+               f'{shlex.quote(dfuse.mount_dir.value)}')
+        result = run_remote(self.log, self.hostlist_clients, cmd)
+        if not result.passed:
+            self.fail(f"Large direct I/O failed on {result.failed_hosts}")
