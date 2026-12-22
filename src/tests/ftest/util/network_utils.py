@@ -16,9 +16,7 @@ from util.run_utils import run_remote
 # Order here is used to select default provider in environment_utils
 SUPPORTED_PROVIDERS = (
     "ofi+cxi",
-    "ucx+dc",
     "ucx+dc_x",
-    "ucx+dc_mlx5",
     "ucx+ud_x",
     "ofi+verbs;ofi_rxm",
     "ofi+tcp",
@@ -249,8 +247,7 @@ def get_interface_device_name(logger, hosts, interface, verbose=True):
     return device_names
 
 
-def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose=True,
-                hg_info_args=None):
+def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose=True):
     """Get the HG provider information from the specified hosts.
 
     Args:
@@ -259,8 +256,6 @@ def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose
         filter_provider (list, optional): list of providers to be included. Defaults to None.
         filter_device (list, optional): list of devices to be included. Defaults to None.
         verbose (bool, optional): display command details. Defaults to True.
-        hg_info_args (str, optional): additional arguments to pass to the hg_info command.
-            Defaults to None.
 
     Returns:
         dict: a dictionary of interface keys with a dictionary value of a comma-separated string of
@@ -268,8 +263,6 @@ def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose
     """
     # pylint: disable=too-many-nested-blocks
     command = "hg_info"
-    if hg_info_args:
-        command += f" {hg_info_args}"
     result = run_remote(logger, hosts, command, verbose=verbose, stderr=True)
     providers = {}
     if result.passed:
@@ -293,7 +286,14 @@ def get_hg_info(logger, hosts, filter_provider=None, filter_device=None, verbose
                 if filter_device and device not in filter_device:
                     continue
                 _class_protocols = []
-                _class_protocols.append(f"{_class}+{protocol}")
+                if "_" in protocol:
+                    _protocol = protocol.split("_")
+                    if _protocol[0] in ("dc", "rc", "ud") and _protocol[1] in ("mlx5",):
+                        # Add ucx synonyms, e.g. convert ud_mlx5 => ud_mlx5, ud_x, ud
+                        for synonym in (f"_{_protocol[1]}", "_x", ""):
+                            _class_protocols.append(f"{_class}+{_protocol[0]}{synonym}")
+                else:
+                    _class_protocols.append(f"{_class}+{protocol}")
 
                 for provider in _class_protocols:
                     if filter_provider and provider not in filter_provider:
@@ -473,7 +473,7 @@ def get_common_provider(logger, hosts, interface, supported=None, verbose=True):
     return list(common_providers)
 
 
-def get_network_information(logger, hosts, supported=None, verbose=True, hg_info_args=None):
+def get_network_information(logger, hosts, supported=None, verbose=True):
     """Get the network device information on the hosts specified.
 
     Args:
@@ -482,18 +482,14 @@ def get_network_information(logger, hosts, supported=None, verbose=True, hg_info
         supported (list, optional): list of supported providers when if provided will limit the
             inclusion to only those providers specified. Defaults to None.
         verbose (bool, optional): display command details. Defaults to True.
-        hg_info_args (str, optional): additional arguments to pass to the hg_info command.
-            Defaults to None.
 
     Returns:
         list: a list of NetworkDevice objects identifying the network devices on each host
     """
     network_devices = []
 
-    ofi_info = get_hg_info(
-        logger, hosts, filter_provider=supported, verbose=verbose, hg_info_args=hg_info_args)
-    ucx_info = get_hg_info(
-        logger, hosts, filter_provider=supported, verbose=verbose, hg_info_args=hg_info_args)
+    ofi_info = get_hg_info(logger, hosts, filter_provider=supported, verbose=verbose)
+    ucx_info = get_ucx_info(logger, hosts, supported, verbose)
 
     interfaces = get_active_network_interfaces(logger, hosts, verbose)
     for host in hosts:
