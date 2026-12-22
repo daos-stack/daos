@@ -1844,6 +1844,17 @@ chk_engine_cont_cleanup(struct chk_pool_rec *cpr, struct ds_pool_svc *ds_svc,
 		if (rc == 0)
 			continue;
 
+		if (rc == -DER_CONT_DESTROYING) {
+			/* Leave this normal case to the container destroyer. */
+			D_DEBUG(DB_MD,
+				DF_ENGINE " on rank %u skips container " DF_UUIDF "/" DF_UUIDF
+					  " that is being destroyed\n",
+				DP_ENGINE(ins), dss_self_rank(), DP_UUID(cpr->cpr_uuid),
+				DP_UUID(ccr->ccr_uuid));
+			ccr->ccr_skip = 1;
+			continue;
+		}
+
 		if (rc != -DER_NONEXIST) {
 			D_CDEBUG(failout, DLOG_ERR, DLOG_DBG,
 				 DF_ENGINE" on rank %u failed to check container "
@@ -2564,6 +2575,15 @@ chk_engine_start(uint64_t gen, uint32_t rank_nr, d_rank_t *ranks, uint32_t polic
 
 		ins->ci_ns_ver = ns_ver;
 	} else {
+		/*
+		 * Remove old CHK leader bookmark, then if current engine become CHK leader
+		 * in subsequent instance, it will scan from scratch instead of resume from
+		 * some stale phase.
+		 */
+		rc = chk_bk_delete_leader();
+		if (rc != 0 && rc != -DER_NONEXIST)
+			goto out_tree;
+
 		rc = chk_iv_ns_create(ins, iv_uuid, leader, ns_ver);
 		if (rc != 0)
 			goto out_tree;

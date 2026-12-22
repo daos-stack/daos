@@ -134,7 +134,7 @@ exclude_fabric_ifaces: ["ib3"]
 				RuntimeDir:       "/tmp/runtime",
 				LogFile:          "/home/frodo/logfile",
 				LogLevel:         common.DefaultControlLogLevel,
-				CredentialConfig: &security.CredentialConfig{},
+				CredentialConfig: DefaultConfig().CredentialConfig,
 				TransportConfig: &security.TransportConfig{
 					AllowInsecure:     true,
 					CertificateConfig: DefaultConfig().TransportConfig.CertificateConfig,
@@ -162,6 +162,7 @@ exclude_fabric_ifaces: ["ib3"]
 				CacheExpiration:  refreshMinutes(30 * time.Minute),
 				DisableAutoEvict: true,
 				CredentialConfig: &security.CredentialConfig{
+					NodeCertDir:     DefaultConfig().CredentialConfig.NodeCertDir,
 					CacheExpiration: time.Minute * 10,
 					ClientUserMap: map[uint32]*security.MappedClientUser{
 						1000: {
@@ -212,7 +213,7 @@ exclude_fabric_ifaces: ["ib3"]
 			result, err := LoadConfig(tc.path)
 
 			cmpOpts := cmp.Options{
-				cmpopts.IgnoreUnexported(security.CertificateConfig{}),
+				cmpopts.IgnoreUnexported(security.CertificateConfig{}, security.TransportConfig{}),
 				cmpopts.IgnoreUnexported(TelemetryConfig{}),
 			}
 			test.CmpErr(t, tc.expErr, err)
@@ -296,6 +297,29 @@ telemetry_retain: foo
 `,
 			expErr: errors.New("time.Duration"),
 		},
+		"empty credential config": {
+			input: `
+credential_config:
+`,
+			expErr: errors.New("credential_config is empty"),
+		},
+		"relative node cert dir": {
+			input: `
+credential_config:
+  node_cert_dir: certs/node_certs
+`,
+			expErr: errors.New("must be an absolute path"),
+		},
+		"custom node cert dir": {
+			input: `
+credential_config:
+  node_cert_dir: /custom/certs
+`,
+			expCfg: cfgWith(DefaultConfig(), func(cfg *Config) *Config {
+				cfg.CredentialConfig.NodeCertDir = "/custom/certs"
+				return cfg
+			}),
+		},
 		"minimal telemetry config": {
 			input: `
 telemetry_port: 1234
@@ -343,7 +367,7 @@ telemetry_enabled_procs: ^foo$
 			}
 
 			cmpOpts := cmp.Options{
-				cmpopts.IgnoreUnexported(security.CertificateConfig{}),
+				cmpopts.IgnoreUnexported(security.CertificateConfig{}, security.TransportConfig{}),
 				cmp.Comparer(func(x, y *ConfigRegexp) bool {
 					if x == nil && y == nil {
 						return true

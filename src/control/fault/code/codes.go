@@ -137,6 +137,7 @@ const (
 	ClientFormatRunningSystem
 	ClientRpcTimeout
 	ClientConfigVMDImbalance
+	ClientConnectionNetUnreachable
 )
 
 // server fault codes
@@ -243,4 +244,5 @@ const (
 	SystemCheckerInvalidMemberStates
 	SystemCheckerNotEnabled
 	SystemCheckerEnabled
+	SystemCheckerModeChangeFailed
 )

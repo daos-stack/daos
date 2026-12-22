@@ -65,6 +65,7 @@ type Engine interface {
 	CallDrpc(context.Context, drpc.Method, proto.Message) (*drpc.Response, error)
 	GetRank() (ranklist.Rank, error)
 	GetTargetCount() int
+	GetMemPageSize() uint64
 	Index() uint32
 	IsStarted() bool
 	IsReady() bool

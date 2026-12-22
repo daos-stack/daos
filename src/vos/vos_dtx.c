@@ -1442,6 +1442,8 @@ vos_dtx_alloc(struct umem_instance *umm, struct dtx_handle *dth)
 			   DAOS_INTENT_UPDATE, &kiov, &riov, NULL);
 	if (rc == 0) {
 		dae->dae_start_time = daos_wallclock_secs();
+		/* In the order of vc_dtx_act_list, see vos_dtx_fence_busy(). */
+		dae->dae_seq = ++cont->vc_pool->vp_dtx_seq;
 		d_list_add_tail(&dae->dae_link, &cont->vc_dtx_act_list);
 		if (dth->dth_epoch_owner)
 			d_list_add_tail(&dae->dae_order_link, &cont->vc_dtx_sorted_list);
@@ -2194,8 +2196,9 @@ vos_dtx_prepared(struct dtx_handle *dth, bool *cmt)
 	 * If someone (from non-leader) tried to refresh the DTX status
 	 * before its 'prepared', then let's commit it synchronously.
 	 */
-	if ((DAE_DKEY_HASH(dae) == 0 || dae->dae_maybe_shared) &&
-	    (dth->dth_modification_cnt > 0))
+	if (((DAE_DKEY_HASH(dae) == 0 && !DAOS_FAIL_CHECK(DAOS_DTX_NO_COMMITTABLE)) ||
+	     dae->dae_maybe_shared) &&
+	    dth->dth_modification_cnt > 0)
 		dth->dth_sync = 1;
 
 	if (dth->dth_mbs != NULL) {
@@ -3148,36 +3151,77 @@ vos_dtx_abort_internal(struct vos_container *cont, struct vos_dtx_act_ent *dae, 
 	if (rc == 0) {
 		rc = umem_tx_commit(umm);
 		D_ASSERTF(rc == 0, "local TX commit failure %d\n", rc);
-		dth = dae->dae_dth;
 	} else {
 		rc = umem_tx_abort(umm, rc);
 	}
 
-	if (dth != NULL) {
-		dae->dae_dth = NULL;
-		dth->dth_aborted = 1;
-		dth->dth_ent = NULL;
-		dth->dth_pinned = 0;
-		/*
-		 * dtx_act_ent_cleanup() will be triggered via vos_dtx_post_handle()
-		 * when remove the DTX entry from active DTX table.
-		 */
-	}
-
-	/*
-	 * NOTE: Do not reset dth_need_validation for "else" case,
-	 *	 because it may be also co-set (shared) by others.
-	 */
-
 out:
 	dtx_unpin(cont, pin_hdl);
 
-	if (rc == 0 || force)
+	if (rc == 0 || force) {
+		/*
+		 * For 'force' case, the DTX entry will be removed from the active DTX table
+		 * in spite of whether the abort succeeded or not, so detach it from the DTX
+		 * handle, otherwise the handle owner may access the released DTX entry later.
+		 * For the failed 'force' case, the persistent DTX entry will be handled by
+		 * subsequent DTX resync.
+		 */
+		dth = dae->dae_dth;
+		if (dth != NULL) {
+			dth->dth_aborted = 1;
+			dth->dth_pinned  = 0;
+			dth->dth_ent     = NULL;
+			dae->dae_dth     = NULL;
+		}
+
+		/* dtx_act_ent_cleanup() will be triggered via vos_dtx_post_handle(). */
 		vos_dtx_post_handle(cont, &dae, NULL, 1, true, false, false);
-	else
+	} else {
+		/*
+		 * NOTE: Do not reset dth_need_validation,
+		 *	 because it may be also co-set (shared) by others.
+		 */
 		dae->dae_aborting = 0;
+	}
 
 	return rc;
+}
+
+bool
+vos_dtx_delay_abort(struct vos_container *cont, struct dtx_handle *dth, int rc)
+{
+	struct vos_dtx_act_ent *dae = dth->dth_ent;
+	bool                    aborting;
+
+	D_ASSERT(dae != NULL);
+
+	aborting           = dae->dae_preparing && dae->dae_aborting;
+	dae->dae_preparing = 0;
+	if (likely(!aborting))
+		return false;
+
+	if (rc != 0) {
+		/*
+		 * Local prepare failed, the persistent DTX entry has been rolled back with the
+		 * local TX, nothing to be aborted. The caller will do the failure cleanup.
+		 */
+		dae->dae_aborting = 0;
+		return false;
+	}
+
+	/*
+	 * The DTX has been locally prepared, mark it as 'prepared' before aborting it, that is
+	 * required by DTX abort logic. The local TX has been committed, so are the DTXs in the
+	 * CoS list which commit shares the same local TX, set dth_delay_aborted to notify the
+	 * caller to not handle them as rollback.
+	 */
+	dae->dae_prepared      = 1;
+	dth->dth_delay_aborted = 1;
+
+	rc = vos_dtx_abort_internal(cont, dae, true);
+	DL_CDEBUG(rc != 0, DLOG_ERR, DB_IO, rc, "Delay abort DTX " DF_DTI, DP_DTI(&dth->dth_xid));
+
+	return true;
 }
 
 int
@@ -4027,6 +4071,8 @@ vos_dtx_act_reindex(struct vos_container *cont, struct checker *ck)
 			CK_APPENDL_OK(ck);
 
 			dae->dae_start_time = start_time;
+			/* Ahead of any modification fence, see vos_dtx_fence_busy(). */
+			dae->dae_seq = 0;
 			d_list_add_tail(&dae->dae_link, &cont->vc_dtx_act_list);
 			if (DAE_FLAGS(dae) & DTE_EPOCH_SORTED) {
 				d_list_add_tail(&dae->dae_order_link, &cont->vc_dtx_sorted_list);
@@ -4353,17 +4399,10 @@ out:
 
 		dae = dth->dth_ent;
 		if (dae != NULL) {
-			if (unlikely(dae->dae_preparing && dae->dae_aborting)) {
-				dae->dae_preparing = 0;
-				rc = vos_dtx_abort_internal(cont, dae, true);
-				DL_CDEBUG(rc != 0, DLOG_ERR, DB_IO, rc,
-					  "Delay abort DTX " DF_DTI " (2)", DP_DTI(&dth->dth_xid));
-
-				/* Aborted by race, return -DER_INPROGRESS for client retry. */
+			/* Aborted by race, return -DER_INPROGRESS for retry. */
+			if (vos_dtx_delay_abort(cont, dth, rc))
 				return -DER_INPROGRESS;
-			}
 
-			dae->dae_preparing = 0;
 			if (dth->dth_solo)
 				vos_dtx_post_handle(cont, &dae, &cmt, 1, false, rc != 0, false);
 			else if (rc == 0)
@@ -4561,6 +4600,55 @@ cmt:
 	D_DEBUG(DB_TRACE, "Reset DTX cache for "DF_UUID"\n", DP_UUID(cont->vc_id));
 
 	return 0;
+}
+
+bool
+vos_dtx_fence_busy(daos_handle_t coh, struct vos_dtx_blocker *blocker)
+{
+	struct vos_container   *cont = vos_hdl2cont(coh);
+	struct vos_dtx_act_ent *dae;
+
+	D_ASSERT(cont != NULL);
+
+	if (cont->vc_pool->vp_mod_fence_ver == 0)
+		return false;
+
+	/*
+	 * The list is in the order the entries were added: the re-indexed ones first, then by
+	 * dae_seq. So only its head needs to be checked, after skipping the entries ahead of
+	 * the fence which are resolved but could not be removed from the table, see
+	 * vos_dtx_post_handle(). There is normally none of those.
+	 */
+	d_list_for_each_entry(dae, &cont->vc_dtx_act_list, dae_link) {
+		if (dae->dae_seq > cont->vc_pool->vp_mod_fence_seq)
+			break;
+
+		if (dae->dae_committed || dae->dae_aborted)
+			continue;
+
+		if (blocker != NULL) {
+			blocker->vdb_xid        = DAE_XID(dae);
+			blocker->vdb_epoch      = DAE_EPOCH(dae);
+			blocker->vdb_ver        = DAE_VER(dae);
+			blocker->vdb_flags      = DAE_FLAGS(dae);
+			blocker->vdb_start_time = dae->dae_start_time;
+			blocker->vdb_state      = 0;
+			if (dae->dae_preparing)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARING;
+			if (dae->dae_prepared)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARED;
+			if (dae->dae_committable)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTABLE;
+			if (dae->dae_committing)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTING;
+			if (dae->dae_aborting)
+				blocker->vdb_state |= VOS_DTX_BLOCKER_ABORTING;
+		}
+
+		return true;
+	}
+
+	return false;
 }
 
 void

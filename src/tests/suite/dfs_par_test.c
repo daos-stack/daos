@@ -38,13 +38,28 @@ check_one_success(int rc, int err)
 			failed++;
 	}
 
+	if (failed == 0 && passed == 1) {
+		d_free(rc_arr);
+		return 0;
+	}
+
+	/** The verdict is the same on all ranks, report the details once. */
+	if (mpi_rank == 0) {
+		print_error("Expect 1 rank to succeed and %d ranks to fail with %d (%s), but got: "
+			    "%d succeeded, %d failed as expected, %d failed unexpectedly\n",
+			    mpi_size - 1, err, strerror(err), passed, expect_fail, failed);
+		for (i = 0; i < mpi_size; i++) {
+			if (rc_arr[i] == 0 && passed > 1)
+				print_error("\trank %d succeeded\n", i);
+			else if (rc_arr[i] != 0 && rc_arr[i] != err)
+				print_error("\trank %d failed with %d (%s)\n", i, rc_arr[i],
+					    strerror(rc_arr[i]));
+		}
+	}
+
 	d_free(rc_arr);
 
-	if (failed || passed != 1)
-		return -1;
-	if ((expect_fail + passed) != mpi_size)
-		return -1;
-	return 0;
+	return -1;
 }
 
 static void
@@ -226,12 +241,12 @@ dfs_test_cond(void **state)
 		print_message("Testing with RF 0 ...\n");
 	test_cond_helper(arg, DAOS_PROP_CO_REDUN_RF0);
 
-	if (test_runable(arg, 2)) {
+	if (test_runnable(arg, 2)) {
 		if (arg->myrank == 0)
 			print_message("Testing with RF 1 ...\n");
 		test_cond_helper(arg, DAOS_PROP_CO_REDUN_RF1);
 	}
-	if (test_runable(arg, 3)) {
+	if (test_runnable(arg, 3)) {
 		if (arg->myrank == 0)
 			print_message("Testing with RF 2 ...\n");
 		test_cond_helper(arg, DAOS_PROP_CO_REDUN_RF2);
@@ -394,8 +409,7 @@ dfs_test_ec_short_read(void **state)
 {
 	test_arg_t	*arg = *state;
 
-	if (!test_runable(arg, 6))
-		return;
+	test_runnable_or_skip(arg, 6);
 
 	/* less than 1 EC stripe */
 	dfs_test_short_read_internal(state, OC_EC_4P2G1,
@@ -924,12 +938,12 @@ dfs_test_create_atomicity(void **state)
 	}
 	atomicity_test_helper(arg, DAOS_PROP_CO_REDUN_RF0);
 
-	if (test_runable(arg, 2)) {
+	if (test_runnable(arg, 2)) {
 		if (arg->myrank == 0)
 			print_message("Testing with RF 1 ...\n");
 		atomicity_test_helper(arg, DAOS_PROP_CO_REDUN_RF1);
 	}
-	if (test_runable(arg, 3)) {
+	if (test_runnable(arg, 3)) {
 		if (arg->myrank == 0)
 			print_message("Testing with RF 2 ...\n");
 		atomicity_test_helper(arg, DAOS_PROP_CO_REDUN_RF2);

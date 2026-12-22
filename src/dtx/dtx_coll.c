@@ -66,7 +66,11 @@ dtx_coll_prep_ult(void *arg)
 		goto out;
 	}
 
-	dcpa->dcpa_result = vos_dtx_load_mbs(cont->sc_hdl, &dci->dci_xid, &dcpa->dcpa_oid, &mbs);
+	if (DAOS_FAIL_CHECK(DAOS_COLL_DTX_RESYNC_NONEXIST))
+		dcpa->dcpa_result = -DER_NONEXIST;
+	else
+		dcpa->dcpa_result =
+		    vos_dtx_load_mbs(cont->sc_hdl, &dci->dci_xid, &dcpa->dcpa_oid, &mbs);
 	if (dcpa->dcpa_result == -DER_INPROGRESS && !dtx_cont_opened(cont) &&
 	    opc == DTX_COLL_CHECK) {
 		rc = start_dtx_reindex_ult(cont);
@@ -84,9 +88,9 @@ dtx_coll_prep_ult(void *arg)
 		goto out;
 	}
 
-	dcpa->dcpa_result = dtx_coll_prep(dci->dci_po_uuid, dcpa->dcpa_oid, &dci->dci_xid, mbs, -1,
-					  dci->dci_version, cont->sc_pool->spc_map_version,
-					  opc == DTX_COLL_CHECK, false, &dcpa->dcpa_dce);
+	dcpa->dcpa_result =
+	    dtx_coll_prep(dci->dci_po_uuid, dcpa->dcpa_oid, &dci->dci_xid, mbs, dci->dci_dtx_ver,
+			  cont->sc_pool->spc_map_version, false, &dcpa->dcpa_dce);
 	if (dcpa->dcpa_result != 0)
 		D_ERROR("Failed to prepare the bitmap (and hints) for collective DTX "
 			DF_DTI" opc %u: "DF_RC"\n", DP_DTI(&dci->dci_xid), opc,
@@ -121,15 +125,7 @@ dtx_coll_find_rank_range(struct pl_map *map, struct pl_obj_layout *layout, uint3
 		if (target->ta_comp.co_rank == my_rank)
 			continue;
 
-		/* Skip the target that (re-)joined the system after the DTX. */
-		if (target->ta_comp.co_status == PO_COMP_ST_UP &&
-		    target->ta_comp.co_in_ver > version)
-			continue;
-
-		/* Skip non-healthy one. */
-		if (target->ta_comp.co_status != PO_COMP_ST_UP &&
-		    target->ta_comp.co_status != PO_COMP_ST_UPIN &&
-		    target->ta_comp.co_status != PO_COMP_ST_DRAIN)
+		if (!dtx_coll_is_valid_target(target, version))
 			continue;
 
 		if (*min_rank > target->ta_comp.co_rank)
@@ -141,8 +137,7 @@ dtx_coll_find_rank_range(struct pl_map *map, struct pl_obj_layout *layout, uint3
 
 int
 dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dtx_memberships *mbs,
-	      uint32_t my_tgtid, uint32_t dtx_ver, uint32_t pm_ver, bool for_check, bool need_hint,
-	      struct dtx_coll_entry **p_dce)
+	      uint32_t dtx_ver, uint32_t pm_ver, bool need_hint, struct dtx_coll_entry **p_dce)
 {
 	struct pl_map		*map = NULL;
 	struct pl_obj_layout	*layout = NULL;
@@ -153,7 +148,8 @@ dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dt
 	struct daos_obj_md	 md = { 0 };
 	uint32_t                *ranks;
 	uint32_t		 rank_nr;
-	d_rank_t		 my_rank = dss_self_rank();
+	uint32_t                 my_tgtid = dss_get_module_info()->dmi_tgt_id;
+	d_rank_t                 my_rank  = dss_self_rank();
 	d_rank_t		 max_rank = 0;
 	int			 rc = 0;
 	int			 i;
@@ -175,6 +171,10 @@ dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dt
 	if (dce->dce_bitmap == NULL)
 		D_GOTO(out, rc = -DER_NOMEM);
 
+	dce->dce_oid       = oid;
+	dce->dce_fdom_lvl  = dct->dct_fdom_lvl;
+	dce->dce_pda       = dct->dct_pda;
+	dce->dce_pdom_lvl  = dct->dct_pdom_lvl;
 	dce->dce_bitmap_sz = dct->dct_bitmap_sz;
 
 	map = pl_map_find(po_uuid, oid.id_pub);
@@ -184,7 +184,7 @@ dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dt
 		D_GOTO(out, rc = -DER_INVAL);
 	}
 
-	for (i = 0; i < dct->dct_tgt_nr; i++) {
+	for (i = 0, j = 0; i < dct->dct_tgt_nr; i++) {
 		rc = pool_map_find_target(map->pl_poolmap, dct->dct_tgts[i], &target);
 		D_ASSERT(rc == 1);
 
@@ -192,21 +192,31 @@ dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dt
 		if (unlikely(target->ta_comp.co_rank != my_rank))
 			continue;
 
-		/* Skip the target that (re-)joined the system after the DTX. */
-		if (target->ta_comp.co_status == PO_COMP_ST_UP &&
-		    target->ta_comp.co_in_ver > dtx_ver)
+		/* Add self into the bitmap anyway. */
+		if (my_tgtid == target->ta_comp.co_index) {
+			setbit(dce->dce_bitmap, target->ta_comp.co_index);
+			j++;
+			continue;
+		}
+
+		if (!dtx_coll_is_valid_target(target, dtx_ver))
 			continue;
 
-		/* Skip non-healthy one. */
-		if (target->ta_comp.co_status != PO_COMP_ST_UP &&
-		    target->ta_comp.co_status != PO_COMP_ST_UPIN &&
-		    target->ta_comp.co_status != PO_COMP_ST_DRAIN)
-			continue;
-
-		setbit(dce->dce_bitmap, target->ta_comp.co_index);
+		/* The bitmap is appended after the targets ID array, access it by byte. */
+		if (likely(isset((uint8_t *)(dct->dct_tgts + dct->dct_tgt_nr),
+				 target->ta_comp.co_index))) {
+			setbit(dce->dce_bitmap, target->ta_comp.co_index);
+			j++;
+		}
 	}
 
 	rc = 0;
+
+	if (unlikely(j == 0)) {
+		D_FREE(dce->dce_bitmap);
+		dce->dce_bitmap_sz = 0;
+		goto out;
+	}
 
 	if (!need_hint)
 		goto out;
@@ -268,15 +278,7 @@ dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dt
 		if (target->ta_comp.co_rank == my_rank)
 			continue;
 
-		/* Skip the target that (re-)joined the system after the DTX. */
-		if (target->ta_comp.co_status == PO_COMP_ST_UP &&
-		    target->ta_comp.co_in_ver > dtx_ver)
-			continue;
-
-		/* Skip non-healthy one. */
-		if (target->ta_comp.co_status != PO_COMP_ST_UP &&
-		    target->ta_comp.co_status != PO_COMP_ST_UPIN &&
-		    target->ta_comp.co_status != PO_COMP_ST_DRAIN)
+		if (!dtx_coll_is_valid_target(target, dtx_ver))
 			continue;
 
 		if (dce->dce_hints[target->ta_comp.co_rank - dce->dce_min_rank] == (uint8_t)(-1)) {
@@ -356,6 +358,17 @@ dtx_coll_local_one(void *args)
 					" on target %u/%u: "DF_RC"\n",
 					DP_UUID(dcla->dcla_po_uuid), DP_UUID(dcla->dcla_co_uuid),
 					dss_self_rank(), dmi->dmi_tgt_id, DP_RC(rc1));
+		} else if (rc == -DER_NONEXIST) {
+			struct dtx_stat stat = {0};
+
+			/*
+			 * If the DTX is older than the newest aggregated DTX, then it may have been
+			 * committed and then removed by DTX aggregation. Mark it via -DER_EP_OLD,
+			 * that is only used locally and never returned by vos_dtx_check().
+			 */
+			vos_dtx_stat(cont->sc_hdl, &stat, DSF_SKIP_BAD);
+			if (dcla->dcla_xid.dti_hlc <= stat.dtx_newest_aggregated)
+				rc = -DER_EP_OLD;
 		}
 		break;
 	default:

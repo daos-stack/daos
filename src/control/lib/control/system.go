@@ -43,6 +43,10 @@ const (
 	// SystemJoinRetryTimeout defines the amount of time a retry attempt can take. It
 	// should be set low in order to ensure that individual join attempts retry quickly.
 	SystemJoinRetryTimeout = 10 * time.Second
+	// DefaultSystemStopForce defines whether a system stop kills the engines
+	// when the request does not ask for a graceful shutdown.
+	// TODO DAOS-19297: Set to false when the graceful stop is the default again.
+	DefaultSystemStopForce = true
 )
 
 var (
@@ -698,7 +702,7 @@ func SystemStop(ctx context.Context, rpcClient UnaryInvoker, req *SystemStopReq)
 		Hosts:               req.Hosts.String(),
 		Ranks:               req.Ranks.String(),
 		Sys:                 req.getSystem(rpcClient),
-		Force:               !req.Full, // Force used unless full graceful shutdown requested.
+		Force:               req.Force || (DefaultSystemStopForce && !req.Full),
 		IgnoreAdminExcluded: req.IgnoreAdminExcluded,
 	}
 	req.setRPC(func(ctx context.Context, conn *grpc.ClientConn) (proto.Message, error) {

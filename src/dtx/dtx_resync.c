@@ -204,13 +204,15 @@ dtx_status_handle_one(struct ds_cont_child *cont, struct dtx_resync_head *drh,
 
 	if (mbs->dm_flags & DMF_COLL_TARGET) {
 		rc = dtx_coll_prep(cont->sc_pool_uuid, dre->dre_oid, &dte->dte_xid, mbs,
-				   dss_get_module_info()->dmi_tgt_id, dte->dte_ver, version, true,
-				   true, &dce);
+				   dte->dte_ver, version, true, &dce);
 		if (rc != 0) {
 			D_ERROR("Failed to prepare the bitmap (and hints) for collective DTX "
 				DF_DTI": "DF_RC"\n", DP_DTI(&dte->dte_xid), DP_RC(rc));
 			goto out;
 		}
+
+		if (unlikely(dce->dce_bitmap == NULL))
+			D_GOTO(out, rc = DSHR_IGNORE);
 
 		rc = dtx_coll_check(cont, dce, epoch, version);
 	} else {
@@ -232,12 +234,13 @@ dtx_status_handle_one(struct ds_cont_child *cont, struct dtx_resync_head *drh,
 		D_WARN("Need retry resync for DTX " DF_DTI " because of " DF_RC "\n",
 		       DP_DTI(&dte->dte_xid), DP_RC(rc));
 
-		/* Repeatedly hit the same network failure, let's wait for a while before retry. */
+		/* Fall through. */
+	case -DER_INPROGRESS:
+		/* Repeatedly hit the same failure, let's wait for a while before retry. */
 		if (last_err == rc)
 			dss_sleep(50);
 
 		/* Fall through. */
-	case -DER_INPROGRESS:
 	case -DER_TIMEDOUT:
 		D_GOTO(out, rc = DSHR_NEED_RETRY);
 	case DTX_ST_PREPARED: {

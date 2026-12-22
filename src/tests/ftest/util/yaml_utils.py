@@ -117,6 +117,9 @@ class YamlUpdater():
         ("rebuild_timeout", "_timeout", int),
         ("storage_prepare_timeout", "_timeout", int),
         ("storage_format_timeout", "_timeout", int),
+        ("storage_reset_timeout", "_timeout", int),
+        ("collect_log_timeout", "_timeout", int),
+        ("system_initialize_timeout", "_timeout", int),
     ]
 
     def __init__(self, logger, servers, clients, storage, timeout, override, verbose):

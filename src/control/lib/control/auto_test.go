@@ -696,10 +696,12 @@ func TestControl_AutoConfig_getStorageDetails(t *testing.T) {
 	}
 }
 
-func TestControl_AutoConfig_fromNVMe(t *testing.T) {
+func TestControl_AutoConfig_ssdPlacement(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ssds           storage.NvmeControllers
 		numaCount      int
+		nrEngines      int
+		fabricNodes    []int
 		allowImbalance bool
 		expErr         error
 		expNumaSSDs    numaSSDsMap
@@ -785,6 +787,52 @@ func TestControl_AutoConfig_fromNVMe(t *testing.T) {
 				1: hardware.MustNewPCIAddressSet("0000:5d:05.5"),
 			},
 		},
+		"prefer larger local VMD domain when discarding extras": {
+			ssds: storage.NvmeControllers{
+				{PciAddr: "5d0505:01:00.0", SocketID: 0},
+				{PciAddr: "5d0505:02:00.0", SocketID: 0},
+				{PciAddr: "5d0505:03:00.0", SocketID: 0},
+				{PciAddr: "5d0505:04:00.0", SocketID: 0},
+				{PciAddr: "850505:01:00.0", SocketID: 1},
+				{PciAddr: "850505:02:00.0", SocketID: 1},
+				{PciAddr: "d70505:01:00.0", SocketID: 1},
+				{PciAddr: "d70505:02:00.0", SocketID: 1},
+				{PciAddr: "d70505:03:00.0", SocketID: 1},
+				{PciAddr: "d70505:04:00.0", SocketID: 1},
+			},
+			numaCount:      2,
+			allowImbalance: true,
+			expNumaSSDs: numaSSDsMap{
+				0: hardware.MustNewPCIAddressSet("0000:5d:05.5"),
+				1: hardware.MustNewPCIAddressSet("0000:d7:05.5"),
+			},
+		},
+		"balance across two fabric nodes, not all four sockets": {
+			ssds: storage.NvmeControllers{
+				{PciAddr: test.MockPCIAddr(0), SocketID: 0},
+				{PciAddr: test.MockPCIAddr(1), SocketID: 0},
+				{PciAddr: test.MockPCIAddr(2), SocketID: 0},
+				{PciAddr: test.MockPCIAddr(3), SocketID: 0},
+			},
+			numaCount:      4,
+			nrEngines:      2,
+			fabricNodes:    []int{1, 3},
+			allowImbalance: true,
+			expNumaSSDs: numaSSDsMap{
+				1: hardware.MustNewPCIAddressSet(test.MockPCIAddrs(0, 1)...),
+				3: hardware.MustNewPCIAddressSet(test.MockPCIAddrs(2, 3)...),
+			},
+		},
+		"one VMD domain cannot supply two engines": {
+			ssds: storage.NvmeControllers{
+				{PciAddr: "850505:01:00.0", SocketID: 1},
+				{PciAddr: "850505:02:00.0", SocketID: 1},
+			},
+			numaCount:      2,
+			nrEngines:      2,
+			allowImbalance: true,
+			expErr:         errors.New("insufficient SSDs for 2 engines: got 1"),
+		},
 		"allow imbalance with 4 NUMA nodes and heterogeneous drives": {
 			ssds: storage.NvmeControllers{
 				&storage.NvmeController{PciAddr: test.MockPCIAddr(0), SocketID: 0},
@@ -826,35 +874,244 @@ func TestControl_AutoConfig_fromNVMe(t *testing.T) {
 
 			req := ConfGenerateReq{
 				Log:                log,
+				NrEngines:          tc.nrEngines,
 				AllowNumaImbalance: tc.allowImbalance,
 			}
-
-			nsm := make(numaSSDsMap)
-			gotErr := nsm.fromNVMe(&req, tc.ssds, tc.numaCount)
+			sd := storageDetails{NumaSCMs: make(numaSCMsMap), NumaSSDs: make(numaSSDsMap)}
+			if err := sd.NumaSSDs.fromNVMe(tc.ssds); err != nil {
+				t.Fatal(err)
+			}
+			for node := 0; node < tc.numaCount; node++ {
+				sd.NumaSCMs[node] = []string{fmt.Sprintf("/dev/pmem%d", node)}
+			}
+			if tc.fabricNodes == nil {
+				tc.fabricNodes = sd.NumaSCMs.keys()
+			}
+			nd := networkDetails{NumaCount: tc.numaCount, ProviderIfaces: make(providerIfaceMap)}
+			for _, node := range tc.fabricNodes {
+				nd.ProviderIfaces.add(&HostFabricInterface{Provider: "ofi+tcp", NumaNode: uint32(node)})
+			}
+			_, gotErr := filterDevicesByAffinity(req, &nd, &sd)
 			test.CmpErr(t, tc.expErr, gotErr)
 			if tc.expErr != nil {
 				return
 			}
 
-			if diff := cmp.Diff(tc.expNumaSSDs, nsm, defStorCmpOpts...); diff != "" {
+			if diff := cmp.Diff(tc.expNumaSSDs, sd.NumaSSDs, defStorCmpOpts...); diff != "" {
 				t.Fatalf("unexpected numa SSDs (-want, +got):\n%s\n", diff)
 			}
 		})
 	}
 }
 
+// A single Ethernet engine can use remote VMD domains, but its NIC and SCM must remain local.
+func TestControl_AutoConfig_remoteVMD(t *testing.T) {
+	hs := &HostStorage{
+		ScmNamespaces: storage.ScmNamespaces{storage.MockScmNamespace(0), storage.MockScmNamespace(1)},
+		NvmeDevices: storage.NvmeControllers{
+			{PciAddr: "850505:01:00.0", SocketID: 1},
+			{PciAddr: "d70505:05:00.0", SocketID: 1},
+		},
+		SysMemInfo: MockSysMemInfo(),
+	}
+	for name, tc := range map[string]struct {
+		allowImbalance bool
+		ifaces         []*HostFabricInterface
+		wantIface      *HostFabricInterface
+		wantErr        error
+	}{
+		"strict affinity rejects remote SSDs": {
+			ifaces:  []*HostFabricInterface{eth0},
+			wantErr: errors.New(errInsufNrProvGroups),
+		},
+		"only eth0; use both remote domains": {
+			allowImbalance: true,
+			ifaces:         []*HostFabricInterface{eth0},
+			wantIface:      eth0,
+		},
+		"local placement available; keep both domains on eth1": {
+			allowImbalance: true,
+			ifaces:         []*HostFabricInterface{eth0, eth1},
+			wantIface:      eth1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+			req := ConfGenerateReq{
+				Log: log, NrEngines: 1, NetClass: hardware.Ether, NetProvider: "ofi+tcp",
+				MgmtSvcReplicas: []string{"localhost"}, AllowNumaImbalance: tc.allowImbalance,
+			}
+			hf := &HostFabric{Interfaces: tc.ifaces, NumaCount: 2, CoresPerNuma: 26}
+			resp, err := ConfGenerate(req, DefaultEngineCfg, hf, hs)
+			test.CmpErr(t, tc.wantErr, err)
+			if tc.wantErr != nil {
+				return
+			}
+			test.AssertEqual(t, 1, len(resp.Engines), "engine count")
+			ec := resp.Engines[0]
+			test.AssertEqual(t, uint(tc.wantIface.NumaNode), *ec.PinnedNumaNode, "engine NUMA node")
+			test.AssertEqual(t, tc.wantIface.Device, ec.Fabric.Interface, "fabric interface")
+			test.AssertEqual(t, 2, len(ec.Storage.Tiers), "storage tier count")
+			test.AssertEqual(t, []string{fmt.Sprintf("/dev/pmem%d", tc.wantIface.NumaNode)},
+				ec.Storage.Tiers[0].Scm.DeviceList, "SCM devices")
+			test.AssertEqual(t, []string{"0000:85:05.5", "0000:d7:05.5"},
+				ec.Storage.Tiers[1].Bdev.DeviceList.Devices(), "VMD domains")
+		})
+	}
+}
+
+func TestControl_AutoConfig_providerScopedSSDPlacement(t *testing.T) {
+	hs := &HostStorage{
+		ScmNamespaces: storage.ScmNamespaces{
+			storage.MockScmNamespace(0),
+			storage.MockScmNamespace(1),
+		},
+		NvmeDevices: storage.NvmeControllers{
+			{PciAddr: "850505:01:00.0", SocketID: 1},
+			{PciAddr: "d70505:05:00.0", SocketID: 1},
+		},
+		SysMemInfo: MockSysMemInfo(),
+	}
+	hf := &HostFabric{
+		NumaCount:    2,
+		CoresPerNuma: 26,
+		Interfaces: []*HostFabricInterface{
+			{
+				Provider: "ofi+tcp", Device: "eth0", NumaNode: 0,
+				Priority: 0, NetDevClass: hardware.Ether,
+			},
+			{
+				Provider: "ucx+tcp", Device: "eth1", NumaNode: 1,
+				Priority: 1, NetDevClass: hardware.Ether,
+			},
+		},
+	}
+
+	for name, tc := range map[string]struct {
+		netProvider  string
+		wantIface    string
+		wantProvider string
+		wantNuma     uint
+	}{
+		"explicit provider allows remote SSDs": {
+			netProvider:  "ofi+tcp",
+			wantIface:    "eth0",
+			wantProvider: "ofi+tcp",
+			wantNuma:     0,
+		},
+		"unspecified provider prefers local SSDs": {
+			wantIface:    "eth1",
+			wantProvider: "ucx+tcp",
+			wantNuma:     1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			req := ConfGenerateReq{
+				Log: log, NrEngines: 1, NetClass: hardware.Ether,
+				NetProvider: tc.netProvider, MgmtSvcReplicas: []string{"localhost"},
+				AllowNumaImbalance: true,
+			}
+			resp, err := ConfGenerate(req, DefaultEngineCfg, hf, hs)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			test.AssertEqual(t, 1, len(resp.Engines), "engine count")
+			ec := resp.Engines[0]
+			test.AssertEqual(t, tc.wantNuma, *ec.PinnedNumaNode, "engine NUMA node")
+			test.AssertEqual(t, tc.wantIface, ec.Fabric.Interface, "fabric interface")
+			test.AssertEqual(t, tc.wantProvider, ec.Fabric.Provider, "fabric provider")
+			test.AssertEqual(t, []string{fmt.Sprintf("/dev/pmem%d", tc.wantNuma)},
+				ec.Storage.Tiers[0].Scm.DeviceList, "SCM devices")
+			test.AssertEqual(t, []string{"0000:85:05.5", "0000:d7:05.5"},
+				ec.Storage.Tiers[1].Bdev.DeviceList.Devices(), "VMD domains")
+		})
+	}
+}
+
+func TestControl_AutoConfig_needsSSDRedistribution_providerScoped(t *testing.T) {
+	hs := &HostStorage{
+		ScmNamespaces: storage.ScmNamespaces{
+			storage.MockScmNamespace(0),
+			storage.MockScmNamespace(1),
+			storage.MockScmNamespace(2),
+		},
+		NvmeDevices: storage.NvmeControllers{
+			{PciAddr: test.MockPCIAddr(0), SocketID: 0},
+			{PciAddr: test.MockPCIAddr(2), SocketID: 2},
+		},
+		SysMemInfo: MockSysMemInfo(),
+	}
+	hf := &HostFabric{
+		NumaCount:    3,
+		CoresPerNuma: 26,
+		Interfaces: []*HostFabricInterface{
+			{
+				Provider: "ofi+tcp", Device: "eth0", NumaNode: 0,
+				Priority: 0, NetDevClass: hardware.Ether,
+			},
+			{
+				Provider: "ofi+tcp", Device: "eth1", NumaNode: 1,
+				Priority: 0, NetDevClass: hardware.Ether,
+			},
+			{
+				Provider: "ucx+tcp", Device: "eth2", NumaNode: 2,
+				Priority: 0, NetDevClass: hardware.Ether,
+			},
+		},
+	}
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+	req := ConfGenerateReq{
+		Log: log, NetClass: hardware.Ether, NrEngines: 2,
+		MgmtSvcReplicas: []string{"localhost"}, AllowNumaImbalance: true,
+	}
+
+	resp, err := ConfGenerate(req, DefaultEngineCfg, hf, hs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	test.AssertEqual(t, 2, len(resp.Engines), "engine count")
+	test.AssertEqual(t, []uint{0, 1}, []uint{
+		*resp.Engines[0].PinnedNumaNode,
+		*resp.Engines[1].PinnedNumaNode,
+	}, "engine NUMA nodes")
+	for i, ec := range resp.Engines {
+		test.AssertEqual(t, "ofi+tcp", ec.Fabric.Provider, "fabric provider")
+		test.AssertEqual(t, fmt.Sprintf("eth%d", i), ec.Fabric.Interface, "fabric interface")
+		test.AssertEqual(t, []string{test.MockPCIAddr(int32(i * 2))},
+			ec.Storage.Tiers[1].Bdev.DeviceList.Devices(), "local SSD assignment")
+	}
+}
+
+func TestControl_AutoConfig_lowestCommonNrSSDs(t *testing.T) {
+	got, err := lowestCommonNrSSDs([]int{0, 1}, numaSSDsMap{
+		1: hardware.MustNewPCIAddressSet(test.MockPCIAddr(1)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	test.AssertEqual(t, 0, got, "minimum includes node missing from SSD map")
+}
+
 func TestControl_AutoConfig_filterDevicesByAffinity(t *testing.T) {
 	singlePMemMap := numaSCMsMap{0: []string{"/dev/pmem0"}}
 
 	for name, tc := range map[string]struct {
-		nrEngines  int
-		scmOnly    bool
-		sd         storageDetails
-		nd         networkDetails
-		expErr     error
-		expNumaSet []int          // set of numa nodes (by-ID) to be used for engine configs
-		expSD      storageDetails // expected details after updates
-		expND      networkDetails
+		nrEngines          int
+		scmOnly            bool
+		allowNumaImbalance bool
+		sd                 storageDetails
+		nd                 networkDetails
+		expErr             error
+		expNumaSet         []int          // set of numa nodes (by-ID) to be used for engine configs
+		expSD              storageDetails // expected details after updates
+		expND              networkDetails
 	}{
 		"nr engines unset; zero numa count": {
 			expErr: errNoNuma,
@@ -900,8 +1157,9 @@ func TestControl_AutoConfig_filterDevicesByAffinity(t *testing.T) {
 			expErr: errors.New(errInsufNrProvGroups),
 		},
 		"missing ssds; nvme disabled; matching fabric": {
-			nrEngines: 1,
-			scmOnly:   true,
+			nrEngines:          1,
+			scmOnly:            true,
+			allowNumaImbalance: true,
 			sd: storageDetails{
 				NumaSCMs: numaSCMsMap{
 					0: []string{"/dev/pmem0"},
@@ -1224,9 +1482,10 @@ func TestControl_AutoConfig_filterDevicesByAffinity(t *testing.T) {
 			defer test.ShowBufferOnFailure(t, buf)
 
 			req := ConfGenerateReq{
-				Log:       log,
-				NrEngines: tc.nrEngines,
-				SCMOnly:   tc.scmOnly,
+				Log:                log,
+				NrEngines:          tc.nrEngines,
+				SCMOnly:            tc.scmOnly,
+				AllowNumaImbalance: tc.allowNumaImbalance,
 			}
 
 			gotNumaSet, gotErr := filterDevicesByAffinity(req, &tc.nd, &tc.sd)
@@ -1951,6 +2210,7 @@ func TestControl_AutoConfig_genServerConfig(t *testing.T) {
 					return x.Equals(y)
 				}),
 				cmpopts.IgnoreUnexported(
+					security.TransportConfig{},
 					security.CertificateConfig{},
 					config.Server{},
 				),

@@ -13,6 +13,7 @@
 | v4 | Normalized issue IDs to single `RB-nn` namespace. Restored all v2 detail lost in v3 rewrite. Added two-track framing (see `rebuild_refactoring_plan_v4.md`). |
 | v5 | Comprehensive review and revision: corrected pull-phase/generation semantics, expanded pool-map and terminology definitions (rank/engine, xstream/ULT, rebuild task), state-machine figure (added reclaim window, pre-figure state enumeration), generation management rewrite (PR #18358 same-leader retry bump, scan abort on `rt_global_done`), new data-structure sections (§5.6–§5.10), operational-variant state-transition expansion, reintegration modes (§3.3), epoch boundaries clarification (§2.1), btree lifecycle and progress-counter propagation (§10.5, §10.10), pool-map/query lifecycle integration (§9.5), admin-stop outcomes table, successor-scheduling retry-asymmetry documentation, target disambiguation note. 13 editing sequences, ~94 individual edits across 21 sections. |
 | v6 | Updates for DAOS v2.8.0 bug fixes: fail-reclaim broadcast expansion to include reintegrating engines for stopped-reint cleanup (PR #18713/DAOS-19352, new RGT fields `rgt_include_up`, `rgt_orig_rb_ver`); admin-stop latch guard — rejected stops no longer suppress auto-retry (PR #18750/DAOS-19381, `check_to_retry_orig_rebuild()` removed, stop propagation inlined); `pool_discard()` leader-side target validation against authoritative pool map (PR #18643/DAOS-19265). |
+| v6.1 | Reclaim after a successful rebuild discards up to each target's local HLC, with a VOS modification fence and a wait for older DTXs (PR #19782/DAOS-20206; §2.1, INV-8). Pool map completion and revert of a rebuild by its version (PR #19762/DAOS-20196): `ds_pool_tgt_finish_rebuild()`/`ds_pool_tgt_revert_rebuild()` replaced by `ds_pool_rebuild_finish()`/`ds_pool_rebuild_revert()` (target selection by rebuild map version, leader-term check, retries, admin-stop refusal and pause); RB-04 fixed; DOWN targets added to the retry after a revert; queue merge rule (`rebuild_queue.h`). |
 
 ---
 
@@ -56,7 +57,7 @@ It supersedes the existing `src/rebuild/README.md`, which reflects only the earl
 | **Scan phase** | Each participating target iterates its local VOS to identify objects that must be migrated to restore redundancy. Found objects are enqueued for sending via migration RPCs. |
 | **Pull phase** | Historical name for destination-side migration work. In current flow, sources dispatch migration work descriptors/RPCs, while destination migrate ULTs fetch object data from sources and write it into local VOS. |
 | **Stable epoch** | The highest epoch at which all in-flight client I/O at the time rebuild started has been committed. Data above this epoch is not migrated. See §2.1 for derivation. |
-| **Reclaim epoch** | A saved epoch used by a subsequent `RB_OP_FAIL_RECLAIM` or `RB_OP_RECLAIM` job to discard or confirm migrated data. See §2.1 for derivation. |
+| **Reclaim epoch** | A saved epoch used by a subsequent `RB_OP_FAIL_RECLAIM` or `RB_OP_RECLAIM` job to discard or confirm migrated data. For `RB_OP_RECLAIM` after a successful rebuild (not a layout upgrade), each VOS target raises it to its own HLC when its scan starts. See §2.1 for derivation. |
 | **Generation** (`rebuild_gen`) | Counter used with `(pool_uuid, map_ver)` to identify a rebuild session. It is incremented when the incoming map version exceeds the currently running rebuild version (`ds_rebuild_running_query`). Because the running version resets to 0 after an RGT is torn down, most same-version retries (e.g., network-error retries) also receive a new generation. Additionally, same-leader same-version retries (where the leader rank and term match the running RPT) now explicitly bump generation (PR #18358), covering cases where the predecessor RGT has not yet torn down. The leader-switch path is the primary case where generation is reused for `RB_OP_REBUILD` (RPTs on the new leader keep the running version visible). |
 | **`pull_done`** | A per-rank flag on the leader indicating that a target has both finished its local scan and confirmed that all migration work has been received and durably written at its peers. |
 | **Rebuild fence** (`spc_rebuild_fence`) | A per-pool-child epoch boundary that prevents VOS aggregation from crossing the rebuild's data boundary. Set at scan start, cleared at rebuild teardown. |
@@ -78,12 +79,15 @@ essential for reasoning about rebuild correctness.
 |----------|---------|-----------------|-------------|--------------|--------------|----------------|
 | **Stable epoch** | Data-visibility cutoff: only data committed at or below this epoch is eligible for migration | During scan broadcast (§7.2) | Each participating target engine snapshots its local HLC in the scan handler (XS-0); the collective aggregator takes the **maximum** across all replies | Scan handler on each target engine; aggregated by collective framework | `rgt_stable_epoch` (leader), `rt_stable_epoch` (target engines, via IV) | Scanner: bounds VOS iteration; clients: writes above this epoch are invisible to rebuild |
 | **Rebuild fence** | Aggregation barrier: prevents VOS aggregation from crossing the rebuild's data boundary | During target engine prepare, *before* stable epoch is negotiated | `d_hlc_get()` in `rebuild_tgt_prepare()` on each target engine's XS-0 | Each target engine independently | `rpt->rt_rebuild_fence` (target engine), then copied to `spc_rebuild_fence` on each VOS target (pool child) | VOS aggregation: treats fence as snapshot boundary (§13) |
-| **Reclaim epoch** | Cleanup boundary: bounds what reclaim/fail-reclaim will discard or confirm | At scheduling time, before scan begins | `d_hlc_get()` in pool service on the leader engine | Leader engine (pool service) | `rgt_reclaim_epoch` (leader), propagated as `rsi_reclaim_epoch` in scan RPCs | `RB_OP_RECLAIM` / `RB_OP_FAIL_RECLAIM`: epoch below which stale data is discarded |
+| **Reclaim epoch** | Cleanup boundary: bounds what reclaim/fail-reclaim will discard or confirm | Seeded when the triggering pool map update schedules the rebuild. For `RB_OP_RECLAIM` after a successful rebuild (`rt_new_layout_ver == 0`), re-derived on each VOS target when its reclaim scan starts | Seed: `d_hlc_get()` in `pool_svc_update_map()` on the leader engine (`pool_check_upgrade_object_layout()` for a layout upgrade), passed to `ds_rebuild_schedule()`. `RB_OP_FAIL_RECLAIM`: the stable epoch of the failed rebuild (`rgt_stable_epoch`), passed by `rebuild_task_complete_schedule()`. `RB_OP_RECLAIM`: `max(rt_reclaim_epoch, d_hlc_get())` in `reclaim_eph_init()` | Seed: leader engine (pool service). `RB_OP_RECLAIM` bound: each VOS target independently | Seed: `rgt_reclaim_epoch` (leader), propagated as `rsi_reclaim_epoch` in scan RPCs to `rt_reclaim_epoch`. Effective bound: `rebuild_pool_reclaim_eph` (per-xstream `rebuild_pool_tls`) | `RB_OP_RECLAIM` / `RB_OP_FAIL_RECLAIM`: upper bound of `vos_discard()` in `obj_reclaim()` and of the object iteration in `rebuild_container_scan_cb()` |
 
 **Chronology of boundary establishment:**
 
-1. **Reclaim epoch** is seeded first — the leader engine calls `d_hlc_get()` when
-   scheduling the rebuild task (in `ds_rebuild_schedule`, pool service).
+1. **Reclaim epoch** is seeded first — the leader engine calls `d_hlc_get()` in
+   `pool_svc_update_map()` when the pool map update that triggers the rebuild is
+   committed, and passes it to `ds_rebuild_schedule()`. The `RB_OP_RECLAIM` that
+   follows a successful rebuild inherits it as `rt_reclaim_epoch`. (For a layout
+   upgrade the seed is taken in `pool_check_upgrade_object_layout()`.)
 2. **Rebuild fence** is established next — each target engine takes a local HLC
    snapshot during `rebuild_tgt_prepare()` (on XS-0) and propagates it to every VOS
    target (pool child) on that engine via `rebuild_prepare_one`.
@@ -91,10 +95,88 @@ essential for reasoning about rebuild correctness.
    engine's scan handler snapshots its local HLC and returns it in the collective
    reply. The leader aggregates the maximum and distributes it back to target engines
    via IV.
+4. **Effective reclaim bound** (`RB_OP_RECLAIM` after a successful rebuild that is not
+   a layout upgrade) is taken by the next task. The rebuild completes, and
+   `ds_pool_rebuild_finish()` commits the map version `obj_reclaim_ver` that the
+   reclaim runs at. The reclaim's scan then passes the global DTX resync barrier for
+   that version (§8). After that, each VOS target takes its local HLC in
+   `reclaim_eph_init()` and stores it in `rebuild_pool_reclaim_eph`.
 
 Because HLC advances monotonically: `reclaim_epoch < rebuild_fence < stable_epoch`
 (in practice; the ordering is guaranteed by the temporal sequence of `d_hlc_get()`
-calls across the workflow).
+calls across the workflow). The effective `RB_OP_RECLAIM` bound is taken after the
+preceding rebuild has completed, so it is also above that rebuild's stable epoch.
+
+> **Why `RB_OP_RECLAIM` does not stop at the seeded epoch (DAOS-20206):** during a
+> drain, reintegration or extension, the old (readable) location of a relocated
+> shard stays in the layout. It receives every update together with the new
+> location (`obj_layout_make_current()` adds the new location as a write peer).
+> Those updates are newer than the seeded reclaim epoch. Discarding only up to the
+> seed leaves them on the old location after it has left the layout. A later punch
+> does not reach them. If that target is later selected again for the same shard,
+> the stale records become live again: stale EC parity leads to `-DER_DATA_LOSS`
+> during rebuild, or to wrong data on a degraded read.
+>
+> Once a VOS target has `obj_reclaim_ver`, `obj_ioc_begin_lite()` rejects updates
+> from older maps with `-DER_STALE`. So every update of a shard that has left the
+> layout is older than the target's HLC. The global DTX resync barrier (§8)
+> guarantees the map version, because `ds_pool_tgt_map_update()` sets
+> `spc_map_version` on all targets before it starts DTX resync. If the version is
+> unexpectedly lower, `reclaim_eph_init()` fails the reclaim with `-DER_STALE` and
+> the reclaim is retried.
+>
+> A newer pool map can select the target again for a shard that is not in the
+> `obj_reclaim_ver` layout before the reclaim scan starts. In that case the
+> reclaim also discards that map's updates up to the bound. The newer map's
+> rebuild is queued after the reclaim (see the ordering rule in §7.1) and
+> migrates the whole shard up to its later stable epoch.
+>
+> An update can pass the map-version check before the target received
+> `obj_reclaim_ver` and be stored later (for example while it waits for a bulk
+> transfer), or be prepared but not yet committed when the reclaim scans. The
+> scan ignores uncommitted records (`DTX_IGNORE_UNCOMMITTED`) and does not see an
+> object whose first update it is. Two mechanisms close this window. Neither
+> waits for the local stable epoch, which would add at least the aggregation gap
+> (20 seconds) to every reclaim:
+>
+> - **Modification fence.** `reclaim_eph_init()` sets the modification fence of
+>   the VOS pool to `obj_reclaim_ver` (`vos_pool_mod_fence_set()`) in the same
+>   step as it takes the bound. VOS then rejects a DTX with an older pool map
+>   when it starts its local transaction (`vos_tx_begin()`), the only entry of
+>   the local modifications of a DTX. This covers an update that passed the
+>   map-version check but has not stored anything yet (it has not started its
+>   DTX, or it waits for a bulk transfer), and a solo DTX which renewed its epoch
+>   to one above the bound.
+>
+>   The error is `-DER_STALE`, or `-DER_TX_RESTART` for a distributed
+>   transaction, as for the map-version check. The fence is generic VOS state:
+>   per pool and target, in DRAM only, moving forward only. This reclaim is its
+>   only user.
+> - **Drain.** `rebuild_container_scan_cb()` waits until the DTXs which were in
+>   the active DTX table of the container when the fence was set are committed
+>   or aborted (`vos_dtx_fence_busy()`). Those with an older pool map whose
+>   local transaction started before the fence are among them: a DTX is added to
+>   the table before it modifies anything. The table is strictly in the order
+>   the entries were added, and each entry has a sequence number
+>   (`dae_seq`, zero for one re-indexed from disk) which the fence records
+>   (`vp_mod_fence_seq`), so only the head of the table is checked (after the
+>   rare resolved entries ahead of the fence which could not be removed): O(1)
+>   normally, and independent of the epochs and of the pool map version of the
+>   DTX entry, which a resend with a newer pool map changes. Before it waits, the reclaim
+>   calls `dtx_obj_sync()` once for the container, as the DTX resync does, so
+>   that the committable DTXs this target leads are committed without waiting
+>   for the batched commit. Normally there is no such DTX and the reclaim does
+>   not wait. The wait shares the 600 seconds budget per target with the rebuild
+>   scan (`spc_remaining_wait_time`). When it is used up, the reclaim logs the
+>   blocking DTX, fails with `-DER_TIMEDOUT` and is retried, so a DTX that is
+>   never resolved (corrupted, orphan) keeps the reclaim, and the rebuild tasks
+>   of the pool queued behind it, from completing: a warning is logged for such
+>   a DTX, and it has to be handled by the administrator.
+>
+> `RB_OP_FAIL_RECLAIM` and the reclaim after a layout upgrade
+> (`rt_new_layout_ver != 0`) keep the `rt_reclaim_epoch` sent by the leader, and
+> do not wait. For `RB_OP_FAIL_RECLAIM` that is the stable epoch of the failed
+> rebuild (§7.7), not the scheduling seed.
 
 > **Key distinction:** The rebuild fence is often confused with the stable epoch
 > because both appear in the aggregation path, but they are computed at different
@@ -307,6 +389,8 @@ Lives on the **leader** only. Created at the start of a rebuild operation and de
 | `rgt_status` | `daos_rebuild_status`: publicly visible state, progress counters, error code, fail rank. Updated live via the IV reduction callback (`rebuild_iv_ent_update`) as target reports arrive; memcpy'd to the caller at query time. See §5.10 and §10.10. |
 | `rgt_abort` | Set to 1 to abort all ULTs and trigger the failure path. |
 | `rgt_stop_admin` | Set to 1 when an administrator explicitly stops the rebuild and the stop is honored (`rc == 0`). See §9.4 for the latch conditions. |
+| `rgt_finish` | Pool map completion state of a successful `RB_OP_REBUILD`: `RB_FINISH_NONE` (migration not done), `RB_FINISH_ACTIVE` (`ds_pool_rebuild_finish()` in progress), `RB_FINISH_BACKOFF` (waiting to retry it), `RB_FINISH_PAUSED` (retry paused by `dmg pool rebuild stop --force`). Once it leaves `RB_FINISH_NONE`, the result is final and an admin stop is refused (§6, §9.4). |
+| `rgt_reverting` | Set while a failed `RB_OP_REBUILD` reverts its targets in the pool map (`retry_rebuild_task()`). An admin stop is refused: the targets are reverted anyway. |
 | `rgt_opc` | The `RB_OP_*` for this tracker. |
 | `rgt_include_up` | When true, the scan broadcast and leader status pre-marking include UP-state engines that would normally be excluded (PR #18713). Set for `RB_OP_FAIL_RECLAIM` with `dst_stop_admin` to ensure reintegrating engines receive the discard broadcast. |
 | `rgt_orig_rb_ver` | The original rebuild's map version (`dst_retry_map_ver`). Used with `rgt_include_up` to determine which UP engines to include: engines with `co_in_ver <= rgt_orig_rb_ver` are included (PR #18713). |
@@ -427,6 +511,7 @@ Per-xstream per-pool scan-side state. Lives in `rebuild_tls.rebuild_pool_list`. 
 | `rebuild_tree_hdl` | In-memory btree handle of objects to-be-migrated (populated by `rebuild_scanner`, drained by `rebuild_objects_send_ult`). See §7.3. |
 | `rebuild_pool_obj_count` | Count of objects inserted into `rebuild_tree_hdl`. Contributes to the to-be-rebuilt denominator (§10.10). |
 | `rebuild_pool_reclaim_obj_count` | Count of objects processed during reclaim/fail_reclaim. |
+| `rebuild_pool_reclaim_eph` | Upper bound of the epochs discarded by reclaim/fail_reclaim on this xstream, and of the reclaim object iteration. Set by `reclaim_eph_init()` when the scan starts: the local HLC for `RB_OP_RECLAIM` after a successful non-upgrade rebuild, otherwise `rt_reclaim_epoch`. See §2.1. |
 | `rebuild_pool_ver` | Pool map version for this scan. |
 | `rebuild_pool_gen` | Generation for this scan. |
 | `rebuild_pool_leader_term` | Leader term for stale-detection. |
@@ -447,7 +532,7 @@ Returned by `daos_pool_query()` and `dmg pool query`. Defined in `daos_pool.h`. 
 | `rs_state` | One of `DRS_NOT_STARTED`, `DRS_IN_PROGRESS`, `DRS_COMPLETED`. See §6 for the state machine. |
 | `rs_done` | Union alias of `rs_state` (deprecated field; provided for backward compatibility). |
 | `rs_max_supported_layout_ver` | Maximum object layout version supported by all engines (used by `RB_OP_UPGRADE`). |
-| `rs_flags` | Bitmask: `DRF_SELF_HEAL_BUSY` indicates a self-heal pass is running. |
+| `rs_flags` | `DAOS_RSF_DEGRADED` indicates DOWN targets. `DAOS_RSF_FINISH_RETRY` indicates the leader is retrying pool map completion after migration, including between attempts but not while paused. Only `daos_pool_query()` exposes the retry bit, not `dmg pool query`. |
 | `rs_fail_rank` | Rank that failed during rebuild (if applicable). |
 | `rs_toberb_obj_nr` | Total objects needing rebuild (progress denominator). Accumulated from source-side scan counters. See §10.10. |
 | `rs_obj_nr` | Objects migrated so far (progress numerator). Accumulated from destination-side counters. See §10.10. |
@@ -481,7 +566,7 @@ Each rebuild operation transitions through the following states, tracked in `rgt
            │  └─── rgt_abort=1 (pool map change, admin stop, error) ───►────┤
            │                                                                 │
            │  all ranks: scan_done=1 AND pull_done=1                        │
-           │  [pool map: ds_pool_tgt_finish_rebuild() advances targets]     │
+           │  [pool map: ds_pool_rebuild_finish() advances targets]         │
           ▼                                                                 │
        ┌────────────────────────────────┐                                       │
        │ DRS_IN_PROGRESS               │  RB_OP_RECLAIM running                │
@@ -514,11 +599,23 @@ Each rebuild operation transitions through the following states, tracked in `rgt
 
 | Transition | Pool map effect | Target state change |
 |-----------|-----------------|---------------------|
-| Rebuild succeeds | `ds_pool_tgt_finish_rebuild()` | DOWN→DOWNOUT, DRAINING→DOWNOUT, UP→UPIN |
+| Rebuild succeeds | `ds_pool_rebuild_finish()`, retried until it succeeds or the rebuild is handed over | Targets covered by the rebuild version, in the task list or not, plus the task targets which are DOWN or DRAIN now: DOWN→DOWNOUT, DRAIN→DOWNOUT, UP→UPIN |
 | Failure: non-retryable (exclude) | No revert (DOWN not reverted) | Targets stay DOWN |
-| Failure: non-retryable (drain/reint/extend) | `ds_pool_tgt_revert_rebuild()` | DRAINING→UPIN, UP→DOWN/DOWNOUT/NEW |
+| Failure: non-retryable (drain/reint/extend) | `ds_pool_rebuild_revert()`, retried | DRAIN and UP targets covered by the rebuild version: DRAIN→UPIN, UP→DOWN/DOWNOUT/NEW. DOWN targets it covers are added to the retry task |
 | Failure: retryable (any) | No change | Targets stay in current state |
 | Admin stop (any) | No revert | Targets stay in current state |
+
+**Completion and revert by rebuild version (DAOS-20196):** both run as one pool service
+transaction (`pool_rebuild_end()` in `src/pool/srv_pool.c`). The targets are selected in that
+transaction from the pool map by the rebuild map version (`rebuild_end_tgts()` in
+`src/pool/srv_pool_map.c`, using `pool_map_find_rebuild_done_tgts()`), not only from the task list,
+and never include a target with a newer event (a newer rebuild owns it). A revert never takes DOWN
+targets. Domain status is derived bottom up after all targets are updated: a domain stays UP while
+a child is UP, is UPIN if a child is UPIN or DRAIN, and on completion becomes DOWNOUT if all its
+children are DOWN or DOWNOUT. Only the leader term which ran the rebuild may complete or revert it;
+any other term gets `-DER_NOTLEADER` (the new leader regenerates the tasks, §9.2). Once migration
+has succeeded, the result is final: late target errors are ignored and an admin stop is refused
+(§9.4).
 
 ---
 
@@ -528,9 +625,11 @@ Each rebuild operation transitions through the following states, tracked in `rgt
 
 `ds_rebuild_schedule()` is the single public entry point for enqueuing a new rebuild operation. It runs on the pool service leader, XS 0 only.
 
-**Merge rule:** Before creating a new `rebuild_task`, the scheduler searches the existing queue for a task with matching `(pool_uuid, rebuild_op)` and compatible map version. A task may be merged into an existing one if no intermediate operation of a different type sits between them in the queue (see §7.2). Merging prevents O(n²) task proliferation during rapid successive engine/target failures.
+**Merge rule:** Before creating a new `rebuild_task`, the scheduler finds the queue position of the new task (see the ordering rule below; the tasks of a pool are also kept together). A request is merged only into a neighbor at that position with the same operation, parked (deferred) or not, so that it passes no task of another operation and no runnable task is left behind a parked one. The rules are in `src/rebuild/rebuild_queue.h` (`rebuild_queue_pos()`), with unit tests in `src/rebuild/tests/rebuild_queue_tests.c`. Merging prevents O(n²) task proliferation during rapid successive engine/target failures.
 
 **Deferred scheduling:** A task with `dst_schedule_time == REBUILD_SCHEDULE_DELAY_INDEFINITE` (`UINT64_MAX`) is never dispatched directly. It is only eligible to be merged into a subsequent non-deferred task for the same pool. The primary use case for this is with pool property `self_heal:delay_rebuild`: engine/target failures that the administrator quickly fixes and follows with a direct reintegration to subsume the deferred original rebuild. This is also used when an `RB_OP_FAIL_RECLAIM` completes after a stopped rebuild: the original rebuild targets must not be lost, but should be subsumed by a subsequent fresh rebuild triggered by the admin (e.g., `pool rebuild start` or `pool reintegrate` command).
+
+**Ordering rule:** The tasks of a pool are queued in the order of their map version, so the one with the smaller version runs first. With the same version, a reclaim or fail-reclaim task goes before the other tasks.
 
 **Serialization rule:** Only one rebuild operation per pool may be in-flight at a time. If a task for pool P is already on `rg_running_list`, any new task for pool P waits on `rg_queue_list`.
 
@@ -572,7 +671,7 @@ Each rebuild operation transitions through the following states, tracked in `rgt
 
 The scan ULT runs on each participating target, on the system XS (XS 0) for each pool child.
 
-1. **EC aggregation pause.** Before beginning VOS iteration, the scanner calls `ds_cont_child_wait_ec_agg_pause()` to ensure EC aggregation is paused. See §13 for the aggregation fence contract. **RB-03:** The timeout on this call is currently swallowed (returns `void`); see §18.
+1. **EC aggregation pause.** Before the scan collective, `rebuild_scan_leader` runs `ds_cont_child_wait_ec_agg_pause()` on every local target, and sets `rt_ec_paused`. The engine reports its `riv_dtx_resyc_version` as 0 until `rt_ec_paused` is set, so the global DTX resync wait (§8) also acts as the global EC aggregation pause barrier: no engine starts VOS iteration before every participating engine has paused EC aggregation. The wait is not skipped based on a previous rebuild's global DTX resync result for this reason. See §13 for the aggregation fence contract. **RB-03 (fixed):** a local pause timeout returns `-DER_TIMEDOUT` and fails the rebuild, which is then retried; see §18.
 
 2. **DTX orphan cleanup.** Calls `dtx_cleanup_orphan(pool_uuid, sp_dtx_resync_version)` to resolve any uncommitted distributed transactions that survived the DTX resync phase. See §8 for DTX coordination.
 
@@ -712,20 +811,28 @@ errno == 0          │                                     (to reclaim stale da
                                                     ──►  DRS_NOT_STARTED (no retry)
 ```
 
-**RB-04:** In the success branch, the return value from `ds_pool_tgt_finish_rebuild` is not checked. `obj_reclaim_ver` may be set to a wrong value.
+**Pool map completion (`rebuild_finish_wait()`):** in the success branch of `RB_OP_REBUILD`, the
+leader calls `ds_pool_rebuild_finish()` and checks its result (RB-04, fixed by DAOS-20196). On
+failure it sets `DAOS_RSF_FINISH_RETRY`, gives back its in-flight slot, and retries with a backoff
+from 1 to 30 seconds. It gives up only when the rebuild is handed over (`-DER_NOTLEADER`: leader
+change, pool stop, shutdown); the new leader then regenerates the task. `obj_reclaim_ver` is the
+pool map version committed by the completion, or `dst_map_ver` if no target was left to complete.
+`RB_OP_UPGRADE` does not complete targets.
 
 Success, revert, and retry outcomes are summarized below:
 
 | Condition | Immediate action | Pool map effect | Resulting status state |
 |-----------|------------------|-----------------|------------------------|
-| `RB_OP_REBUILD`/`RB_OP_UPGRADE` succeeds | Schedule `RB_OP_RECLAIM` | Targets advanced (DOWN→DOWNOUT, UP→UPIN, etc.) | `DRS_IN_PROGRESS` while reclaim runs; `DRS_COMPLETED` after reclaim completes |
+| `RB_OP_REBUILD`/`RB_OP_UPGRADE` succeeds | Schedule `RB_OP_RECLAIM` (for `RB_OP_REBUILD`, after `ds_pool_rebuild_finish()` succeeded) | Targets advanced (DOWN→DOWNOUT, UP→UPIN, etc.); none for `RB_OP_UPGRADE` | `DRS_IN_PROGRESS` while reclaim runs; `DRS_COMPLETED` after reclaim completes |
 | Rebuild fails before scan init (`rgt_init_scan == 0`) | `retry_rebuild_task()` | Revert for drain/reint/extend; no change for exclude | Typically remains `DRS_IN_PROGRESS` through retry chain |
 | Rebuild fails after scan init (`rgt_init_scan == 1`) | Schedule `RB_OP_FAIL_RECLAIM` | Revert for drain/reint/extend; no change for exclude | `DRS_IN_PROGRESS` while fail-reclaim runs |
 | Fail-reclaim completes with retry op (exclude) | Reschedule rebuild — effective retry | No change (targets still DOWN) | `DRS_IN_PROGRESS`; error status overwritten on completion |
 | Fail-reclaim completes with retry op (drain/reint/extend) | Reschedule rebuild — no-op (targets already reverted) | Already reverted at failure time | `DRS_COMPLETED` with prior `rs_errno` preserved (no-op retry exits before update) |
 | Stop-admin latched during rebuild or fail-reclaim | Do not retry original rebuild | No revert (targets stay as-is) | `DRS_NOT_STARTED`; `rs_errno = -DER_OP_CANCELED` |
 
-**Exclude vs. drain/reint/extend retry asymmetry:** The retry after fail-reclaim has fundamentally different behavior depending on the operation type. For `exclude`, the DOWN targets remain in the pool map, so the retried rebuild finds real work and runs to completion (overwriting the error status on the completed list). For `drain`, `reintegrate`, and `extend`, the map revert during failure handling removes the rebuild targets from eligibility. The retried rebuild therefore finds no targets, returns 0 from `rebuild_leader_start()`, and exits immediately — a no-op. Because this no-op path skips `rebuild_task_complete_schedule()`, it never calls `rebuild_status_completed_update()`, and the original failure's error status (`rs_errno`, `rs_state = DRS_COMPLETED`) persists on the completed list.
+**Exclude vs. drain/reint/extend retry asymmetry:** The retry after fail-reclaim has fundamentally different behavior depending on the operation type. For `exclude`, the DOWN targets remain in the pool map, so the retried rebuild finds real work and runs to completion (overwriting the error status on the completed list). For `drain`, `reintegrate`, and `extend`, the map revert during failure handling removes the rebuild targets from eligibility. The retried rebuild therefore finds no targets, returns 0 from `rebuild_leader_start()`, and exits immediately — a no-op. The exception is DOWN targets covered by the rebuild version
+(for example a reintegrating target excluded again): `ds_pool_rebuild_revert()` adds them to the
+retry task, in the task list or not, so the retry rebuilds them (DAOS-20196). Because this no-op path skips `rebuild_task_complete_schedule()`, it never calls `rebuild_status_completed_update()`, and the original failure's error status (`rs_errno`, `rs_state = DRS_COMPLETED`) persists on the completed list.
 
 ---
 ### 7.8 Scan and Status Tracking: System-Level View
@@ -800,7 +907,7 @@ A target may finish its own scan early and have zero in-flight migrations — bu
 
 Distributed Transaction (DTX) resync ensures that any uncommitted in-flight transactions are resolved before rebuild migrates their data. The protocol is:
 
-1. Each target's status-check ULT reports its current `sp_dtx_resync_version` in `riv_dtx_resyc_version`.
+1. Each target's status-check ULT reports its current `sp_dtx_resync_version` in `riv_dtx_resyc_version`, or 0 until EC aggregation is paused on all its local targets (`rt_ec_paused`).
 2. The leader computes the global minimum across all participating ranks (excluding ranks with version skip sentinel `UINT32_MAX`), stored in `rgt_dtx_resync_version`.
 3. The leader broadcasts the global minimum via `riv_global_dtx_resyc_version` on each IV notification.
 4. On receipt, each target updates `rpt->rt_global_dtx_resync_version` and, if it now equals or exceeds the local `rt_rebuild_ver`, signals `rt_global_dtx_wait_cond` to wake the scan ULT that may be blocked waiting for DTX sync.
@@ -837,7 +944,7 @@ If a target fails (detected by SWIM) while a rebuild is in-progress:
 
 **Pool map outcome:** For the *interrupted* rebuild, the pool map behavior depends on operation type:
 - **Exclude (original target failure):** No pool map revert. Targets remain DOWN. The retry at the new map version will rebuild data for both the original failed target(s) and the newly failed target.
-- **Drain/reint/extend:** Pool map is reverted (`ds_pool_tgt_revert_rebuild()`). This resets the in-progress drain/reint/extend targets to their pre-operation state. A new rebuild for the cascading failure is scheduled at the new map version.
+- **Drain/reint/extend:** Pool map is reverted (`ds_pool_rebuild_revert()`). This resets the in-progress drain/reint/extend targets (the DRAIN and UP targets covered by the rebuild version) to their pre-operation state. DOWN targets covered by the rebuild are added to the retry task. A new rebuild for the cascading failure is scheduled at the new map version.
 
 ### 9.2 Leader Failure During Rebuild
 
@@ -877,11 +984,16 @@ If a target fails (detected by SWIM) while a rebuild is in-progress:
 
    **RB-09:** `dst_retry_rebuild_op`, `dst_retry_map_ver`, and `rgt_stop_admin` are in-memory only — lost on leader failover.
 
+6. Pool map completion and revert are tied to the leader term that ran the rebuild
+   (`rgt_leader_term`). After a leader change, the old leader's `ds_pool_rebuild_finish()` or
+   `ds_pool_rebuild_revert()` returns `-DER_NOTLEADER`, and its retry loop gives up; the new
+   leader completes the targets with its regenerated task.
+
 ### 9.3 Network Errors
 
 Transient network errors (`-DER_TIMEDOUT`, `-DER_GRPVER`, `-DER_STALE`, `-DER_CRT_*`) cause `rgt_abort = 1`. The task is rescheduled at the same map version via `retry_rebuild_task()`.
 
-**Pool map effect:** Retryable errors do NOT trigger `ds_pool_tgt_revert_rebuild()` — the pool map is left unchanged. The retry runs against the same pool map state.
+**Pool map effect:** Retryable errors do NOT trigger `ds_pool_rebuild_revert()` — the pool map is left unchanged. The retry runs against the same pool map state.
 
 **Error status on retry:** Because the retry runs as a new rebuild task that goes through the full `rebuild_task_complete_schedule()` path on success, the completed list entry is overwritten with `rs_errno = 0` on success — the transient error does not persist in the query response.
 
@@ -897,7 +1009,9 @@ This contrasts with leader-switch retries (§9.2), where the RPT on the new lead
 
 `ds_rebuild_admin_stop()` may be called by a `dmg pool rebuild stop` command:
 
-- Permitted for `RB_OP_REBUILD` and `RB_OP_UPGRADE`.
+- Permitted for `RB_OP_REBUILD` before migration succeeds and for `RB_OP_UPGRADE`.
+- Between failed pool map completion attempts, `--force` pauses the retry without aborting
+  migration or scheduling cleanup. The task retains its place ahead of queued work.
 - Accepted during `RB_OP_FAIL_RECLAIM` without `force` **and** when the stop is not rejected (`rc == 0`): sets `rgt_stop_admin=1`, but does **not** abort the running fail-reclaim. Final state after fail-reclaim is finished: `DRS_NOT_STARTED`. A **rejected** stop (e.g., `rc = -DER_NO_PERM` because another rebuild is queued) does NOT latch `rgt_stop_admin` (PR #18750). See "Effect of `rgt_stop_admin` on fail-reclaim completion" for further effects of this latching.
 - Permitted for `RB_OP_FAIL_RECLAIM` with `force=1` only if previous fail-reclaim invocations have failed. Aborts the running fail-reclaim immediately.
 - **Not permitted for `RB_OP_RECLAIM`** — returns `-DER_BUSY`. **RB-13:** No log message explains why.
@@ -955,7 +1069,9 @@ ds_rebuild_admin_stop() called
 
 | Running op | force | Condition | Immediate effect | Final outcome |
 |-----------|-------|-----------|-----------------|---------------|
-| RB_OP_REBUILD/UPGRADE | — | — | `rgt_abort=1`, `rgt_stop_admin=1` | Abort, then fail-reclaim, then no retry |
+| RB_OP_REBUILD/UPGRADE | — | migration not done (`rgt_finish == RB_FINISH_NONE`) | `rgt_abort=1`, `rgt_stop_admin=1` | Abort, then fail-reclaim, then no retry |
+| RB_OP_REBUILD | — | migration done (completing in the pool map, unless paused per the next row), or reverting | return `-DER_BUSY` | No effect; completion or revert continues |
+| RB_OP_REBUILD | 1 | completion retry waiting (`RB_FINISH_BACKOFF`/`PAUSED`) | `rgt_finish = RB_FINISH_PAUSED`; returns 0 | Completion paused, task keeps its place; resumed by `dmg pool rebuild start` |
 | RB_OP_FAIL_RECLAIM | 0 | rc == 0 | `rgt_stop_admin=1` (no abort) | Fail-reclaim continues; on completion, original rebuild suppressed |
 | RB_OP_FAIL_RECLAIM | 0 | rc != 0 (rejected) | no latch (PR #18750) | Fail-reclaim continues; original rebuild retry preserved |
 | RB_OP_FAIL_RECLAIM | 1 | freclaim_fail > 0 | `rgt_abort=1`, `rgt_stop_admin=1` | Abort fail-reclaim immediately |
@@ -966,7 +1082,8 @@ ds_rebuild_admin_stop() called
 
 #### 9.4.2 Admin Start (`ds_rebuild_admin_start`)
 
-`ds_rebuild_admin_start()` (`srv.c:2781`) is called by `dmg pool rebuild start`:
+`dmg pool rebuild start` calls `ds_rebuild_admin_start()` with `resume=true`. If completion
+is paused, it resumes the same task and returns. Otherwise, as for self-heal evaluation:
 
 1. Fetches current pool properties via IV.
 2. Calls `ds_rebuild_regenerate_task()` with `auto_recovery=false` and `delay_sec=0`.
@@ -1060,7 +1177,7 @@ On **every** participating engine (not only the leader), the following ULTs run 
 
 | ULT function | XStream | Count | Creation | Responsibility |
 |---|---|---|---|---|
-| `rebuild_scanner` | Each VOS-XS[i] | 1 per active rebuild | `ds_pool_thread_collective` inside `rebuild_scan_leader` | **VOS iterator.** Pauses EC aggregation (`ds_cont_child_wait_ec_agg_pause`), cleans up orphan DTX entries, creates the per-TLS `rebuild_tree_hdl`, and then calls `vos_iterate` to enumerate all containers, objects, dkeys, and recxs in the local VOS pool. For each object that needs migrating to a remote target, inserts the OID into `rebuild_tree_hdl`. For objects that can be migrated locally, calls `rebuild_object_local` directly. |
+| `rebuild_scanner` | Each VOS-XS[i] | 1 per active rebuild | `ds_pool_thread_collective` inside `rebuild_scan_leader` | **VOS iterator.** Runs after the global EC aggregation pause barrier, cleans up orphan DTX entries, creates the per-TLS `rebuild_tree_hdl`, and then calls `vos_iterate` to enumerate all containers, objects, dkeys, and recxs in the local VOS pool. For each object that needs migrating to a remote target, inserts the OID into `rebuild_tree_hdl`. For objects that can be migrated locally, calls `rebuild_object_local` directly. |
 | `rebuild_objects_send_ult` | Same VOS-XS[i] as its `rebuild_scanner` | 1 per scanner (not created for `RB_OP_RECLAIM` / `RB_OP_FAIL_RECLAIM`) | `rebuild_scanner` via `dss_ult_create(..., DSS_XS_SELF, ...)` | **RPC dispatcher.** Runs concurrently with the scanner on the same VOS-XS. Continuously drains `rebuild_tree_hdl` by iterating containers and objects, batching up to `REBUILD_SEND_LIMIT` OIDs per call, and invoking `ds_object_migrate_send` to dispatch migration RPCs to destination engines. Exits when `rebuild_pool_scan_done == 1` and the tree is empty. |
 | `rebuild_obj_ult` | VOS-XS[tgt_index] of the destination target | 1 per object (local migration only) | `rebuild_object_local` via `dss_ult_create(..., DSS_XS_VOS, tgt_index, ...)` | **Local object mover.** Used only when the source and destination are on the same engine (intra-engine shard rebalance). Calls `ds_migrate_object` inline, inserting the object into the destination target's `migrate_pool_tls` tree. |
 
@@ -1312,7 +1429,7 @@ Silent early-exit causes objects to be dropped without any error reaching `riv_s
 
 ### INV-4: EC aggregation safety
 
-**EC aggregation must be paused for the duration of the scan phase. Timeout must abort, not proceed.** A rebuild that proceeds with live EC aggregation may produce persistently corrupt parity cells. **RB-03:** `ds_cont_child_wait_ec_agg_pause()` returns `void`; timeout swallowed.
+**EC aggregation must be paused for the duration of the scan phase. Timeout must abort, not proceed.** A rebuild that proceeds with live EC aggregation may produce persistently corrupt parity cells. **RB-03 (fixed):** `ds_cont_child_wait_ec_agg_pause()` returns `-DER_TIMEDOUT` on timeout and the rebuild fails and retries.
 
 ### INV-5: Aggregation fence lifecycle
 
@@ -1324,7 +1441,11 @@ Silent early-exit causes objects to be dropped without any error reaching `riv_s
 
 ### INV-7: Reclaim version correctness
 
-**`obj_reclaim_ver` must reflect the actual reclaim boundary. The return value of `ds_pool_tgt_finish_rebuild` must be checked.** **RB-04:** Return value unchecked in current implementation.
+**`obj_reclaim_ver` must reflect the actual reclaim boundary: the pool map version committed by `ds_pool_rebuild_finish()`.** The reclaim of an `RB_OP_REBUILD` is only scheduled after the completion succeeded (`rebuild_finish_wait()`). Enforced since DAOS-20196 (RB-04 fixed).
+
+### INV-8: Reclaim completeness for shards that left the layout
+
+**After the `RB_OP_RECLAIM` of a successful rebuild (not a layout upgrade) completes, a VOS target holds no modification made with a pool map older than `obj_reclaim_ver` to an object shard that is not in the `obj_reclaim_ver` layout.** This includes updates the target accepted while the rebuild was running. It is enforced by the fixed per-target bound from `reclaim_eph_init()`, the VOS modification fence set together with it, and the wait, before each container is scanned, for the DTXs which were active when the fence was set (DAOS-20206, §2.1). Modifications made with `obj_reclaim_ver` or a newer pool map are not covered: a later map that selects the target for the shard again rebuilds it.
 
 ---
 
@@ -1338,7 +1459,7 @@ EC rebuild has additional constraints beyond replica rebuild:
 
 3. **Scan ordering.** The scanner must enumerate full stripes before partial ones to avoid parity being rebuilt with stale data.
 
-4. **EC aggregation pause.** The scanner calls `ds_cont_child_wait_ec_agg_pause()` before beginning VOS iteration. This ensures EC aggregation is not running concurrently with the scan, which could compute parity over partially-migrated stripes. **RB-03:** Timeout not propagated.
+4. **EC aggregation pause.** `rebuild_scan_leader` pauses EC aggregation locally (`ds_cont_child_wait_ec_agg_pause()`) and waits for the global pause barrier (the global DTX resync version, which each engine reports only after its local pause) before beginning VOS iteration. This ensures EC aggregation is not running concurrently with the scan, which could compute parity over partially-migrated stripes. **RB-03 (fixed):** Timeout propagated as `-DER_TIMEDOUT`.
 
 5. **EC aggregation sleep during rebuild.** Even outside the scan phase, EC aggregation ULTs sleep for 18 seconds between rounds when `ds_pool_is_rebuilding()` returns true (`srv_target.c:543`), reducing interference. VOS aggregation continues normally but respects the `spc_rebuild_fence`.
 
@@ -1514,7 +1635,7 @@ void ds_rebuild_abort(uuid_t pool_uuid, unsigned int ver,
 int  ds_rebuild_admin_stop(struct ds_pool *pool, uint32_t force);
 
 /* Administrator-initiated start/resume. */
-int  ds_rebuild_admin_start(struct ds_pool *pool);
+int  ds_rebuild_admin_start(struct ds_pool *pool, bool resume);
 
 /* Regenerate rebuild tasks after leader change or manual start. */
 int  ds_rebuild_regenerate_task(struct ds_pool *pool, daos_prop_t *prop,
@@ -1565,8 +1686,8 @@ Plus `MIGR_INF_DATA_HULK` for single very-large transfers (> 256 MB).
 |----|----------|-------------|
 | **RB-01** | **Critical** | Abort path sends `pull_done=1` without waiting for `dm_migrating=0`. Leader success branch doesn't check `rgt_abort`. Aborted rebuild treated as successful; reclaim scheduled on incomplete data. |
 | **RB-02** | **Critical** | 7 of 10+ `mpt_fini` check sites return `0` instead of error. Migration silently skipped; rebuild reports success with incomplete data. |
-| **RB-03** | **Critical** | EC aggregation pause timeout swallowed (`void` return). Scan proceeds with live aggregation. Parity computed over partially-migrated stripe: structurally valid corruption (passes CRC). |
-| **RB-04** | **High** | `obj_reclaim_ver` fallback in success branch of `rebuild_task_complete_schedule`. Return value from `ds_pool_tgt_finish_rebuild` not checked. Reclaim scheduled at wrong version boundary. |
+| **RB-03** | **Critical** | **Fixed:** EC aggregation pause timeout now returns `-DER_TIMEDOUT` and fails the rebuild for retry. Previously the scan proceeded with live aggregation, computing parity over partially-migrated stripes. |
+| **RB-04** | **High** | **Fixed (DAOS-20196):** `rebuild_finish_wait()` checks the result of `ds_pool_rebuild_finish()` and retries until success or hand-over; the reclaim uses the committed version. Previously the return value of `ds_pool_tgt_finish_rebuild()` was not checked and the reclaim could be scheduled at a wrong version boundary. |
 | **RB-05** | **Medium** | Leader-switch retry reuses `migrate_pool_tls` with `mpt_fini=1`. Generation not incremented when `version == dst_map_ver`. Poisoned TLS silently skips migration. |
 | **RB-06** | **Medium** | IV notification loss (LAZY SYNC). Leader retries every 2s (auto-recovery for transient loss). Prolonged delay only under persistent network failure. |
 | **RB-07** | **Medium** | No XS-0 assertion at most RGT mutation sites. `rpt_insert` has it; others don't. |
@@ -1601,8 +1722,8 @@ For reviewers familiar with earlier versions:
 |-------|----------|-------------|
 | RB-01 | G4 | Abort `pull_done` without draining |
 | RB-02 | I4 / C3 | `mpt_fini` returns 0 |
-| RB-03 | I10 | EC agg pause timeout swallowed |
-| RB-04 | I5 | `obj_reclaim_ver` fallback |
+| RB-03 | I10 | EC agg pause timeout swallowed (fixed) |
+| RB-04 | I5 | `obj_reclaim_ver` fallback (fixed) |
 | RB-05 | I3 | Leader-switch TLS reuse |
 | RB-06 | G3 | IV notification loss |
 | RB-07 | I7 | XS-0 assertions missing |
@@ -1664,7 +1785,7 @@ A correct implementation must pass tests covering the following scenarios:
 | Administrative stop during fail-reclaim | Integration | `src/tests/suite/daos_rebuild_interactive.c` |
 | Container destroy during rebuild | Integration | `src/tests/suite/daos_rebuild.c` (REBUILD6: `rebuild_destroy_container`) |
 | Rebuild of pool with 100+ snapshots (epoch ordering) | Integration | New test required |
-| Multi-pool simultaneous rebuild (inflight limit) | Integration | `src/tests/suite/daos_rebuild.c` |
+| Multi-pool simultaneous rebuild (in-flight limit) | Integration | `src/tests/suite/daos_rebuild.c` |
 | Maximum-inflight-RPC rebuild storm | Stress | New test required |
 | EC partial-stripe migration | Integration | `src/tests/suite/daos_rebuild_ec.c` |
 | Drain single target | Integration | `src/tests/suite/daos_drain_simple.c` |
@@ -1686,7 +1807,7 @@ A correct implementation must pass tests covering the following scenarios:
 | RB-01 | `test_abort_waits_dm_migrating` |
 | RB-02 | `test_mpt_fini_propagates_canceled` |
 | RB-03 | `test_ec_pause_timeout_aborts_scan` |
-| RB-04 | `test_obj_reclaim_ver_on_finish_failure` |
+| RB-04 | `int_scope_finish` (IREBUILD10, `src/tests/suite/daos_rebuild_interactive.c`, fail_loc `DAOS_REBUILD_FINISH_FAIL`); revert retry: `int_scope_revert_retry` (IREBUILD11, `DAOS_REBUILD_REVERT_FAIL`) |
 | RB-05 | `test_leader_switch_no_mpt_fini_reuse` |
 | RB-06 | `test_global_scan_iv_refetch` |
 

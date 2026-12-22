@@ -202,10 +202,7 @@ func TestServer_EngineInstance_awaitStart(t *testing.T) {
 
 // TestServer_EngineInstance_awaitStart_concurrent exercises NotifyStartReady()
 // and abortStart() called concurrently (as would happen if a format --replace
-// release races a system stop/abort), verifying that the mutex-protected
-// startReady channel never panics or deadlocks under the race detector. Since
-// abortStart() drains any queued release and NotifyStartReady() does not replace
-// a queued abort, the abort wins regardless of which call happens first.
+// release races a system stop/abort). The abort wins regardless of call order.
 func TestServer_EngineInstance_awaitStart_concurrent(t *testing.T) {
 	log, buf := logging.NewTestLogger(t.Name())
 	defer test.ShowBufferOnFailure(t, buf)

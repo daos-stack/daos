@@ -243,6 +243,26 @@ vos_tx_begin(struct dtx_handle *dth, struct umem_instance *umm, bool is_sysdb,
 		return 0;
 	}
 
+	/*
+	 * The modification fence, see vos_pool_mod_fence_set(): this is the only entry of the
+	 * local modifications of a DTX, after its epoch was renewed if ever. Fail before
+	 * anything is modified: the timestamp cache and the max write epoch are not restored by
+	 * aborting the local TX.
+	 */
+	if (dtx_is_valid_handle(dth) && !dth->dth_local) {
+		struct vos_pool *pool = vos_hdl2cont(dth->dth_coh)->vc_pool;
+
+		if (unlikely(dth->dth_ver < pool->vp_mod_fence_ver)) {
+			rc = vos_dtx_fence_err(dth);
+			D_INFO("Reject DTX " DF_DTI
+			       " with pool map version %u vs fence %u, epoch " DF_X64 ": " DF_RC
+			       "\n",
+			       DP_DTI(&dth->dth_xid), dth->dth_ver, pool->vp_mod_fence_ver,
+			       dth->dth_epoch, DP_RC(rc));
+			return rc;
+		}
+	}
+
 	rc = umem_tx_begin(umm, vos_txd_get(is_sysdb));
 	if (rc == 0) {
 		/* CPU may yield when umem_tx_begin, related object maybe evicted during that. */
@@ -349,8 +369,18 @@ vos_tx_end(struct vos_container *cont, struct dtx_handle *dth_in,
 commit:
 	dth->dth_local_tx_started = 0;
 
-	if (dtx_is_valid_handle(dth_in) && err == 0 && !dth->dth_local)
+	if (dtx_is_valid_handle(dth_in) && err == 0 && !dth->dth_local) {
 		err = vos_dtx_prepared(dth, &cmt);
+		dae = dth->dth_ent;
+		/* Simulate DTX abort by race when the sponsor yield during local TX commit. */
+		if (err == 0 && dae != NULL && dae->dae_preparing &&
+		    DAOS_FAIL_CHECK(DAOS_DTX_DELAY_ABORT)) {
+			rc = vos_dtx_abort(dth->dth_coh, &dth->dth_xid, dth->dth_epoch, 0);
+			D_ASSERTF(rc == 0, "Failed to inject DTX abort: %d\n", rc);
+			if (daos_fail_value_get() != 0)
+				err = -DER_IO;
+		}
+	}
 
 	if (err == 0)
 		err = vos_tx_publish(dth, true);
@@ -369,20 +399,9 @@ cancel:
 		}
 
 		dae = dth->dth_ent;
-		if (dae != NULL) {
-			if (unlikely(dae->dae_preparing && dae->dae_aborting)) {
-				dae->dae_preparing = 0;
-				rc = vos_dtx_abort_internal(cont, dae, true);
-				D_CDEBUG(rc != 0, DLOG_ERR, DB_IO,
-					 "Delay abort DTX "DF_DTI" (1): rc = %d\n",
-					 DP_DTI(&dth->dth_xid), rc);
-
-				/* Aborted by race, return -DER_INPROGRESS for client retry. */
-				return -DER_INPROGRESS;
-			}
-
-			dae->dae_preparing = 0;
-		}
+		/* Aborted by race, return -DER_INPROGRESS for retry. */
+		if (dae != NULL && vos_dtx_delay_abort(cont, dth, err))
+			return -DER_INPROGRESS;
 
 		if (err == 0 && dth->dth_active) {
 			err = vos_dtx_validation(dth);
@@ -417,6 +436,14 @@ cancel:
 
 out:
 	if (err != 0) {
+		/*
+		 * Wait for any in-flight async NVMe write to complete before canceling
+		 * the VEA reservations so the same blocks cannot be reallocated while
+		 * the aborted write is still in flight.
+		 */
+		if (biod != NULL)
+			bio_iod_wait(biod);
+
 		/* Do not set dth->dth_pinned. Upper layer caller can do that via
 		 * vos_dtx_cleanup() when necessary.
 		 */

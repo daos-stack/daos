@@ -2090,6 +2090,19 @@ exit:
 	chk_pool_put(cpr);
 }
 
+static inline bool
+chk_is_current_leader(void)
+{
+	struct chk_property prop = {0};
+	int                 rc;
+
+	rc = chk_prop_fetch(&prop, NULL);
+	if (rc == 0 && prop.cp_leader == dss_self_rank())
+		return true;
+
+	return false;
+}
+
 static void
 chk_leader_mark_rank_dead(struct chk_instance *ins, struct chk_dead_rank *cdr)
 {
@@ -2100,6 +2113,9 @@ chk_leader_mark_rank_dead(struct chk_instance *ins, struct chk_dead_rank *cdr)
 	struct chk_bookmark   *cbk     = &ins->ci_bk;
 	uint32_t               version = ins->ci_ns_ver + 1;
 	int                    rc      = 0;
+
+	if (!chk_is_current_leader())
+		D_GOTO(out, rc = -DER_NOTAPPLICABLE);
 
 	if (!chk_remove_rank_from_list(ins->ci_ranks, cdr->cdr_rank))
 		D_GOTO(out, rc = -DER_NOTAPPLICABLE);
@@ -2380,16 +2396,33 @@ chk_leader_ranks_prepare(struct chk_instance *ins, uint32_t rank_nr, d_rank_t *r
 		D_GOTO(out, rc = 1);
 	}
 
-	/* Reload former ranks if necessary. */
-	if (ins->ci_ranks == NULL) {
-		rc = chk_prop_fetch(prop, &ins->ci_ranks);
-		if (rc != 0 && rc != -DER_NONEXIST)
-			goto out;
-	}
+	/*
+	 * The check property is shared by the check leader and the check engine on the same
+	 * rank. The local check engine may have changed it when it joined the check instance
+	 * that was driven by another check leader, so always reload it instead of trusting
+	 * the one in DRAM.
+	 */
+	d_rank_list_free(ins->ci_ranks);
+	ins->ci_ranks = NULL;
+	rc            = chk_prop_fetch(prop, &ins->ci_ranks);
+	if (rc != 0 && rc != -DER_NONEXIST)
+		goto out;
 
 	/* New system or add new rank(s), need global reset. */
 	if (ins->ci_ranks == NULL)
 		D_GOTO(out, rc = 1);
+
+	/*
+	 * The leader bookmark and the pools' traces are only stored on the check leader. If
+	 * the latest check instance was driven by another check leader, then the local ones
+	 * are stale: they may reference the pools that have been checked or even destroyed
+	 * since then. Resuming from them will miss the pools that need to be checked.
+	 */
+	if (prop->cp_leader != dss_self_rank()) {
+		D_WARN("Check leader switched from %u to %u, reset the check globally\n",
+		       prop->cp_leader, dss_self_rank());
+		D_GOTO(out, rc = 1);
+	}
 
 	/* Change rank list must be handled as 'reset' globally. */
 	if (rank_nr != ins->ci_ranks->rl_nr ||

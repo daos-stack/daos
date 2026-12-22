@@ -116,7 +116,9 @@ struct dtx_handle {
 	    /* Locally generate the epoch. */
 	    dth_epoch_owner			  : 1,
 	    /* Flag to commit the local transaction */
-	    dth_local_complete : 1, padding1 : 13;
+	    dth_local_complete                    : 1,
+	    /* Aborted by race after the local TX (including CoS DTXs commit) being committed. */
+	    dth_delay_aborted : 1, padding1 : 12;
 
 	/* The count the DTXs in the dth_dti_cos array. */
 	uint32_t			 dth_dti_cos_count;
@@ -180,6 +182,10 @@ struct dtx_sub_status {
 
 struct dtx_coll_entry {
 	struct dtx_id			 dce_xid;
+	daos_unit_oid_t                  dce_oid;
+	uint32_t                         dce_fdom_lvl;
+	uint32_t                         dce_pda;
+	uint32_t                         dce_pdom_lvl;
 	uint32_t			 dce_ver;
 	uint32_t                         dce_min_rank;
 	uint32_t                         dce_max_rank;

@@ -1072,6 +1072,9 @@ NB: with `no_data_sync` enabled, containers will be turned to read-only, daos wo
 rebuild to restore the pool data redundancy on the surviving storage engines if there are
 dead rank events.
 
+Only `data_sync` supports [manual discard before reintegration](#manual-discard-before-reintegration)
+to perform local data cleanup and an optional quiesce period in advance.
+
 ## Access Control Lists
 
 Client user and group access for pools are controlled by
@@ -1424,6 +1427,202 @@ $ dmg pool reintegrate $DAOS_POOL --ranks=5 --target-idx=0,1
     recommended for now to try to reintegrate all engine ranks reported as disabled in
     `dmg pool query`. The string output after `Disabled ranks:` in the pool query output can
     be used as the `--ranks=<disabled_ranks>` option value in `dmg pool reintegrate` command.
+
+#### Manual Discard Before Reintegration
+
+The automatic discard step of `data_sync` reintegration can trigger NVMe garbage collection
+that competes with user I/O, causing severe performance degradation or even temporary service
+unavailability. Manual discard allows cleanup and the resulting NVMe GC to run beforehand,
+and thus eliminates this impact on user I/O during reintegration.
+
+`dmg pool discard` asynchronously removes local pool data from excluded targets before
+`data_sync` reintegration. An optional quiesce period gives NVMe garbage collection time to
+settle. Quiesce is a timed wait, not a GC completion check. A few minutes is usually sufficient;
+use a longer `--quiesce-sec` value for a more conservative margin. This step does not enable
+targets or replace reintegration.
+
+Reintegration's automatic discard step remains in place. Without a manual discard, reintegration
+works as before: automatic discard performs the cleanup. After a manual discard completes
+successfully, reintegration still runs automatic discard, even if there is nothing left to clean;
+repeating cleanup is safe because discard is idempotent. **Reintegration can also proceed while manual
+discard is still running**. No fault is returned solely because it has not completed: reintegration
+reuses the active manual cleanup and skips any remaining quiesce, while migration waits for cleanup
+to finish. Note that starting reintegration early does not avoid the associated performance
+degradation.
+
+Using manual discard is recommended: correlate per-rank submission results with `query-discard`
+progress to confirm successful cleanup on each rank before reintegration. This lets you detect and
+resolve discard failures in advance, reducing the risk of those failures blocking migration.
+
+Manual discard is per pool. Its cleanup and NVMe GC can still affect client I/O in other active
+pools on the same engine. To limit this impact, use manual discard only when the engine is excluded
+from all its pools.
+
+!!! warning
+    Discard is irreversible. DAOS rejects the request unless every target on each selected rank
+    is DOWN or DOWNOUT, but it does not check whether the data remains recoverable. Before
+    discarding, verify the selected pool and ranks, and ensure that surviving replicas or EC
+    fragments can recover the data.
+
+    Keep `reintegration:data_sync` from the first manual discard submission until the affected ranks
+    have successfully reintegrated. Changing to `incremental` or `no_data_sync` in this window can
+    cause data loss: those modes may rely on local data that discard has removed.
+
+Requirements:
+
+- Use an administrator certificate when security is enabled.
+- The pool must use `reintegration:data_sync`; `no_data_sync` and `incremental` are rejected.
+- Engines must be running and reachable, with the pool started locally.
+- All targets on each selected rank must be `DOWN` or `DOWNOUT`. Partially excluded ranks can be
+  rejected with `DER_NO_PERM`.
+
+Both commands require a pool label or UUID and `--ranks` (for example, `1,3-4`). Discard always
+applies to all targets of each selected rank; it does not accept `--target-idx`.
+`--quiesce-sec` sets the wait time for NVMe GC after cleanup on each rank: the default is `180`,
+`0` disables it, and the maximum is `1800` seconds. Larger values are rejected.
+
+The leader validates every requested rank before submitting anything. If any rank fails this
+qualification check, the whole attempt is rejected. After validation, submission proceeds concurrently
+and independently for each unique rank. Results are returned in rank order; a failure on one rank does
+not stop submission to the others or roll back tasks already accepted.
+
+`dmg pool discard` reports the following results. For JSON output, each `response.results` entry
+contains `rank`, `status`, and the string `outcome`:
+
+| JSON `outcome` | Meaning                                        | `status`      |
+| -------------- | ---------------------------------------------- | ------------- |
+| `"unknown"`    | Acceptance unknown; cleanup may have started.  | Nonzero error |
+| `"accepted"`   | A new cleanup task was queued.                 | `0`           |
+| `"reused"`     | A compatible active manual cleanup was reused. | `0`           |
+| `"rejected"`   | Target refused or failed to queue cleanup.     | Nonzero error |
+| `"not_sent"`   | Leader failed before calling the send helper.  | Nonzero error |
+
+The command exits successfully only when every result is `"accepted"` or `"reused"`. Otherwise it
+exits with an error but retains the full result list, including successful ranks. For automation, use
+`dmg --json pool discard`, inspect the outer `status`/`error`, and inspect the complete
+`response.results` even on a nonzero exit. These are submission results, not cleanup results.
+Use `query-discard` to check the last discard execution status.
+
+Subject to the normal safety and rebuilding checks, a repeated request for the same pool/rank and
+original `--quiesce-sec` value reuses an active manual cleanup. It does not restart cleanup or its
+quiesce timer, change the recorded source/map version, or undo an early reintegration's request to
+skip quiesce. An incompatible active task is rejected. Once a task reaches `"done"` or `"failed"`, a
+new request can start cleanup again; there is no persistent request deduplication.
+
+Existing automatic retries remain in place if the overall submission reply is lost. Results cover
+only the attempt that returned them; errors or missing results do not mean earlier attempts did
+nothing.
+
+For a partial result, resubmit the ranks that are not `"accepted"` or `"reused"` until they are
+also accepted, then poll `query-discard` until every rank reports `"done"` before reintegrating.
+
+The following example assumes ranks `2` and `3` are already excluded from pool `tank`. Substitute your
+own pool and ranks; see [Manual Exclusion](#manual-exclusion) if exclusion is needed.
+
+1. Check the prerequisites, including target states and whether rebuild is still running:
+
+    ```bash
+    dmg pool get-prop tank reintegration
+    dmg system query
+    dmg pool query --health-only tank
+    dmg pool query-targets tank --rank=2
+    dmg pool query-targets tank --rank=3
+    dmg pool query tank
+    ```
+
+    Record the pool map version from this query as context.
+
+2. Submit discard, then poll its progress:
+
+    ```bash
+    dmg pool discard tank --ranks=2,3 --quiesce-sec=180
+    ```
+
+    Confirm `accepted` or `reused active manual discard` for each rank, then poll `query-discard`.
+    Correlate the submission results, source, recorded version, and observed progress. A reused task
+    retains its original version, which can precede the version observed before the repeated
+    submission. For example, for a confirmed manual task originally validated at map version 42:
+
+    ```bash
+    dmg pool query-discard tank --ranks=2,3
+    rank 2: discarding; source manual, leader map version 42
+    rank 3: discarding; source manual, leader map version 42
+
+    dmg pool query-discard tank --ranks=2,3
+    rank 2: quiescing (waiting for NVMe GC); source manual, leader map version 42
+    rank 3: quiescing (waiting for NVMe GC); source manual, leader map version 42
+
+    dmg pool query-discard tank --ranks=2,3
+    rank 2: done (8 sec ago); source manual, leader map version 42
+    rank 3: done (5 sec ago); source manual, leader map version 42
+    ```
+
+3. Once all requested ranks are done, reintegrate and verify application data:
+
+    ```bash
+    dmg pool reintegrate tank --ranks=2,3
+    dmg pool query --health-only tank
+    ```
+
+For automation, use `dmg --json pool query-discard tank --ranks=2,3`. Check the outer `status`/`error`
+and the complete rank set, then inspect each `response.states` entry's `query_status` before its
+`phase`, `status`, `source`, and `map_version`:
+
+- Nonzero `query_status` means the rank query failed, for example because the engine is unreachable
+  or the pool is not started locally. Only `rank` and `query_status` are valid; the discard state is
+  unknown. Ignore the other fields, including a default `phase` of `"never"`; it does not show that
+  no discard has run locally. The CLI prints `query failed: ...; discard state unknown`.
+- Zero `query_status` means the discard state was retrieved. A `"failed"` phase then means the last
+  discard attempt failed to start or complete, with its error in `status`. The CLI prints
+  `discard failed: ...` together with the recorded source and map version.
+
+If any rank has a nonzero `query_status`, the CLI exits nonzero in both text and JSON modes while
+still returning the complete per-rank response. A valid response with zero `query_status` for **every**
+rank yields a successful CLI exit. This also applies when a retrieved phase is `"failed"`: the discard
+failed, but the query successfully retrieved its state. A query error neither stops an active
+discard nor changes its recorded result. Resolve the query error and query again; do not treat it as
+proof that discard failed or completed.
+
+A query reports the **last recorded local discard**, including an automatic discard during
+reintegration or extension. `"done"`/`"failed"` and their source/version remain until another discard
+starts or the local pool instance is recreated (for example, after an engine restart). Excluding a
+rank again does not reset this history; an old `"done"` is not proof that a discard ran for the new
+exclusion cycle.
+
+After an engine restart, if `query_status` is zero and `phase` is `"never"`, resubmit manual discard
+before reintegration and wait for `"done"` to obtain the pre-cleanup benefit. `"never"` does not mean
+cleanup is unnecessary.
+
+The following JSON discard-state fields are meaningful only when `query_status` is zero:
+
+| JSON `source` | `map_version` origin                                                   |
+| ------------- | ---------------------------------------------------------------------- |
+| `"unknown"`   | No recorded discard or metadata unavailable.                           |
+| `"invalid"`   | Server returned an invalid source value.                               |
+| `"manual"`    | Pool map version associated with this manual discard.                  |
+| `"automatic"` | Local map snapshot before starting automatic discard; it may be stale. |
+
+A zero `map_version` means unknown, including automatic discard without a local map; the CLI prints
+`unknown`. The recorded version is not replaced by the current map version during a query. If
+reintegration or a repeated manual request reuses an active manual cleanup, the original manual
+source/version are retained.
+
+Map versions identify context, not unique requests: repeated discards can use the same version, and
+unrelated target changes can advance the pool map. Do not infer completion from version equality
+alone, or infer failure merely because the current map version is newer. Confirm submission and
+correlate the recorded source/version with the intended exclusion cycle.
+
+| JSON `phase`   | Meaning                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `"invalid"`    | Server returned an invalid phase value.                                                                                               |
+| `"never"`      | No discard recorded for this local pool instance; not complete.                                                                       |
+| `"discarding"` | Local data cleanup is running.                                                                                                        |
+| `"quiescing"`  | Cleanup finished; the quiesce period is still running.                                                                                |
+| `"done"`       | Cleanup succeeded; quiesce finished, was disabled, or was skipped by early reintegration. `done_age_sec` is seconds since completion. |
+| `"failed"`     | The last discard attempt failed to start or complete; inspect the entry's `status`.                                                   |
+
+The `"invalid"` string means the server returned an invalid enum value (not defined by this client).
+It is distinct from the normal `"unknown"` outcome or source.
 
 #### System Reintegrate
 

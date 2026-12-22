@@ -75,6 +75,13 @@ enum pool_component_flags {
 	 * The component has been processed by DAOS check, only in DRAM.
 	 */
 	PO_COMPF_CHK_DONE = (1 << 2),
+	/**
+	 * For the target in status PO_COMP_ST_UPIN (or PO_COMP_ST_DRAIN), co_in_ver is the map
+	 * version when the target became PO_COMP_ST_UP, means that it is not refreshed when the
+	 * target became PO_COMP_ST_UPIN. The target that became PO_COMP_ST_UPIN via old release
+	 * has no such flag, its co_in_ver is the map version when it became PO_COMP_ST_UPIN.
+	 */
+	PO_COMPF_IN_VER_UP = (1 << 3),
 };
 
 #define co_in_ver	co_out_ver
@@ -215,6 +222,42 @@ struct pool_target_addr {
 struct pool_target_addr_list {
 	int			 pta_number;
 	struct pool_target_addr	*pta_addrs;
+};
+
+enum pool_discard_outcome {
+	POOL_DISCARD_UNKNOWN = 0,
+	POOL_DISCARD_ACCEPTED,
+	POOL_DISCARD_REUSED,
+	POOL_DISCARD_REJECTED,
+	POOL_DISCARD_NOT_SENT,
+};
+
+struct pool_discard_rank_result {
+	d_rank_t pdrr_rank;
+	int32_t  pdrr_status;
+	uint32_t pdrr_outcome;
+};
+
+/*
+ * Per-rank state of the last local pool discard (manual or automatic), as
+ * returned by POOL_DISCARD_QUERY / POOL_TGT_DISCARD_QUERY.
+ */
+struct pool_discard_rank_state {
+	d_rank_t pdrs_rank;
+	int32_t  pdrs_query_status;
+	/**
+	 * enum ds_pool_discard_phase: 0 never (since engine start),
+	 * 1 discarding, 2 quiescing, 3 done, 4 failed
+	 */
+	uint32_t pdrs_phase;
+	/** seconds since the completion; only meaningful when phase is done */
+	uint64_t pdrs_done_age_sec;
+	/** error of the last discard; only meaningful when phase is failed */
+	int32_t  pdrs_status;
+	/** manual: leader validation version; automatic: local snapshot; 0: unknown */
+	uint32_t pdrs_map_version;
+	/** enum ds_pool_discard_source; retained after the discard finishes for later queries */
+	uint32_t pdrs_source;
 };
 
 int
@@ -360,6 +403,11 @@ int pool_map_find_failed_tgts(struct pool_map *map, struct pool_target **tgt_pp,
 			      unsigned int *tgt_cnt);
 int pool_map_find_upin_tgts(struct pool_map *map, struct pool_target **tgt_pp,
 			  unsigned int *tgt_cnt);
+uint32_t
+pool_target_event_ver(struct pool_target *tgt);
+int
+pool_map_find_rebuild_done_tgts(struct pool_map *map, uint32_t ver, uint32_t states, uint32_t *nr,
+				struct pool_target_id_list *ids);
 int pool_map_update_failed_cnt(struct pool_map *map);
 int pool_map_find_targets_on_ranks(struct pool_map *map,
 				   d_rank_list_t *rank_list,
@@ -476,6 +524,20 @@ pool_target_is_down2up(struct pool_target *tgt)
 {
 	return (tgt->ta_comp.co_status == PO_COMP_ST_UP) &&
 	       (tgt->ta_comp.co_flags & PO_COMPF_DOWN2UP);
+}
+
+/**
+ * Whether the healthy (UP, UPIN or DRAIN) component started to serve I/O after the given pool
+ * map version \a ver. For the component that became UPIN via old release, co_in_ver is not the
+ * version of becoming UP, so cannot be trusted, then handle it as joined before \a ver.
+ */
+static inline bool
+pool_comp_joined_after(struct pool_component *comp, uint32_t ver)
+{
+	if (comp->co_status != PO_COMP_ST_UP && !(comp->co_flags & PO_COMPF_IN_VER_UP))
+		return false;
+
+	return comp->co_in_ver > ver;
 }
 
 /** Check if the target is in PO_COMP_ST_DOWN status */

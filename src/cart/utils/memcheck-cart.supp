@@ -1,137 +1,5 @@
-# Go runtime
-{
-   Go runtime: GC memory (valgrind integration entry point)
-   Memcheck:Leak
-   match-leak-kinds: definite,indirect,possible,reachable
-   fun:runtime.valgrindClientRequest*
-   ...
-}
-{
-   Go runtime: persistentalloc (cgo malloc, never freed)
-   Memcheck:Leak
-   match-leak-kinds: reachable
-   fun:malloc
-   fun:_cgo_*_Cfunc__Cmalloc
-   fun:runtime.asmcgocall.abi0
-   ...
-   fun:runtime.persistentalloc
-}
-{
-   Go runtime: newproc (cgo malloc, never freed)
-   Memcheck:Leak
-   match-leak-kinds: reachable
-   fun:malloc
-   fun:_cgo_*_Cfunc__Cmalloc
-   fun:runtime.asmcgocall.abi0
-   ...
-   fun:runtime.newproc.abi0
-}
-{
-   Go runtime: bootstrap (cgo malloc, never freed)
-   Memcheck:Leak
-   match-leak-kinds: reachable
-   fun:malloc
-   ...
-   fun:runtime.asmcgocall.abi0
-   ...
-   fun:runtime.rt0_go.abi0
-}
-# bytealg over-reads buffer ends by design; golang/go#27610
-# recommends this suppression
-{
-   golang/go#27610: bytealg indexbytebody over-read
-   Memcheck:Addr8
-   ...
-   fun:indexbytebody
-}
-{
-   golang/go#27610: bytealg indexbytebody over-read
-   Memcheck:Addr16
-   ...
-   fun:indexbytebody
-}
-{
-   golang/go#27610: bytealg indexbytebody over-read
-   Memcheck:Addr32
-   ...
-   fun:indexbytebody
-}
-{
-   golang/go#27610: bytealg indexbytebody over-read
-   Memcheck:Cond
-   ...
-   fun:indexbytebody
-}
-
-# glibc / loader / NSS
-{
-   glibc: per-thread TLS (dtv)
-   Memcheck:Leak
-   match-leak-kinds: possible,reachable
-   fun:calloc
-   ...
-   fun:_dl_allocate_tls
-   ...
-   fun:pthread_create*
-   ...
-}
-{
-   glibc: dl_init
-   Memcheck:Leak
-   ...
-   fun:_dl_init
-}
-{
-   glibc: dl_open
-   Memcheck:Leak
-   ...
-   fun:_dl_open
-}
-{
-   glibc: dl_fini
-   Memcheck:Leak
-   match-leak-kinds: reachable
-   ...
-   fun:_dl_fini
-   ...
-}
-{
-   glibc: dlerror_run
-   Memcheck:Leak
-   match-leak-kinds: reachable
-   ...
-   fun:_dlerror_run
-   ...
-}
-{
-   glibc: dl_fixup
-   Memcheck:Leak
-   match-leak-kinds: reachable
-   ...
-   fun:_dl_fixup
-   ...
-}
-{
-   glibc: getpwnam_r (NSS)
-   Memcheck:Leak
-   fun:*alloc
-   ...
-   fun:getpwnam_r*
-}
-{
-   glibc: getpwuid_r (NSS)
-   Memcheck:Leak
-   fun:calloc
-   ...
-   fun:getpwuid_r*
-}
-{
-   glibc: localtime / tz data
-   Memcheck:Leak
-   fun:malloc
-   ...
-   fun:__tz_convert
-}
+# Go-runtime, bytealg, and glibc/loader rules have moved to memcheck-go.supp.
+# Load that file alongside this one for any valgrind-tagged Go binary.
 
 # libfabric (OFI)
 {
@@ -202,4 +70,116 @@
    fun:_goboringcrypto_DLOPEN_OPENSSL
    fun:_cgo_*_Cfunc__goboringcrypto_DLOPEN_OPENSSL
    fun:runtime.asmcgocall
+}
+
+# release-type binaries related suppressions
+{
+   setenv()-calloc() at process startup leak in release version
+   Memcheck:Leak
+   match-leak-kinds: reachable
+   fun:calloc
+   fun:__add_to_environ
+   fun:setenv
+   fun:x_cgo_setenv
+   fun:runtime.asmcgocall.abi0
+   obj:*
+   fun:runtime.systemstack.abi0
+   obj:*
+   fun:runtime.newproc.abi0
+   fun:runtime.mstart.abi0
+   fun:runtime.rt0_go.abi0
+   obj:*
+}
+
+{
+   setenv()-malloc() at process startup leak in release version
+   Memcheck:Leak
+   match-leak-kinds: reachable
+   fun:malloc
+   fun:__add_to_environ
+   fun:setenv
+   fun:d_setenv
+   fun:dc_mgmt_net_cfg_init
+   fun:daos_init
+   fun:_cgo_d5bb150e00a2_Cfunc_daos_init
+   fun:runtime.asmcgocall.abi0
+   obj:*
+   fun:runtime.systemstack.abi0
+   obj:*
+   fun:runtime.newproc.abi0
+}
+
+{
+   getpwuid_r()-__nss_action_allocate() at process startup leak in release version
+   Memcheck:Leak
+   match-leak-kinds: reachable
+   fun:malloc
+   fun:__nss_action_allocate
+   fun:__nss_action_parse
+   fun:nss_database_check_reload_and_get
+   fun:__nss_passwd_lookup2
+   fun:getpwuid_r@@GLIBC_2.2.5
+   fun:daos_acl_uid_to_principal
+   fun:dup_cont_create_props
+   fun:dc_cont_create
+   fun:tse_task_schedule_with_delay
+   fun:dc_task_schedule
+   fun:cont_create
+   fun:dfs_cont_create
+}
+
+{
+   getpwuid_r()-__nss_module_allocate() at process startup leak in release version
+   Memcheck:Leak
+   match-leak-kinds: reachable
+   fun:malloc
+   fun:__nss_module_allocate
+   fun:__nss_action_parse
+   fun:nss_database_check_reload_and_get
+   fun:__nss_passwd_lookup2
+   fun:getpwuid_r@@GLIBC_2.2.5
+   fun:daos_acl_uid_to_principal
+   fun:dup_cont_create_props
+   fun:dc_cont_create
+   fun:tse_task_schedule_with_delay
+   fun:dc_task_schedule
+   fun:cont_create
+   fun:dfs_cont_create
+}
+
+{
+   getpwuid_r()-global_state_allocate() at process startup leak in release version
+   Memcheck:Leak
+   match-leak-kinds: reachable
+   fun:malloc
+   fun:global_state_allocate
+   fun:__libc_allocate_once_slow
+   fun:__nss_database_get
+   fun:__nss_passwd_lookup2
+   fun:getpwuid_r@@GLIBC_2.2.5
+   fun:daos_acl_uid_to_principal
+   fun:dup_cont_create_props
+   fun:dc_cont_create
+   fun:tse_task_schedule_with_delay
+   fun:dc_task_schedule
+   fun:cont_create
+   fun:dfs_cont_create
+}
+
+{
+   setenv()-tsearch()-malloc() at process startup leak in release version
+   Memcheck:Leak
+   match-leak-kinds: reachable
+   fun:malloc
+   fun:tsearch
+   fun:__add_to_environ
+   fun:setenv
+   fun:d_setenv
+   fun:dc_mgmt_net_cfg_init
+   fun:daos_init
+   fun:_cgo_d5bb150e00a2_Cfunc_daos_init
+   fun:runtime.asmcgocall.abi0
+   obj:*
+   fun:runtime.systemstack.abi0
+   obj:*
 }
