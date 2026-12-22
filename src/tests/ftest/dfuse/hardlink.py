@@ -13,7 +13,7 @@ from file_utils import distribute_files
 from general_utils import get_log_file
 from run_utils import run_remote
 
-HARDLINK_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hardlink_test.py')
+DFUSE_TESTS_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dfuse_tests.py')
 
 
 class DfuseHardlink(TestWithServers):
@@ -30,6 +30,14 @@ class DfuseHardlink(TestWithServers):
         """
         self.log_step('Creating a pool')
         pool = self.get_pool(connect=False)
+
+        remote_script = os.path.join(self.test_dir, os.path.basename(DFUSE_TESTS_SCRIPT))
+        self.log_step('Copying DFuse test script to clients')
+        result = distribute_files(
+            self.log, self.hostlist_clients, DFUSE_TESTS_SCRIPT, remote_script)
+        if not result.passed:
+            self.fail(f'Failed to copy DFuse test script to {result.failed_hosts}')
+
         for mode in ('relaxed', 'balanced'):
             self.log_step(f'Creating container in {mode} mode')
             container = self.get_container(pool, type='POSIX', mode=mode)
@@ -38,20 +46,14 @@ class DfuseHardlink(TestWithServers):
             self.log_step('Starting dfuse')
             start_dfuse(self, dfuse, pool, container)
 
-            remote_script = os.path.join(self.test_dir, 'hardlink_test.py')
-            self.log_step('Copying hardlink test to clients')
-            result = distribute_files(
-                self.log, self.hostlist_clients, HARDLINK_SCRIPT, remote_script)
-            if not result.passed:
-                self.fail(f'Failed to copy hardlink test to {result.failed_hosts}')
-
             env = EnvironmentVariables()
             env['D_LOG_FILE'] = get_log_file('hardlink_daos.log')
             env['D_LOG_MASK'] = 'WARN,IL=WARN'
             if il_lib is not None:
                 env['LD_PRELOAD'] = os.path.join(self.prefix, 'lib64', il_lib)
                 env['D_IL_REPORT'] = '2'
-            command = env.to_export_str() + f'python3 {remote_script} --verbose'
+            command = env.to_export_str()
+            command += f"python3 {remote_script} --verbose --test 'test_hardlink*'"
             command += f' {dfuse.mount_dir.value}'
             self.log_step(f'Running hardlink tests in {mode} mode')
             result = run_remote(self.log, self.hostlist_clients, command)
