@@ -88,6 +88,9 @@ class OSAOfflineReintegration(OSAUtils, ServerFillUp):
 
         self.pool = self.random.choice(pools)
         for loop in range(0, self.loop_test_cnt):
+            if self.test_during_rebuild is True:
+                disposable_container = self.get_container(self.pool)
+                disposable_container.write_objects()
             self.log.info(
                 "==> (Loop %s/%s) Excluding ranks %s from %s",
                 loop + 1, self.loop_test_cnt, ranks, str(self.pool))
@@ -155,6 +158,14 @@ class OSAOfflineReintegration(OSAUtils, ServerFillUp):
                     if pool_fillup > 0 and index > 0:
                         continue
                 output = self.pool.reintegrate(rank)
+                if self.test_during_rebuild is True and index == 0:
+                    self.pool.wait_for_rebuild_to_start()
+                    self.assertEqual(
+                        self.pool.get_rebuild_state(), "busy",
+                        "Reintegration rebuild completed before container destruction")
+                    self.assertTrue(
+                        disposable_container.destroy(),
+                        "Failed to destroy container during reintegration rebuild")
                 self.print_and_assert_on_rebuild_failure(output, timeout=15)
                 free_space_after_reintegration = self.pool.get_total_free_space(refresh=True)
                 pver_reint = self.pool.get_version(True)
@@ -230,7 +241,7 @@ class OSAOfflineReintegration(OSAUtils, ServerFillUp):
     def test_osa_offline_reintegrate_during_rebuild(self):
         """Test ID: DAOS-6923.
 
-        Test Description: Reintegrate rank while rebuild is happening in parallel
+        Test Description: Reintegrate ranks and destroy a container during rebuild.
 
         :avocado: tags=all,full_regression
         :avocado: tags=hw,medium
