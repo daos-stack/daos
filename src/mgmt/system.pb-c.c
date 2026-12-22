@@ -1889,7 +1889,7 @@ const ProtobufCMessageDescriptor mgmt__system_start_resp__descriptor =
   (ProtobufCMessageInit) mgmt__system_start_resp__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor mgmt__system_initialize_req__field_descriptors[3] =
+static const ProtobufCFieldDescriptor mgmt__system_initialize_req__field_descriptors[2] =
 {
   {
     "sys",
@@ -1915,28 +1915,15 @@ static const ProtobufCFieldDescriptor mgmt__system_initialize_req__field_descrip
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
-  {
-    "join_timeout",
-    3,
-    PROTOBUF_C_LABEL_NONE,
-    PROTOBUF_C_TYPE_UINT32,
-    0,   /* quantifier_offset */
-    offsetof(Mgmt__SystemInitializeReq, join_timeout),
-    NULL,
-    NULL,
-    0,             /* flags */
-    0,NULL,NULL    /* reserved1,reserved2, etc */
-  },
 };
 static const unsigned mgmt__system_initialize_req__field_indices_by_name[] = {
   1,   /* field[1] = hosts */
-  2,   /* field[2] = join_timeout */
   0,   /* field[0] = sys */
 };
 static const ProtobufCIntRange mgmt__system_initialize_req__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 3 }
+  { 0, 2 }
 };
 const ProtobufCMessageDescriptor mgmt__system_initialize_req__descriptor =
 {
@@ -1946,7 +1933,7 @@ const ProtobufCMessageDescriptor mgmt__system_initialize_req__descriptor =
   "Mgmt__SystemInitializeReq",
   "mgmt",
   sizeof(Mgmt__SystemInitializeReq),
-  3,
+  2,
   mgmt__system_initialize_req__field_descriptors,
   mgmt__system_initialize_req__field_indices_by_name,
   1,  mgmt__system_initialize_req__number_ranges,
@@ -1991,7 +1978,7 @@ const ProtobufCMessageDescriptor mgmt__system_initialize_resp__descriptor =
   (ProtobufCMessageInit) mgmt__system_initialize_resp__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor mgmt__system_extend_req__field_descriptors[3] =
+static const ProtobufCFieldDescriptor mgmt__system_extend_req__field_descriptors[2] =
 {
   {
     "sys",
@@ -2017,28 +2004,15 @@ static const ProtobufCFieldDescriptor mgmt__system_extend_req__field_descriptors
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
-  {
-    "join_timeout",
-    3,
-    PROTOBUF_C_LABEL_NONE,
-    PROTOBUF_C_TYPE_UINT32,
-    0,   /* quantifier_offset */
-    offsetof(Mgmt__SystemExtendReq, join_timeout),
-    NULL,
-    NULL,
-    0,             /* flags */
-    0,NULL,NULL    /* reserved1,reserved2, etc */
-  },
 };
 static const unsigned mgmt__system_extend_req__field_indices_by_name[] = {
   1,   /* field[1] = hosts */
-  2,   /* field[2] = join_timeout */
   0,   /* field[0] = sys */
 };
 static const ProtobufCIntRange mgmt__system_extend_req__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 3 }
+  { 0, 2 }
 };
 const ProtobufCMessageDescriptor mgmt__system_extend_req__descriptor =
 {
@@ -2048,7 +2022,7 @@ const ProtobufCMessageDescriptor mgmt__system_extend_req__descriptor =
   "Mgmt__SystemExtendReq",
   "mgmt",
   sizeof(Mgmt__SystemExtendReq),
-  3,
+  2,
   mgmt__system_extend_req__field_descriptors,
   mgmt__system_extend_req__field_indices_by_name,
   1,  mgmt__system_extend_req__number_ranges,

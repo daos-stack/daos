@@ -191,6 +191,9 @@ func TestControlC_SystemStop(t *testing.T) {
 			if req.Force != tc.force {
 				t.Fatalf("Force=%t, want %t", req.Force, tc.force)
 			}
+			if timeout := mi.GetRequestTimeout(0); timeout != systemTimeout {
+				t.Fatalf("timeout=%s, want %s", timeout, systemTimeout)
+			}
 		})
 	}
 }
@@ -248,6 +251,9 @@ func TestControlC_SystemStart(t *testing.T) {
 			req := mi.SentReqs[0].(*control.SystemStartReq)
 			if req.Ranks.Count() != 0 {
 				t.Fatalf("Ranks=%s, want empty set for whole-system start", req.Ranks.String())
+			}
+			if timeout := mi.GetRequestTimeout(0); timeout != systemTimeout {
+				t.Fatalf("timeout=%s, want %s", timeout, systemTimeout)
 			}
 		})
 	}

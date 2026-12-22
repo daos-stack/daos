@@ -374,7 +374,7 @@ func (mi *MockInstance) tryDrpc(_ context.Context, _ drpc.Method) *system.Member
 	return nil
 }
 
-func (mi *MockInstance) requestStart(_ context.Context) {}
+func (mi *MockInstance) requestStart() {}
 
 func (mi *MockInstance) updateInUseBdevs(_ context.Context, _ []storage.NvmeController, _ uint64, _ uint64) ([]storage.NvmeController, error) {
 	return []storage.NvmeController{}, nil

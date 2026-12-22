@@ -453,9 +453,8 @@ func (x *SystemStartResp) GetAbsenthosts() string {
 // SystemInitializeReq supplies system initialize parameters.
 type SystemInitializeReq struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Sys           string                 `protobuf:"bytes,1,opt,name=sys,proto3" json:"sys,omitempty"`                                     // DAOS system name
-	Hosts         string                 `protobuf:"bytes,2,opt,name=hosts,proto3" json:"hosts,omitempty"`                                 // hostset to start engines on
-	JoinTimeout   uint32                 `protobuf:"varint,3,opt,name=join_timeout,json=joinTimeout,proto3" json:"join_timeout,omitempty"` // seconds to wait for engines to join (0: no limit)
+	Sys           string                 `protobuf:"bytes,1,opt,name=sys,proto3" json:"sys,omitempty"`     // DAOS system name
+	Hosts         string                 `protobuf:"bytes,2,opt,name=hosts,proto3" json:"hosts,omitempty"` // hostset to start engines on
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -502,13 +501,6 @@ func (x *SystemInitializeReq) GetHosts() string {
 		return x.Hosts
 	}
 	return ""
-}
-
-func (x *SystemInitializeReq) GetJoinTimeout() uint32 {
-	if x != nil {
-		return x.JoinTimeout
-	}
-	return 0
 }
 
 // SystemInitializeResp returns results of attempts to start and join engines.
@@ -559,9 +551,8 @@ func (x *SystemInitializeResp) GetResults() []*shared.RankResult {
 // SystemExtendReq supplies system extend parameters.
 type SystemExtendReq struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Sys           string                 `protobuf:"bytes,1,opt,name=sys,proto3" json:"sys,omitempty"`                                     // DAOS system name
-	Hosts         string                 `protobuf:"bytes,2,opt,name=hosts,proto3" json:"hosts,omitempty"`                                 // hostset to start engines on
-	JoinTimeout   uint32                 `protobuf:"varint,3,opt,name=join_timeout,json=joinTimeout,proto3" json:"join_timeout,omitempty"` // seconds to wait for engines to join (0: no limit)
+	Sys           string                 `protobuf:"bytes,1,opt,name=sys,proto3" json:"sys,omitempty"`     // DAOS system name
+	Hosts         string                 `protobuf:"bytes,2,opt,name=hosts,proto3" json:"hosts,omitempty"` // hostset to start engines on
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -608,13 +599,6 @@ func (x *SystemExtendReq) GetHosts() string {
 		return x.Hosts
 	}
 	return ""
-}
-
-func (x *SystemExtendReq) GetJoinTimeout() uint32 {
-	if x != nil {
-		return x.JoinTimeout
-	}
-	return 0
 }
 
 // SystemExtendResp returns results of attempts to start and join engines.
@@ -1926,17 +1910,15 @@ const file_mgmt_system_proto_rawDesc = "" +
 	"\x0fSystemStartResp\x12,\n" +
 	"\aresults\x18\x01 \x03(\v2\x12.shared.RankResultR\aresults\x12 \n" +
 	"\vabsentranks\x18\x02 \x01(\tR\vabsentranks\x12 \n" +
-	"\vabsenthosts\x18\x03 \x01(\tR\vabsenthosts\"`\n" +
+	"\vabsenthosts\x18\x03 \x01(\tR\vabsenthosts\"=\n" +
 	"\x13SystemInitializeReq\x12\x10\n" +
 	"\x03sys\x18\x01 \x01(\tR\x03sys\x12\x14\n" +
-	"\x05hosts\x18\x02 \x01(\tR\x05hosts\x12!\n" +
-	"\fjoin_timeout\x18\x03 \x01(\rR\vjoinTimeout\"D\n" +
+	"\x05hosts\x18\x02 \x01(\tR\x05hosts\"D\n" +
 	"\x14SystemInitializeResp\x12,\n" +
-	"\aresults\x18\x01 \x03(\v2\x12.shared.RankResultR\aresults\"\\\n" +
+	"\aresults\x18\x01 \x03(\v2\x12.shared.RankResultR\aresults\"9\n" +
 	"\x0fSystemExtendReq\x12\x10\n" +
 	"\x03sys\x18\x01 \x01(\tR\x03sys\x12\x14\n" +
-	"\x05hosts\x18\x02 \x01(\tR\x05hosts\x12!\n" +
-	"\fjoin_timeout\x18\x03 \x01(\rR\vjoinTimeout\"@\n" +
+	"\x05hosts\x18\x02 \x01(\tR\x05hosts\"@\n" +
 	"\x10SystemExtendResp\x12,\n" +
 	"\aresults\x18\x01 \x03(\v2\x12.shared.RankResultR\aresults\"f\n" +
 	"\x10SystemExcludeReq\x12\x10\n" +

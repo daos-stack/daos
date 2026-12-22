@@ -346,7 +346,9 @@ class DaosServer():
         data = json.loads(rc.stdout.decode('utf-8'))
         if data['error'] is not None:
             raise NLTestFail(data['error'])
-        cmd = ['system', 'start' if data['response']['members'] else 'initialize', '--json']
+        # dmg waits for the engines without a limit of its own.
+        cmd = ['system', 'start' if data['response']['members'] else 'initialize',
+               f'--timeout={self.max_start_time}s', '--json']
         rc = self.run_dmg(cmd)
         data = json.loads(rc.stdout.decode('utf-8'))
         print(f'{cmd[1]} data: {data}')
@@ -434,7 +436,7 @@ class DaosServer():
             self.conf.wf.issues.append(entry)
             self._add_test_case('server_stop', failure=message)
         start = time.perf_counter()
-        rc = self.run_dmg(['system', 'stop', '--full'])
+        rc = self.run_dmg(['system', 'stop', '--full', f'--timeout={self.max_stop_time}s'])
         if rc.returncode != 0:
             print(rc)
             entry = {}

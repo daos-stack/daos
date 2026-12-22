@@ -1116,6 +1116,7 @@ class DmgCommandBase(YamlCommand):
                 self.ranks = FormattedParameter("--ranks={}")
                 self.rank_hosts = FormattedParameter("--rank-hosts={}")
                 self.ignore_admin_excluded = FormattedParameter("--ignore-admin-excluded", False)
+                self.timeout = FormattedParameter("--timeout={}", None)
 
         class StopSubCommand(CommandWithParameters):
             """Defines an object for the dmg system stop command."""
@@ -1125,6 +1126,7 @@ class DmgCommandBase(YamlCommand):
                 super().__init__("/run/dmg/system/stop/*", "stop")
                 self.force = FormattedParameter("--force", False)
                 self.ranks = FormattedParameter("--ranks={}")
+                self.timeout = FormattedParameter("--timeout={}", None)
 
     class TelemetrySubCommand(CommandWithSubCommand):
         """Defines an object for the dmg telemetry sub command."""

@@ -14,11 +14,16 @@ package main
 import "C"
 import (
 	"strings"
+	"time"
 
 	"github.com/daos-stack/daos/src/control/lib/control"
 	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/lib/ranklist"
 )
+
+// systemTimeout bounds a stop or a start, which otherwise waits until the
+// caller gives up, something a caller in C has no means to do.
+const systemTimeout = 5 * time.Minute
 
 //export daos_control_system_stop_rank
 func daos_control_system_stop_rank(handle C.uintptr_t, rank C.d_rank_t, force C.int) C.int {
@@ -27,6 +32,7 @@ func daos_control_system_stop_rank(handle C.uintptr_t, rank C.d_rank_t, force C.
 			return err
 		}
 		req := &control.SystemStopReq{Force: force != 0}
+		req.SetTimeout(systemTimeout)
 		req.Ranks.Add(ranklist.Rank(rank))
 		resp, err := control.SystemStop(ctx.ctx(), ctx.client, req)
 		if err != nil {
@@ -42,6 +48,7 @@ func daos_control_system_stop_rank(handle C.uintptr_t, rank C.d_rank_t, force C.
 func daos_control_system_stop(handle C.uintptr_t, force C.int) C.int {
 	return withContext(handle, func(ctx *ctrlContext) error {
 		req := &control.SystemStopReq{Force: force != 0}
+		req.SetTimeout(systemTimeout)
 		resp, err := control.SystemStop(ctx.ctx(), ctx.client, req)
 		if err != nil {
 			return err
@@ -57,6 +64,7 @@ func daos_control_system_start_rank(handle C.uintptr_t, rank C.d_rank_t) C.int {
 			return err
 		}
 		req := &control.SystemStartReq{}
+		req.SetTimeout(systemTimeout)
 		req.Ranks.Add(ranklist.Rank(rank))
 		resp, err := control.SystemStart(ctx.ctx(), ctx.client, req)
 		if err != nil {
@@ -72,6 +80,7 @@ func daos_control_system_start_rank(handle C.uintptr_t, rank C.d_rank_t) C.int {
 func daos_control_system_start(handle C.uintptr_t) C.int {
 	return withContext(handle, func(ctx *ctrlContext) error {
 		req := &control.SystemStartReq{}
+		req.SetTimeout(systemTimeout)
 		resp, err := control.SystemStart(ctx.ctx(), ctx.client, req)
 		if err != nil {
 			return err

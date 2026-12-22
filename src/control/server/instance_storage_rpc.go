@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2020-2024 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -166,7 +166,13 @@ func (ei *EngineInstance) StorageFormatSCM(ctx context.Context, force bool) (mRe
 			return
 		}
 
-		ei.requestStart(ctx)
+		ei.requestStart()
+		// The run loop takes the request only after it has handled an exit
+		// already underway; the format must not get ahead of that.
+		taken := func(Engine) bool { return len(ei.startRequested) == 0 }
+		if scmErr = pollInstanceState(ctx, []Engine{ei}, taken); scmErr != nil {
+			return
+		}
 	}
 
 	mResult, scmErr = ei.scmFormat(force)

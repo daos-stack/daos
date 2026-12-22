@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2019-2023 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -80,6 +80,12 @@ func (r *Runner) run(parent context.Context, args, env []string, exitCh RunnerEx
 	r.log.Debugf("%s:%d args: %s", engineBin, r.Config.Index, args)
 	r.log.Debugf("%s:%d env: %s", engineBin, r.Config.Index, cmd.Env)
 	r.log.Infof("Starting I/O Engine instance %d: %s", r.Config.Index, binPath)
+
+	// A signal queued as the last process exited was not meant for this one.
+	select {
+	case <-r.sigCh:
+	default:
+	}
 
 	if err := cmd.Start(); err != nil {
 		return errors.Wrapf(common.GetExitStatus(err),

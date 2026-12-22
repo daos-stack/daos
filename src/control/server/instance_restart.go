@@ -96,7 +96,7 @@ func (mgr *engineRestartManager) processRestartRequest(ctx context.Context, req 
 		return
 	}
 	mgr.log.Noticef("restart manager is restarting rank %d", rank)
-	instance.requestStart(ctx)
+	instance.requestStart()
 }
 
 // requestRestart submits a restart request to the manager.
