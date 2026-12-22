@@ -169,7 +169,13 @@ dc_tx_get_next_slot(struct dc_tx *tx, bool for_read,
 	}
 
 	*slot = &tx->tx_req_cache[idx];
-
+	/*
+	 * The slot may have been used by former attempt before the TX was restarted,
+	 * or by former sub-request that failed to be attached. Its owner only sets the
+	 * fields related with its opcode, let's reset it to avoid inheriting stale ones,
+	 * such as dcsr_nr or dcu_flags, that will misguide CPD RPC packing.
+	 */
+	memset(*slot, 0, sizeof(**slot));
 	return 0;
 
 full:
@@ -526,10 +532,11 @@ dc_tx_cleanup(struct dc_tx *tx)
 	for (i = from; i < to; i++)
 		dc_tx_cleanup_one(tx, &tx->tx_req_cache[i]);
 
-	tx->tx_read_cnt = 0;
-	tx->tx_write_cnt = 0;
-	tx->tx_retry = 0;
-	tx->tx_has_cond = 0;
+	tx->tx_read_cnt      = 0;
+	tx->tx_write_cnt     = 0;
+	tx->tx_retry         = 0;
+	tx->tx_has_cond      = 0;
+	tx->tx_reintegrating = 0;
 
 	/* Keep 'tx_set_resend'. */
 
