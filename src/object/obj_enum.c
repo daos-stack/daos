@@ -278,6 +278,7 @@ dc_obj_enum_unpack_io_clear(struct dc_obj_enum_unpack_io *io)
 	if (io->ui_rec_punch_ephs != NULL)
 		memset(io->ui_rec_punch_ephs, 0,
 		       sizeof(*io->ui_rec_punch_ephs) * io->ui_iods_cap);
+	io->ui_obj_punch_eph = 0;
 	io->ui_dkey_punch_eph = 0;
 	io->ui_iods_top = -1;
 	io->ui_version = 0;
@@ -320,13 +321,19 @@ clear_top_iod(struct dc_obj_enum_unpack_io *io)
 	}
 }
 
+static inline bool
+enum_unpack_has_punch(struct dc_obj_enum_unpack_io *io)
+{
+	return io->ui_obj_punch_eph != 0 || io->ui_dkey_punch_eph != 0;
+}
+
 /* Close io, pass it to cb, and clear it. */
 static int
 complete_io(struct dc_obj_enum_unpack_io *io, dc_obj_enum_unpack_cb_t cb, void *arg)
 {
 	int rc = 0;
 
-	if (io->ui_iods_top == -1) {
+	if (io->ui_iods_top == -1 && !enum_unpack_has_punch(io)) {
 		D_DEBUG(DB_IO, "io empty\n");
 		goto out;
 	}
@@ -793,7 +800,7 @@ dc_obj_enum_unpack(daos_unit_oid_t oid, daos_key_desc_t *kds, int kds_num,
 	if (rc)
 		D_GOTO(out, rc);
 out:
-	if (io.ui_iods_top >= 0)
+	if (io.ui_iods_top >= 0 || enum_unpack_has_punch(&io))
 		rc = complete_io(&io, cb, cb_arg);
 
 	D_DEBUG(DB_REBUILD, "process list buf "DF_UOID" rc "DF_RC"\n",

@@ -20,6 +20,7 @@ def scons():
 
     unit_env.d_test_program(['cli_checksum_tests.c',
                              '../cli_csum.c',
+                             '../obj_enum.c',
                              '../../common/tests_lib.c'],
                             LIBS=['daos_common', 'cmocka', 'gurt', ])
 

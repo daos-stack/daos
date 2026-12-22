@@ -2762,11 +2762,17 @@ migrate_one_create(struct enum_unpack_arg *arg, struct dc_obj_enum_unpack_io *io
 	}
 	D_DEBUG(DB_REBUILD, DF_RB ": migrate dkey " DF_KEY " iod nr %d\n", DP_RB_MPT(tls),
 		DP_KEY(dkey), iod_eph_total);
-	if (iod_eph_total == 0 || tls->mpt_fini) {
+	if (iod_eph_total == 0 && dkey_punch_eph == 0 && obj_punch_eph == 0) {
 		D_DEBUG(DB_REBUILD, DF_RB ": no need eph_total %d version %u fini %d\n",
 			DP_RB_MPT(tls), iod_eph_total, version, tls->mpt_fini);
 		D_GOTO(out, rc = 0);
 	}
+
+	/* Punch-only entries have no IOD, but still need an allocation slot for
+	 * the migration item and punch metadata arrays.
+	 */
+	if (iod_eph_total == 0)
+		iod_eph_total = 1;
 
 	D_ALLOC_PTR(mrone);
 	if (mrone == NULL)

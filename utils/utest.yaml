@@ -166,6 +166,13 @@
     - cmd: ["bin/bio_ut"]
       aio: "AIO_7"
       size: 4
+    - cmd: ["bin/vos_tests", "-w", "-f", "WAL44"]
+      env_vars:
+        DAOS_MD_ON_SSD_MODE: "3"
+        D_LOG_MASK: "DEBUG"
+        DD_MASK: "all"
+      aio: "AIO_7"
+      size: 13
 - name: csum
   base: "BUILD_DIR"
   tests:
