@@ -508,9 +508,9 @@ If --db_path is provided, a VOS file path must also be given as a positional arg
 		Aliases: nil,
 		Help:    "Dump visible checksum(s)",
 		LongHelp: `Dump visible checksum(s) to the screen or in a file.  The vos
-path should be a complete path, including the akey and if the value is an array
-value it should include the extent. If a path to a file was provided then the
-value(s) will be written to the file, else it will be printed to the screen.
+path must be complete, including the akey and, for an array value, the extent.
+If a path to a file was provided then the value(s) will be written to the
+file, else it will be printed to the screen.
 The --epoch flag selects which version of the checksum to dump: for a single
 value akey it selects the value visible at or before that epoch, and for an
 array value it defines the maximal epoch of the visible record extent to
@@ -525,6 +525,30 @@ select`,
 		},
 		Run: func(c *grumble.Context) error {
 			return ctx.CsumDump(c.Args.String("path"), c.Args.String("dst"), c.Flags.Uint64("epoch"))
+		},
+		Completer: nil,
+	})
+	// Command csum_check
+	app.AddCommand(&grumble.Command{
+		Name:    "csum_check",
+		Aliases: nil,
+		Help:    "Check visible checksum(s) against the stored data",
+		LongHelp: `Recompute the checksum(s) of the value at the vos path and compare them with the
+ones stored on disk. The vos path must be complete, including the akey and, for
+an array value, the extent. The --epoch flag selects the version to check, as
+for csum_dump. By default only corrupted entries are printed, so a clean check
+prints nothing; entries without a stored checksum cannot be verified and are
+only shown with --verbose. The command fails if a corruption is detected.`,
+		HelpGroup: "vos",
+		Args: func(a *grumble.Args) {
+			a.String("path", "VOS tree path to check.")
+		},
+		Flags: func(f *grumble.Flags) {
+			f.Uint64("e", "epoch", math.MaxUint64, "Maximal epoch of the checksum value to select (default EPOCH_MAX).")
+			f.Bool("v", "verbose", false, "Print every checksum entry, not just corrupted ones.")
+		},
+		Run: func(c *grumble.Context) error {
+			return ctx.CsumCheck(c.Args.String("path"), c.Flags.Uint64("epoch"), c.Flags.Bool("verbose"))
 		},
 		Completer: nil,
 	})
