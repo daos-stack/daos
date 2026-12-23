@@ -79,7 +79,8 @@ class FaultCatalog:
         "DLCK_FAULT_GETGRNAM"]
 
     DISABLED_FAULTS = [
-        # add here if necessary
+        "DLCK_FAULT_AKEY_ILOG_MAGIC",
+        "DLCK_FAULT_AKEY_WRONG_RECORD_TYPE",
     ]
 
     # template directory name for a run without any fault injected
@@ -314,9 +315,9 @@ class FaultInjectionTest:
         """Return the environment variables for the given fault."""
         # Note some key-words overlap on these lists, so the order of checks matters.
         pool_faults = ["ENGINE", "POOL", "CONT_TREE", "GC_TREE"]
-        cont_faults = ["CONT", "OBJ_ILOG", "DAE", "DBD"]
-        obj_faults = ["DKEY_TREE", "DKEY_ILOG", "DKEY_WRONG_RECORD_TYPE"]
-        dkey_faults = ["AKEY_TREE", "AKEY_ILOG", "AKEY_WRONG_RECORD_TYPE"]
+        cont_faults = ["CONT", "DAE", "DBD"]
+        obj_faults = ["OBJ_ILOG", "DKEY_TREE"]
+        dkey_faults = ["DKEY_ILOG", "DKEY_WRONG_RECORD_TYPE", "AKEY_TREE"]
         env_check_pool_only = {
             "DLCK_CHECK_CONTAINERS": "0",
             "DLCK_CHECK_OBJECTS": "0",

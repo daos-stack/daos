@@ -4788,98 +4788,6 @@ done:
 	return 0;
 }
 
-static int
-btr_rec_check(struct btr_context *tcx, struct btr_record *rec, struct checker *ck)
-{
-	if (!btr_ops(tcx)->to_rec_check) {
-		return -DER_NOSYS;
-	}
-
-	return btr_ops(tcx)->to_rec_check(&tcx->tc_tins, rec, ck);
-}
-
-static int
-btr_check_embedded(struct btr_context *tcx, struct checker *ck)
-{
-	struct btr_record *rec = &tcx->tc_record;
-
-	if (btr_is_int_key(tcx)) {
-		CK_PRINTF_ERR(ck,
-			      "Unsupported feature bits: %#" PRIx64
-			      " (embedded value and integer keys)\n",
-			      tcx->tc_feats);
-		return -DER_NOTYPE;
-	}
-
-	/** Use the fake record since only the user allocated part is stored
-	 *  in the tree root.
-	 */
-	rec->rec_off = tcx->tc_tins.ti_root->tr_node;
-
-	return btr_rec_check(tcx, rec, ck);
-}
-
-static int
-btr_recs_check(struct btr_context *tcx, struct checker *ck)
-{
-	int                level;
-	umem_off_t         nd_off;
-	int                rc_final = DER_SUCCESS;
-	int                rc;
-	struct btr_record *rec;
-
-	D_ASSERT(ck != NULL);
-
-	btr_context_set_depth(tcx, tcx->tc_tins.ti_root->tr_depth);
-
-	if (btr_root_empty(tcx)) {
-		return DER_SUCCESS;
-	}
-
-	ck->ck_idx = 0;
-
-	if (btr_has_embedded_value(tcx)) {
-		CK_PRINTF(ck, "Embedded value:\n");
-		CK_INDENT(ck, rc = btr_check_embedded(tcx, ck));
-		return rc;
-	}
-
-	/** Probe the first value. */
-
-	memset(&tcx->tc_traces[0], 0, sizeof(tcx->tc_traces[0]) * BTR_TRACE_MAX);
-
-	nd_off = tcx->tc_tins.ti_root->tr_node;
-	for (level = 0;; ++level) {
-		D_DEBUG(DB_TRACE, "Probe level %d, node " DF_X64 "\n", level, nd_off);
-
-		if (btr_node_is_leaf(tcx, nd_off))
-			break;
-
-		btr_trace_set(tcx, level, nd_off, 0, BTR_EMBEDDED_NONE);
-		btr_trace_debug(tcx, &tcx->tc_trace.ti_trace[level], "probe child\n");
-
-		/* Search the next level. */
-		nd_off = btr_node_child_at(tcx, nd_off, 0);
-	}
-	/* leaf node */
-	D_ASSERT(level == tcx->tc_depth - 1);
-	D_ASSERT(!UMOFF_IS_NULL(nd_off));
-
-	btr_trace_set(tcx, level, nd_off, 0, BTR_EMBEDDED_NONE);
-
-	do {
-		rec = btr_trace2rec(tcx, tcx->tc_depth - 1);
-		rc  = btr_rec_check(tcx, rec, ck);
-		if (rc != DER_SUCCESS && rc_final == DER_SUCCESS) {
-			rc_final = rc;
-		}
-
-		++ck->ck_idx;
-	} while (btr_probe_next(tcx));
-
-	return rc_final;
-}
-
 #define CK_BTREE_NODE_FMT             "Node (off=%#lx)... "
 #define CK_BTREE_NODE_MALFORMED_STR   "malformed - "
 #define CK_BTREE_NON_ZERO_PADDING_FMT CK_BTREE_NODE_MALFORMED_STR "tn_pad_32 != 0 (%#" PRIx32 ")"
@@ -5048,11 +4956,6 @@ dbtree_check_inplace(struct btr_root *root, struct umem_attr *uma, void *priv, s
 	tcx.tc_order = root->tr_order;
 
 	rc = btr_nodes_check(&tcx, ck);
-	if (rc != DER_SUCCESS) {
-		return rc;
-	}
-
-	rc = btr_recs_check(&tcx, ck);
 
 	/** no need to free tcx */
 

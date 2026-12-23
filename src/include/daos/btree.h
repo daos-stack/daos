@@ -409,20 +409,7 @@ typedef struct {
 	 * \param size	[IN]	Node size
 	 * \a return		Allocated node address (offset within the pool)
 	 */
-	umem_off_t	(*to_node_alloc)(struct btr_instance *tins, int size);
-	/**
-	 * Optional:
-	 * Check the consistency of the given record.
-	 *
-	 * \param tins		[IN]	Tree instance which contains the root umem
-	 *				offset and memory class etc.
-	 * \param rec		[IN]	Record to be checked.
-	 * \param ck		[IN]	Checker.
-	 *
-	 * \retval DER_SUCCESS	Success.
-	 * \retval -DER_*	Errors returned by the fetch callback or the consistency check.
-	 */
-	int (*to_rec_check)(struct btr_instance *tins, struct btr_record *rec, struct checker *ck);
+	umem_off_t (*to_node_alloc)(struct btr_instance *tins, int size);
 } btr_ops_t;
 
 /**

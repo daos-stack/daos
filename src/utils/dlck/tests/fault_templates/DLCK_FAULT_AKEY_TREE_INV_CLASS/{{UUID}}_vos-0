@@ -3,32 +3,50 @@ Check pool: skipped.
 Check container: skipped.
 Check oid: skipped.
 Check dkey[0]...
+- Record (off=0xb017c0)... ok.
+- ILOG... ok.
+- Record type... ok.
 - Akey tree...
 -- Tree class... error: Invalid class id: 11
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'
 error: Check dkey[0]: DER_INVAL(-1003): 'Invalid parameters'
 Check dkey[1]...
+- Record (off=0xb01700)... ok.
+- ILOG... ok.
+- Record type... ok.
 - Akey tree...
 -- Tree class... error: Invalid class id: 11
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'
 error: Check dkey[1]: DER_INVAL(-1003): 'Invalid parameters'
 Check dkey[2]...
+- Record (off=0xb018e0)... ok.
+- ILOG... ok.
+- Record type... ok.
 - Akey tree...
 -- Tree class... error: Invalid class id: 11
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'
 error: Check dkey[2]: DER_INVAL(-1003): 'Invalid parameters'
 Check oid: skipped.
 Check dkey[0]...
+- Record (off=0xb01a60)... ok.
+- ILOG... ok.
+- Record type... ok.
 - Akey tree...
 -- Tree class... error: Invalid class id: 11
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'
 error: Check dkey[0]: DER_INVAL(-1003): 'Invalid parameters'
 Check dkey[1]...
+- Record (off=0xb01b80)... ok.
+- ILOG... ok.
+- Record type... ok.
 - Akey tree...
 -- Tree class... error: Invalid class id: 11
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'
 error: Check dkey[1]: DER_INVAL(-1003): 'Invalid parameters'
 Check dkey[2]...
+- Record (off=0xb01580)... ok.
+- ILOG... ok.
+- Record type... ok.
 - Akey tree...
 -- Tree class... error: Invalid class id: 11
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'
