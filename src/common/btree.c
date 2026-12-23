@@ -4877,6 +4877,14 @@ btr_nodes_check(struct btr_context *tcx, struct checker *ck)
 	}
 
 	if (btr_has_embedded_value(tcx)) {
+		if (btr_is_int_key(tcx)) {
+			CK_PRINTF_ERR(ck,
+				      "Unsupported feature bits: %#" PRIx64
+				      " (embedded value and integer keys)\n",
+				      tcx->tc_feats);
+			return -DER_NOTYPE;
+		}
+
 		/** no nodes to check in this case */
 		return DER_SUCCESS;
 	}

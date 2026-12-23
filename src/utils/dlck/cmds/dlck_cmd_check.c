@@ -113,7 +113,7 @@ dkey_check(struct vos_krec_df *krec, struct bundle *bndl)
 	struct vos_pool *pool           = vos_hdl2pool(bndl->poh);
 	umem_off_t       rec_off        = umem_ptr2off(&pool->vp_umm, krec);
 	struct checker  *ck             = bndl->ck;
-	bool             record_is_dkey = ((krec->kr_bmap & KREC_BF_DKEY) != 0);
+	bool             record_is_dkey;
 	int              rc;
 
 	CK_PRINTF(ck, "Record (off=%#lx)... ", rec_off);
@@ -134,6 +134,7 @@ dkey_check(struct vos_krec_df *krec, struct bundle *bndl)
 	}
 
 	CK_PRINTF(ck, "Record type... ");
+	record_is_dkey = ((krec->kr_bmap & KREC_BF_DKEY) != 0);
 	if (!record_is_dkey || (DAOS_FAIL_CHECK(DAOS_FAULT_XKEY_WRONG_RECORD_TYPE))) {
 		CK_APPENDFL_ERR(ck, "Record is not a DKEY as expected.");
 		return -DER_DF_INVAL;
