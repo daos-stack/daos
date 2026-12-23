@@ -2,7 +2,7 @@ VOS file allocation: ok.
 Check pool: skipped.
 Check container: skipped.
 Check oid: skipped.
-Check dkey[0]...
+Check DKEY[0]...
 - Record (off=0xb017c0)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -10,8 +10,8 @@ Check dkey[0]...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 14/17
 - error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
-error: Check dkey[0]: DER_PROTO(-1014): 'Incompatible protocol'
-Check dkey[1]...
+error: Check DKEY[0]: DER_PROTO(-1014): 'Incompatible protocol'
+Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -19,8 +19,8 @@ Check dkey[1]...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 34/17
 - error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
-error: Check dkey[1]: DER_PROTO(-1014): 'Incompatible protocol'
-Check dkey[2]...
+error: Check DKEY[1]: DER_PROTO(-1014): 'Incompatible protocol'
+Check DKEY[2]...
 - Record (off=0xb018e0)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -28,9 +28,9 @@ Check dkey[2]...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 34/17
 - error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
-error: Check dkey[2]: DER_PROTO(-1014): 'Incompatible protocol'
+error: Check DKEY[2]: DER_PROTO(-1014): 'Incompatible protocol'
 Check oid: skipped.
-Check dkey[0]...
+Check DKEY[0]...
 - Record (off=0xb01a60)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -38,8 +38,8 @@ Check dkey[0]...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 34/17
 - error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
-error: Check dkey[0]: DER_PROTO(-1014): 'Incompatible protocol'
-Check dkey[1]...
+error: Check DKEY[0]: DER_PROTO(-1014): 'Incompatible protocol'
+Check DKEY[1]...
 - Record (off=0xb01b80)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -47,8 +47,8 @@ Check dkey[1]...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 34/17
 - error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
-error: Check dkey[1]: DER_PROTO(-1014): 'Incompatible protocol'
-Check dkey[2]...
+error: Check DKEY[1]: DER_PROTO(-1014): 'Incompatible protocol'
+Check DKEY[2]...
 - Record (off=0xb01580)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -56,4 +56,4 @@ Check dkey[2]...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 14/17
 - error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
-error: Check dkey[2]: DER_PROTO(-1014): 'Incompatible protocol'
+error: Check DKEY[2]: DER_PROTO(-1014): 'Incompatible protocol'

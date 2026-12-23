@@ -2,34 +2,34 @@ VOS file allocation: ok.
 Check pool: skipped.
 Check container: skipped.
 Check oid: skipped.
-Check dkey[0]...
+Check DKEY[0]...
 - Record (off=0xb017c0)... ok.
 - ILOG... ok.
-- Record type... error: Record is not a DKEY as expected.
-error: Check dkey[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check dkey[1]...
+- Record type... error: DKEY != DKEY (expected).
+error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... ok.
-- Record type... error: Record is not a DKEY as expected.
-error: Check dkey[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check dkey[2]...
+- Record type... error: DKEY != DKEY (expected).
+error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check DKEY[2]...
 - Record (off=0xb018e0)... ok.
 - ILOG... ok.
-- Record type... error: Record is not a DKEY as expected.
-error: Check dkey[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+- Record type... error: DKEY != DKEY (expected).
+error: Check DKEY[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check oid: skipped.
-Check dkey[0]...
+Check DKEY[0]...
 - Record (off=0xb01a60)... ok.
 - ILOG... ok.
-- Record type... error: Record is not a DKEY as expected.
-error: Check dkey[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check dkey[1]...
+- Record type... error: DKEY != DKEY (expected).
+error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check DKEY[1]...
 - Record (off=0xb01b80)... ok.
 - ILOG... ok.
-- Record type... error: Record is not a DKEY as expected.
-error: Check dkey[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check dkey[2]...
+- Record type... error: DKEY != DKEY (expected).
+error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check DKEY[2]...
 - Record (off=0xb01580)... ok.
 - ILOG... ok.
-- Record type... error: Record is not a DKEY as expected.
-error: Check dkey[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+- Record type... error: DKEY != DKEY (expected).
+error: Check DKEY[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'

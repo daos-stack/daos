@@ -33,10 +33,18 @@ Check container:
 - Active DTX blob list: ok.
 Check container: ok.
 Check oid: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
+Check DKEY: skipped.
+Check AKEY: skipped.
+Check AKEY: skipped.
+Check DKEY: skipped.
+Check AKEY: skipped.
+Check DKEY: skipped.
+Check AKEY: skipped.
 Check oid: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
+Check DKEY: skipped.
+Check AKEY: skipped.
+Check DKEY: skipped.
+Check AKEY: skipped.
+Check DKEY: skipped.
+Check AKEY: skipped.
+Check AKEY: skipped.

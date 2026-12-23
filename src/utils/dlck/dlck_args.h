@@ -120,6 +120,7 @@ struct dlck_check_scope {
 	bool containers;
 	bool objects;
 	bool dkeys;
+	bool akeys;
 };
 
 /**

@@ -2,28 +2,28 @@ VOS file allocation: ok.
 Check pool: skipped.
 Check container: skipped.
 Check oid: skipped.
-Check dkey[0]...
+Check DKEY[0]...
 - Record (off=0xb017c0)... ok.
 - ILOG... error: invalid magic (0x66).
-error: Check dkey[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check dkey[1]...
+error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... error: invalid magic (0x46).
-error: Check dkey[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check dkey[2]...
+error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check DKEY[2]...
 - Record (off=0xb018e0)... ok.
 - ILOG... error: invalid magic (0x46).
-error: Check dkey[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+error: Check DKEY[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check oid: skipped.
-Check dkey[0]...
+Check DKEY[0]...
 - Record (off=0xb01a60)... ok.
 - ILOG... error: invalid magic (0x36).
-error: Check dkey[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check dkey[1]...
+error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check DKEY[1]...
 - Record (off=0xb01b80)... ok.
 - ILOG... error: invalid magic (0x36).
-error: Check dkey[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check dkey[2]...
+error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check DKEY[2]...
 - Record (off=0xb01580)... ok.
 - ILOG... error: invalid magic (0x66).
-error: Check dkey[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+error: Check DKEY[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'

@@ -62,7 +62,7 @@ Check object[0]...
 -- Node (off=0xb01820)... ok.
 - Dkey tree: ok.
 Check object[0]: ok.
-Check dkey[0]...
+Check DKEY[0]...
 - Record (off=0xb017c0)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -71,8 +71,18 @@ Check dkey[0]...
 -- Tree features... ok.
 -- Node (off=0xb01a00)... ok.
 - Akey tree: ok.
-Check dkey[0]: ok.
-Check dkey[1]...
+Check DKEY[0]: ok.
+Check AKEY[0]...
+- Record (off=0xb019a0)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[0]: ok.
+Check AKEY[1]...
+- Record (off=0xb01880)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[1]: ok.
+Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -80,8 +90,13 @@ Check dkey[1]...
 -- Tree class... ok.
 -- Tree features... ok.
 - Akey tree: ok.
-Check dkey[1]: ok.
-Check dkey[2]...
+Check DKEY[1]: ok.
+Check AKEY[0]...
+- Record (off=0xb01760)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[0]: ok.
+Check DKEY[2]...
 - Record (off=0xb018e0)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -89,7 +104,12 @@ Check dkey[2]...
 -- Tree class... ok.
 -- Tree features... ok.
 - Akey tree: ok.
-Check dkey[2]: ok.
+Check DKEY[2]: ok.
+Check AKEY[0]...
+- Record (off=0xb01940)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[0]: ok.
 Check object[1]...
 - Record (off=0xac0540)... ok.
 - Oid: 471378945.1581695481.0.0
@@ -100,7 +120,7 @@ Check object[1]...
 -- Node (off=0xb01ac0)... ok.
 - Dkey tree: ok.
 Check object[1]: ok.
-Check dkey[0]...
+Check DKEY[0]...
 - Record (off=0xb01a60)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -108,8 +128,13 @@ Check dkey[0]...
 -- Tree class... ok.
 -- Tree features... ok.
 - Akey tree: ok.
-Check dkey[0]: ok.
-Check dkey[1]...
+Check DKEY[0]: ok.
+Check AKEY[0]...
+- Record (off=0xb01b20)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[0]: ok.
+Check DKEY[1]...
 - Record (off=0xb01b80)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -117,8 +142,13 @@ Check dkey[1]...
 -- Tree class... ok.
 -- Tree features... ok.
 - Akey tree: ok.
-Check dkey[1]: ok.
-Check dkey[2]...
+Check DKEY[1]: ok.
+Check AKEY[0]...
+- Record (off=0xb01be0)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[0]: ok.
+Check DKEY[2]...
 - Record (off=0xb01580)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -127,4 +157,14 @@ Check dkey[2]...
 -- Tree features... ok.
 -- Node (off=0xb016a0)... ok.
 - Akey tree: ok.
-Check dkey[2]: ok.
+Check DKEY[2]: ok.
+Check AKEY[0]...
+- Record (off=0xb015e0)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[0]: ok.
+Check AKEY[1]...
+- Record (off=0xb01640)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[1]: ok.
