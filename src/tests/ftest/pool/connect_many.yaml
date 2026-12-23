@@ -1,0 +1,48 @@
+hosts:
+  test_servers: 3
+  test_clients: 1
+
+timeout: 2400
+
+server_config:
+  name: daos_server
+  engines_per_host: 1
+  engines:
+    0:
+      targets: 4
+      nr_xs_helpers: 0
+      storage:
+        0:
+          class: ram
+          scm_mount: /mnt/daos
+  system_ram_reserved: 1
+  transport_config:
+    # Secure mode makes pool connects 3 to 4 times slower.
+    allow_insecure: true
+
+agent_config:
+  transport_config:
+    # See above.
+    allow_insecure: true
+
+dmg:
+  transport_config:
+    # See above.
+    allow_insecure: true
+
+pool:
+  scm_size: 1G
+  svcn: 3
+
+container:
+  type: POSIX
+
+test:
+  # More than UINT16_MAX
+  handles: 70000
+  connect_timeout: 1600
+  failover_timeout: 30
+  stable_window: 60
+  # Below the default 7 s RDB election timeout
+  query_bound: 5
+  samples: 100
