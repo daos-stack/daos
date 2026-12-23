@@ -54,7 +54,6 @@ struct checker {
 	uint8_t                ck_level;
 	char                  *ck_prefix;
 	void (*ck_indent_set)(struct checker *ck);
-	uint64_t ck_idx; /** current index in the iteration */
 	/** output */
 	int (*ck_vprintf)(struct checker *ck, const char *fmt, va_list ap);
 	struct checker_status ck_status;

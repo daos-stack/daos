@@ -1,22 +1,13 @@
 VOS file allocation: ok.
 Check pool: skipped.
-Check container:
-	uuid: {{UUID}}
-- uuid... ok.
-- Padding (cd_pad)... ok.
-- Padding (cd_used)... ok.
-- Reserved (cd_reserv_upgrade)... ok.
-- Object index tree...
--- Tree class... ok.
--- Tree features... ok.
--- Node (off=0xa7a6c0)... ok.
--- Record fetch (off=0xac05c0)... ok.
---- Object (oid=1185667690.2136093645.0.0)... 
----- ILOG... error: invalid magic (0x86).
---- Object (oid=1185667690.2136093645.0.0)... error: DER_DF_INVAL(-2022): 'Unsupported durable format'
--- Record fetch (off=0xac0540)... ok.
---- Object (oid=471378945.1581695481.0.0)... 
----- ILOG... ok.
---- Object (oid=471378945.1581695481.0.0)... ok.
-- error: Object index tree: DER_DF_INVAL(-2022): 'Unsupported durable format'
-error: Check container: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check container: skipped.
+Check object[0]...
+- Record (off=0xac05c0)... ok.
+- Oid: 1185667690.2136093645.0.0
+- ILOG... error: invalid magic (0x86).
+error: Check object[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check object[1]...
+- Record (off=0xac0540)... ok.
+- Oid: 471378945.1581695481.0.0
+- ILOG... error: invalid magic (0x66).
+error: Check object[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'

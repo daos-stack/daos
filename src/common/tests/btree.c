@@ -253,24 +253,6 @@ ik_rec_stat(struct btr_instance *tins, struct btr_record *rec,
 	return 0;
 }
 
-static int
-ik_rec_check(struct btr_instance *tins, struct btr_record *rec, struct checker *ck)
-{
-	d_iov_t  key_iov;
-	d_iov_t  val_iov;
-	uint64_t key;
-	int      rc;
-
-	d_iov_set(&key_iov, &key, sizeof(key));
-	d_iov_set(&val_iov, NULL, 0);
-
-	rc = ik_rec_fetch(tins, rec, &key_iov, &val_iov);
-	assert_rc_equal(rc, 0);
-	check_expected(key);
-
-	return rc;
-}
-
 static btr_ops_t ik_ops = {
     .to_hkey_size  = ik_hkey_size,
     .to_hkey_gen   = ik_hkey_gen,
@@ -281,7 +263,6 @@ static btr_ops_t ik_ops = {
     .to_rec_update = ik_rec_update,
     .to_rec_string = ik_rec_string,
     .to_rec_stat   = ik_rec_stat,
-    .to_rec_check  = ik_rec_check,
 };
 
 #define IK_SEP		','
@@ -1166,7 +1147,6 @@ test__dbtree_check_inplace(void **state)
 	for (key = 0; key < key_num; ++key) {
 		rc = dbtree_update(toh, &key_iov, &val_iov);
 		assert_int_equal(rc, 0);
-		expect_value(ik_rec_check, key, key);
 	}
 
 	/** close */

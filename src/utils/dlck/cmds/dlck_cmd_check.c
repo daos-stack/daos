@@ -46,6 +46,7 @@ struct bundle {
 	struct checker     *ck;
 	daos_handle_t       poh;
 	/** indices for tracking the current position in the iteration */
+	uint64_t            obj_idx;
 	uint64_t            dkey_idx;
 };
 
@@ -109,20 +110,40 @@ exit_finish:
 static int
 dkey_check(struct vos_krec_df *krec, struct bundle *bndl)
 {
-	const uint64_t exp_fail_locs[] = {
-	    DLCK_FAULT_AKEY_TREE_INV_CLASS,    DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
-	    DLCK_FAULT_AKEY_TREE_FEATURES,     DLCK_FAULT_AKEY_ILOG_MAGIC,
-	    DLCK_FAULT_AKEY_WRONG_RECORD_TYPE, 0};
-	bool             fi_reenable;
-	struct checker  *ck   = bndl->ck;
-	struct vos_pool *pool = vos_hdl2pool(bndl->poh);
+	struct vos_pool *pool    = vos_hdl2pool(bndl->poh);
+	umem_off_t       rec_off = umem_ptr2off(&pool->vp_umm, krec);
+	struct checker  *ck      = bndl->ck;
+	bool             record_is_dkey;
 	int              rc;
 
-	checker_fi_entry(exp_fail_locs, &fi_reenable);
+	CK_PRINTF(ck, "Record (off=%#lx)... ", rec_off);
+	if (krec == NULL) {
+		CK_APPENDFL_ERR(ck, "Invalid: buffer is NULL\n");
+		return -DER_IO_INVAL;
+	}
+	CK_APPENDL_OK(ck);
+
+	if (krec->kr_bmap & KREC_BF_NO_AKEY) {
+		CK_PRINTF_ERR(ck, "KREC_BF_NO_AKEY is not supported\n");
+		return -DER_DF_INVAL;
+	}
+
+	rc = ilog_root_is_valid(&krec->kr_ilog, ck);
+	if (rc != DER_SUCCESS) {
+		return rc;
+	}
+
+	CK_PRINTF(ck, "Record type... ");
+	record_is_dkey = ((krec->kr_bmap & KREC_BF_DKEY) != 0);
+	if (!record_is_dkey || (DAOS_FAIL_CHECK(DAOS_FAULT_XKEY_WRONG_RECORD_TYPE))) {
+		CK_APPENDFL_ERR(ck, "Record is not a DKEY as expected.");
+		return -DER_DF_INVAL;
+	}
+	CK_APPENDL_OK(ck);
+
 	CK_PRINTF(ck, CK_AKEY_TREE_STR "...\n");
 	CK_INDENT(ck, rc = dbtree_check_inplace(&krec->kr_btr, &pool->vp_uma, NULL, ck));
 	CK_PRINTFL_RC(ck, rc, CK_AKEY_TREE_STR);
-	checker_fi_exit(fi_reenable);
 
 	return rc;
 }
@@ -139,6 +160,11 @@ dkey_check(struct vos_krec_df *krec, struct bundle *bndl)
 static void
 dkey_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 {
+	const uint64_t exp_fail_locs[] = {
+	    DLCK_FAULT_DKEY_ILOG_MAGIC,     DLCK_FAULT_DKEY_WRONG_RECORD_TYPE,
+	    DLCK_FAULT_AKEY_TREE_INV_CLASS, DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
+	    DLCK_FAULT_AKEY_TREE_FEATURES,  0};
+	bool                   fi_reenable;
 	struct vos_rec_bundle *rbund;
 	struct checker        *ck = bndl->ck;
 	int                    rc = 0;
@@ -149,12 +175,14 @@ dkey_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 	rbund = value->iov_buf;
 
 	if (bndl->xa->ctrl->scope.dkeys) {
+		checker_fi_entry(exp_fail_locs, &fi_reenable);
 		CK_PRINTF(ck, DLCK_DKEY_FMT "...\n", bndl->dkey_idx);
 		CK_INDENT(ck, rc = dkey_check(rbund->rb_krec, bndl));
 		CK_PRINTFL_RC(ck, rc, DLCK_DKEY_FMT, bndl->dkey_idx);
 		/** dkey_check() is fully instrumented, so rc is already accounted for in the
 		 * checker's status. */
 		dlck_status_set(&bndl->xa->status, &ck->ck_status);
+		checker_fi_exit(fi_reenable);
 	} else {
 		CK_PRINTF(bndl->ck, "Check dkey: skipped.\n");
 		/** Continue with calling the iterator to go down the VOS tree. */
@@ -203,27 +231,40 @@ dkeys_process(struct vos_obj_df *obj, struct bundle *bndl)
 #define CK_DKEY_TREE_STR "Dkey tree"
 
 static int
-obj_check(struct vos_obj_df *obj, struct bundle *bndl)
+obj_check(struct vos_obj_df *obj, size_t iov_len, struct bundle *bndl)
 {
-	const uint64_t exp_fail_locs[] = {
-	    DLCK_FAULT_DKEY_TREE_INV_CLASS,    DLCK_FAULT_DKEY_TREE_UNREG_CLASS,
-	    DLCK_FAULT_DKEY_TREE_FEATURES,     DLCK_FAULT_DKEY_ILOG_MAGIC,
-	    DLCK_FAULT_DKEY_WRONG_RECORD_TYPE, 0};
-	bool             fi_reenable;
 	struct vos_pool *pool = vos_hdl2pool(bndl->poh);
-	struct checker  *ck   = bndl->ck;
+	umem_off_t       rec_off = umem_ptr2off(&pool->vp_umm, obj);
+	struct checker  *ck      = bndl->ck;
 	int              rc;
 
-	checker_fi_entry(exp_fail_locs, &fi_reenable);
+	CK_PRINTF(ck, "Record (off=%#lx)... ", rec_off);
+	if (obj == NULL) {
+		CK_APPENDFL_ERR(ck, "Invalid: buffer is NULL");
+		return -DER_IO_INVAL;
+	}
+	if (iov_len != vos_obj_df_size(pool)) {
+		CK_APPENDFL_ERR(ck, "Invalid size: expected %zu, got %zu", vos_obj_df_size(pool),
+				iov_len);
+		return -DER_IO_INVAL;
+	}
+	CK_APPENDL_OK(ck);
+
+	CK_PRINTF(ck, "Oid: " DF_UOID "\n", DP_UOID(obj->vo_id));
+
+	rc = ilog_root_is_valid(&obj->vo_ilog, ck);
+	if (rc != DER_SUCCESS) {
+		return rc;
+	}
+
 	CK_PRINTF(ck, CK_DKEY_TREE_STR "...\n");
 	CK_INDENT(ck, rc = dbtree_check_inplace(&obj->vo_tree, &pool->vp_uma, NULL, ck));
 	CK_PRINTFL_RC(ck, rc, CK_DKEY_TREE_STR);
-	checker_fi_exit(fi_reenable);
 
 	return rc;
 }
 
-#define CK_OID_FMT "Check oid: " DF_UOID
+#define DLCK_OBJ_FMT "Check object" CK_IDX_FMT
 
 /**
  * Target thread (worker). Process a single object.
@@ -235,22 +276,25 @@ obj_check(struct vos_obj_df *obj, struct bundle *bndl)
 static void
 obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 {
+	const uint64_t exp_fail_locs[] = {DLCK_FAULT_OBJ_ILOG_MAGIC, DLCK_FAULT_DKEY_TREE_INV_CLASS,
+					  DLCK_FAULT_DKEY_TREE_UNREG_CLASS,
+					  DLCK_FAULT_DKEY_TREE_FEATURES, 0};
+	bool           fi_reenable;
 	struct vos_obj_df *obj;
 	struct checker *ck   = bndl->ck;
 	int                rc   = DER_SUCCESS;
 
-	D_ASSERT(value->iov_buf != NULL);
-	D_ASSERT(value->iov_len == vos_obj_df_size(vos_hdl2pool(bndl->poh)));
-
 	obj = value->iov_buf;
 
 	if (bndl->xa->ctrl->scope.objects) {
-		CK_PRINTF(ck, CK_OID_FMT "...\n", DP_UOID(obj->vo_id));
-		CK_INDENT(ck, rc = obj_check(obj, bndl));
-		CK_PRINTFL_RC(ck, rc, CK_OID_FMT, DP_UOID(obj->vo_id));
+		checker_fi_entry(exp_fail_locs, &fi_reenable);
+		CK_PRINTF(ck, DLCK_OBJ_FMT "...\n", bndl->obj_idx);
+		CK_INDENT(ck, rc = obj_check(obj, value->iov_len, bndl));
+		CK_PRINTFL_RC(ck, rc, DLCK_OBJ_FMT, bndl->obj_idx);
 		/** obj_check() is fully instrumented, so rc is already accounted for in the
 		 * checker's status. */
 		dlck_status_set(&bndl->xa->status, &ck->ck_status);
+		checker_fi_exit(fi_reenable);
 	} else {
 		CK_PRINTF(bndl->ck, "Check oid: skipped.\n");
 		/** Continue with calling the iterator to go down the VOS tree. */
@@ -258,6 +302,8 @@ obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 	if (rc == DER_SUCCESS) {
 		dkeys_process(obj, bndl);
 	}
+
+	++bndl->obj_idx;
 }
 
 /**
@@ -273,6 +319,9 @@ objs_process(daos_handle_t coh, struct bundle *bndl)
 	d_iov_t               key;
 	d_iov_t               value;
 	int                   rc;
+
+	/** reset the object index for the container */
+	bndl->obj_idx = 0;
 
 	d_iov_set(&key, NULL, 0);
 	d_iov_set(&value, NULL, 0);
@@ -301,8 +350,7 @@ cont_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 	struct checker     *ck      = bndl->ck;
 	struct checker      *eff_ck  = NULL;
 	bool                fi_reenable;
-	const uint64_t exp_fail_locs[] = {DLCK_FAULT_CONT_DOES_NOT_EXIST, DLCK_FAULT_OBJ_ILOG_MAGIC,
-					  0};
+	const uint64_t       exp_fail_locs[] = {DLCK_FAULT_CONT_DOES_NOT_EXIST, 0};
 	daos_handle_t       coh;
 	int                 rc;
 
