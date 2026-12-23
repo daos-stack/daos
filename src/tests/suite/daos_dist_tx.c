@@ -3450,6 +3450,71 @@ dtx_46(void **state)
 	ioreq_fini(&req);
 }
 
+static void
+dtx_47(void **state)
+{
+	test_arg_t     *arg  = *state;
+	const char     *dkey = dts_dtx_dkey;
+	const char     *akey = dts_dtx_akey;
+	char            write_buf[DTX_IO_SMALL];
+	char            fetch_buf[DTX_IO_SMALL];
+	char            enum_buf[512];
+	daos_key_desc_t kds[2];
+	daos_anchor_t   anchor = {0};
+	d_sg_list_t     sgl;
+	d_iov_t         iov;
+	uint32_t        nr = ARRAY_SIZE(kds);
+	daos_handle_t   th = {0};
+	daos_obj_id_t   oid;
+	struct ioreq    req;
+	int             rc;
+
+	FAULT_INJECTION_REQUIRED();
+
+	print_message("DTX47: stale pool map noticed when a read completes\n");
+
+	arg->async = 0;
+	oid        = daos_test_oid_gen(arg->coh, OC_RP_XSF, 0, 0, arg->myrank);
+	ioreq_init(&req, arg->coh, oid, DAOS_IOD_SINGLE, arg);
+
+	dts_buf_render(write_buf, DTX_IO_SMALL);
+	insert_single(dkey, akey, 0, write_buf, DTX_IO_SMALL, DAOS_TX_NONE, &req);
+
+	MUST(daos_tx_open(arg->coh, &th, 0, NULL));
+
+	/*
+	 * Only on the client, and the TX has no pool map version until its first operation: the
+	 * read is served, and the map is found stale when the read is recorded in the TX.
+	 */
+	daos_fail_loc_set(DAOS_DTX_STALE_PM | DAOS_FAIL_ALWAYS);
+	arg->expect_result = -DER_TX_RESTART;
+	lookup_single(dkey, akey, 0, fetch_buf, DTX_IO_SMALL, th, &req);
+	daos_fail_loc_set(0);
+
+	MUST(daos_tx_restart(th, NULL));
+
+	d_iov_set(&iov, enum_buf, sizeof(enum_buf));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &iov;
+
+	daos_fail_loc_set(DAOS_DTX_STALE_PM | DAOS_FAIL_ALWAYS);
+	rc = daos_obj_list_dkey(req.oh, th, &nr, kds, &sgl, &anchor, NULL);
+	daos_fail_loc_set(0);
+	assert_rc_equal(rc, -DER_TX_RESTART);
+
+	MUST(daos_tx_restart(th, NULL));
+
+	arg->expect_result = 0;
+	lookup_single(dkey, akey, 0, fetch_buf, DTX_IO_SMALL, th, &req);
+	assert_memory_equal(write_buf, fetch_buf, DTX_IO_SMALL);
+
+	MUST(daos_tx_commit(th, NULL));
+
+	ioreq_fini(&req);
+	MUST(daos_tx_close(th, NULL));
+}
+
 static test_arg_t *saved_dtx_arg;
 
 static int
@@ -3567,6 +3632,7 @@ static const struct CMUnitTest dtx_tests[] = {
      dtx_sub_teardown},
 
     {"DTX46: restarted TX with fewer modifications", dtx_46, NULL, test_case_teardown},
+    {"DTX47: stale pool map noticed when a read completes", dtx_47, NULL, test_case_teardown},
 };
 
 static int
