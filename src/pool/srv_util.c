@@ -1671,11 +1671,9 @@ update_targets_ult(void *arg)
 	tgt_list.tl_tgts = uta->uta_tgts;
 
 	if (uta->uta_reint)
-		rc = dsc_pool_tgt_reint(uta->uta_pool_id, NULL /* grp */,
-					&svc, &tgt_list);
+		rc = dsc_pool_tgt_reint(uta->uta_pool_id, daos_sysname, &svc, &tgt_list);
 	else
-		rc = dsc_pool_tgt_exclude(uta->uta_pool_id, NULL /* grp */,
-					  &svc, &tgt_list);
+		rc = dsc_pool_tgt_exclude(uta->uta_pool_id, daos_sysname, &svc, &tgt_list);
 	if (rc)
 		D_ERROR(DF_UUID": %s targets failed. "DF_RC"\n",
 			DP_UUID(uta->uta_pool_id),
