@@ -91,16 +91,7 @@ ds_migrate_object(uuid_t pool_uuid, uuid_t po_hdl, uuid_t co_hdl, uuid_t co_uuid
 		  uint32_t generation, uint64_t max_eph, uint32_t opc, daos_unit_oid_t *oids,
 		  daos_epoch_t *epochs, daos_epoch_t *punched_epochs, unsigned int *shards,
 		  uint32_t count, unsigned int tgt_idx, uint32_t new_gl_ver);
-/**
- * Stop the migration of rebuild task \a ver / \a generation of \a pool on all the targets, -1
- * for any, and wait until its migration states are released.
- *
- * \return	0		the migration states of the task are gone;
- *		-DER_BUSY	a state which an earlier call could not wait for is still there;
- *		other		the migration may not be stopped on all the targets.
- *		After an error the call may be made again.
- */
-int
+void
 ds_migrate_stop(struct ds_pool *pool, uint32_t ver, unsigned int generation);
 
 #endif /* __DAOS_SRV_OBJ_H__ */

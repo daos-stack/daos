@@ -1030,13 +1030,11 @@ enum {
  * its inline batch is taken as not fetched.
  */
 #define DAOS_REBUILD_WR_EPOCH              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x103)
-/** The migration of a rebuild task cannot be stopped, with -DER_BUSY: it is to be stopped again */
-#define DAOS_MIGRATE_STOP_FAIL             (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x104)
 /**
  * The scan of a rebuild reports an object which is covered by a punch as punched at
  * DAOS_EPOCH_MAX, as the engines did which reported the upper bound of their scan
  */
-#define DAOS_REBUILD_SCAN_MAX_PUNCH        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x105)
+#define DAOS_REBUILD_SCAN_MAX_PUNCH        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x104)
 
 /** DLCK fault injection */
 #define DLCK_DECOMMISSIONED_00             (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x100)

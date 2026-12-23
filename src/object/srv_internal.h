@@ -112,8 +112,7 @@ struct migrate_pool_tls {
 	uint32_t		mpt_new_layout_ver;
 
 	/* migrate leader ULT */
-	/* mpt_stopped: ds_migrate_stop() stopped it and dropped the reference of its creation */
-	unsigned int             mpt_ult_running : 1, mpt_fini : 1, mpt_stopped : 1,
+	unsigned int             mpt_ult_running : 1, mpt_fini : 1,
 	    mpt_reintegrating        : 1, /* incremental reint flag */
 	    mpt_post_process_started : 1; /* reint post process started flag */
 

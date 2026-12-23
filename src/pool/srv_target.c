@@ -1424,9 +1424,7 @@ ds_pool_stop(uuid_t uuid)
 	stop_eph_report_ult(pool);
 
 	ds_rebuild_abort(pool->sp_uuid, -1, -1, -1);
-	rc = ds_migrate_stop(pool, -1, -1);
-	if (rc != 0)
-		DL_ERROR(rc, DF_UUID ": stop migration", DP_UUID(uuid));
+	ds_migrate_stop(pool, -1, -1);
 
 	ds_pool_put(pool); /* held by ds_pool_start */
 

@@ -3581,20 +3581,15 @@ migrate_fini_one_ult(void *data)
 	struct migrate_stop_arg *arg = data;
 	struct migrate_pool_tls *tls;
 	bool                     last_one;
-	bool                     still_there;
 	int			 rc;
 
 	D_ASSERT(dss_get_module_info()->dmi_xs_id != 0);
 	tls = migrate_pool_tls_lookup(arg->pool_uuid, arg->version, arg->generation);
 
 	ABT_mutex_lock(arg->stop_lock);
-	if (tls != NULL && !tls->mpt_stopped) {
-		/* counted in sp_rebuilding once, also if it is found again by a later stop */
+	if (tls != NULL) {
 		arg->tls_stopped++;
 		tls->mpt_fini = 1;
-		still_there   = false;
-	} else {
-		still_there = (tls != NULL);
 	}
 
 	/* need to check "last_one" even if TLS of this target is gone (NULL) */
@@ -3608,17 +3603,6 @@ migrate_fini_one_ult(void *data)
 	if (tls == NULL)
 		return 0;
 
-	if (still_there) {
-		/*
-		 * An earlier stop gave up its wait and dropped the reference of the creation:
-		 * the state goes away with its last user, which this call does not wait for.
-		 */
-		D_INFO(DF_RB ": migration state still referenced\n", DP_RB_MPT(tls));
-		migrate_pool_tls_put(tls); /* lookup */
-		return -DER_BUSY;
-	}
-
-	tls->mpt_stopped = 1;
 	migrate_pool_tls_put(tls); /* lookup */
 	rc = ABT_eventual_wait(tls->mpt_done_eventual, NULL);
 	if (rc != ABT_SUCCESS) {
@@ -3635,14 +3619,11 @@ migrate_fini_one_ult(void *data)
 }
 
 /* stop the migration */
-int
+void
 ds_migrate_stop(struct ds_pool *pool, unsigned int version, unsigned int generation)
 {
 	struct migrate_stop_arg arg;
 	int                     rc;
-
-	if (DAOS_FAIL_CHECK(DAOS_MIGRATE_STOP_FAIL))
-		return -DER_BUSY;
 
 	uuid_copy(arg.pool_uuid, pool->sp_uuid);
 	arg.version = version;
@@ -3651,23 +3632,20 @@ ds_migrate_stop(struct ds_pool *pool, unsigned int version, unsigned int generat
 	arg.res_stopped = 0;
 	rc             = ABT_mutex_create(&arg.stop_lock);
 	if (rc != ABT_SUCCESS) {
-		rc = dss_abterr2der(rc);
-		DL_ERROR(rc, DF_UUID " ver %d, gen %d migrate stop", DP_UUID(pool->sp_uuid),
-			 version, generation);
-		return rc;
+		D_ERROR(DF_UUID " migrate stop: %d\n", DP_UUID(pool->sp_uuid), rc);
+		return;
 	}
 
 	rc = ds_pool_thread_collective(pool->sp_uuid, 0, migrate_fini_one_ult, &arg, 0);
+	if (rc != 0)
+		D_ERROR(DF_UUID " migrate stop: %d\n", DP_UUID(pool->sp_uuid), rc);
 
 	D_ASSERT(atomic_load(&pool->sp_rebuilding) >= arg.tls_stopped);
 	atomic_fetch_sub(&pool->sp_rebuilding, arg.tls_stopped);
 	ABT_mutex_free(&arg.stop_lock);
 
-	DL_CDEBUG(rc != 0, DLOG_ERR, DLOG_INFO, rc,
-		  DF_UUID " ver %d, gen %d migrate stopped on %u targets", DP_UUID(pool->sp_uuid),
-		  version, generation, arg.tls_stopped);
-
-	return rc;
+	D_INFO(DF_UUID " ver %d, gen %d migrate stopped\n", DP_UUID(pool->sp_uuid), version,
+	       generation);
 }
 
 static int
