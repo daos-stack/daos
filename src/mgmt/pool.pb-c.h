@@ -136,9 +136,17 @@ typedef enum _Mgmt__PoolReintRankInfo__Reason {
    */
   MGMT__POOL_REINT_RANK_INFO__REASON__POOL_CONFIG = 7,
   /*
-   * pool not upgraded
+   * pool not enabled for incremental (created earlier)
    */
-  MGMT__POOL_REINT_RANK_INFO__REASON__POOL_NOT_UPGRADED = 8
+  MGMT__POOL_REINT_RANK_INFO__REASON__POOL_NOT_ENABLED = 8,
+  /*
+   * the targets owe a full reintegration
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__OWES_FULL = 9,
+  /*
+   * container with snapshots, with INCR_PARTIAL_FULL
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__CONT_SNAPSHOT = 10
     PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(MGMT__POOL_REINT_RANK_INFO__REASON)
 } Mgmt__PoolReintRankInfo__Reason;
 typedef enum _Mgmt__PoolReintResp__Rebuild {

@@ -196,29 +196,33 @@ func (PoolReintRankInfo_Mode) EnumDescriptor() ([]byte, []int) {
 type PoolReintRankInfo_Reason int32
 
 const (
-	PoolReintRankInfo_NONE              PoolReintRankInfo_Reason = 0 // not evaluated or not reported
-	PoolReintRankInfo_SATISFIED         PoolReintRankInfo_Reason = 1 // the request can be incremental
-	PoolReintRankInfo_NO_WINDOW         PoolReintRankInfo_Reason = 2 // no incremental window recorded
-	PoolReintRankInfo_NOT_TOP_WINDOW    PoolReintRankInfo_Reason = 3 // not all the members of the latest window
-	PoolReintRankInfo_ALIGNED_NOT_ALL   PoolReintRankInfo_Reason = 4 // whole windows, but not all of them or baseline not healthy
-	PoolReintRankInfo_NOT_ALIGNED       PoolReintRankInfo_Reason = 5 // not aligned with the windows
-	PoolReintRankInfo_RECORD_UNREADABLE PoolReintRankInfo_Reason = 6 // the window record cannot be read
-	PoolReintRankInfo_POOL_CONFIG       PoolReintRankInfo_Reason = 7 // pool configuration not supported for incremental
-	PoolReintRankInfo_POOL_NOT_UPGRADED PoolReintRankInfo_Reason = 8 // pool not upgraded
+	PoolReintRankInfo_NONE              PoolReintRankInfo_Reason = 0  // not evaluated or not reported
+	PoolReintRankInfo_SATISFIED         PoolReintRankInfo_Reason = 1  // the request can be incremental
+	PoolReintRankInfo_NO_WINDOW         PoolReintRankInfo_Reason = 2  // no incremental window recorded
+	PoolReintRankInfo_NOT_TOP_WINDOW    PoolReintRankInfo_Reason = 3  // not all the members of the latest window
+	PoolReintRankInfo_ALIGNED_NOT_ALL   PoolReintRankInfo_Reason = 4  // whole windows, but not all of them or baseline not healthy
+	PoolReintRankInfo_NOT_ALIGNED       PoolReintRankInfo_Reason = 5  // not aligned with the windows
+	PoolReintRankInfo_RECORD_UNREADABLE PoolReintRankInfo_Reason = 6  // the window record cannot be read
+	PoolReintRankInfo_POOL_CONFIG       PoolReintRankInfo_Reason = 7  // pool configuration not supported for incremental
+	PoolReintRankInfo_POOL_NOT_ENABLED  PoolReintRankInfo_Reason = 8  // pool not enabled for incremental (created earlier)
+	PoolReintRankInfo_OWES_FULL         PoolReintRankInfo_Reason = 9  // the targets owe a full reintegration
+	PoolReintRankInfo_CONT_SNAPSHOT     PoolReintRankInfo_Reason = 10 // container with snapshots, with INCR_PARTIAL_FULL
 )
 
 // Enum value maps for PoolReintRankInfo_Reason.
 var (
 	PoolReintRankInfo_Reason_name = map[int32]string{
-		0: "NONE",
-		1: "SATISFIED",
-		2: "NO_WINDOW",
-		3: "NOT_TOP_WINDOW",
-		4: "ALIGNED_NOT_ALL",
-		5: "NOT_ALIGNED",
-		6: "RECORD_UNREADABLE",
-		7: "POOL_CONFIG",
-		8: "POOL_NOT_UPGRADED",
+		0:  "NONE",
+		1:  "SATISFIED",
+		2:  "NO_WINDOW",
+		3:  "NOT_TOP_WINDOW",
+		4:  "ALIGNED_NOT_ALL",
+		5:  "NOT_ALIGNED",
+		6:  "RECORD_UNREADABLE",
+		7:  "POOL_CONFIG",
+		8:  "POOL_NOT_ENABLED",
+		9:  "OWES_FULL",
+		10: "CONT_SNAPSHOT",
 	}
 	PoolReintRankInfo_Reason_value = map[string]int32{
 		"NONE":              0,
@@ -229,7 +233,9 @@ var (
 		"NOT_ALIGNED":       5,
 		"RECORD_UNREADABLE": 6,
 		"POOL_CONFIG":       7,
-		"POOL_NOT_UPGRADED": 8,
+		"POOL_NOT_ENABLED":  8,
+		"OWES_FULL":         9,
+		"CONT_SNAPSHOT":     10,
 	}
 )
 
@@ -4709,7 +4715,7 @@ const file_mgmt_pool_proto_rawDesc = "" +
 	"tier_bytes\x18\x06 \x03(\x04R\ttierBytes\x12\x1b\n" +
 	"\tmem_ratio\x18\a \x01(\x02R\bmemRatio\x128\n" +
 	"\frank_targets\x18\b \x03(\v2\x15.mgmt.PoolRankTargetsR\vrankTargetsJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05R\x04rankR\n" +
-	"target_idx\"\xa5\x03\n" +
+	"target_idx\"\xc6\x03\n" +
 	"\x11PoolReintRankInfo\x12\x12\n" +
 	"\x04rank\x18\x01 \x01(\rR\x04rank\x120\n" +
 	"\x04mode\x18\x02 \x01(\x0e2\x1c.mgmt.PoolReintRankInfo.ModeR\x04mode\x126\n" +
@@ -4720,7 +4726,7 @@ const file_mgmt_pool_proto_rawDesc = "" +
 	"\x11INCR_PARTIAL_FULL\x10\x02\x12\b\n" +
 	"\x04FULL\x10\x03\x12\x12\n" +
 	"\x0eNOT_APPLICABLE\x10\x04\x12\v\n" +
-	"\aSKIPPED\x10\x05\"\xa9\x01\n" +
+	"\aSKIPPED\x10\x05\"\xca\x01\n" +
 	"\x06Reason\x12\b\n" +
 	"\x04NONE\x10\x00\x12\r\n" +
 	"\tSATISFIED\x10\x01\x12\r\n" +
@@ -4729,8 +4735,11 @@ const file_mgmt_pool_proto_rawDesc = "" +
 	"\x0fALIGNED_NOT_ALL\x10\x04\x12\x0f\n" +
 	"\vNOT_ALIGNED\x10\x05\x12\x15\n" +
 	"\x11RECORD_UNREADABLE\x10\x06\x12\x0f\n" +
-	"\vPOOL_CONFIG\x10\a\x12\x15\n" +
-	"\x11POOL_NOT_UPGRADED\x10\b\"\x9a\x02\n" +
+	"\vPOOL_CONFIG\x10\a\x12\x14\n" +
+	"\x10POOL_NOT_ENABLED\x10\b\x12\r\n" +
+	"\tOWES_FULL\x10\t\x12\x11\n" +
+	"\rCONT_SNAPSHOT\x10\n" +
+	"\"\x9a\x02\n" +
 	"\rPoolReintResp\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\x05R\x06status\x12!\n" +
 	"\ffailed_ranks\x18\x02 \x03(\rR\vfailedRanks\x12'\n" +

@@ -711,6 +711,43 @@ label1 1-2   OK     -      full (not all members of the latest incremental windo
 Pool label1: rebuild scheduled.
 `,
 		},
+		"reintegrate; debt, snapshots and a pool not enabled": {
+			resps: []*control.PoolRanksResp{
+				{
+					ID: "label1",
+					Results: []*control.PoolRankResult{
+						{Rank: 1}, {Rank: 2}, {Rank: 3},
+					},
+					RankInfo: []*control.PoolReintRankInfo{
+						{
+							Rank:   1,
+							Mode:   control.PoolReintModeFull,
+							Reason: control.PoolReintReasonOwesFull,
+						},
+						{
+							Rank:   2,
+							Mode:   control.PoolReintModeIncrPartialFull,
+							Reason: control.PoolReintReasonContSnapshot,
+						},
+						{
+							Rank:   3,
+							Mode:   control.PoolReintModeFull,
+							Reason: control.PoolReintReasonPoolNotEnabled,
+						},
+					},
+					Rebuild: control.PoolReintRebuildScheduled,
+				},
+			},
+			expOut: `
+Pool   Ranks Result Reason Mode                                                                                  
+----   ----- ------ ------ ----                                                                                  
+label1 3     OK     -      full (pool not enabled for incremental reintegration (created by an earlier version)) 
+label1 1     OK     -      full (the targets owe a full reintegration)                                           
+label1 2     OK     -      incremental, partial full (container with snapshots)                                  
+
+Pool label1: rebuild scheduled.
+`,
+		},
 		"reintegrate; mode and reason not known to this version": {
 			resps: []*control.PoolRanksResp{
 				{

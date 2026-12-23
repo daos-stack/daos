@@ -242,8 +242,12 @@ func poolReintModeText(ri *control.PoolReintRankInfo) string {
 		reason = "incremental window record unreadable"
 	case control.PoolReintReasonPoolConfig:
 		reason = "pool configuration not supported"
-	case control.PoolReintReasonPoolNotUpgraded:
-		reason = "pool not upgraded"
+	case control.PoolReintReasonPoolNotEnabled:
+		reason = "pool not enabled for incremental reintegration (created by an earlier version)"
+	case control.PoolReintReasonOwesFull:
+		reason = "the targets owe a full reintegration"
+	case control.PoolReintReasonContSnapshot:
+		reason = "container with snapshots"
 	default:
 		reason = fmt.Sprintf("reason %s", ri.Reason)
 	}

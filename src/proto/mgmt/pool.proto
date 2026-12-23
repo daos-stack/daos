@@ -179,7 +179,9 @@ message PoolReintRankInfo
 		NOT_ALIGNED       = 5; // not aligned with the windows
 		RECORD_UNREADABLE = 6; // the window record cannot be read
 		POOL_CONFIG       = 7; // pool configuration not supported for incremental
-		POOL_NOT_UPGRADED = 8; // pool not upgraded
+		POOL_NOT_ENABLED  = 8; // pool not enabled for incremental (created earlier)
+		OWES_FULL         = 9; // the targets owe a full reintegration
+		CONT_SNAPSHOT     = 10; // container with snapshots, with INCR_PARTIAL_FULL
 	}
 	uint32 rank   = 1;
 	Mode   mode   = 2;

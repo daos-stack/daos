@@ -985,8 +985,14 @@ const (
 	// PoolReintReasonPoolConfig indicates a pool configuration which incremental
 	// reintegration doesn't support.
 	PoolReintReasonPoolConfig = PoolReintReason(mgmtpb.PoolReintRankInfo_POOL_CONFIG)
-	// PoolReintReasonPoolNotUpgraded indicates a pool which was not upgraded.
-	PoolReintReasonPoolNotUpgraded = PoolReintReason(mgmtpb.PoolReintRankInfo_POOL_NOT_UPGRADED)
+	// PoolReintReasonPoolNotEnabled indicates a pool which is not enabled for incremental
+	// reintegration: it was created by an earlier version.
+	PoolReintReasonPoolNotEnabled = PoolReintReason(mgmtpb.PoolReintRankInfo_POOL_NOT_ENABLED)
+	// PoolReintReasonOwesFull indicates that the targets owe a full reintegration.
+	PoolReintReasonOwesFull = PoolReintReason(mgmtpb.PoolReintRankInfo_OWES_FULL)
+	// PoolReintReasonContSnapshot indicates a container with snapshots, which is
+	// reintegrated in full while the rest is incremental.
+	PoolReintReasonContSnapshot = PoolReintReason(mgmtpb.PoolReintRankInfo_CONT_SNAPSHOT)
 )
 
 // String returns the reason name, or the number of a value which is not known.

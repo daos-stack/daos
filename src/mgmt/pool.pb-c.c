@@ -3584,7 +3584,7 @@ const ProtobufCEnumDescriptor mgmt__pool_reint_rank_info__mode__descriptor =
   mgmt__pool_reint_rank_info__mode__value_ranges,
   NULL,NULL,NULL,NULL   /* reserved[1234] */
 };
-static const ProtobufCEnumValue mgmt__pool_reint_rank_info__reason__enum_values_by_number[9] =
+static const ProtobufCEnumValue mgmt__pool_reint_rank_info__reason__enum_values_by_number[11] =
 {
   { "NONE", "MGMT__POOL_REINT_RANK_INFO__REASON__NONE", 0 },
   { "SATISFIED", "MGMT__POOL_REINT_RANK_INFO__REASON__SATISFIED", 1 },
@@ -3594,20 +3594,24 @@ static const ProtobufCEnumValue mgmt__pool_reint_rank_info__reason__enum_values_
   { "NOT_ALIGNED", "MGMT__POOL_REINT_RANK_INFO__REASON__NOT_ALIGNED", 5 },
   { "RECORD_UNREADABLE", "MGMT__POOL_REINT_RANK_INFO__REASON__RECORD_UNREADABLE", 6 },
   { "POOL_CONFIG", "MGMT__POOL_REINT_RANK_INFO__REASON__POOL_CONFIG", 7 },
-  { "POOL_NOT_UPGRADED", "MGMT__POOL_REINT_RANK_INFO__REASON__POOL_NOT_UPGRADED", 8 },
+  { "POOL_NOT_ENABLED", "MGMT__POOL_REINT_RANK_INFO__REASON__POOL_NOT_ENABLED", 8 },
+  { "OWES_FULL", "MGMT__POOL_REINT_RANK_INFO__REASON__OWES_FULL", 9 },
+  { "CONT_SNAPSHOT", "MGMT__POOL_REINT_RANK_INFO__REASON__CONT_SNAPSHOT", 10 },
 };
 static const ProtobufCIntRange mgmt__pool_reint_rank_info__reason__value_ranges[] = {
-{0, 0},{0, 9}
+{0, 0},{0, 11}
 };
-static const ProtobufCEnumValueIndex mgmt__pool_reint_rank_info__reason__enum_values_by_name[9] =
+static const ProtobufCEnumValueIndex mgmt__pool_reint_rank_info__reason__enum_values_by_name[11] =
 {
   { "ALIGNED_NOT_ALL", 4 },
+  { "CONT_SNAPSHOT", 10 },
   { "NONE", 0 },
   { "NOT_ALIGNED", 5 },
   { "NOT_TOP_WINDOW", 3 },
   { "NO_WINDOW", 2 },
+  { "OWES_FULL", 9 },
   { "POOL_CONFIG", 7 },
-  { "POOL_NOT_UPGRADED", 8 },
+  { "POOL_NOT_ENABLED", 8 },
   { "RECORD_UNREADABLE", 6 },
   { "SATISFIED", 1 },
 };
@@ -3618,9 +3622,9 @@ const ProtobufCEnumDescriptor mgmt__pool_reint_rank_info__reason__descriptor =
   "Reason",
   "Mgmt__PoolReintRankInfo__Reason",
   "mgmt",
-  9,
+  11,
   mgmt__pool_reint_rank_info__reason__enum_values_by_number,
-  9,
+  11,
   mgmt__pool_reint_rank_info__reason__enum_values_by_name,
   1,
   mgmt__pool_reint_rank_info__reason__value_ranges,
