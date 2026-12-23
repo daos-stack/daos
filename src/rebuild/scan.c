@@ -1239,9 +1239,11 @@ next:
 		D_ASSERT(tls != NULL);
 		param.ip_epr.epr_hi = tls->rebuild_pool_reclaim_eph;
 	}
-	/* Reclaim and upgrade look at what they looked at before. */
-	if (rpt->rt_rebuild_op != RB_OP_RECLAIM && rpt->rt_rebuild_op != RB_OP_FAIL_RECLAIM &&
-	    rpt->rt_rebuild_op != RB_OP_UPGRADE)
+	/*
+	 * A scan which reports objects to a migration, the one of an upgrade too. Reclaim looks at
+	 * what it looked at before.
+	 */
+	if (rpt->rt_rebuild_op != RB_OP_RECLAIM && rpt->rt_rebuild_op != RB_OP_FAIL_RECLAIM)
 		param.ip_epr.epr_hi = REBUILD_SCAN_EPOCH;
 	uuid_copy(arg->co_uuid, entry->ie_couuid);
 	arg->snapshot_cnt = snapshot_cnt;

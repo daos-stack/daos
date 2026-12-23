@@ -85,8 +85,9 @@ Manual path:
 6. Every engine: `src/rebuild/scan.c::rebuild_tgt_scan_handler` -> `rebuild_scan_leader()` waits
    for DTX resync, then `src/rebuild/scan.c::rebuild_scanner` on every target walks local objects
    and asks placement (`src/placement/pl_map.c::pl_obj_find_rebuild`) which shards were on the
-   `DOWN` targets and where they now go. The scan of an ordinary migration (`RB_OP_REBUILD`;
-   not reclaim, not `RB_OP_UPGRADE`, which keep their views) looks up to `REBUILD_SCAN_EPOCH`
+   `DOWN` targets and where they now go. A scan which reports objects to a migration
+   (`RB_OP_REBUILD`, `RB_OP_UPGRADE`; not reclaim, which keeps its view) looks up to
+   `REBUILD_SCAN_EPOCH`
    (`DAOS_EPOCH_MAX - 1`). `src/rebuild/scan.c::rebuild_object` reports a visible object as
    (`DAOS_EPOCH_MAX`, 0) and an object covered by a punch (containers with snapshots only) as
    (0, epoch of that punch, from `ie_prior_punch` of the VOS object iterator; 0 when
