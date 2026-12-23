@@ -1370,6 +1370,110 @@ cond_test(void **state)
 			"temp");
 }
 
+/*
+ * An akey punch which leaves its dkey without an akey punches the dkey as well; with
+ * VOS_OF_PUNCH_NO_INFER it does not, and nothing else of it changes.
+ */
+struct punch_obj_arg {
+	daos_unit_oid_t poa_oid;
+	bool            poa_listed;
+};
+
+static int
+punch_obj_cb(daos_handle_t ih, vos_iter_entry_t *ent, vos_iter_type_t type, vos_iter_param_t *param,
+	     void *cb_arg, unsigned int *acts)
+{
+	struct punch_obj_arg *arg = cb_arg;
+
+	if (type == VOS_ITER_OBJ && daos_unit_oid_compare(ent->ie_oid, arg->poa_oid) == 0)
+		arg->poa_listed = true;
+	return 0;
+}
+
+/* Whether an iteration of the objects up to \a epoch lists \a oid: not if it is punched. */
+static bool
+punch_obj_listed(daos_handle_t coh, daos_unit_oid_t oid, daos_epoch_t epoch)
+{
+	struct punch_obj_arg    arg     = {.poa_oid = oid};
+	struct vos_iter_anchors anchors = {0};
+	vos_iter_param_t        param   = {0};
+	int                     rc;
+
+	param.ip_hdl        = coh;
+	param.ip_epr.epr_hi = epoch;
+	rc = vos_iterate(&param, VOS_ITER_OBJ, false, &anchors, punch_obj_cb, NULL, &arg, NULL);
+	assert_rc_equal(rc, 0);
+	return arg.poa_listed;
+}
+
+static void
+punch_no_infer(void **state)
+{
+	struct io_test_args *arg          = *state;
+	d_sg_list_t          sgl[MAX_SGL] = {0};
+	d_iov_t              iov[MAX_SGL];
+	daos_handle_t        coh;
+	daos_unit_oid_t      oid;
+	daos_unit_oid_t      oids[3];
+	daos_epoch_t         epoch;
+	bool                 propagate;
+	int                  i;
+
+	test_args_reset(arg, VPOOL_SIZE, 0, VPOOL_SIZE, 0);
+	coh   = arg->ctx.tc_co_hdl;
+	epoch = d_hlc_get() + 1000;
+	oid   = gen_oid(0);
+	for (i = 0; i < MAX_SGL; i++) {
+		sgl[i].sg_iovs   = &iov[i];
+		sgl[i].sg_nr     = 1;
+		sgl[i].sg_nr_out = 1;
+	}
+
+	cond_update_op(state, coh, oid, epoch++, "d1", "a", 0, 0, sgl, "foo");
+	cond_update_op(state, coh, oid, epoch++, "d2", "a", 0, 0, sgl, "foo");
+	cond_akey_punch_op(state, coh, oid, epoch++, "d1", "a", VOS_OF_PUNCH_NO_INFER, 0);
+	cond_akey_punch_op(state, coh, oid, epoch++, "d2", "a", 0, 0);
+
+	/** The akey is punched in both */
+	cond_update_op(state, coh, oid, epoch++, "d1", "a", VOS_OF_COND_AKEY_UPDATE, -DER_NONEXIST,
+		       sgl, "bar");
+	cond_update_op(state, coh, oid, epoch++, "d2", "a", VOS_OF_COND_AKEY_UPDATE, -DER_NONEXIST,
+		       sgl, "bar");
+	/** d1 is still there, d2 was punched */
+	cond_update_op(state, coh, oid, epoch++, "d1", "b", VOS_OF_COND_DKEY_INSERT, -DER_EXIST,
+		       sgl, "bar");
+	cond_update_op(state, coh, oid, epoch++, "d2", "b", VOS_OF_COND_DKEY_INSERT, 0, sgl, "bar");
+
+	/** An explicit dkey punch is a punch with the flag as well */
+	cond_update_op(state, coh, oid, epoch++, "d3", "a", 0, 0, sgl, "foo");
+	cond_dkey_punch_op(state, coh, oid, epoch++, "d3", VOS_OF_PUNCH_NO_INFER, 0);
+	cond_update_op(state, coh, oid, epoch++, "d3", "b", VOS_OF_COND_DKEY_INSERT, 0, sgl, "bar");
+
+	/**
+	 * With the propagation from the dkey to the object switched on (it is off by default):
+	 * the punch of the only akey of the only dkey punches the object, a later iteration
+	 * does not list it; with the flag the dkey and the object stay. An explicit punch of
+	 * the only dkey with the flag punches the dkey and not the object.
+	 */
+	propagate                = vos_dkey_punch_propagate;
+	vos_dkey_punch_propagate = true;
+	for (i = 0; i < 3; i++) {
+		oids[i] = gen_oid(0);
+		cond_update_op(state, coh, oids[i], epoch++, "d", "a", 0, 0, sgl, "foo");
+	}
+	cond_akey_punch_op(state, coh, oids[0], epoch++, "d", "a", 0, 0);
+	cond_akey_punch_op(state, coh, oids[1], epoch++, "d", "a", VOS_OF_PUNCH_NO_INFER, 0);
+	cond_dkey_punch_op(state, coh, oids[2], epoch++, "d", VOS_OF_PUNCH_NO_INFER, 0);
+	vos_dkey_punch_propagate = propagate;
+	assert_false(punch_obj_listed(coh, oids[0], epoch));
+	assert_true(punch_obj_listed(coh, oids[1], epoch));
+	assert_true(punch_obj_listed(coh, oids[2], epoch));
+	cond_update_op(state, coh, oids[1], epoch++, "d", "b", VOS_OF_COND_DKEY_INSERT, -DER_EXIST,
+		       sgl, "bar");
+	cond_update_op(state, coh, oids[2], epoch++, "d", "b", VOS_OF_COND_DKEY_INSERT, 0, sgl,
+		       "bar");
+}
+
 /** Making the oid generation deterministic, I get to 18201 before I hit a false
  *  collision on the oid. For now, it's good enough. In general, the chance of
  *  a single collision is very high well before we get close to saturation due
@@ -3335,6 +3439,7 @@ static const struct CMUnitTest punch_model_tests_all[] = {
      punch_update_same_epoch_akey, NULL, NULL},
     {"VOS818: Conditional ops after dkey punch and update in same epoch",
      punch_update_same_epoch_dkey, NULL, NULL},
+    {"VOS819: Akey punch which does not infer the dkey punch", punch_no_infer, NULL, NULL},
 };
 
 int
