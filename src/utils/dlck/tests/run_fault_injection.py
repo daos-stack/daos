@@ -79,8 +79,7 @@ class FaultCatalog:
         "DLCK_FAULT_GETGRNAM"]
 
     DISABLED_FAULTS = [
-        "DLCK_FAULT_AKEY_ILOG_MAGIC",
-        "DLCK_FAULT_AKEY_WRONG_RECORD_TYPE",
+        # add here if necessary
     ]
 
     # template directory name for a run without any fault injected
@@ -318,25 +317,36 @@ class FaultInjectionTest:
         cont_faults = ["CONT", "DAE", "DBD"]
         obj_faults = ["OBJ_ILOG", "DKEY_TREE"]
         dkey_faults = ["DKEY_ILOG", "DKEY_WRONG_RECORD_TYPE", "AKEY_TREE"]
+        akey_faults = ["AKEY_ILOG", "AKEY_WRONG_RECORD_TYPE"]
         env_check_pool_only = {
             "DLCK_CHECK_CONTAINERS": "0",
             "DLCK_CHECK_OBJECTS": "0",
             "DLCK_CHECK_DKEYS": "0",
+            "DLCK_CHECK_AKEYS": "0",
         }
         env_check_cont_only = {
             "DLCK_CHECK_POOLS": "0",
             "DLCK_CHECK_OBJECTS": "0",
             "DLCK_CHECK_DKEYS": "0",
+            "DLCK_CHECK_AKEYS": "0",
         }
         env_check_obj_only = {
             "DLCK_CHECK_POOLS": "0",
             "DLCK_CHECK_CONTAINERS": "0",
             "DLCK_CHECK_DKEYS": "0",
+            "DLCK_CHECK_AKEYS": "0",
         }
         env_check_dkey_only = {
             "DLCK_CHECK_POOLS": "0",
             "DLCK_CHECK_CONTAINERS": "0",
             "DLCK_CHECK_OBJECTS": "0",
+            "DLCK_CHECK_AKEYS": "0",
+        }
+        env_check_akey_only = {
+            "DLCK_CHECK_POOLS": "0",
+            "DLCK_CHECK_CONTAINERS": "0",
+            "DLCK_CHECK_OBJECTS": "0",
+            "DLCK_CHECK_DKEYS": "0",
         }
         if any(fault in name for fault in pool_faults):
             return env_check_pool_only
@@ -346,6 +356,8 @@ class FaultInjectionTest:
             return env_check_obj_only
         if any(fault in name for fault in dkey_faults):
             return env_check_dkey_only
+        if any(fault in name for fault in akey_faults):
+            return env_check_akey_only
         return {}
 
     @staticmethod
