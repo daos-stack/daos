@@ -319,6 +319,12 @@ func TestServer_EngineInstance_Run_exitBeforeReady(t *testing.T) {
 			}
 		}
 
+		// Unlike the real runner, the test runner clears its running state only after
+		// the exit has been received, and a start is refused while it is set.
+		waitFor(t, 2*time.Second, "engine still reported as started", func() bool {
+			return !ei.IsStarted()
+		})
+
 		reqCtx, reqCancel := context.WithTimeout(ctx, time.Second)
 		defer reqCancel()
 		ei.requestStart(reqCtx)

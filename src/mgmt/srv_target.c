@@ -804,6 +804,9 @@ ds_mgmt_hdlr_tgt_create(crt_rpc_t *tc_req)
 	tc_out = crt_reply_get(tc_req);
 	D_ASSERT(tc_in != NULL && tc_out != NULL);
 
+	if (DAOS_FAIL_CHECK(DAOS_MGMT_TGT_CREATE_FAIL))
+		D_GOTO(out_reply, rc = -DER_IO);
+
 	/* cleanup lingering pools to free up space */
 	cleanup_leftover_pools(true);
 

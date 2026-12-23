@@ -27,6 +27,7 @@ typedef struct _Mgmt__PoolDrainReq Mgmt__PoolDrainReq;
 typedef struct _Mgmt__PoolDrainResp Mgmt__PoolDrainResp;
 typedef struct _Mgmt__PoolExtendReq Mgmt__PoolExtendReq;
 typedef struct _Mgmt__PoolExtendResp Mgmt__PoolExtendResp;
+typedef struct _Mgmt__PoolRankTargets Mgmt__PoolRankTargets;
 typedef struct _Mgmt__PoolReintReq Mgmt__PoolReintReq;
 typedef struct _Mgmt__PoolReintResp Mgmt__PoolReintResp;
 typedef struct _Mgmt__PoolDiscardReq Mgmt__PoolDiscardReq;
@@ -623,7 +624,28 @@ struct  _Mgmt__PoolExtendResp
 
 
 /*
- * PoolReintReq supplies pool identifier, rank, and target_idxs.
+ * PoolRankTargets identifies targets of one rank.
+ */
+struct  _Mgmt__PoolRankTargets
+{
+  ProtobufCMessage base;
+  /*
+   * engine rank
+   */
+  uint32_t rank;
+  /*
+   * target indexes on the rank, all targets if empty
+   */
+  size_t n_target_idx;
+  uint32_t *target_idx;
+};
+#define MGMT__POOL_RANK_TARGETS__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_rank_targets__descriptor) \
+    , 0, 0,NULL }
+
+
+/*
+ * PoolReintReq supplies pool identifier and the targets to reintegrate.
  */
 struct  _Mgmt__PoolReintReq
 {
@@ -636,15 +658,6 @@ struct  _Mgmt__PoolReintReq
    * uuid or label of pool to add target up to
    */
   char *id;
-  /*
-   * target to move to the up state
-   */
-  uint32_t rank;
-  /*
-   * target ranks
-   */
-  size_t n_target_idx;
-  uint32_t *target_idx;
   /*
    * List of pool service ranks
    */
@@ -659,10 +672,16 @@ struct  _Mgmt__PoolReintReq
    * Fraction of meta-blob-sz to use as mem-file-sz
    */
   float mem_ratio;
+  /*
+   * Targets of one or more ranks to move to the up state in a single pool map update:
+   * all of them or none.
+   */
+  size_t n_rank_targets;
+  Mgmt__PoolRankTargets **rank_targets;
 };
 #define MGMT__POOL_REINT_REQ__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_reint_req__descriptor) \
-    , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string, 0, 0,NULL, 0,NULL, 0,NULL, 0 }
+    , (char *)protobuf_c_empty_string, (char *)protobuf_c_empty_string, 0,NULL, 0,NULL, 0, 0,NULL }
 
 
 /*
@@ -675,10 +694,15 @@ struct  _Mgmt__PoolReintResp
    * DAOS error code
    */
   int32_t status;
+  /*
+   * ranks that caused the failure, if known
+   */
+  size_t n_failed_ranks;
+  uint32_t *failed_ranks;
 };
 #define MGMT__POOL_REINT_RESP__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_reint_resp__descriptor) \
-    , 0 }
+    , 0, 0,NULL }
 
 
 /*
@@ -1875,6 +1899,25 @@ Mgmt__PoolExtendResp *
 void   mgmt__pool_extend_resp__free_unpacked
                      (Mgmt__PoolExtendResp *message,
                       ProtobufCAllocator *allocator);
+/* Mgmt__PoolRankTargets methods */
+void   mgmt__pool_rank_targets__init
+                     (Mgmt__PoolRankTargets         *message);
+size_t mgmt__pool_rank_targets__get_packed_size
+                     (const Mgmt__PoolRankTargets   *message);
+size_t mgmt__pool_rank_targets__pack
+                     (const Mgmt__PoolRankTargets   *message,
+                      uint8_t             *out);
+size_t mgmt__pool_rank_targets__pack_to_buffer
+                     (const Mgmt__PoolRankTargets   *message,
+                      ProtobufCBuffer     *buffer);
+Mgmt__PoolRankTargets *
+       mgmt__pool_rank_targets__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data);
+void   mgmt__pool_rank_targets__free_unpacked
+                     (Mgmt__PoolRankTargets *message,
+                      ProtobufCAllocator *allocator);
 /* Mgmt__PoolReintReq methods */
 void   mgmt__pool_reint_req__init
                      (Mgmt__PoolReintReq         *message);
@@ -2628,6 +2671,9 @@ typedef void (*Mgmt__PoolExtendReq_Closure)
 typedef void (*Mgmt__PoolExtendResp_Closure)
                  (const Mgmt__PoolExtendResp *message,
                   void *closure_data);
+typedef void (*Mgmt__PoolRankTargets_Closure)
+                 (const Mgmt__PoolRankTargets *message,
+                  void *closure_data);
 typedef void (*Mgmt__PoolReintReq_Closure)
                  (const Mgmt__PoolReintReq *message,
                   void *closure_data);
@@ -2771,6 +2817,7 @@ extern const ProtobufCMessageDescriptor mgmt__pool_drain_req__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_drain_resp__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_extend_req__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_extend_resp__descriptor;
+extern const ProtobufCMessageDescriptor mgmt__pool_rank_targets__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_reint_req__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_reint_resp__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_discard_req__descriptor;

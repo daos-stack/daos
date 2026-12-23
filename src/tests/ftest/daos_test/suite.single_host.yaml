@@ -150,7 +150,7 @@ daos_tests:
     test_daos_pool: 9
     test_daos_container: 17
     test_daos_distributed_tx: 5
-    test_daos_rebuild_simple: 21
+    test_daos_rebuild_simple: 22
     test_daos_drain_simple: 8
     test_daos_extend_simple: 5
     test_daos_rebuild_ec: 43

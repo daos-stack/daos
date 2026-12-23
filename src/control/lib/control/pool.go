@@ -936,23 +936,32 @@ func (resp *PoolRanksResp) HasSuccess() bool {
 	return false
 }
 
+// Validate the request and set its timeout.
+func checkPoolRanksReq(req *PoolRanksReq) error {
+	if req == nil {
+		return errors.Errorf("nil %T", req)
+	}
+	if req.ID == "" {
+		return errors.New("empty pool id")
+	}
+	if len(req.Ranks) == 0 {
+		return errors.New("no ranks in request")
+	}
+
+	// Set timeout to 5 minutes per rank to allow sufficient time for operation
+	req.SetTimeout(time.Duration(len(req.Ranks)) * DefaultPoolTimeout)
+
+	return nil
+}
+
 type poolRankOpSig func(context.Context, UnaryInvoker, *PoolRanksReq, ranklist.Rank) (*PoolRankResult, error)
 
 // Iterate through multiple ranks in PoolRanksReq and call supplied poolRankOp to generate and
 // return a result.
 func getPoolRanksResp(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq, poolRankOp poolRankOpSig) (*PoolRanksResp, error) {
-	if req == nil {
-		return nil, errors.Errorf("nil %T", req)
+	if err := checkPoolRanksReq(req); err != nil {
+		return nil, err
 	}
-	if req.ID == "" {
-		return nil, errors.New("empty pool id")
-	}
-	if len(req.Ranks) == 0 {
-		return nil, errors.New("no ranks in request")
-	}
-
-	// Set timeout to 5 minutes per rank to allow sufficient time for operation
-	req.SetTimeout(time.Duration(len(req.Ranks)) * DefaultPoolTimeout)
 
 	results := []*PoolRankResult{}
 	for _, rank := range req.Ranks {
@@ -1088,38 +1097,72 @@ func PoolExtend(ctx context.Context, rpcClient UnaryInvoker, req *PoolExtendReq)
 	return errors.Wrap(err, "pool extend failed")
 }
 
-// Implements poolRankOpSig.
-func poolReintegrateRank(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq, rank ranklist.Rank) (*PoolRankResult, error) {
-	pbReq := new(mgmtpb.PoolReintReq)
-	if err := convert.Types(req, pbReq); err != nil {
-		return nil, errors.Wrapf(err, "convert %T->%T", req, pbReq)
+// PoolReintegrate will set pool targets on specified ranks back to up state which should
+// automatically start the reintegration process. Returns pool-ranks response and error.
+//
+// All the ranks are sent in a single request, which the pool service processes in one pool map
+// update: either all the ranks are reintegrated or none is, unless an error is raised after the
+// pool map update. The requested target indexes, if any, apply to each of the ranks.
+func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq) (*PoolRanksResp, error) {
+	if err := checkPoolRanksReq(req); err != nil {
+		return nil, err
 	}
-	pbReq.Sys = req.getSystem(rpcClient)
-	pbReq.Rank = rank.Uint32()
+	// The engine takes this index as all the targets of a rank, which is requested with an
+	// empty index list.
+	for _, idx := range req.TargetIdx {
+		if idx == math.MaxUint32 {
+			return nil, errors.Errorf("invalid target index %d", idx)
+		}
+	}
+
+	pbReq := &mgmtpb.PoolReintReq{
+		Sys: req.getSystem(rpcClient),
+		Id:  req.ID,
+	}
+	for _, rank := range req.Ranks {
+		pbReq.RankTargets = append(pbReq.RankTargets, &mgmtpb.PoolRankTargets{
+			Rank:      rank.Uint32(),
+			TargetIdx: req.TargetIdx,
+		})
+	}
 
 	req.setRPC(func(ctx context.Context, conn *grpc.ClientConn) (proto.Message, error) {
 		return mgmtpb.NewMgmtSvcClient(conn).PoolReintegrate(ctx, pbReq)
 	})
 
-	rpcClient.Debugf("Reintegrate DAOS pool-rank targets request: %s\n", pbUtil.Debug(pbReq))
+	rpcClient.Debugf("Reintegrate DAOS pool-ranks targets request: %s", pbUtil.Debug(pbReq))
+	pbResp := new(mgmtpb.PoolReintResp)
 	ur, err := rpcClient.InvokeUnaryRPC(ctx, req)
+	if err == nil {
+		err = convertMSResponse(ur, pbResp)
+	}
+	if err == nil {
+		rpcClient.Debugf("Reintegrate DAOS pool-ranks targets response: %+v", pbResp)
+		if daos.Status(pbResp.Status) != daos.Success {
+			err = daos.Status(pbResp.Status)
+		}
+	}
+
+	var msg string
 	if err != nil {
-		return nil, err
+		rpcClient.Debugf("pool %s ranks %v failed: %s", req.ID, req.Ranks, err.Error())
+		// The request is handled as a whole, so the failure is reported for every rank.
+		// Whether the ranks were changed cannot be told from the error in general (an
+		// error may be raised after the pool map update); only the server knows, and
+		// says so in its error when it rejected the request before any change.
+		msg = err.Error()
 	}
 
-	resp := new(mgmtpb.PoolReintResp)
-	if err := convertMSResponse(ur, resp); err != nil {
-		return nil, err
+	resp := &PoolRanksResp{ID: req.ID}
+	for _, rank := range req.Ranks {
+		resp.Results = append(resp.Results, &PoolRankResult{
+			Rank:    rank,
+			Errored: msg != "",
+			Msg:     msg,
+		})
 	}
-	rpcClient.Debugf("Reintegrate DAOS pool-rank targets response: %+v\n", pbUtil.Debug(resp))
 
-	return getPoolRankResult(resp.Status, rank), nil
-}
-
-// PoolReintegrate will set pool targets on specified ranks back to up state which should
-// automatically start the reintegration process. Returns pool-ranks response and error.
-func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanksReq) (*PoolRanksResp, error) {
-	return getPoolRanksResp(ctx, rpcClient, req, poolReintegrateRank)
+	return resp, nil
 }
 
 // PoolDiscardReq contains the inputs for a pool discard request: emptying

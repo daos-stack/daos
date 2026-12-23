@@ -442,13 +442,29 @@ void mock_ds_mgmt_cont_set_owner_teardown(void)
 
 int     ds_mgmt_target_update_return;
 uuid_t  ds_mgmt_target_update_uuid;
+int                           ds_mgmt_target_update_calls;
+int                           ds_mgmt_target_update_n_addrs;
+struct pool_target_addr       ds_mgmt_target_update_addrs[MOCK_TGT_UPDATE_MAX_ADDRS];
+struct pool_target_addr_list *ds_mgmt_target_update_inval_addrs;
 int
 ds_mgmt_pool_target_update_state(uuid_t pool_uuid, d_rank_list_t *svc_ranks,
 				 struct pool_target_addr_list *target_addrs,
 				 pool_comp_state_t state, size_t scm_size, size_t nvme_size,
-				 size_t meta_size, bool skip_rf_check)
+				 size_t meta_size, bool skip_rf_check,
+				 struct pool_target_addr_list *inval_addrs)
 {
+	int i;
+
 	uuid_copy(ds_mgmt_target_update_uuid, pool_uuid);
+	ds_mgmt_target_update_calls++;
+	ds_mgmt_target_update_n_addrs = target_addrs->pta_number;
+	for (i = 0; i < target_addrs->pta_number && i < MOCK_TGT_UPDATE_MAX_ADDRS; i++)
+		ds_mgmt_target_update_addrs[i] = target_addrs->pta_addrs[i];
+	if (inval_addrs != NULL && ds_mgmt_target_update_inval_addrs != NULL) {
+		for (i = 0; i < ds_mgmt_target_update_inval_addrs->pta_number; i++)
+			pool_target_addr_list_append(
+			    inval_addrs, &ds_mgmt_target_update_inval_addrs->pta_addrs[i]);
+	}
 	return ds_mgmt_target_update_return;
 }
 
@@ -457,6 +473,10 @@ mock_ds_mgmt_tgt_update_setup(void)
 {
 	ds_mgmt_target_update_return = 0;
 	uuid_clear(ds_mgmt_target_update_uuid);
+	ds_mgmt_target_update_calls       = 0;
+	ds_mgmt_target_update_n_addrs     = 0;
+	ds_mgmt_target_update_inval_addrs = NULL;
+	memset(ds_mgmt_target_update_addrs, 0, sizeof(ds_mgmt_target_update_addrs));
 }
 
 int                              ds_mgmt_pool_discard_return;

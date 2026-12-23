@@ -998,6 +998,7 @@ dsc_pool_svc_extend(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t deadlin
 
 struct pool_update_target_state_arg {
 	struct pool_target_addr_list *puta_target_addrs;
+	struct pool_target_addr_list *puta_inval_addrs;
 	pool_comp_state_t             puta_state;
 	bool                          puta_skip_rf_check;
 };
@@ -1027,8 +1028,19 @@ pool_update_target_state_consume(uuid_t pool_uuid, crt_rpc_t *rpc, void *varg)
 			DP_UUID(pool_uuid), pool_map_status2name(arg->puta_state), DP_RC(rc));
 		rc = DSC_POOL_SVC_CALL_AGAIN;
 	} else if (rc != 0) {
+		struct pool_target_addr *addrs = out->pto_addr_list.ca_arrays;
+		int                      i;
+
 		DL_ERROR(rc, DF_UUID ": Failed to set targets to %s state", DP_UUID(pool_uuid),
 			 pool_map_status2name(arg->puta_state));
+
+		/* Best effort: report the addresses the PS rejected the request for. */
+		for (i = 0; arg->puta_inval_addrs != NULL && i < out->pto_addr_list.ca_count; i++) {
+			D_ERROR(DF_UUID ": rejected rank %u target %d\n", DP_UUID(pool_uuid),
+				addrs[i].pta_rank, (int)addrs[i].pta_target);
+			if (pool_target_addr_list_append(arg->puta_inval_addrs, &addrs[i]) != 0)
+				break;
+		}
 	}
 	return rc;
 }
@@ -1054,12 +1066,21 @@ static struct dsc_pool_svc_call_cbs pool_drain_cbs = {
 	.pscc_fini	= NULL
 };
 
+/**
+ * Ask the PS to change the state of \a target_addrs.
+ *
+ * \param[out]	inval_addrs	optional; if the PS rejects the request because of specific
+ *				addresses, they are appended to this list, which must be
+ *				initialized to empty and freed by the caller.
+ */
 int
 dsc_pool_svc_update_target_state(uuid_t pool_uuid, d_rank_list_t *ranks, uint64_t deadline,
 				 struct pool_target_addr_list *target_addrs,
-				 pool_comp_state_t state, bool skip_rf_check)
+				 pool_comp_state_t state, bool skip_rf_check,
+				 struct pool_target_addr_list *inval_addrs)
 {
 	struct pool_update_target_state_arg arg = {.puta_target_addrs  = target_addrs,
+						   .puta_inval_addrs   = inval_addrs,
 						   .puta_state         = state,
 						   .puta_skip_rf_check = skip_rf_check};
 	struct dsc_pool_svc_call_cbs       *cbs;
