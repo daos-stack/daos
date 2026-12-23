@@ -3385,6 +3385,71 @@ dtx_45(void **state)
 	dtx_leader_switch(state, OC_EC_4P2G1, DAOS_IOD_ARRAY, true);
 }
 
+static void
+dtx_46(void **state)
+{
+	test_arg_t   *arg   = *state;
+	const char   *dkey1 = "dtx_46_dkey1";
+	const char   *dkey2 = "dtx_46_dkey2";
+	const char   *akey  = dts_dtx_akey;
+	char          write_buf[DTX_IO_SMALL];
+	char          other_buf[DTX_IO_SMALL];
+	char          fetch_buf[DTX_IO_SMALL];
+	daos_handle_t th = {0};
+	daos_obj_id_t oid;
+	struct ioreq  req;
+	int           rc;
+
+	print_message("DTX46: restarted TX with fewer modifications\n");
+
+	arg->async = 0;
+	oid        = daos_test_oid_gen(arg->coh, OC_S1, 0, 0, arg->myrank);
+	ioreq_init(&req, arg->coh, oid, DAOS_IOD_SINGLE, arg);
+
+	dts_buf_render(write_buf, DTX_IO_SMALL);
+	dts_buf_render(other_buf, DTX_IO_SMALL);
+	insert_single(dkey1, akey, 0, write_buf, DTX_IO_SMALL, DAOS_TX_NONE, &req);
+
+	MUST(daos_tx_open(arg->coh, &th, 0, NULL));
+
+	/* The 1st attempt: read dkey2 (not exist yet), update dkey2, then punch dkey1. */
+	lookup_single(dkey2, akey, 0, fetch_buf, DTX_IO_SMALL, th, &req);
+	assert_int_equal(req.iod[0].iod_size, 0);
+	insert_single(dkey2, akey, 0, write_buf, DTX_IO_SMALL, th, &req);
+	punch_dkey(dkey1, th, &req);
+
+	/*
+	 * Another updating against dkey2 outside of above distributed transaction
+	 * will cause such distributed transaction to restart when commit.
+	 */
+	insert_single(dkey2, akey, 0, other_buf, DTX_IO_SMALL, DAOS_TX_NONE, &req);
+
+	rc = daos_tx_commit(th, NULL);
+	assert_rc_equal(rc, -DER_TX_RESTART);
+
+	MUST(daos_tx_restart(th, NULL));
+
+	/*
+	 * The 2nd attempt: dkey2 exists now, so only punch dkey1. Then the punch will
+	 * reuses the sub-request slot that was used by the update in the 1st attempt.
+	 */
+	lookup_single(dkey2, akey, 0, fetch_buf, DTX_IO_SMALL, th, &req);
+	assert_memory_equal(other_buf, fetch_buf, DTX_IO_SMALL);
+	punch_dkey(dkey1, th, &req);
+
+	MUST(daos_tx_commit(th, NULL));
+	MUST(daos_tx_close(th, NULL));
+
+	memset(fetch_buf, 0, DTX_IO_SMALL);
+	lookup_single(dkey2, akey, 0, fetch_buf, DTX_IO_SMALL, DAOS_TX_NONE, &req);
+	assert_memory_equal(other_buf, fetch_buf, DTX_IO_SMALL);
+
+	lookup_single(dkey1, akey, 0, fetch_buf, DTX_IO_SMALL, DAOS_TX_NONE, &req);
+	assert_int_equal(req.iod[0].iod_size, 0);
+
+	ioreq_fini(&req);
+}
+
 static test_arg_t *saved_dtx_arg;
 
 static int
@@ -3500,6 +3565,8 @@ static const struct CMUnitTest dtx_tests[] = {
      dtx_sub_teardown},
     {"DTX45: leader switch - resend update with spec leader", dtx_45, dtx_sub_setup,
      dtx_sub_teardown},
+
+    {"DTX46: restarted TX with fewer modifications", dtx_46, NULL, test_case_teardown},
 };
 
 static int
