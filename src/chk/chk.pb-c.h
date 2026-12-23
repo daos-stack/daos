@@ -135,6 +135,14 @@ typedef enum _Chk__CheckInconsistClass {
    */
   CHK__CHECK_INCONSIST_CLASS__CIC_OBJ_DATA_INCONSIST = 20,
   /*
+   * Some engine (rank) is dead (lost) during the check after related pool cleanup, then the
+   * pool map cannot be adjusted for it any more. It is reported by the check leader.
+   * Action: CIA_WAIT if the lost engine is not the PS leader that drives the pool check, the
+   * check that depends on it may be blocked until it is back or the check is stopped.
+   * Otherwise CIA_ABORT, the check for the pool is stopped automatically.
+   */
+  CHK__CHECK_INCONSIST_CLASS__CIC_ENGINE_LOST = 21,
+  /*
    * Unknown inconsistency.
    * Default action: CIA_IGNORE.
    */
@@ -197,6 +205,17 @@ typedef enum _Chk__CheckInconsistAction {
    * Trust EC data shard.
    */
   CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_EC_DATA = 12,
+  /*
+   * Wait for the lost engine to be back, related check may be blocked until then. If admin
+   * does not want to wait, then stop the check (for related pool) explicitly. If the lost
+   * engine is back, former report will be overwritten with CIA_IGNORE.
+   */
+  CHK__CHECK_INCONSIST_ACTION__CIA_WAIT = 13,
+  /*
+   * The check (for related pool) cannot continue, then it is stopped automatically. The
+   * admin can restart the check (for related pool) sometime later.
+   */
+  CHK__CHECK_INCONSIST_ACTION__CIA_ABORT = 14,
   /*
    * Stale unresolved interaction. The checker can no longer address this report without re-running on affected pool.
    */

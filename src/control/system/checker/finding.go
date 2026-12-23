@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2022 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -96,6 +96,19 @@ func GetActionMsg(class chkpb.CheckInconsistClass, action chkpb.CheckInconsistAc
 		detMap[i] = det
 	}
 
+	// The lost engine is an event during the check instead of an inconsistency
+	// to be repaired, the generic messages do not describe it properly.
+	if class == chkpb.CheckInconsistClass_CIC_ENGINE_LOST {
+		switch action {
+		case chkpb.CheckInconsistAction_CIA_WAIT:
+			return "Wait for the lost engine to be back, or stop the check explicitly"
+		case chkpb.CheckInconsistAction_CIA_ABORT:
+			return "The check is stopped for the lost PS leader, restart it later"
+		case chkpb.CheckInconsistAction_CIA_IGNORE:
+			return "The lost engine is back, or does not affect the check"
+		}
+	}
+
 	switch action {
 	case chkpb.CheckInconsistAction_CIA_IGNORE:
 		return fmt.Sprintf("Ignore the %s finding", ro)
@@ -152,6 +165,10 @@ func GetActionMsg(class chkpb.CheckInconsistClass, action chkpb.CheckInconsistAc
 		return fmt.Sprintf("Trust the parity of the %s results", ro)
 	case chkpb.CheckInconsistAction_CIA_TRUST_EC_DATA:
 		return fmt.Sprintf("Trust the data of the %s results", ro)
+	case chkpb.CheckInconsistAction_CIA_WAIT:
+		return fmt.Sprintf("Wait for the %s to be back", ro)
+	case chkpb.CheckInconsistAction_CIA_ABORT:
+		return fmt.Sprintf("Abort the check for the %s", ro)
 	case chkpb.CheckInconsistAction_CIA_STALE:
 		return "Current checker instance cannot act on this finding. Restart checker against the pool to handle the inconsistency."
 	default:

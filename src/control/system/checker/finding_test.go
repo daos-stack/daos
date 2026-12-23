@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2022 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -25,6 +25,40 @@ func TestChecker_AnnotateFinding(t *testing.T) {
 		expFinding *checker.Finding
 	}{
 		"nil report": {},
+		"lost engine: wait": {
+			rpt: &chkpb.CheckReport{
+				Seq:      972946141031694341,
+				Class:    chkpb.CheckInconsistClass_CIC_ENGINE_LOST,
+				Action:   chkpb.CheckInconsistAction_CIA_WAIT,
+				PoolUuid: test.MockUUID(),
+			},
+			expFinding: checker.NewFinding(
+				&chkpb.CheckReport{
+					Seq:      972946141031694341,
+					Class:    chkpb.CheckInconsistClass_CIC_ENGINE_LOST,
+					Action:   chkpb.CheckInconsistAction_CIA_WAIT,
+					PoolUuid: test.MockUUID(),
+					Msg:      "Inconsistency found: CIC_ENGINE_LOST (details: [])",
+					ActMsgs:  []string{"Wait for the lost engine to be back, or stop the check explicitly"},
+				}),
+		},
+		"lost engine: abort": {
+			rpt: &chkpb.CheckReport{
+				Seq:      972946141031694342,
+				Class:    chkpb.CheckInconsistClass_CIC_ENGINE_LOST,
+				Action:   chkpb.CheckInconsistAction_CIA_ABORT,
+				PoolUuid: test.MockUUID(),
+			},
+			expFinding: checker.NewFinding(
+				&chkpb.CheckReport{
+					Seq:      972946141031694342,
+					Class:    chkpb.CheckInconsistClass_CIC_ENGINE_LOST,
+					Action:   chkpb.CheckInconsistAction_CIA_ABORT,
+					PoolUuid: test.MockUUID(),
+					Msg:      "Inconsistency found: CIC_ENGINE_LOST (details: [])",
+					ActMsgs:  []string{"The check is stopped for the lost PS leader, restart it later"},
+				}),
+		},
 		// Ideally each report should have a list of details to match the
 		// list of actions. However, the list of details is not required
 		// and we want to verify that the code handles this correctly.
