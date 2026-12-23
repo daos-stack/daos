@@ -14,6 +14,7 @@
 #define D_LOGFAC	DD_FAC(tests)
 
 #include <pthread.h>
+#include <semaphore.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <setjmp.h>
@@ -21,6 +22,7 @@
 #include <daos/common.h>
 #include <daos_event.h>
 #include <daos/event.h>
+#include <daos/tse.h>
 #include <gurt/list.h>
 #include <gurt/hash.h>
 
@@ -1278,6 +1280,88 @@ eq_test_ctx_limit(void **state)
 	assert_int_equal(ctx_num, initial_ctx_num);
 }
 
+struct eq_destroy_race_arg {
+	struct daos_event ev;
+	sem_t             eq_destroyed;
+};
+
+/* Stay in flight, like a task waiting for an RPC reply. */
+static int
+eq_destroy_race_task(tse_task_t *task)
+{
+	return 0;
+}
+
+/* Complete the event like dc_task_create() tasks do, then stall as if preempted right after. */
+static int
+eq_destroy_race_comp_cb(tse_task_t *task, void *data)
+{
+	struct eq_destroy_race_arg *arg = *(struct eq_destroy_race_arg **)data;
+	struct timespec             ts;
+
+	daos_event_complete(&arg->ev, task->dt_result);
+
+	clock_gettime(CLOCK_REALTIME, &ts);
+	ts.tv_sec += EQT_SLEEP_INV;
+	sem_timedwait(&arg->eq_destroyed, &ts);
+
+	return 0;
+}
+
+static void *
+eq_destroy_race_complete(void *arg)
+{
+	tse_task_complete(arg, 0);
+	return NULL;
+}
+
+/* DAOS-20202: the EQ is destroyed while another thread still completes its last task. */
+static void
+eq_test_destroy_race(void **state)
+{
+	struct eq_destroy_race_arg  arg;
+	struct eq_destroy_race_arg *argp = &arg;
+	struct daos_event          *ep;
+	tse_task_t                 *task;
+	daos_handle_t               eqh;
+	pthread_t                   thread;
+	int                         rc;
+
+	rc = sem_init(&arg.eq_destroyed, 0, 0);
+	assert_int_equal(rc, 0);
+
+	rc = daos_eq_create(&eqh);
+	assert_int_equal(rc, 0);
+	rc = daos_event_init(&arg.ev, eqh, NULL);
+	assert_int_equal(rc, 0);
+
+	rc = tse_task_create(eq_destroy_race_task, daos_ev2sched(&arg.ev), NULL, &task);
+	assert_int_equal(rc, 0);
+	rc = tse_task_register_comp_cb(task, eq_destroy_race_comp_cb, &argp, sizeof(argp));
+	assert_int_equal(rc, 0);
+	rc = daos_event_launch(&arg.ev);
+	assert_int_equal(rc, 0);
+	rc = tse_task_schedule(task, true);
+	assert_int_equal(rc, 0);
+
+	/* EQs sharing a CART context can have their tasks completed by a non-owner thread. */
+	rc = pthread_create(&thread, NULL, eq_destroy_race_complete, task);
+	assert_int_equal(rc, 0);
+
+	rc = daos_eq_poll(eqh, 0, DAOS_EQ_WAIT, 1, &ep);
+	assert_int_equal(rc, 1);
+	assert_ptr_equal(ep, &arg.ev);
+	rc = daos_event_fini(&arg.ev);
+	assert_int_equal(rc, 0);
+	rc = daos_eq_destroy(eqh, 0);
+	assert_int_equal(rc, 0);
+
+	sem_post(&arg.eq_destroyed);
+	rc = pthread_join(thread, NULL);
+	assert_int_equal(rc, 0);
+	sem_destroy(&arg.eq_destroyed);
+}
+
 static int
 eq_ut_setup(void **state)
 {
@@ -1324,17 +1408,19 @@ eq_ut_teardown(void **state)
 	return 0;
 }
 
-static const struct CMUnitTest eq_uts[] = {{"EQ_Test_1", eq_test_1, NULL, NULL},
-					   {"EQ_Test_2", eq_test_2, NULL, NULL},
-					   {"EQ_Test_3", eq_test_3, NULL, NULL},
-					   {"EQ_Test_4", eq_test_4, NULL, NULL},
-					   {"EQ_Test_5", eq_test_5, NULL, NULL},
-					   {"EQ_Test_6", eq_test_6, NULL, NULL},
-					   {"EQ_Test_7", eq_test_7, NULL, NULL},
-					   {"EQ_Test_8", eq_test_8, NULL, NULL},
-					   {"EQ_Test_9", eq_test_9, NULL, NULL},
-					   {"EQ_Test_10", eq_test_10, NULL, NULL},
-					   {"EQ_Test_CTX_Limit", eq_test_ctx_limit, NULL, NULL}};
+static const struct CMUnitTest eq_uts[] = {
+    {"EQ_Test_1", eq_test_1, NULL, NULL},
+    {"EQ_Test_2", eq_test_2, NULL, NULL},
+    {"EQ_Test_3", eq_test_3, NULL, NULL},
+    {"EQ_Test_4", eq_test_4, NULL, NULL},
+    {"EQ_Test_5", eq_test_5, NULL, NULL},
+    {"EQ_Test_6", eq_test_6, NULL, NULL},
+    {"EQ_Test_7", eq_test_7, NULL, NULL},
+    {"EQ_Test_8", eq_test_8, NULL, NULL},
+    {"EQ_Test_9", eq_test_9, NULL, NULL},
+    {"EQ_Test_10", eq_test_10, NULL, NULL},
+    {"EQ_Test_CTX_Limit", eq_test_ctx_limit, NULL, NULL},
+    {"EQ_Test_Destroy_Race", eq_test_destroy_race, NULL, NULL}};
 
 int main(int argc, char **argv)
 {

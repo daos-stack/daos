@@ -2180,3 +2180,20 @@ vos_pool_feature_skip_dtx_resync(daos_handle_t poh)
 
 	return vos_pool->vp_pool_df->pd_compat_flags & VOS_POOL_COMPAT_FLAG_SKIP_DTX_RESYNC;
 }
+
+void
+vos_pool_mod_fence_set(daos_handle_t poh, uint32_t ver)
+{
+	struct vos_pool *pool = vos_hdl2pool(poh);
+
+	D_ASSERT(pool != NULL);
+
+	if (pool->vp_mod_fence_ver < ver) {
+		D_DEBUG(DB_TRACE,
+			"Increase modification fence from %u to %u for pool " DF_UUID "\n",
+			pool->vp_mod_fence_ver, ver, DP_UUID(pool->vp_id));
+		pool->vp_mod_fence_ver = ver;
+		/* The entries which are in the active DTX tables now are ahead of the fence. */
+		pool->vp_mod_fence_seq = pool->vp_dtx_seq;
+	}
+}

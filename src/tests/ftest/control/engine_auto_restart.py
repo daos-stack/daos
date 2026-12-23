@@ -3,8 +3,6 @@
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 """
-import time
-
 from control_test_base import ControlTestBase
 
 
@@ -29,7 +27,7 @@ class EngineAutoRestartTest(ControlTestBase):
         """Test basic automatic engine restart after self-termination.
 
         Test Description:
-            1. Exclude a rank from the system
+            1. Freeze a rank until it is excluded from the system
             2. Wait for rank to self-terminate
             3. Verify rank automatically restarts and rejoins the system
 
@@ -42,7 +40,7 @@ class EngineAutoRestartTest(ControlTestBase):
         if len(all_ranks) < 2:
             self.fail("Test requires at least 2 ranks")
 
-        test_rank = self.random.choice(all_ranks)
+        test_rank = self.random.choice(self.get_freezable_ranks())
 
         self.log_step(f"testing automatic restart of rank {test_rank}")
 
@@ -51,7 +49,7 @@ class EngineAutoRestartTest(ControlTestBase):
 
         self.log.info("rank %s initial incarnation: %s", test_rank, initial_incarnation)
 
-        restarted, final_state = self.exclude_rank_and_wait_restart(test_rank)
+        restarted, final_state = self.freeze_rank_and_wait_restart(test_rank)
         if not restarted:
             self.fail(f"rank {test_rank} did not automatically restart. "
                       f"final state: {final_state}")
@@ -73,7 +71,7 @@ class EngineAutoRestartTest(ControlTestBase):
         """Test automatic restart of multiple ranks.
 
         Test Description:
-            1. Exclude multiple ranks simultaneously
+            1. Freeze multiple ranks until they are excluded
             2. Wait for all to self-terminate
             3. Verify all automatically restart and rejoin
 
@@ -88,7 +86,7 @@ class EngineAutoRestartTest(ControlTestBase):
 
         # Exclude half the ranks
         num_to_test = max(2, len(all_ranks) // 2)
-        test_ranks = self.random.sample(all_ranks, num_to_test)
+        test_ranks = self.random.sample(self.get_freezable_ranks(), num_to_test)
 
         self.log_step(f"Exclude {num_to_test} ranks: {test_ranks}")
 
@@ -96,9 +94,8 @@ class EngineAutoRestartTest(ControlTestBase):
         for rank in test_ranks:
             initial_incarnation = self.get_rank_incarnation(rank)
             incs.append(initial_incarnation)
-            self.dmg.system_exclude(ranks=[rank], rank_hosts=None)
-            time.sleep(1)  # small delay between exclusions
-            self.dmg.system_clear_exclude(ranks=[rank], rank_hosts=None)
+
+        self.freeze_ranks_until_excluded(test_ranks)
 
         # Wait and verify all restart
         wait_time = 35
@@ -137,7 +134,7 @@ class EngineAutoRestartTest(ControlTestBase):
 
         Test Description:
             1. Create a pool
-            2. Exclude a rank (not in pool service)
+            2. Freeze a rank until it is excluded
             3. Verify rank automatically restarts
             4. Verify pool remains accessible
 
@@ -153,14 +150,14 @@ class EngineAutoRestartTest(ControlTestBase):
         # Create pool first
         pool = self.get_pool(connect=False)
 
-        test_rank = all_ranks[-1]
+        test_rank = self.get_freezable_ranks()[-1]
 
-        self.log_step(f"Excluding non-service rank {test_rank} while pool is active")
+        self.log_step(f"Excluding rank {test_rank} while pool is active")
 
         # Get initial incarnation
         initial_incarnation = self.get_rank_incarnation(test_rank)
 
-        restarted, final_state = self.exclude_rank_and_wait_restart(test_rank)
+        restarted, final_state = self.freeze_rank_and_wait_restart(test_rank)
         if not restarted:
             self.fail(f"Rank {test_rank} did not restart. State: {final_state}")
 

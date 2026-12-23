@@ -182,6 +182,10 @@ struct dtx_sub_status {
 
 struct dtx_coll_entry {
 	struct dtx_id			 dce_xid;
+	daos_unit_oid_t                  dce_oid;
+	uint32_t                         dce_fdom_lvl;
+	uint32_t                         dce_pda;
+	uint32_t                         dce_pdom_lvl;
 	uint32_t			 dce_ver;
 	uint32_t                         dce_min_rank;
 	uint32_t                         dce_max_rank;

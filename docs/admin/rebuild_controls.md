@@ -8,8 +8,8 @@ restart it later with a `rebuild start` command (or, perform an alternate
 action/rebuild such as direct reintegration). For this purpose, DAOS provides
 the following interactive rebuild control command-line interfaces:
 
-* `dmg pool <label> rebuild stop [--force]`
-* `dmg pool <label> rebuild start`
+* `dmg pool rebuild stop [--force] <label>`
+* `dmg pool rebuild start <label>`
 * `dmg system rebuild stop [--force]`
 * `dmg system rebuild start`
 
@@ -26,7 +26,7 @@ operations. Subsequent self-healing automatic recovery, pool service leader swit
 or administrator command (e.g., system/pool exclude, reintegrate, drain, pool extend) can trigger new rebuild(s). When a rebuild is stopped, whatever progress it had
 made in reconstructing the data in the pool is not retained — a subsequent
 `rebuild start` command (or rebuild started any other way) will start from the beginning
-(i.e., stop/start is not a pause/resume interface).
+unless only the [pool map update](#pausing-pool-map-completion) was paused.
 
 Some circumstances where rebuild stop/start controls may be helpful are:
 
@@ -71,7 +71,7 @@ For a **failed rebuild**, the sequence is:
       `op:Rebuild` again.
 
 A `rebuild stop` command (without `--force`) will immediately stop a rebuild in
-the `op:Rebuild` phase. During `op:Reclaim`, the command is rejected with a
+the `op:Rebuild` phase before migration succeeds. During `op:Reclaim`, the command is rejected with a
 `-DER_BUSY` error (the rebuild has already succeeded). During `op:Fail_reclaim`,
 the command succeeds (no error returned to the administrator), but the
 `Fail_reclaim` cleanup is allowed to finish — once it completes, the normal
@@ -456,9 +456,28 @@ Note: `--force` only takes effect if the `Fail_reclaim` has already failed at
 least once. On the first attempt (before any failure), `--force` behaves the
 same as a non-force stop (deferring until `Fail_reclaim` finishes).
 
+### Pausing Pool Map Completion
+
+If migration succeeded but the pool service cannot update the pool map,
+DAOS retries the update at intervals of up to 30 seconds. An ordinary stop
+returns `-DER_BUSY`. Between attempts, `dmg pool rebuild stop --force <label>`
+pauses retries and reports the rebuild as stopped. If an update is in progress,
+even a forced stop returns `-DER_BUSY`.
+
+`daos_pool_query()` reports `DAOS_RSF_FINISH_RETRY` in `pi_rebuild_st.rs_flags`
+after the first failed update, including during subsequent attempts. The flag
+clears while paused and when the update succeeds or the leader hands over.
+It is not shown by `dmg pool query`.
+
+The pause preserves migrated data and keeps reclaim and later rebuilds for
+this pool waiting, even if another rebuild is already queued. EC aggregation
+also remains blocked for this pool while completion is paused. Correct the
+underlying error promptly, then run `dmg pool rebuild start <label>` to retry the update
+without repeating migration. The pause does not survive a pool service leader change.
+
 ### Another Rebuild Queued for the Same Pool
 
-If another rebuild task is already queued for the same pool (e.g., a
+Outside pool map completion, if another rebuild task is already queued for the same pool (e.g., a
 reintegration was scheduled after the current rebuild), the `rebuild stop`
 command will return a no-permission error:
 ```bash

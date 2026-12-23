@@ -74,8 +74,8 @@ ls_cmd_tests(void **state)
 	 */
 	dvt_fake_print_just_count = true;
 	opt.recursive = true;
-	items_in_tree = ARRAY_SIZE(g_uuids) * ARRAY_SIZE(g_oids) *
-			ARRAY_SIZE(g_dkeys) * ARRAY_SIZE(g_akeys);
+	items_in_tree =
+	    ARRAY_SIZE(g_uuids) * DVT_TREE_OBJ_COUNT * ARRAY_SIZE(g_dkeys) * ARRAY_SIZE(g_akeys);
 	dvt_fake_print_called = 0;
 	assert_success(ddb_run_ls(&ctx, &opt));
 	assert_true(items_in_tree <= dvt_fake_print_called);
