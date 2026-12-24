@@ -5951,6 +5951,13 @@ ds_pool_prop_set_handler(crt_rpc_t *rpc)
 out_commit:
 	if ((rc == 0) && !dup_op && fi_fail_noreply)
 		rc = -DER_MISC;
+	/*
+	 * Nothing of a request which failed is committed: the properties before the one which
+	 * failed are already in the TX. Saving the result of the operation only discards them
+	 * if the service operations are tracked and the error is not one to retry.
+	 */
+	if (rc != 0 && !dup_op)
+		rdb_tx_discard(&tx);
 	rc = pool_op_save(&tx, svc, rpc, opc_get_rpc_ver(rpc->cr_opc), dup_op, rc, &op_val);
 	if (rc != 0)
 		goto out_lock;

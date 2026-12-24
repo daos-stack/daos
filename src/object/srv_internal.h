@@ -87,6 +87,8 @@ struct migrate_pool_tls {
 	ABT_eventual		mpt_done_eventual;
 	/* Migrate status */
 	uint64_t		mpt_obj_count;
+	/* Reports of an object which differ from the one which entered the trees first */
+	uint64_t                 mpt_report_conflicts;
 	uint64_t		mpt_rec_count;
 	uint64_t		mpt_size;
 	int			mpt_status;

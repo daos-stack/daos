@@ -512,6 +512,15 @@ typedef struct {
 			daos_epoch_t		ie_obj_punch;
 			/** Last update timestamp */
 			daos_epoch_t		ie_last_update;
+			/**
+			 * Object iterator only. For an object which is covered at the
+			 * upper bound of the iteration: the epoch of the committed punch
+			 * which covers it. 0 if the object is visible, or if its
+			 * incarnation log has no entry which tells when it was punched.
+			 * Never DAOS_EPOCH_MAX, which is not the epoch of a punch of a
+			 * client, and never the upper bound of the iteration as such.
+			 */
+			daos_epoch_t            ie_prior_punch;
 			union {
 				/** key value */
 				daos_key_t	ie_key;

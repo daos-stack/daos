@@ -821,9 +821,18 @@ oi_iter_fill(struct vos_obj_df *obj, struct vos_oi_iter *oiter, bool check_exist
 	ent->ie_obj_punch = ent->ie_punch;
 	ent->ie_epoch = epr.epr_hi;
 	ent->ie_vis_flags = VOS_VIS_FLAG_VISIBLE;
+	ent->ie_prior_punch = 0;
 	if (oiter->oit_ilog_info.ii_create == 0) {
+		struct vos_ilog_info *info = &oiter->oit_ilog_info;
+
 		/** Object isn't visible so mark covered */
 		ent->ie_vis_flags = VOS_VIS_FLAG_COVERED;
+		/*
+		 * With an empty log vos_ilog_check() stores the upper bound of the iteration as
+		 * the prior punch: that is no punch of the object.
+		 */
+		if (!info->ii_empty && info->ii_prior_punch.pr_epc != DAOS_EPOCH_MAX)
+			ent->ie_prior_punch = info->ii_prior_punch.pr_epc;
 	}
 	ent->ie_child_type = VOS_ITER_DKEY;
 

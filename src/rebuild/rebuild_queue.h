@@ -128,4 +128,53 @@ rebuild_queue_merge_time(struct rebuild_task *task, bool in_front, uint64_t now,
 	return max(task->dst_schedule_time, sched);
 }
 
+/** What is scheduled after a task which did not complete, see rebuild_after_failure(). */
+enum rebuild_after_failure {
+	/** The same cleanup again. */
+	RB_AFTER_CLEANUP_RETRY,
+	/** A FAIL_RECLAIM of what the task may have written, then the retry of the task if any. */
+	RB_AFTER_FAIL_RECLAIM,
+	/** No cleanup: the task wrote nothing. The retry of the task if any. */
+	RB_AFTER_NO_CLEANUP,
+};
+
+/**
+ * What follows a task which did not complete, and the reclaim epoch of what is scheduled.
+ *
+ * A task has two epochs. Its reclaim epoch is given to it when it is scheduled; for a cleanup
+ * (RECLAIM, FAIL_RECLAIM) it is the upper bound of what the cleanup discards. Its rebuild epoch
+ * is taken from the replies to its scan; while it is 0, this run of the task has no usable
+ * cleanup bound of its own.
+ *
+ * - A cleanup is retried with its own reclaim epoch. Its rebuild epoch is only the time at
+ *   which its scan was sent: with it, a FAIL_RECLAIM which is retried would discard more than
+ *   the failed rebuild wrote, and it is 0 when the scan was not sent.
+ * - What a rebuild wrote is not newer than its rebuild epoch: the FAIL_RECLAIM discards up to
+ *   it. Without a rebuild epoch there is no usable cleanup bound of this task: no
+ *   FAIL_RECLAIM is scheduled for it, and the retry keeps the reclaim epoch of the task.
+ *
+ * \param[in]	op		operation of the task
+ * \param[in]	scan_sent	the scan of the task was sent
+ * \param[in]	rebuild_eph	rebuild epoch of the task, 0 if it has none
+ * \param[in]	reclaim_eph	reclaim epoch of the task
+ * \param[out]	next_eph	reclaim epoch of the task to schedule
+ */
+static inline enum rebuild_after_failure
+rebuild_after_failure(daos_rebuild_opc_t op, bool scan_sent, daos_epoch_t rebuild_eph,
+		      daos_epoch_t reclaim_eph, daos_epoch_t *next_eph)
+{
+	if (rebuild_op_is_reclaim(op)) {
+		*next_eph = reclaim_eph;
+		return RB_AFTER_CLEANUP_RETRY;
+	}
+
+	if (scan_sent && rebuild_eph != 0) {
+		*next_eph = rebuild_eph;
+		return RB_AFTER_FAIL_RECLAIM;
+	}
+
+	*next_eph = reclaim_eph;
+	return RB_AFTER_NO_CLEANUP;
+}
+
 #endif /* __REBUILD_QUEUE_H__ */

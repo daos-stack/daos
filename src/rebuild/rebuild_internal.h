@@ -454,4 +454,12 @@ rebuild_obj_tree_destroy(daos_handle_t btr_hdl);
 
 int
 rebuild_rpc_protocol(uint8_t *protocol);
+/*
+ * Upper bound of the scan which reports objects to a migration. It is below DAOS_EPOCH_MAX:
+ * no client writes or punches there, and a replica can have an object punch at
+ * DAOS_EPOCH_MAX which a rebuild of an older version replayed for the object. That entry is
+ * not to make the object look punched.
+ */
+#define REBUILD_SCAN_EPOCH (DAOS_EPOCH_MAX - 1)
+
 #endif /* __REBUILD_INTERNAL_H_ */

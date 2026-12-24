@@ -2111,9 +2111,10 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 			       struct rebuild_global_pool_tracker *rgt, uint32_t obj_reclaim_ver,
 			       int ret)
 {
-	uint64_t delay_sec = 5; /* reschedule next op at now + 5 seconds time */
-	int      rc        = 0;
-	int      rc1       = 0;
+	uint64_t     delay_sec = 5; /* reschedule next op at now + 5 seconds time */
+	daos_epoch_t next_eph;
+	int          rc  = 0;
+	int          rc1 = 0;
 
 	/* The original job is not being started correctly, let's give another chance */
 	if (rgt == NULL) {
@@ -2128,7 +2129,9 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 		rc = ds_rebuild_schedule(
 		    pool, task->dst_map_ver, task->dst_reclaim_eph, task->dst_new_layout_version,
 		    &task->dst_tgts, task->dst_rebuild_op, task->dst_retry_rebuild_op,
-		    task->dst_retry_map_ver, task->dst_stop_admin, NULL /* cur_taskp */, delay_sec);
+		    task->dst_retry_map_ver, task->dst_stop_admin,
+		    rebuild_op_is_reclaim(task->dst_rebuild_op) ? task : NULL /* cur_taskp */,
+		    delay_sec);
 		DL_CDEBUG(rc, DLOG_ERR, DLOG_INFO, rc, DF_UUID ": reschedule not-started %u(%s)",
 			  DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op,
 			  RB_OP_STR(task->dst_rebuild_op));
@@ -2147,7 +2150,12 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 	}
 
 	if (!is_rebuild_global_done(rgt) || rgt->rgt_status.rs_errno != 0) {
-		daos_rebuild_opc_t retry_opc = 0;
+		daos_rebuild_opc_t         retry_opc = 0;
+		enum rebuild_after_failure after;
+
+		after =
+		    rebuild_after_failure(task->dst_rebuild_op, rgt->rgt_init_scan,
+					  rgt->rgt_stable_epoch, task->dst_reclaim_eph, &next_eph);
 
 		/* If current job failed */
 		if ((rgt->rgt_opc == RB_OP_REBUILD) && (rgt->rgt_status.rs_errno != 0) &&
@@ -2160,16 +2168,15 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 			rgt->rgt_status.rs_errno, rgt->rgt_status.rs_state);
 
 		/* reclaim or fail_reclaim failed - retry */
-		if (task->dst_rebuild_op == RB_OP_RECLAIM ||
-		    task->dst_rebuild_op == RB_OP_FAIL_RECLAIM) {
+		if (after == RB_AFTER_CLEANUP_RETRY) {
 			/* carry a stop latched during this Fail_reclaim across its retry so a
 			 * later successful pass still parks the original rebuild (delay=-1)
 			 */
 			rc = ds_rebuild_schedule(
-			    pool, task->dst_map_ver, rgt->rgt_stable_epoch,
-			    task->dst_new_layout_version, &task->dst_tgts, task->dst_rebuild_op,
-			    task->dst_retry_rebuild_op, task->dst_retry_map_ver,
-			    task->dst_stop_admin || rgt->rgt_stop_admin, task, delay_sec);
+			    pool, task->dst_map_ver, next_eph, task->dst_new_layout_version,
+			    &task->dst_tgts, task->dst_rebuild_op, task->dst_retry_rebuild_op,
+			    task->dst_retry_map_ver, task->dst_stop_admin || rgt->rgt_stop_admin,
+			    task, delay_sec);
 			DL_CDEBUG(rc, DLOG_ERR, DLOG_INFO, rc,
 				  DF_RB ": errno " DF_RC ", schedule retry %u(%s)", DP_RB_RGT(rgt),
 				  DP_RC(rgt->rgt_status.rs_errno), task->dst_rebuild_op,
@@ -2180,17 +2187,19 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 		/* Schedule fail_reclaim to clean up current op. After fail_reclaim, we may retry
 		 * original. Scheduling any retry is deferred until fail_reclaim is actually done.
 		 */
-		if (rgt->rgt_init_scan) {
+		if (rgt->rgt_init_scan && after != RB_AFTER_FAIL_RECLAIM)
+			D_INFO(DF_RB ": no rebuild epoch, nothing to reclaim\n", DP_RB_RGT(rgt));
+
+		if (after == RB_AFTER_FAIL_RECLAIM) {
 			/* NB: dst_reclaim_ver is the minimum rebuild target version, once rebuild
 			 * fails, it will be used to discard all of the previous rebuild data
 			 * (reclaim - 1 see obj_reclaim()), but keep the in-flight I/O data.
 			 */
 			if (rgt->rgt_stop_admin) {
 				rc = ds_rebuild_schedule(
-				    pool, task->dst_reclaim_ver - 1 /* map_ver */,
-				    rgt->rgt_stable_epoch, task->dst_new_layout_version,
-				    &task->dst_tgts, RB_OP_FAIL_RECLAIM,
-				    task->dst_rebuild_op /* retry_rebuild_op */,
+				    pool, task->dst_reclaim_ver - 1 /* map_ver */, next_eph,
+				    task->dst_new_layout_version, &task->dst_tgts,
+				    RB_OP_FAIL_RECLAIM, task->dst_rebuild_op /* retry_rebuild_op */,
 				    task->dst_map_ver /* retry_map_ver */, rgt->rgt_stop_admin,
 				    task, delay_sec);
 				DL_CDEBUG(rc, DLOG_ERR, DLOG_INFO, rc,
@@ -2206,7 +2215,7 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 				return 0;
 
 			rc = ds_rebuild_schedule(
-			    pool, task->dst_reclaim_ver - 1 /* map_ver */, rgt->rgt_stable_epoch,
+			    pool, task->dst_reclaim_ver - 1 /* map_ver */, next_eph,
 			    task->dst_new_layout_version, &task->dst_tgts, RB_OP_FAIL_RECLAIM,
 			    retry_opc /* retry_rebuild_op */, task->dst_map_ver /* retry_map_ver */,
 			    rgt->rgt_stop_admin, task, delay_sec);
@@ -2227,7 +2236,7 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 			D_GOTO(complete, rc);
 
 		rc = ds_rebuild_schedule(
-		    pool, task->dst_map_ver, rgt->rgt_stable_epoch, task->dst_new_layout_version,
+		    pool, task->dst_map_ver, next_eph, task->dst_new_layout_version,
 		    &task->dst_tgts, retry_opc /* rebuild_op*/, 0 /* retry_rebuild_op */,
 		    0 /* retry_map_ver */, false /* stop_admin */, task, delay_sec);
 		DL_CDEBUG(rc, DLOG_ERR, DLOG_INFO, rc,
@@ -2762,6 +2771,13 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim
 
 	D_ASSERT(dss_get_module_info()->dmi_xs_id == 0);
 	D_ASSERT(rebuild_op != RB_OP_NONE);
+	if (rebuild_op_is_reclaim(rebuild_op) && reclaim_eph == 0) {
+		/* It would discard nothing, and the scan of it cannot be sent. */
+		D_ERROR(DF_UUID ": no reclaim epoch for %s of version %u\n", DP_UUID(pool->sp_uuid),
+			RB_OP_STR(rebuild_op), map_ver);
+		return -DER_INVAL;
+	}
+
 	if (pool->sp_stopping) {
 		D_DEBUG(DB_REBUILD, DF_UUID " is stopping, do not need schedule here\n",
 			DP_UUID(pool->sp_uuid));
@@ -3120,7 +3136,7 @@ static void
 rebuild_tgt_fini(struct rebuild_tgt_pool_tracker *rpt)
 {
 	struct rebuild_pool_tls	*pool_tls;
-	int			 rc;
+	int                      rc;
 
 	D_INFO(DF_RB " finishing rebuild rpt refcount %u, pool refcount %u\n", DP_RB_RPT(rpt),
 	       rpt->rt_refcount, daos_lru_ref_count(&rpt->rt_pool->sp_entry));

@@ -334,6 +334,71 @@ rq_stop_and_start(void **state)
 
 #define RQ_TEST(name, func) {name, func, rq_setup, rq_teardown}
 
+/* A cleanup which failed is retried with its own reclaim epoch, whatever its scan gave it. */
+static void
+rq_after_cleanup(void **state)
+{
+	daos_epoch_t next;
+
+	next = 0;
+	assert_int_equal(rebuild_after_failure(RB_OP_FAIL_RECLAIM, true, 900, 500, &next),
+			 RB_AFTER_CLEANUP_RETRY);
+	assert_int_equal(next, 500);
+
+	/* its scan was not sent, or no rank replied: it has no rebuild epoch */
+	next = 0;
+	assert_int_equal(rebuild_after_failure(RB_OP_FAIL_RECLAIM, false, 0, 500, &next),
+			 RB_AFTER_CLEANUP_RETRY);
+	assert_int_equal(next, 500);
+	next = 0;
+	assert_int_equal(rebuild_after_failure(RB_OP_FAIL_RECLAIM, true, 0, 500, &next),
+			 RB_AFTER_CLEANUP_RETRY);
+	assert_int_equal(next, 500);
+
+	next = 0;
+	assert_int_equal(rebuild_after_failure(RB_OP_RECLAIM, true, 900, 500, &next),
+			 RB_AFTER_CLEANUP_RETRY);
+	assert_int_equal(next, 500);
+	next = 0;
+	assert_int_equal(rebuild_after_failure(RB_OP_RECLAIM, false, 0, 500, &next),
+			 RB_AFTER_CLEANUP_RETRY);
+	assert_int_equal(next, 500);
+}
+
+/* What a rebuild wrote is reclaimed up to its rebuild epoch; without one there is nothing. */
+static void
+rq_after_rebuild(void **state)
+{
+	daos_rebuild_opc_t ops[] = {RB_OP_REBUILD, RB_OP_UPGRADE};
+	daos_epoch_t       next;
+	int                i;
+
+	for (i = 0; i < ARRAY_SIZE(ops); i++) {
+		next = 0;
+		assert_int_equal(rebuild_after_failure(ops[i], true, 900, 500, &next),
+				 RB_AFTER_FAIL_RECLAIM);
+		assert_int_equal(next, 900);
+
+		/* the scan was not sent: the retry keeps the reclaim epoch of the task */
+		next = 0;
+		assert_int_equal(rebuild_after_failure(ops[i], false, 0, 500, &next),
+				 RB_AFTER_NO_CLEANUP);
+		assert_int_equal(next, 500);
+
+		/* the scan was sent and no rank replied with success */
+		next = 0;
+		assert_int_equal(rebuild_after_failure(ops[i], true, 0, 500, &next),
+				 RB_AFTER_NO_CLEANUP);
+		assert_int_equal(next, 500);
+
+		/* a rebuild epoch without a scan is not one */
+		next = 0;
+		assert_int_equal(rebuild_after_failure(ops[i], false, 900, 500, &next),
+				 RB_AFTER_NO_CLEANUP);
+		assert_int_equal(next, 500);
+	}
+}
+
 static const struct CMUnitTest rq_tests[] = {
     RQ_TEST("order by version, reclaim first", rq_order),
     RQ_TEST("tasks of a pool stay together", rq_pools_together),
@@ -343,6 +408,8 @@ static const struct CMUnitTest rq_tests[] = {
     RQ_TEST("parked tasks and requests", rq_merge_parked),
     RQ_TEST("stop and start of a rebuild", rq_stop_and_start),
     RQ_TEST("schedule time after a merge", rq_merge_time),
+    RQ_TEST("a cleanup which failed keeps its reclaim epoch", rq_after_cleanup),
+    RQ_TEST("what a rebuild which failed is followed by", rq_after_rebuild),
 };
 
 int

@@ -1028,6 +1028,17 @@ enum {
 #define DAOS_WAL_NO_REPLAY		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x100)
 #define DAOS_WAL_FAIL_REPLAY		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x101)
 #define DAOS_MEM_FAIL_CHECKPOINT	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x102)
+/*
+ * For the dkey of the fail value (its first byte), by the second byte: 1, the migration has no
+ * epoch to write it back at; 2, it has one above its epoch range; 3, the akey in the middle of
+ * its inline batch is taken as not fetched.
+ */
+#define DAOS_REBUILD_WR_EPOCH              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x103)
+/**
+ * The scan of a rebuild reports an object which is covered by a punch as punched at
+ * DAOS_EPOCH_MAX, as the engines did which reported the upper bound of their scan
+ */
+#define DAOS_REBUILD_SCAN_MAX_PUNCH        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x104)
 
 /** DLCK fault injection */
 #define DLCK_DECOMMISSIONED_00             (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x100)

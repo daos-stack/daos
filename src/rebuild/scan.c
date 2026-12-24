@@ -801,10 +801,19 @@ rebuild_object(struct rebuild_tgt_pool_tracker *rpt, uuid_t co_uuid, daos_unit_o
 	}
 
 	if (ent->ie_vis_flags & VOS_VIS_FLAG_COVERED) {
-		eph = 0;
-		punched_eph = ent->ie_epoch;
+		/*
+		 * The epoch of the punch which covers the object. It is 0 when the log of the
+		 * object does not tell it: the snapshots of the object are still migrated, no
+		 * punch is replayed for it. The upper bound of the scan is never reported as the
+		 * epoch of a punch.
+		 */
+		eph         = 0;
+		punched_eph = ent->ie_prior_punch;
+		if (unlikely(DAOS_FAIL_CHECK(DAOS_REBUILD_SCAN_MAX_PUNCH)))
+			punched_eph = DAOS_EPOCH_MAX;
 	} else {
-		eph = ent->ie_epoch;
+		/* A visible object is reported at DAOS_EPOCH_MAX, the migration counts it so. */
+		eph         = ent->ie_epoch == REBUILD_SCAN_EPOCH ? DAOS_EPOCH_MAX : ent->ie_epoch;
 		punched_eph = 0;
 	}
 
@@ -1230,6 +1239,12 @@ next:
 		D_ASSERT(tls != NULL);
 		param.ip_epr.epr_hi = tls->rebuild_pool_reclaim_eph;
 	}
+	/*
+	 * A scan which reports objects to a migration, the one of an upgrade too. Reclaim looks at
+	 * what it looked at before.
+	 */
+	if (rpt->rt_rebuild_op != RB_OP_RECLAIM && rpt->rt_rebuild_op != RB_OP_FAIL_RECLAIM)
+		param.ip_epr.epr_hi = REBUILD_SCAN_EPOCH;
 	uuid_copy(arg->co_uuid, entry->ie_couuid);
 	arg->snapshot_cnt = snapshot_cnt;
 	arg->cont_child = cont_child;

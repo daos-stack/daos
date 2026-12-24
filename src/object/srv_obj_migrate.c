@@ -187,9 +187,14 @@ struct migrate_one {
 	daos_epoch_t		 mo_dkey_punch_eph;
 
 	/* minimum epoch from mo_iods & mo_iods_from_parity, used
-	 * as the updated epoch for replication extent rebuild.
-	*/
+	 * as the updated epoch for replication extent rebuild of EC objects.
+	 */
 	daos_epoch_t             mo_min_epoch;
+	/* maximum epoch of the records of mo_iods as they were enumerated, used as the update
+	 * epoch of objects which are not EC, see migrate_wr_epoch().
+	 */
+	daos_epoch_t              mo_max_epoch;
+	/* the upper bound of the epoch range this was enumerated in, and the fetch epoch */
 	daos_epoch_t             mo_epoch;
 	/* mo_iods were enumerated from a parity shard, see migrate_parity_epoch() */
 	uint32_t                  mo_from_parity : 1;
@@ -945,6 +950,79 @@ migrate_csum_calc(struct daos_csummer *csummer, struct migrate_one *mrone, daos_
  * Note: the csum_iov is modified so a shallow copy should be sent instead of
  * the original.
  */
+/* Test only: whether \a dkey is the one selected by the fail value, see DAOS_REBUILD_WR_EPOCH. */
+static bool
+migrate_fail_dkey(daos_key_t *dkey)
+{
+	return dkey->iov_len == 1 && *(uint8_t *)dkey->iov_buf == (uint8_t)daos_fail_value_get();
+}
+
+/*
+ * Epoch at which the records of \a mrone are written to the local VOS.
+ *
+ * The records of one migrate_one (one dkey, one enumeration view, one packed pool map version)
+ * are written by one update, at one epoch, whatever their own epochs are.
+ *
+ * - Objects which are not EC: the highest epoch of the records. Each record is then written
+ *   at or above its own epoch, so that it cannot be hidden by an older value, or by an older
+ *   punch, which the target already has between the lowest and the highest epoch of the
+ *   batch: for example a value it kept through an exclusion, or one a former try of this
+ *   rebuild left there. All of the records were visible together at mo_epoch, the highest
+ *   epoch is not above it, and nothing else enumerated in the same range can sit between a
+ *   record and the highest epoch on the source and be lost on the target. The spare which
+ *   is built this way is a valid source of a later rebuild, although its epochs differ from
+ *   those of the other replicas.
+ * - EC objects: the lowest epoch, as before. EC aggregation and the parity depend on the
+ *   epochs of the replicated extents, see migrate_parity_epoch().
+ */
+static inline daos_epoch_t
+migrate_wr_epoch(struct migrate_one *mrone)
+{
+	if (daos_oclass_is_ec(&mrone->mo_oca))
+		return mrone->mo_min_epoch;
+
+	return mrone->mo_max_epoch;
+}
+
+/*
+ * Check the write epoch of \a mrone before anything of it is written: a batch with data of
+ * an object which is not EC has 0 < highest epoch <= the upper bound of its range. If not,
+ * the enumeration and the range do not fit: fail the object. -DER_INVAL is not an error for
+ * which a rebuild is retried: an upgrade ends with it, and of any other rebuild the targets
+ * which are reintegrated or drained are taken back; they are not reintegrated again by it.
+ */
+static int
+migrate_wr_epoch_check(struct migrate_pool_tls *tls, struct migrate_one *mrone)
+{
+	if (daos_oclass_is_ec(&mrone->mo_oca) || mrone->mo_iod_num == 0)
+		return 0;
+
+	if (unlikely(migrate_fail_dkey(&mrone->mo_dkey) &&
+		     DAOS_FAIL_CHECK(DAOS_REBUILD_WR_EPOCH))) {
+		/* the second byte of the fail value: 1 for no epoch, 2 for one above the range */
+		if ((daos_fail_value_get() >> 8) == 1)
+			mrone->mo_max_epoch = 0;
+		else if ((daos_fail_value_get() >> 8) == 2)
+			mrone->mo_max_epoch = mrone->mo_epoch + 1;
+	}
+
+	D_DEBUG(DB_REBUILD,
+		DF_RB ": " DF_UOID " dkey " DF_KEY " iod_num %d write at " DF_U64 ", lowest " DF_U64
+		      ", range up to " DF_U64 "\n",
+		DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey), mrone->mo_iod_num,
+		mrone->mo_max_epoch, mrone->mo_min_epoch, mrone->mo_epoch);
+
+	if (mrone->mo_max_epoch == 0 || mrone->mo_max_epoch > mrone->mo_epoch) {
+		D_ERROR(DF_RB ": " DF_UOID " dkey " DF_KEY " bad write epoch " DF_X64
+			      ", range up to " DF_X64 "\n",
+			DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+			mrone->mo_max_epoch, mrone->mo_epoch);
+		return -DER_INVAL;
+	}
+
+	return 0;
+}
+
 static int
 migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 			    struct ds_cont_child *ds_cont)
@@ -956,6 +1034,8 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 	int			 iod_cnt = 0;
 	int			 start;
 	char                     iov_buf[OBJ_ENUM_UNPACK_MAX_IODS][MAX_BUF_SIZE];
+	daos_iod_t               drop_iod;
+	int                      drop  = -1;
 	bool			 fetch = false;
 	int			 i;
 	int			 rc = 0;
@@ -1019,6 +1099,19 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 					      &mrone->mo_oca, mrone->mo_oid.id_shard))
 		mrone_recx_daos2_vos(mrone, mrone->mo_iods, mrone->mo_iod_num);
 
+	/*
+	 * Test only, the second byte of the fail value is 3: the akey in the middle is taken as
+	 * not fetched, so that the akeys before it and after it are written by two updates. Its
+	 * packed checksum is skipped below, where its turn is.
+	 */
+	if (unlikely(mrone->mo_iod_num >= 3 && (daos_fail_value_get() >> 8) == 3 &&
+		     migrate_fail_dkey(&mrone->mo_dkey) &&
+		     DAOS_FAIL_CHECK(DAOS_REBUILD_WR_EPOCH))) {
+		drop                          = mrone->mo_iod_num / 2;
+		drop_iod                      = mrone->mo_iods[drop];
+		mrone->mo_iods[drop].iod_size = 0;
+	}
+
 	if (!daos_oclass_is_ec(&mrone->mo_oca))
 		packed_csum_iov = fetch ? csum_iov : mrone->mo_csum_iov;
 
@@ -1035,6 +1128,13 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 		if (iod_cnt == 0) {
 			D_DEBUG(DB_TRACE, DF_RB ": i %d iod_size = 0\n", DP_RB_MRO(mrone), i);
 			start = i + 1;
+			if (unlikely(i == drop)) {
+				rc = migrate_csum_calc(csummer, mrone, &drop_iod, 1, &sgls[i],
+						       &packed_csum_iov, &iod_csums);
+				daos_csummer_free_ic(csummer, &iod_csums);
+				if (rc != 0)
+					break;
+			}
 			continue;
 		}
 
@@ -1049,10 +1149,9 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 		}
 
 again1:
-		rc = vos_obj_update(ds_cont->sc_hdl, mrone->mo_oid,
-				    mrone->mo_min_epoch, mrone->mo_version,
-				    VOS_OF_REBUILD, &mrone->mo_dkey, iod_cnt, &iods[start],
-				    iod_csums, &sgls[start]);
+		rc = vos_obj_update(ds_cont->sc_hdl, mrone->mo_oid, migrate_wr_epoch(mrone),
+				    mrone->mo_version, VOS_OF_REBUILD, &mrone->mo_dkey, iod_cnt,
+				    &iods[start], iod_csums, &sgls[start]);
 
 		OBJ_CHECK_EAGAIN(rc, ts, "vos_obj_update (1)", mrone->mo_oid, again1);
 
@@ -1063,6 +1162,13 @@ again1:
 		}
 		iod_cnt = 0;
 		start = i + 1;
+		if (unlikely(i == drop)) {
+			rc = migrate_csum_calc(csummer, mrone, &drop_iod, 1, &sgls[i],
+					       &packed_csum_iov, &iod_csums);
+			daos_csummer_free_ic(csummer, &iod_csums);
+			if (rc != 0)
+				break;
+		}
 	}
 
 	if (iod_cnt > 0) {
@@ -1074,11 +1180,9 @@ again1:
 		}
 
 again2:
-		rc = vos_obj_update(ds_cont->sc_hdl, mrone->mo_oid,
-				    mrone->mo_min_epoch, mrone->mo_version,
-				    VOS_OF_REBUILD, &mrone->mo_dkey, iod_cnt,
-				    &mrone->mo_iods[start], iod_csums,
-				    &sgls[start]);
+		rc = vos_obj_update(ds_cont->sc_hdl, mrone->mo_oid, migrate_wr_epoch(mrone),
+				    mrone->mo_version, VOS_OF_REBUILD, &mrone->mo_dkey, iod_cnt,
+				    &mrone->mo_iods[start], iod_csums, &sgls[start]);
 
 		OBJ_CHECK_EAGAIN(rc, ts, "vos_obj_update (2)", mrone->mo_oid, again2);
 
@@ -1549,9 +1653,8 @@ migrate_fetch_update_single(struct migrate_one *mrone, daos_handle_t oh,
 		update_flags |= VOS_OF_EC;
 
 again:
-	rc = vos_obj_update(ds_cont->sc_hdl, mrone->mo_oid,
-			    mrone->mo_min_epoch, mrone->mo_version,
-			    update_flags, &mrone->mo_dkey, mrone->mo_iod_num,
+	rc = vos_obj_update(ds_cont->sc_hdl, mrone->mo_oid, migrate_wr_epoch(mrone),
+			    mrone->mo_version, update_flags, &mrone->mo_dkey, mrone->mo_iod_num,
 			    mrone->mo_iods, iod_csums, sgls);
 	OBJ_CHECK_EAGAIN(rc, ts, "vos_obj_update", mrone->mo_oid, again);
 out:
@@ -1736,10 +1839,8 @@ migrate_fetch_update_bulk(struct migrate_one *mrone, daos_handle_t oh,
 	int rc = 0;
 
 	if (!daos_oclass_is_ec(&mrone->mo_oca))
-		return __migrate_fetch_update_bulk(mrone, oh, mrone->mo_iods,
-						   mrone->mo_iod_num,
-						   mrone->mo_epoch,
-						   mrone->mo_min_epoch,
+		return __migrate_fetch_update_bulk(mrone, oh, mrone->mo_iods, mrone->mo_iod_num,
+						   mrone->mo_epoch, migrate_wr_epoch(mrone),
 						   DIOF_FOR_MIGRATION, ds_cont);
 
 	/* For EC object, if the migration include both extent from parity rebuild
@@ -1964,6 +2065,10 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 		D_DEBUG(DB_REBUILD, DF_RB ": fault injected, disable rebuild\n", DP_RB_MPT(tls));
 		D_GOTO(out, rc);
 	}
+
+	rc = migrate_wr_epoch_check(tls, mrone);
+	if (rc != 0)
+		D_GOTO(out, rc);
 
 	/* From here on the EC object can be modified, with or without error. These writes have
 	 * no DTX and are not from a client, so nothing else tells EC aggregation to scan.
@@ -2665,10 +2770,15 @@ migrate_one_insert_recx(struct migrate_one *mrone, struct dc_object *obj, daos_i
 	if (iod->iod_size == 0)
 		return punch_iod_pack(mrone, obj, iod, punch_eph);
 
-	/* update the minimum epoch for this migrate one */
+	/*
+	 * Update the minimum and the maximum epoch for this migrate one, from the records as
+	 * they were enumerated: rw_iod_pack() may merge them.
+	 */
 	for (i = 0; i < iod->iod_nr; i++) {
-		if (recx_ephs[i] != 0)
+		if (recx_ephs[i] != 0) {
 			mrone->mo_min_epoch = min(mrone->mo_min_epoch, recx_ephs[i]);
+			mrone->mo_max_epoch = max(mrone->mo_max_epoch, recx_ephs[i]);
+		}
 	}
 
 	return rw_iod_pack(mrone, obj, iod, recx_ephs, sgl);
@@ -2815,6 +2925,7 @@ migrate_one_create(struct enum_unpack_arg *arg, struct dc_obj_enum_unpack_io *io
 	mrone->mo_pool_tls_version = tls->mpt_version;
 	mrone->mo_iod_alloc_num = iod_eph_total;
 	mrone->mo_min_epoch = DAOS_EPOCH_MAX;
+	mrone->mo_max_epoch        = 0;
 	mrone->mo_version = version;
 	mrone->mo_generation = tls->mpt_generation;
 	mrone->mo_dkey_hash = io->ui_dkey_hash;
@@ -2873,9 +2984,9 @@ migrate_one_create(struct enum_unpack_arg *arg, struct dc_obj_enum_unpack_io *io
 
 	D_DEBUG(DB_REBUILD,
 		DF_RB ": " DF_UOID " %p dkey " DF_KEY " migrate on idx %d iod_num %d "
-		      "min eph " DF_U64 " ver %u\n",
+		      "min eph " DF_U64 " max eph " DF_U64 " ver %u\n",
 		DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), mrone, DP_KEY(dkey), iter_arg->tgt_idx,
-		mrone->mo_iod_num, mrone->mo_min_epoch, version);
+		mrone->mo_iod_num, mrone->mo_min_epoch, mrone->mo_max_epoch, version);
 
 	d_list_add(&mrone->mo_list, &arg->merge_list);
 
@@ -2904,6 +3015,20 @@ migrate_enum_unpack_cb(struct dc_obj_enum_unpack_io *io, void *data)
 	uint32_t		parity_shard = -1;
 	uint32_t		layout_ver;
 	int			i;
+
+	/*
+	 * The punch of the object which comes with a dkey is the next one after the epoch
+	 * the dkey was enumerated at. No client punches at DAOS_EPOCH_MAX: that one was
+	 * replayed on the source by a rebuild of an older version, and is not to be replayed
+	 * here, nor to make the batch look punched.
+	 */
+	if (io->ui_obj_punch_eph == DAOS_EPOCH_MAX) {
+		D_DEBUG(DB_REBUILD,
+			DF_RB ": " DF_UOID " dkey " DF_KEY ": the object punch at DAOS_EPOCH_MAX "
+			      "of the source is ignored\n",
+			DP_RB_MPT(tls), DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey));
+		io->ui_obj_punch_eph = 0;
+	}
 
 	if (!daos_oclass_is_ec(&arg->oc_attr))
 		return migrate_one_create(arg, io);
@@ -3513,7 +3638,7 @@ ds_migrate_stop(struct ds_pool *pool, unsigned int version, unsigned int generat
 
 	rc = ds_pool_thread_collective(pool->sp_uuid, 0, migrate_fini_one_ult, &arg, 0);
 	if (rc != 0)
-		D_ERROR(DF_UUID" migrate stop: %d\n", DP_UUID(pool->sp_uuid), rc);
+		D_ERROR(DF_UUID " migrate stop: %d\n", DP_UUID(pool->sp_uuid), rc);
 
 	D_ASSERT(atomic_load(&pool->sp_rebuilding) >= arg.tls_stopped);
 	atomic_fetch_sub(&pool->sp_rebuilding, arg.tls_stopped);
@@ -3615,7 +3740,13 @@ migrate_obj_ult(void *data)
 			D_GOTO(free, rc);
 	}
 
-	if (arg->snap_cnt > 0 && arg->punched_epoch != 0 && arg->punched_epoch > stable_epoch) {
+	/*
+	 * Replay the punch which covers the object, at its own epoch. A report with a punch at
+	 * DAOS_EPOCH_MAX is refused when it arrives, see migrate_try_obj_insert(); it is never
+	 * replayed.
+	 */
+	if (arg->snap_cnt > 0 && arg->punched_epoch != 0 && arg->punched_epoch != DAOS_EPOCH_MAX &&
+	    arg->punched_epoch > stable_epoch) {
 		rc = migrate_obj_punch(arg);
 		if (rc)
 			D_GOTO(free, rc);
@@ -3734,7 +3865,8 @@ migrate_object(daos_unit_oid_t oid, daos_epoch_t eph, daos_epoch_t punched_eph, 
 		goto free;
 	}
 
-	val.epoch = eph;
+	val.epoch         = eph;
+	val.punched_epoch = punched_eph;
 	val.shard = shard;
 	val.tgt_idx = tgt_idx;
 
@@ -4070,6 +4202,30 @@ migrate_try_create_object_tree(struct migrate_pool_tls *tls)
 	return 0;
 }
 
+/*
+ * Every replica reports an object, and the report which enters the trees first decides how
+ * the object is migrated. Count and log a later report which says something else: whether
+ * the object is visible, or when it was punched.
+ */
+static void
+migrate_obj_report_check(struct migrate_pool_tls *tls, uuid_t co_uuid, daos_unit_oid_t oid,
+			 struct migrate_obj_val *first, struct migrate_obj_val *later,
+			 const char *tree)
+{
+	if (first->epoch == later->epoch && first->punched_epoch == later->punched_epoch)
+		return;
+
+	tls->mpt_report_conflicts++;
+	D_CDEBUG(tls->mpt_report_conflicts <= 64, DLOG_INFO, DB_REBUILD,
+		 DF_RB ": " DF_UUID "/" DF_UOID " conflict " DF_U64 ": the first report (%s) is "
+		       "epoch " DF_X64 " punch " DF_X64
+		       " shard %u tgt %u, this one is epoch " DF_X64 " punch " DF_X64
+		       " shard %u tgt %u, not used\n",
+		 DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), tls->mpt_report_conflicts, tree,
+		 first->epoch, first->punched_epoch, first->shard, first->tgt_idx, later->epoch,
+		 later->punched_epoch, later->shard, later->tgt_idx);
+}
+
 /**
  * Only insert objects if the objects does not exist in both
  * tobe-migrated tree and migrated tree.
@@ -4081,6 +4237,7 @@ migrate_try_obj_insert(struct migrate_pool_tls *tls, uuid_t co_uuid,
 		       unsigned int tgt_idx)
 {
 	struct migrate_obj_val	val;
+	struct migrate_obj_val  found;
 	daos_handle_t		toh = tls->mpt_root_hdl;
 	daos_handle_t		migrated_toh = tls->mpt_migrated_root_hdl;
 	d_iov_t			val_iov;
@@ -4098,11 +4255,27 @@ migrate_try_obj_insert(struct migrate_pool_tls *tls, uuid_t co_uuid,
 		DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), epoch, punched_epoch, shard,
 		tgt_idx);
 
-	d_iov_set(&val_iov, &val, sizeof(struct migrate_obj_val));
+	/*
+	 * A punch at DAOS_EPOCH_MAX is not the punch of an object: the scan of an older version
+	 * reports the upper bound of its view for a covered object. With such a report the
+	 * object would get no data later than its last snapshot, so the rebuild is to fail and
+	 * be tried again rather than go on.
+	 */
+	if (punched_epoch == DAOS_EPOCH_MAX) {
+		D_ERROR(DF_RB ": " DF_UUID "/" DF_UOID " is reported as punched at DAOS_EPOCH_MAX, "
+			      "by an engine of an older version: refused\n",
+			DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid));
+		return -DER_STALE;
+	}
+
+	/* The lookups copy what they find, the report which entered first, into found. */
+	d_iov_set(&val_iov, &found, sizeof(found));
 	rc = obj_tree_lookup(toh, co_uuid, oid, &val_iov);
 	if (rc != -DER_NONEXIST) {
 		D_DEBUG(DB_REBUILD, DF_RB ": " DF_UUID "/" DF_UOID " no insert needed: " DF_RC "\n",
 			DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), DP_RC(rc));
+		if (rc == 0)
+			migrate_obj_report_check(tls, co_uuid, oid, &found, &val, "to migrate");
 		return rc;
 	}
 
@@ -4110,8 +4283,12 @@ migrate_try_obj_insert(struct migrate_pool_tls *tls, uuid_t co_uuid,
 	if (rc != -DER_NONEXIST) {
 		D_DEBUG(DB_REBUILD, DF_RB ": " DF_UUID "/" DF_UOID " no insert needed: " DF_RC "\n",
 			DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), DP_RC(rc));
+		if (rc == 0)
+			migrate_obj_report_check(tls, co_uuid, oid, &found, &val, "migrated");
 		return rc;
 	}
+
+	d_iov_set(&val_iov, &val, sizeof(val));
 
 	rc = obj_tree_insert(toh, co_uuid, -1, oid, &val_iov);
 
