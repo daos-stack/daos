@@ -264,6 +264,17 @@ struct bio_dev_health {
 	unsigned int		bdh_inflights;
 	unsigned int             bdh_stopping : 1, bdh_io_stalled : 1;
 	uint16_t		bdh_vendor_id; /* PCI vendor ID */
+	/* PCI address the health metrics were registered under */
+	char                     bdh_traddr[64];
+	/* Identity metric of the current device (value 1) and its uuid/model/serial/fw */
+	struct d_tm_node_t      *bdh_info;
+	char                     bdh_info_id[128];
+	/* Device that bdh_traddr belongs to */
+	uuid_t                   bdh_traddr_uuid;
+	/* Device state as dmg storage query list-devices reports it (ctl NvmeDevState) */
+	struct d_tm_node_t      *bdh_dev_state;
+	/* Health metrics registered, or deliberately left unregistered until restart */
+	unsigned int             bdh_health_exported : 1;
 
 	/**
 	 * NVMe statistics exported via telemetry framework
