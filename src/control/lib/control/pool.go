@@ -990,8 +990,8 @@ const (
 	PoolReintReasonPoolNotEnabled = PoolReintReason(mgmtpb.PoolReintRankInfo_POOL_NOT_ENABLED)
 	// PoolReintReasonOwesFull indicates that the targets owe a full reintegration.
 	PoolReintReasonOwesFull = PoolReintReason(mgmtpb.PoolReintRankInfo_OWES_FULL)
-	// PoolReintReasonContSnapshot indicates a container with snapshots, which is
-	// reintegrated in full while the rest is incremental.
+	// PoolReintReasonContSnapshot indicates that a container of the pool has snapshots:
+	// the rank is reintegrated in full.
 	PoolReintReasonContSnapshot = PoolReintReason(mgmtpb.PoolReintRankInfo_CONT_SNAPSHOT)
 )
 

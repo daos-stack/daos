@@ -726,7 +726,7 @@ Pool label1: rebuild scheduled.
 						},
 						{
 							Rank:   2,
-							Mode:   control.PoolReintModeIncrPartialFull,
+							Mode:   control.PoolReintModeFull,
 							Reason: control.PoolReintReasonContSnapshot,
 						},
 						{
@@ -741,9 +741,9 @@ Pool label1: rebuild scheduled.
 			expOut: `
 Pool   Ranks Result Reason Mode                                                                                  
 ----   ----- ------ ------ ----                                                                                  
+label1 2     OK     -      full (container with snapshots)                                                       
 label1 3     OK     -      full (pool not enabled for incremental reintegration (created by an earlier version)) 
 label1 1     OK     -      full (the targets owe a full reintegration)                                           
-label1 2     OK     -      incremental, partial full (container with snapshots)                                  
 
 Pool label1: rebuild scheduled.
 `,

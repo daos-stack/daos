@@ -206,7 +206,7 @@ const (
 	PoolReintRankInfo_POOL_CONFIG       PoolReintRankInfo_Reason = 7  // pool configuration not supported for incremental
 	PoolReintRankInfo_POOL_NOT_ENABLED  PoolReintRankInfo_Reason = 8  // pool not enabled for incremental (created earlier)
 	PoolReintRankInfo_OWES_FULL         PoolReintRankInfo_Reason = 9  // the targets owe a full reintegration
-	PoolReintRankInfo_CONT_SNAPSHOT     PoolReintRankInfo_Reason = 10 // container with snapshots, with INCR_PARTIAL_FULL
+	PoolReintRankInfo_CONT_SNAPSHOT     PoolReintRankInfo_Reason = 10 // a container of the pool has snapshots, with FULL
 )
 
 // Enum value maps for PoolReintRankInfo_Reason.

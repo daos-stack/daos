@@ -181,7 +181,7 @@ message PoolReintRankInfo
 		POOL_CONFIG       = 7; // pool configuration not supported for incremental
 		POOL_NOT_ENABLED  = 8; // pool not enabled for incremental (created earlier)
 		OWES_FULL         = 9; // the targets owe a full reintegration
-		CONT_SNAPSHOT     = 10; // container with snapshots, with INCR_PARTIAL_FULL
+		CONT_SNAPSHOT     = 10; // a container of the pool has snapshots, with FULL
 	}
 	uint32 rank   = 1;
 	Mode   mode   = 2;
