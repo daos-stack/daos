@@ -8,7 +8,11 @@
 package support
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,6 +28,58 @@ import (
 )
 
 const mockSocketDir = "/tmp/mock_socket_dir/"
+
+func TestSupport_LogFunctionName(t *testing.T) {
+	for _, tc := range []struct {
+		value int32
+		name  string
+	}{
+		{CopyServerConfigEnum, "copyServerConfig"},
+		{CollectSystemCmdEnum, "collectCmdOutput (system)"},
+		{CollectServerLogEnum, "collectServerLog"},
+		{CollectExtraLogsDirEnum, "collectExtraLogsDir"},
+		{CollectDaosServerCmdEnum, "collectDaosServerCmd"},
+		{CollectDmgCmdEnum, "collectDmgCmd"},
+		{CollectDmgDiskInfoEnum, "collectDmgDiskInfo"},
+		{CollectAgentCmdEnum, "collectCmdOutput (agent)"},
+		{CollectClientLogEnum, "collectClientLog"},
+		{CollectAgentLogEnum, "collectAgentLog"},
+		{CopyAgentConfigEnum, "copyAgentConfig"},
+		{RsyncLogEnum, "rsyncLog"},
+		{ArchiveLogsEnum, "ArchiveLogs"},
+		{-1, "unknown (-1)"},
+		{ArchiveLogsEnum + 1, "unknown (13)"},
+	} {
+		t.Run(fmt.Sprint(tc.value), func(t *testing.T) {
+			test.AssertEqual(t, tc.name, LogFunctionName(tc.value), "")
+		})
+	}
+}
+
+func TestSupport_DescribeLogCollection(t *testing.T) {
+	for name, tc := range map[string]struct {
+		function int32
+		command  string
+		want     string
+	}{
+		"command": {
+			CollectSystemCmdEnum, "ps axf",
+			"Support collection: collectCmdOutput (system), command/log: ps axf",
+		},
+		"no command": {
+			CopyAgentConfigEnum, "",
+			"Support collection: copyAgentConfig",
+		},
+		"unknown function": {
+			-1, "",
+			"Support collection: unknown (-1)",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			test.AssertEqual(t, tc.want, DescribeLogCollection(tc.function, tc.command), "")
+		})
+	}
+}
 
 func TestSupport_Display(t *testing.T) {
 	progress := ProgressBar{
@@ -299,6 +355,106 @@ func TestSupport_ArchiveLogs(t *testing.T) {
 			arcLog.TargetFolder = tc.targetFolder
 			gotErr := ArchiveLogs(log, arcLog)
 			test.CmpErr(t, tc.expErr, gotErr)
+		})
+	}
+}
+
+func TestSupport_ArchiveServerLogs(t *testing.T) {
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+
+	hostName, err := GetHostName()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct {
+		adminNode     string
+		blockArchive  bool
+		wantErr       bool
+		wantDirectory bool
+		wantArchive   bool
+	}{
+		"remote server": {
+			adminNode: "other-" + hostName, wantArchive: true,
+		},
+		"admin is server": {
+			adminNode: hostName, wantDirectory: true,
+		},
+		"archive fails": {
+			adminNode: "other-" + hostName, blockArchive: true, wantErr: true, wantDirectory: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "logs")
+			if err := os.Mkdir(target, 0700); err != nil {
+				t.Fatal(err)
+			}
+			content := []byte("server log data")
+			if err := os.WriteFile(filepath.Join(target, "server.log"), content, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.blockArchive {
+				if err := os.Mkdir(target+".tar.gz", 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.wantArchive {
+				if err := os.WriteFile(target+".tar.gz", bytes.Repeat([]byte("x"), 4096), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := CollectSupportLog(log, CollectLogsParams{
+				TargetFolder: target,
+				AdminNode:    tc.adminNode,
+				LogFunction:  ArchiveLogsEnum,
+			})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			_, err = os.Stat(target)
+			if (err == nil) != tc.wantDirectory {
+				t.Fatalf("unexpected directory state: %v", err)
+			}
+			if tc.wantDirectory {
+				got, err := os.ReadFile(filepath.Join(target, "server.log"))
+				if err != nil || !bytes.Equal(got, content) {
+					t.Fatalf("unexpected retained log content %q: %v", got, err)
+				}
+			}
+			if !tc.wantArchive {
+				return
+			}
+			info, err := os.Stat(target + ".tar.gz")
+			if err != nil || info.Size() >= 4096 {
+				t.Fatalf("archive was not replaced: %v", err)
+			}
+			file, err := os.Open(target + ".tar.gz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			gz, err := gzip.NewReader(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gz.Close()
+			reader := tar.NewReader(gz)
+			for {
+				header, err := reader.Next()
+				if err == io.EOF {
+					t.Fatal("server.log not found in archive")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if filepath.Base(header.Name) == "server.log" {
+					got, err := io.ReadAll(reader)
+					if err != nil || string(got) != string(content) {
+						t.Fatalf("unexpected archive content %q: %v", got, err)
+					}
+					break
+				}
+			}
 		})
 	}
 }
