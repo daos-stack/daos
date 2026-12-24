@@ -80,7 +80,6 @@ class StorageFormatReplaceTest(TestWithServers):
         :avocado: tags=control,system_startup,storage_format_replace
         :avocado: tags=StorageFormatReplaceTest,test_storage_format_replace
         """
-        self.start_servers()
         server = self.server_managers[0]
         host = NodeSet(self.random.choice(server.hosts.difference(self.mgmt_svc_replicas)))
         rank = server.get_host_ranks(host)[0]
