@@ -89,15 +89,70 @@ int
 			 uint32_t layout_version, struct pool_target_id_list *tgts,
 			 daos_rebuild_opc_t rebuild_op, daos_rebuild_opc_t retry_rebuild_op,
 			 uint32_t retry_map_ver, bool stop_admin, void *cur_taskp, uint64_t delay_sec);
-void ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank);
+void
+    ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank, bool up, uint64_t incarnation);
 int ds_rebuild_query(uuid_t pool_uuid,
 		     struct daos_rebuild_status *status);
+bool
+ds_rebuild_pool_busy(uuid_t pool_uuid);
+bool
+ds_rebuild_pool_dispatched(uuid_t pool_uuid);
+bool
+ds_rebuild_pool_paused(uuid_t pool_uuid);
+bool
+ds_rebuild_pool_working(uuid_t pool_uuid);
+bool
+     ds_rebuild_chain_alive(uuid_t pool_uuid, uint64_t term, uint64_t seq);
+
 void ds_rebuild_running_query(uuid_t pool_uuid, uint32_t opc, uint32_t *rebuild_ver,
 			      daos_epoch_t *current_eph, uint32_t *rebuild_gen);
+int
+ds_rebuild_exec_hold(struct ds_pool *pool, uint32_t ver, uint32_t gen, uint64_t term, void **execp);
+void
+ds_rebuild_exec_put(void *exec);
+
+/**
+ * Why an execution of a rebuild task on a rank is not known to be complete although it does
+ * not fail: somewhere an error was turned into success, or something was skipped, and what
+ * should have been rebuilt may not be there. Bits of a mask which is only ever set, see
+ * ds_rebuild_incomplete(). An error which fails the task is not one of these, and none of
+ * these fails the task.
+ */
+enum ds_rebuild_incomplete {
+	/** a fetch failed with a checksum error, the dkey is not migrated */
+	DS_RB_INC_CSUM = (1U << 0),
+	/** an extent which was there already was not written again, without proof that it is right
+	 */
+	DS_RB_INC_PARTIAL = (1U << 1),
+	/** a dkey was not migrated: no source was found for it */
+	DS_RB_INC_DATA_LOSS = (1U << 2),
+	/** an enumeration ended: no source was found for the object */
+	DS_RB_INC_ENUM_LOSS = (1U << 3),
+	/** a container is not there, and it is not known that it was destroyed */
+	DS_RB_INC_CONT = (1U << 4),
+	/** an object of a class which is not known was skipped */
+	DS_RB_INC_OCLASS = (1U << 5),
+	/** the pool was being stopped and nothing was done */
+	DS_RB_INC_STOPPING = (1U << 6),
+	/** an enumeration ended with a reply which had less than it must have */
+	DS_RB_INC_SHORT = (1U << 7),
+	/** two reports of an object did not ask for the same work, the first one was used */
+	DS_RB_INC_CONFLICT = (1U << 8),
+	/** a target of the rank which reported for this execution does not anymore */
+	DS_RB_INC_TGT_GONE = (1U << 9),
+	DS_RB_INC_ALL      = (1U << 10) - 1,
+};
+
+void
+ds_rebuild_incomplete(uuid_t pool_uuid, uint32_t ver, uint32_t gen, uint32_t why);
 int
      ds_rebuild_regenerate_task(struct ds_pool *pool, daos_prop_t *prop, uint64_t sys_self_heal,
 				bool auto_recovery, uint64_t delay_sec);
 void ds_rebuild_leader_stop_all(void);
+void
+ds_rebuild_leader_begin(struct ds_pool *pool, d_list_t *dropped);
+int
+     ds_rebuild_leader_requeue(struct ds_pool *pool, d_list_t *dropped, bool requeue);
 void ds_rebuild_abort(uuid_t pool_uuid, unsigned int version, uint32_t rebuild_gen,
 		      uint64_t term);
 int

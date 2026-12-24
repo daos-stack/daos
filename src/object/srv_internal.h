@@ -113,8 +113,7 @@ struct migrate_pool_tls {
 
 	/* migrate leader ULT */
 	unsigned int             mpt_ult_running : 1, mpt_fini : 1,
-	    mpt_reintegrating        : 1, /* incremental reint flag */
-	    mpt_post_process_started : 1; /* reint post process started flag */
+	    mpt_reintegrating : 1; /* incremental reint flag */
 
 	/* migration init error */
 	int			mpt_init_err;

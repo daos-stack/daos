@@ -1818,7 +1818,7 @@ resume_event_handling(struct pool_svc *svc)
  * abort and retry the global rebuild task.
  */
 static void
-pool_restart_rebuild_if_rank_wip(struct ds_pool *pool, d_rank_t rank)
+pool_restart_rebuild_if_rank_wip(struct ds_pool *pool, d_rank_t rank, uint64_t incarnation)
 {
 	struct pool_domain	*dom;
 
@@ -1829,24 +1829,62 @@ pool_restart_rebuild_if_rank_wip(struct ds_pool *pool, d_rank_t rank)
 		return;
 	}
 
-	if (dom->do_comp.co_status != PO_COMP_ST_UPIN) {
+	if (dom->do_comp.co_status != PO_COMP_ST_UPIN && dom->do_comp.co_status != PO_COMP_ST_UP) {
 		D_INFO(DF_UUID": rank %d status %d in pool map, got CRT_EVT_ALIVE.\n",
 		       DP_UUID(pool->sp_uuid), rank, dom->do_comp.co_status);
 		return;
 	}
 
-	ds_rebuild_restart_if_rank_wip(pool->sp_uuid, rank);
+	ds_rebuild_restart_if_rank_wip(pool->sp_uuid, rank, dom->do_comp.co_status == PO_COMP_ST_UP,
+				       incarnation);
 
 	return;
 }
 
 static int pool_svc_exclude_ranks(struct pool_svc *svc, struct pool_svc_event_set *event_set);
 
+static void
+pool_alive_rank(void *arg, d_rank_t rank, uint64_t incarnation)
+{
+	struct pool_svc *svc = arg;
+
+	pool_restart_rebuild_if_rank_wip(svc->ps_pool, rank, incarnation);
+}
+
+static bool
+pool_alive_rank_is_up(void *arg, d_rank_t rank)
+{
+	struct pool_svc *svc = arg;
+
+	return ds_pool_map_rank_up(svc->ps_pool->sp_map, rank);
+}
+
+static void
+pool_alive_dist(void *arg)
+{
+	struct pool_svc *svc = arg;
+
+	/*
+	 * A rank is up in the pool map. Request a pool map distribution just in case it has
+	 * recently restarted and does not have a copy of the pool map.
+	 */
+	ds_rsvc_request_map_dist(&svc->ps_rsvc);
+	D_DEBUG(DB_MD, DF_UUID ": requested map dist\n", DP_UUID(svc->ps_uuid));
+}
+
+static const struct pool_alive_ops pool_alive_ops = {
+    .pao_alive = pool_alive_rank,
+    .pao_is_up = pool_alive_rank_is_up,
+    .pao_dist  = pool_alive_dist,
+};
+
 static int
 handle_event(struct pool_svc *svc, struct pool_svc_event_set *event_set)
 {
-	int i;
-	int rc;
+	struct pool_alive_rank *alive;
+	uint32_t                alive_nr = 0;
+	int                     i;
+	int                     rc;
 
 	D_INFO(DF_UUID ": handling event set: " DF_PS_EVENT_SET "\n", DP_UUID(svc->ps_uuid),
 	       DP_PS_EVENT_SET(event_set));
@@ -1865,7 +1903,11 @@ handle_event(struct pool_svc *svc, struct pool_svc_event_set *event_set)
 	 * to not only take svc->ps_lock, but also employ an RDB TX by
 	 * the book.
 	 */
-	ABT_rwlock_rdlock(svc->ps_pool->sp_lock);
+	if (event_set->pss_len == 0)
+		return 0;
+	D_ALLOC_ARRAY(alive, event_set->pss_len);
+	if (alive == NULL)
+		return -DER_NOMEM;
 	for (i = 0; i < event_set->pss_len; i++) {
 		struct pool_svc_event *event = &event_set->pss_buf[i];
 
@@ -1874,21 +1916,15 @@ handle_event(struct pool_svc *svc, struct pool_svc_event_set *event_set)
 
 		D_DEBUG(DB_MD, DF_UUID ": got CRT_EVT_ALIVE event, psv_src %d, psv_rank %d\n",
 		       DP_UUID(svc->ps_uuid), event->psv_src, event->psv_rank);
-		pool_restart_rebuild_if_rank_wip(svc->ps_pool, event->psv_rank);
-
-		if (ds_pool_map_rank_up(svc->ps_pool->sp_map, event->psv_rank)) {
-			/*
-			 * The rank is up in the pool map. Request a pool map
-			 * distribution just in case the rank has recently
-			 * restarted and does not have a copy of the pool map.
-			 */
-			ds_rsvc_request_map_dist(&svc->ps_rsvc);
-			D_DEBUG(DB_MD, DF_UUID ": requested map dist for rank %u\n",
-				DP_UUID(svc->ps_uuid), event->psv_rank);
-			break;
-		}
+		alive[alive_nr].par_rank        = event->psv_rank;
+		alive[alive_nr].par_incarnation = event->psv_incarnation;
+		alive_nr++;
 	}
+	/* Every rank which came alive, not only up to the first which is up in the map. */
+	ABT_rwlock_rdlock(svc->ps_pool->sp_lock);
+	pool_alive_batch(&pool_alive_ops, svc, alive, alive_nr);
 	ABT_rwlock_unlock(svc->ps_pool->sp_lock);
+	D_FREE(alive);
 
 	return 0;
 }
@@ -2754,6 +2790,8 @@ pool_svc_step_up_cb(struct ds_rsvc *rsvc)
 	bool			cont_svc_up = false;
 	bool			events_initialized = false;
 	d_rank_t                rank               = dss_self_rank();
+	d_list_t                rb_dropped;
+	int                     rc2;
 	int			rc;
 
 	D_ASSERTF(svc->ps_error == 0, "ps_error: " DF_RC "\n", DP_RC(svc->ps_error));
@@ -2867,13 +2905,22 @@ pool_svc_step_up_cb(struct ds_rsvc *rsvc)
 		goto out;
 	}
 
+	/* Before anything of this term is queued: what the term before left is not of it. */
+	ds_rebuild_leader_begin(svc->ps_pool, &rb_dropped);
+
 	/* resume pool upgrade if needed */
 	rc = ds_pool_upgrade_if_needed(svc->ps_uuid, NULL, svc, NULL, srv_pool_hdl, srv_cont_hdl);
-	if (rc != 0)
+	if (rc != 0) {
+		ds_rebuild_leader_requeue(svc->ps_pool, &rb_dropped, false);
 		goto out;
+	}
 
 	rc = ds_rebuild_regenerate_task(svc->ps_pool, prop, sys_self_heal, true /* auto_recovery */,
 					0 /* delay_sec */);
+	/* What the term before had queued and the regeneration did not make is queued again. */
+	rc2 = ds_rebuild_leader_requeue(svc->ps_pool, &rb_dropped, rc == 0);
+	if (rc == 0)
+		rc = rc2;
 	if (rc != 0)
 		goto out;
 
@@ -8220,6 +8267,100 @@ ds_pool_rebuild_revert(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
 }
 
 /*
+ * What the rebuild asks the pool service about a reintegration which keeps the data of its
+ * targets: the batch of such targets, and the chain of rebuild tasks which is recorded as
+ * not over. The records of both, and the real bodies of these six functions, come with the
+ * pool service side of the incremental reintegration. Until then no pool keeps a record, and
+ * each of them gives the one answer with which the rebuild does what it did before it
+ * asked: nothing is read, nothing is written, nothing can fail.
+ */
+
+/**
+ * What the pool service knows of the batch of targets which the rebuild of pool map version
+ * \a rebuild_ver reintegrates, before the rebuild is sent to the ranks.
+ *
+ * To be replaced: no pool keeps the record, so the batch is not an incremental one (all of
+ * \a batch is false), and the rebuild is sent as before.
+ */
+int
+ds_pool_reint_batch_claim(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
+			  struct ds_pool_reint_batch *batch)
+{
+	memset(batch, 0, sizeof(*batch));
+	return 0;
+}
+
+/**
+ * The reintegration of the batch is given up: close the rounds of its targets which kept
+ * their data, before the batch is drained and reverted.
+ *
+ * To be replaced: no pool keeps the record, there is no round to close.
+ */
+int
+ds_pool_reint_batch_close(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver)
+{
+	return 0;
+}
+
+/**
+ * A rebuild or an upgrade of pool map version \a rebuild_ver is about to be sent to the
+ * ranks by the leader of term \a term: record it as the chain which is not over.
+ *
+ * To be replaced: no pool keeps the marker, so \a chain is "none" (pc_seq 0), the pool is
+ * not put in debt, and the rebuild is sent as before.
+ */
+int
+ds_pool_rebuild_chain_begin(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_op,
+			    uint32_t rebuild_ver, struct ds_pool_rebuild_chain *chain,
+			    bool *distrusted)
+{
+	memset(chain, 0, sizeof(*chain));
+	*distrusted = false;
+	return 0;
+}
+
+/**
+ * Whether \a chain is the one which is recorded: asked before a cleanup of it is sent.
+ *
+ * To be replaced: no pool keeps the marker, and for such a pool the answer is yes: the
+ * cleanup is sent as before.
+ */
+int
+ds_pool_rebuild_chain_current(uuid_t pool_uuid, uint64_t term,
+			      const struct ds_pool_rebuild_chain *chain, bool *current)
+{
+	*current = true;
+	return 0;
+}
+
+/**
+ * The chain \a chain is over.
+ *
+ * To be replaced: a chain is always "none" here, and nothing is recorded for it.
+ */
+int
+ds_pool_rebuild_chain_end(uuid_t pool_uuid, uint64_t term,
+			  const struct ds_pool_rebuild_chain *chain)
+{
+	D_ASSERT(chain->pc_seq == 0);
+	return 0;
+}
+
+/**
+ * The migration of the chain \a chain is done without an error, and is not known to be
+ * complete: the pool is to be put in debt.
+ *
+ * To be replaced: a chain is always "none" here, and no pool keeps a debt.
+ */
+int
+ds_pool_rebuild_chain_debt(uuid_t pool_uuid, uint64_t term,
+			   const struct ds_pool_rebuild_chain *chain)
+{
+	D_ASSERT(chain->pc_seq == 0);
+	return 0;
+}
+
+/*
  * Perform a pool map update indicated by opc. If successful, the new pool map
  * version is reported via map_version. Upon -DER_NOTLEADER, a pool service
  * leader hint, if available, is reported via hint (if not NULL).
@@ -8319,7 +8460,7 @@ pool_svc_update_map(struct pool_svc *svc, crt_opcode_t opc, bool exclude_rank,
 	if ((svc->ps_pool->sp_self_heal & DAOS_SELF_HEAL_DELAY_REBUILD) && (opc == MAP_EXCLUDE))
 		delay = -1;
 	else if (daos_fail_check(DAOS_REBUILD_DELAY))
-		delay = 5;
+		delay = max(5, daos_fail_value_get()); /* the fail value: a longer delay */
 	else if ((opc == MAP_EXCLUDE) || (opc == MAP_REINT) || (opc == MAP_DRAIN)) {
 		/* Delay during queuing rebuild(s) if we may have multiple-rank event or command
 		 * (processed as a sequence of ranks). See ds_rebuild_schedule(), rebuild_ults().
@@ -9443,6 +9584,26 @@ pool_update_handler(crt_rpc_t *rpc, int handler_version)
 				    &out->pto_op.po_hint);
 	if (rc != 0)
 		goto out;
+
+	/*
+	 * Before anything else: a pool which is not enabled for the incremental reintegration
+	 * (ds_pool_prop_incr_enabled; only a pool which is created with it is) and whose
+	 * reintegration mode is incremental is not reintegrated. Without the windows of an
+	 * enabled pool the targets would keep their data, and nothing would remove from them
+	 * what was deleted while they were excluded. With the mode data_sync it is.
+	 */
+	if (opc_get(rpc->cr_opc) == POOL_REINT && !pool_incr_enabled(svc)) {
+		if (!svc->ps_pool->sp_prop_known)
+			D_GOTO(out_svc, rc = -DER_AGAIN);
+		if (svc->ps_pool->sp_reint_mode == DAOS_REINT_MODE_INCREMENTAL) {
+			rc = -DER_NOTSUPPORTED;
+			D_ERROR(DF_UUID ": the pool is not enabled for the incremental "
+					"reintegration (it was not created with it): set its "
+					"reintegration mode to data_sync and reintegrate again\n",
+				DP_UUID(svc->ps_uuid));
+			goto out_svc;
+		}
+	}
 
 	if (opc_get(rpc->cr_opc) == POOL_REINT) {
 		rc = pool_join_pre(rpc->cr_ctx, svc, opc_get(rpc->cr_opc), &list, &prep_list,

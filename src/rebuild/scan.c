@@ -23,6 +23,7 @@
 #include <daos_srv/daos_mgmt_srv.h>
 #include <daos_srv/daos_engine.h>
 #include <daos_srv/rebuild.h>
+#include <daos_srv/obj_migrate_slot.h>
 #include <daos_srv/object.h>
 #include <daos_srv/vos.h>
 #include <daos_srv/dtx_srv.h>
@@ -49,12 +50,6 @@ struct rebuild_send_arg {
 	unsigned int			tgt_id;
 };
 
-struct rebuild_obj_val {
-	daos_epoch_t    eph;
-	daos_epoch_t	punched_eph;
-	uint32_t	shard;
-};
-
 static int
 rebuild_obj_fill_buf(daos_handle_t ih, d_iov_t *key_iov,
 		     d_iov_t *val_iov, void *data)
@@ -64,21 +59,21 @@ rebuild_obj_fill_buf(daos_handle_t ih, d_iov_t *key_iov,
 	daos_epoch_t		*ephs = arg->ephs;
 	daos_epoch_t		*punched_ephs = arg->punched_ephs;
 	daos_unit_oid_t		*oid = key_iov->iov_buf;
-	struct rebuild_obj_val	*obj_val = val_iov->iov_buf;
+	struct obj_migrate_report *obj_val      = val_iov->iov_buf;
 	unsigned int		*shards = arg->shards;
 	int			count = arg->count;
 	int			rc;
 
 	D_ASSERT(count < REBUILD_SEND_LIMIT);
 	oids[count] = *oid;
-	ephs[count] = obj_val->eph;
-	punched_ephs[count] = obj_val->punched_eph;
-	shards[count] = obj_val->shard;
+	ephs[count]         = obj_val->omr_eph;
+	punched_ephs[count] = obj_val->omr_punched_eph;
+	shards[count]       = obj_val->omr_shard;
 	arg->count++;
 
 	D_DEBUG(DB_REBUILD,
 		"send oid/con " DF_UOID "/" DF_UUID " ephs " DF_X64 " shard %d cnt %d tgt_id %d\n",
-		DP_UOID(oids[count]), DP_UUID(arg->cont_uuid), obj_val->eph, shards[count],
+		DP_UOID(oids[count]), DP_UUID(arg->cont_uuid), obj_val->omr_eph, shards[count],
 		arg->count, arg->tgt_id);
 
 	rc = dbtree_iter_delete(ih, NULL);
@@ -129,13 +124,12 @@ rebuild_obj_send_cb(struct tree_cache_root *root, struct rebuild_send_arg *arg)
 	while (1) {
 		enqueue_id = 0;
 		max_delay = 0;
-		rc = ds_object_migrate_send(rpt->rt_pool, rpt->rt_poh_uuid,
-					    rpt->rt_coh_uuid, arg->cont_uuid,
-					    arg->tgt_id, rpt->rt_rebuild_ver,
-					    rpt->rt_rebuild_gen, rpt->rt_stable_epoch,
-					    arg->oids, arg->ephs, arg->punched_ephs, arg->shards,
-					    arg->count, rpt->rt_new_layout_ver, rpt->rt_rebuild_op,
-					    &enqueue_id, &max_delay);
+		rc         = ds_object_migrate_send(
+                    rpt->rt_pool, rpt->rt_poh_uuid, rpt->rt_coh_uuid, arg->cont_uuid, arg->tgt_id,
+                    rpt->rt_rebuild_ver, rpt->rt_rebuild_gen, rpt->rt_stable_epoch, arg->oids,
+                    arg->ephs, arg->punched_ephs, arg->shards, arg->count, rpt->rt_new_layout_ver,
+                    rpt->rt_rebuild_op, rpt->rt_strict ? rpt->rt_leader_term : 0, &enqueue_id,
+                    &max_delay);
 		/* If it does not need retry */
 		if (rc == 0 || (rc != -DER_TIMEDOUT && rc != -DER_GRPVER &&
 		    rc != -DER_OVERLOAD_RETRY && rc != -DER_AGAIN &&
@@ -437,9 +431,11 @@ rebuild_object_insert(struct rebuild_tgt_pool_tracker *rpt, uuid_t co_uuid,
 		      daos_unit_oid_t oid, unsigned int tgt_id, unsigned int shard,
 		      daos_epoch_t epoch, daos_epoch_t punched_epoch)
 {
-	struct rebuild_pool_tls *tls;
-	struct rebuild_obj_val	val;
-	d_iov_t			val_iov;
+	struct rebuild_pool_tls  *tls;
+	struct obj_migrate_report first;
+	struct obj_migrate_report later = {
+	    .omr_eph = epoch, .omr_punched_eph = punched_epoch, .omr_shard = shard};
+	bool                    conflict;
 	int			rc;
 
 	tls = rebuild_pool_tls_lookup(rpt->rt_pool_uuid, rpt->rt_rebuild_ver,
@@ -448,12 +444,9 @@ rebuild_object_insert(struct rebuild_tgt_pool_tracker *rpt, uuid_t co_uuid,
 	D_ASSERT(daos_handle_is_valid(tls->rebuild_tree_hdl));
 
 	tls->rebuild_pool_obj_count++;
-	val.eph = epoch;
-	val.punched_eph = punched_epoch;
-	val.shard = shard;
-	d_iov_set(&val_iov, &val, sizeof(struct rebuild_obj_val));
 	oid.id_shard = shard; /* Convert the OID to rebuilt one */
-	rc = obj_tree_insert(tls->rebuild_tree_hdl, co_uuid, tgt_id, oid, &val_iov);
+	rc = obj_report_insert(tls->rebuild_tree_hdl, co_uuid, tgt_id, oid, &later, &first,
+			       &conflict);
 	if (rc == -DER_EXIST) {
 		/* If there is reintegrate being restarted due to the failure, then
 		 * it might put multiple shards into the same VOS target, because
@@ -462,6 +455,29 @@ rebuild_object_insert(struct rebuild_tgt_pool_tracker *rpt, uuid_t co_uuid,
 		 */
 		D_DEBUG(DB_REBUILD, DF_UUID" found duplicate "DF_UOID" %d\n",
 			DP_UUID(co_uuid), DP_UOID(oid), tgt_id);
+		/*
+		 * The report which is there stays, and this one is not added. If it does
+		 * not ask for the same work, e.g. visible for one and covered by a punch for
+		 * the other, that is not "the same report twice": it is counted, on this
+		 * xstream. The scan does not fail for it. It could only see the
+		 * conflict while the first report is still in this tree; once that one is
+		 * sent, or if the two come from different sources, the target which receives
+		 * them counts it the same way and uses the first as well.
+		 */
+		if (conflict) {
+			/* Counted as before, and the scan does not fail; see DS_RB_INC_CONFLICT. */
+			rpt_incomplete(rpt, DS_RB_INC_CONFLICT);
+			tls->rebuild_pool_report_conflicts++;
+			D_CDEBUG(tls->rebuild_pool_report_conflicts <= 64, DLOG_INFO, DB_REBUILD,
+				 DF_RB ": " DF_UUID "/" DF_UOID " for target %u conflict " DF_U64
+				       ": the first report is epoch " DF_X64 " punch " DF_X64
+				       " shard %u, this one is epoch " DF_X64 " punch " DF_X64
+				       " shard %u, not used\n",
+				 DP_RB_RPT(rpt), DP_UUID(co_uuid), DP_UOID(oid), tgt_id,
+				 tls->rebuild_pool_report_conflicts, first.omr_eph,
+				 first.omr_punched_eph, first.omr_shard, later.omr_eph,
+				 later.omr_punched_eph, later.omr_shard);
+		}
 		rc = 0;
 	} else {
 		if (rc == 0)
@@ -587,6 +603,73 @@ obj_layout_upgrade_in_place(struct pl_map *map, daos_unit_oid_t oid, uint32_t ol
 	return 0;
 }
 
+/*
+ * Delete what a cleanup found stale on this target: the OI entry only (\a ent_only), or
+ * the object up to the reclaim epoch. Not on a target which was prepared for a reintegration
+ * since, and from the check to the end the next preparation waits for it, see
+ * ds_pool_child_rebuild_enter().
+ */
+static int
+obj_reclaim_delete(struct rebuild_tgt_pool_tracker *rpt, vos_iter_param_t *param,
+		   daos_unit_oid_t oid, bool ent_only, daos_epoch_t reclaim_eph, unsigned *acts)
+{
+	struct ds_pool_child *child = ds_pool_child_lookup(rpt->rt_pool_uuid);
+	daos_epoch_range_t    discard_epr;
+	uint32_t              cookie;
+	int                   rc;
+
+	if (child == NULL)
+		return -DER_NONEXIST;
+	rc = ds_pool_child_rebuild_enter(child, 0 /* a cleanup */, rpt->rt_leader_term,
+					 rpt->rt_rebuild_gen, &cookie);
+	if (rc != 0) {
+		DL_ERROR(rc, DF_RB " nothing is deleted on this target", DP_RB_RPT(rpt));
+		goto out;
+	}
+
+	*acts |= VOS_ITER_CB_DELETE;
+	if (ent_only) {
+		rc = vos_obj_delete_ent(param->ip_hdl, oid);
+		goto exit;
+	}
+
+	discard_epr.epr_hi = reclaim_eph;
+	discard_epr.epr_lo = 0;
+	/*
+	 * It's possible this object might still be being
+	 * accessed elsewhere - retry until until it is possible
+	 * to delete
+	 */
+	do {
+		/* Inform the iterator and delete the object */
+		*acts |= VOS_ITER_CB_DELETE;
+		rc = vos_discard(param->ip_hdl, &oid, &discard_epr, NULL, NULL);
+		if (rc != -DER_BUSY && rc != -DER_INPROGRESS)
+			break;
+
+		D_DEBUG(DB_REBUILD, DF_RB " retry by " DF_RC "/" DF_UOID "\n", DP_RB_RPT(rpt),
+			DP_RC(rc), DP_UOID(oid));
+		/* Busy - inform iterator and yield */
+		*acts |= VOS_ITER_CB_YIELD;
+		dss_sleep(0);
+		/*
+		 * It yielded: the cleanup may have been told to stop, or the target may have
+		 * been prepared again meanwhile. Then it is not tried again; it leaves, and
+		 * gives up its place among the requests which a preparation waits for.
+		 */
+		if (rpt->rt_abort || rpt->rt_finishing ||
+		    ds_pool_child_rebuild_old(child, 0, rpt->rt_leader_term, rpt->rt_rebuild_gen)) {
+			rc = -DER_SHUTDOWN;
+			break;
+		}
+	} while (1);
+exit:
+	ds_pool_child_rebuild_exit(child, cookie);
+out:
+	ds_pool_child_put(child);
+	return rc;
+}
+
 static int
 obj_reclaim(struct pl_map *map, uint32_t layout_ver, uint32_t new_layout_ver,
 	    struct daos_obj_md *md, struct rebuild_tgt_pool_tracker *rpt,
@@ -596,7 +679,6 @@ obj_reclaim(struct pl_map *map, uint32_t layout_ver, uint32_t new_layout_ver,
 	uint32_t		mytarget = dss_get_module_info()->dmi_tgt_id;
 	struct pl_obj_layout	*layout = NULL;
 	struct rebuild_pool_tls *tls;
-	daos_epoch_range_t	discard_epr;
 	bool			still_needed;
 	bool                     in_place;
 	int			rc;
@@ -637,9 +719,9 @@ obj_reclaim(struct pl_map *map, uint32_t layout_ver, uint32_t new_layout_ver,
 					if (rc != 0)
 						return rc;
 
-					*acts |= VOS_ITER_CB_DELETE;
 					if (in_place)
-						return vos_obj_delete_ent(param->ip_hdl, oid);
+						return obj_reclaim_delete(rpt, param, oid, true, 0,
+									  acts);
 
 					goto discard;
 				}
@@ -651,9 +733,9 @@ obj_reclaim(struct pl_map *map, uint32_t layout_ver, uint32_t new_layout_ver,
 					if (rc != 0)
 						return rc;
 
-					*acts |= VOS_ITER_CB_DELETE;
 					if (in_place)
-						return vos_obj_delete_ent(param->ip_hdl, oid);
+						return obj_reclaim_delete(rpt, param, oid, true, 0,
+									  acts);
 
 					goto discard;
 				}
@@ -667,27 +749,7 @@ discard:
 		DP_RB_RPT(rpt), DP_UOID(oid), oid.id_layout_ver, new_layout_ver);
 	tls->rebuild_pool_reclaim_obj_count++;
 
-	discard_epr.epr_hi = tls->rebuild_pool_reclaim_eph;
-	discard_epr.epr_lo = 0;
-	/*
-	 * It's possible this object might still be being
-	 * accessed elsewhere - retry until until it is possible
-	 * to delete
-	 */
-	do {
-		/* Inform the iterator and delete the object */
-		*acts |= VOS_ITER_CB_DELETE;
-		rc = vos_discard(param->ip_hdl, &oid, &discard_epr, NULL, NULL);
-		if (rc != -DER_BUSY && rc != -DER_INPROGRESS)
-			break;
-
-		D_DEBUG(DB_REBUILD, DF_RB " retry by " DF_RC "/" DF_UOID "\n", DP_RB_RPT(rpt),
-			DP_RC(rc), DP_UOID(oid));
-		/* Busy - inform iterator and yield */
-		*acts |= VOS_ITER_CB_YIELD;
-		dss_sleep(0);
-	} while (1);
-
+	rc = obj_reclaim_delete(rpt, param, oid, false, tls->rebuild_pool_reclaim_eph, acts);
 	if (rc != 0)
 		DL_ERROR(rc, DF_RB " Failed to delete object " DF_UOID, DP_RB_RPT(rpt),
 			 DP_UOID(oid));
@@ -710,9 +772,20 @@ static void
 rebuild_obj_record_failure(struct rebuild_tgt_pool_tracker *rpt, int rc)
 {
 	struct rebuild_pool_tls *tls;
+	int32_t                  none = 0;
 
-	if (rc == 0 || rc == -DER_SHUTDOWN)
+	if (rc == 0)
 		return;
+	if (rc == -DER_SHUTDOWN) {
+		/* The object was not handed over, and it is not an error of the rebuild. */
+		rpt_incomplete(rpt, DS_RB_INC_STOPPING);
+		return;
+	}
+	/*
+	 * For the rank, whatever the target is: one which is the destination only is not asked
+	 * for the status below, and it may have no state of the migration to report it.
+	 */
+	atomic_compare_exchange_strong(&rpt->rt_local_status, &none, rc);
 
 	/*
 	 * -DER_SHUTDOWN is the normal teardown status of the migrate TLS (mpt_fini), it does not
@@ -735,15 +808,24 @@ rebuild_obj_ult(void *data)
 	struct rebuild_tgt_pool_tracker	*rpt = arg->rpt;
 	int                              rc;
 
-	rc = ds_migrate_object(rpt->rt_pool_uuid, rpt->rt_poh_uuid, rpt->rt_coh_uuid, arg->co_uuid,
-			       rpt->rt_rebuild_ver, rpt->rt_rebuild_gen, rpt->rt_stable_epoch,
-			       rpt->rt_rebuild_op, &arg->oid, &arg->epoch, &arg->punched_epoch,
-			       &arg->shard, 1, arg->tgt_index, rpt->rt_new_layout_ver);
+	while (DAOS_FAIL_CHECK(DAOS_REBUILD_LOCAL_HOLD) && daos_fail_value_get() == 0)
+		dss_sleep(200);
+	if (DAOS_FAIL_CHECK(DAOS_REBUILD_LOCAL_HOLD) && daos_fail_value_get() != 1)
+		rc = daos_fail_value_get() == 2 ? -DER_NOMEM : -DER_SHUTDOWN;
+	else
+		rc = ds_migrate_object(rpt->rt_pool_uuid, rpt->rt_poh_uuid, rpt->rt_coh_uuid,
+				       arg->co_uuid, rpt->rt_rebuild_ver, rpt->rt_rebuild_gen,
+				       rpt->rt_stable_epoch, rpt->rt_rebuild_op, &arg->oid,
+				       &arg->epoch, &arg->punched_epoch, &arg->shard, 1,
+				       arg->tgt_index, rpt->rt_new_layout_ver,
+				       rpt->rt_strict ? rpt->rt_leader_term : 0);
 	if (rc != 0) {
 		DL_ERROR(rc, DF_RB " ds_migrate_object failed", DP_RB_RPT(rpt));
 		rebuild_obj_record_failure(rpt, rc);
 	}
 
+	/* After its result is recorded, and the migration counts what it took over. */
+	atomic_fetch_sub(&rpt->rt_local_pending, 1);
 	rpt_put(rpt);
 	D_FREE(arg);
 }
@@ -770,8 +852,10 @@ rebuild_object_local(struct rebuild_tgt_pool_tracker *rpt, uuid_t co_uuid,
 	arg->tgt_index = tgt_index;
 	arg->shard = shard;
 
+	atomic_fetch_add(&rpt->rt_local_pending, 1);
 	rc = dss_ult_create(rebuild_obj_ult, arg, DSS_XS_VOS, tgt_index, 0, NULL);
 	if (rc) {
+		atomic_fetch_sub(&rpt->rt_local_pending, 1);
 		D_FREE(arg);
 		rpt_put(rpt);
 	}
@@ -867,6 +951,7 @@ rebuild_obj_scan_cb(daos_handle_t ch, vos_iter_entry_t *ent,
 	oc_attr = daos_oclass_attr_find(oid.id_pub, NULL);
 	if (oc_attr == NULL) {
 		D_INFO(DF_RB " skip invalid " DF_UOID "\n", DP_RB_RPT(rpt), DP_UOID(oid));
+		rpt_incomplete(rpt, DS_RB_INC_OCLASS);
 		D_GOTO(out, rc = 0);
 	}
 
@@ -1386,6 +1471,14 @@ reclaim_eph_init(struct rebuild_tgt_pool_tracker *rpt, struct ds_pool_child *chi
 	return 0;
 }
 
+/* For the tests, see DAOS_REBUILD_RECLAIM_HOLD. */
+static bool
+rebuild_reclaim_held(void)
+{
+	return DAOS_FAIL_CHECK(DAOS_REBUILD_RECLAIM_HOLD) ||
+	       (DAOS_FAIL_CHECK(DAOS_REBUILD_DKEY_HANG) && (daos_fail_value_get() & 0x100));
+}
+
 int
 rebuild_scanner(void *data)
 {
@@ -1433,6 +1526,15 @@ rebuild_scanner(void *data)
 
 		D_DEBUG(DB_REBUILD, DF_RB " sleep 2 seconds then retry\n", DP_RB_RPT(rpt));
 		dss_sleep(2 * 1000);
+	}
+	if ((rpt->rt_rebuild_op == RB_OP_RECLAIM || rpt->rt_rebuild_op == RB_OP_FAIL_RECLAIM) &&
+	    DAOS_FAIL_CHECK(DAOS_REBUILD_RECLAIM_HOLD)) {
+		D_INFO(DF_RB " the cleanup is held on this target\n", DP_RB_RPT(rpt));
+		/* Twice: a fail_loc and its value are not changed at once. */
+		do {
+			dss_sleep(1000);
+		} while (rebuild_reclaim_held() || (dss_sleep(1000), rebuild_reclaim_held()));
+		D_INFO(DF_RB " the cleanup goes on on this target\n", DP_RB_RPT(rpt));
 	}
 	D_ASSERT(daos_handle_is_inval(tls->rebuild_tree_hdl));
 	/* Create object tree root */
@@ -1584,11 +1686,48 @@ rebuild_scan_leader(void *data)
 			       DP_RB_RPT(rpt), wait_secs);
 	}
 
+	/*
+	 * The targets of this rank which the rebuild reintegrates or extends were prepared
+	 * for it, each of them, whether an object will be sent to it or not: what is still
+	 * discarding is waited for, a target whose preparation failed or is not known fails
+	 * the scan of the rank, and with it the rebuild.
+	 */
+	if (rpt->rt_rebuild_op == RB_OP_REBUILD) {
+		rc = ds_pool_prep_wait_rank(rpt->rt_pool, rebuild_discard_wait_stop, rpt);
+		if (rc != 0) {
+			DL_ERROR(rc, DF_RB " the targets being reintegrated are not prepared",
+				 DP_RB_RPT(rpt));
+			D_GOTO(out, rc);
+		}
+	}
+
+	/* Nothing is scanned for an execution which its leader did not confirm. */
+	while (!rpt->rt_confirmed) {
+		if (rpt->rt_abort || rpt->rt_finishing || rpt->rt_global_done) {
+			DL_INFO(-DER_SHUTDOWN, DF_RB ": not confirmed by the pool service leader",
+				DP_RB_RPT(rpt));
+			D_GOTO(out, rc = -DER_SHUTDOWN);
+		}
+		dss_sleep(100);
+	}
+
+	/*
+	 * Only then, as the scanners did it before: after the checks above. The cleanup waits
+	 * in the DTX resync and does not look at this tracker meanwhile: an execution which
+	 * was told to stop is not started on it, and does not go on to scan after it.
+	 */
+	if (rpt->rt_abort || rpt->rt_finishing || rpt->rt_global_done)
+		D_GOTO(out, rc = -DER_SHUTDOWN);
 	D_INFO(DF_RB " cleanup orphan DTX before rebuild scanning\n", DP_RB_RPT(rpt));
 	rc = dtx_resync_start(rpt->rt_pool, rpt->rt_pool->sp_dtx_resync_version, RESYNC_FOR_ORPHAN,
 			      true);
 	if (rc != 0)
 		D_GOTO(out, rc);
+	if (rpt->rt_abort || rpt->rt_finishing || rpt->rt_global_done) {
+		DL_INFO(-DER_SHUTDOWN, DF_RB ": stopped during the cleanup of orphan DTXs",
+			DP_RB_RPT(rpt));
+		D_GOTO(out, rc = -DER_SHUTDOWN);
+	}
 
 	D_INFO(DF_RB " scan collective begin\n", DP_RB_RPT(rpt));
 	rc = ds_pool_thread_collective(rpt->rt_pool_uuid, PO_COMP_ST_NEW | PO_COMP_ST_DOWN |
@@ -1619,6 +1758,60 @@ out:
 	rpt_put(rpt);
 }
 
+/*
+ * See rebuild_tgt_scan_handler(): refuse what is of a leader term before the highest one
+ * this engine was sent a strict scan or a notice to stop of, and what is of that term and
+ * not after the highest generation, and remember the term and the generation of this one.
+ *
+ * What is remembered is of the ds_pool, and gone when the engine or the pool is started
+ * again: a scan which is as old as can be passes then, and creates its execution again.
+ * Until the pool service leader confirmed an execution of this ds_pool, such an execution
+ * lets no migration request in and scans nothing (rt_confirmed): it reports, and the leader
+ * answers a report of an execution it runs with a success, which confirms it, and one of an
+ * execution it does not run with -DER_STALE, upon which it stops (rebuild_iv_ent_update(),
+ * rebuild_tgt_status_check_ult()). No answer, or another error, confirms nothing.
+ */
+static int
+rebuild_scan_term_check(struct ds_pool *pool, struct rebuild_scan_in *rsi)
+{
+	if (rsi->rsi_leader_term == 0) {
+		D_ERROR(DF_RBF ": refused, no leader term\n", DP_RBF_RSI(rsi));
+		return -DER_INVAL;
+	}
+	if (rsi->rsi_leader_term < pool->sp_rb_term) {
+		D_INFO(DF_RBF ": refused, a leader of term " DF_U64 " was heard of before\n",
+		       DP_RBF_RSI(rsi), pool->sp_rb_term);
+		return -DER_STALE;
+	}
+	if (rsi->rsi_leader_term > pool->sp_rb_term) {
+		pool->sp_rb_term = rsi->rsi_leader_term;
+		pool->sp_rb_gen  = 0;
+	}
+	/*
+	 * Of the term this engine heard of last: the generations of a leader only go up, so
+	 * one which is not above the highest one heard of is an execution which was sent
+	 * before. If it still goes on here the request is a duplicate, handled as one;
+	 * otherwise it is over, or a later one was sent since, and it is not created again.
+	 */
+	if (rsi->rsi_rebuild_gen <= pool->sp_rb_gen) {
+		struct rebuild_tgt_pool_tracker *rpt;
+
+		rpt =
+		    rpt_lookup(rsi->rsi_pool_uuid, -1, rsi->rsi_rebuild_ver, rsi->rsi_rebuild_gen);
+		if (rpt != NULL && rpt->rt_leader_term == rsi->rsi_leader_term) {
+			rpt_put(rpt);
+			return 0;
+		}
+		if (rpt != NULL)
+			rpt_put(rpt);
+		D_INFO(DF_RBF ": refused, generation %u of this leader was heard of before\n",
+		       DP_RBF_RSI(rsi), pool->sp_rb_gen);
+		return -DER_STALE;
+	}
+	pool->sp_rb_gen = rsi->rsi_rebuild_gen;
+	return 0;
+}
+
 /* Scan the local target and generate rebuild object list */
 void
 rebuild_tgt_scan_handler(crt_rpc_t *rpc)
@@ -1629,6 +1822,9 @@ rebuild_tgt_scan_handler(crt_rpc_t *rpc)
 	struct rebuild_tgt_pool_tracker	*rpt = NULL;
 	struct ds_pool                  *pool    = NULL;
 	bool                             checker = false;
+	bool                             strict   = false;
+	bool                             prepared = false;
+	bool                             stop     = opc_get(rpc->cr_opc) == REBUILD_OBJECTS_STOP;
 	int				 rc;
 
 	rsi = crt_req_get(rpc);
@@ -1643,14 +1839,104 @@ rebuild_tgt_scan_handler(crt_rpc_t *rpc)
 	}
 	atomic_fetch_add(&pool->sp_rebuilding, 1);
 
+	/*
+	 * A strict execution, or a notice to stop: this engine remembers the highest leader
+	 * term it was sent one of, and what comes from a term before it is refused before
+	 * anything else is looked at. So a scan of a leader before, which arrives after the
+	 * notice of the one after it, starts nothing, and stops nothing either: also when
+	 * no tracker is left of what was stopped, when the same leader was elected again,
+	 * and after the pool children were started again.
+	 *
+	 * A scan which is not strict in a pool this engine knows to be incremental is one
+	 * of a leader which does not know the rule: it is refused as well.
+	 */
+	strict = stop || (rsi->rsi_flags & REBUILD_SCAN_STRICT) != 0;
+	if (stop && DAOS_FAIL_CHECK(DAOS_REBUILD_OPC_UNREG) &&
+	    (daos_fail_value_get() == 1 || daos_fail_value_get() == 3))
+		D_GOTO(out_put, rc = daos_fail_value_get() == 1 ? -DER_UNREG : -DER_HG);
+	if (!strict) {
+		/*
+		 * Before a tracker is looked at or anything is started. Whether the rules of
+		 * an incremental pool apply must be known: an engine which was not told yet
+		 * asks, and if it still does not know, the leader tries again later.
+		 */
+		if (DAOS_FAIL_CHECK(DAOS_POOL_PROP_FORGET)) {
+			D_INFO(DF_RBF ": this engine forgets the properties of the pool\n",
+			       DP_RBF_RSI(rsi));
+			pool->sp_prop_known   = 0;
+			pool->sp_incr_enabled = DS_POOL_ENABLED_UNKNOWN;
+			pool->sp_prop_term    = 0;
+			pool->sp_prop_seq     = 0;
+		}
+		if (ds_pool_incr_state(pool) == DS_POOL_INCR_UNKNOWN) {
+			rc = ds_pool_iv_prop_refresh(pool);
+			if (ds_pool_incr_state(pool) == DS_POOL_INCR_UNKNOWN) {
+				DL_INFO(rc,
+					DF_RBF ": a scan which is not strict, and this engine "
+					       "does not know yet whether the pool is "
+					       "incremental: to be tried again",
+					DP_RBF_RSI(rsi));
+				D_GOTO(out_put, rc = -DER_BUSY);
+			}
+			D_INFO(DF_RBF ": this engine got the properties of the pool for a scan "
+				      "which is not strict\n",
+			       DP_RBF_RSI(rsi));
+		}
+		if (ds_pool_incr_state(pool) == DS_POOL_INCR_YES) {
+			D_ERROR(DF_RBF ": not a strict scan, in a pool whose reintegration is "
+				       "incremental\n",
+				DP_RBF_RSI(rsi));
+			D_GOTO(out_put, rc = -DER_NOTSUPPORTED);
+		}
+	}
+	if (strict) {
+		rc = rebuild_scan_term_check(pool, rsi);
+		if (rc != 0)
+			D_GOTO(out_put, rc);
+	}
+
+	/*
+	 * Only the notice to stop, of a leader which gives up a reintegration it did not
+	 * start: what this engine still does for a leader term before it, on that version,
+	 * stops. Nothing is started, also not on an engine which has nothing to stop.
+	 */
+	if (stop) {
+		uint64_t term;
+
+again:
+		d_list_for_each_entry(rpt, &rebuild_gst.rg_tgt_tracker_list, rt_list) {
+			if (uuid_compare(rpt->rt_pool_uuid, rsi->rsi_pool_uuid) != 0 ||
+			    rpt->rt_rebuild_ver != rsi->rsi_rebuild_ver ||
+			    rpt->rt_leader_term >= rsi->rsi_leader_term || rpt->rt_abort)
+				continue;
+			D_INFO(DF_RBF " is told to stop by " DF_RBF "\n", DP_RBF_RPT(rpt),
+			       DP_RBF_RSI(rsi));
+			rpt->rt_abort = 1;
+			if (rpt->rt_leader_rank != rsi->rsi_master_rank) {
+				/*
+				 * It waits for the task of the leader before, on this engine:
+				 * the tracker may be gone when it returns, and the list
+				 * is walked again.
+				 */
+				term = rpt->rt_leader_term;
+				rebuild_leader_abort(rsi->rsi_pool_uuid, rsi->rsi_rebuild_ver, -1,
+						     term);
+				goto again;
+			}
+		}
+		rpt = NULL;
+		D_GOTO(out_put, rc = 0);
+	}
+
 	/* If PS leader has been changed, and rebuild version is also increased
 	 * due to adding new failure targets for rebuild, let's abort previous
 	 * rebuild.
 	 */
+older:
 	d_list_for_each_entry(rpt, &rebuild_gst.rg_tgt_tracker_list, rt_list) {
 		if (uuid_compare(rpt->rt_pool_uuid, rsi->rsi_pool_uuid) == 0 &&
 		    rpt->rt_rebuild_ver < rsi->rsi_rebuild_ver &&
-		    rpt->rt_rebuild_op == rsi->rsi_rebuild_op) {
+		    rpt->rt_rebuild_op == rsi->rsi_rebuild_op && !rpt->rt_abort) {
 			D_INFO("existing " DF_RB " < incoming " DF_RB "\n", DP_RB_RPT(rpt),
 			       DP_RB_RSI(rsi));
 			rpt->rt_abort = 1;
@@ -1659,16 +1945,23 @@ rebuild_tgt_scan_handler(crt_rpc_t *rpc)
 					"leader change existing " DF_RBF " incoming " DF_RBF "\n",
 					DP_RBF_RPT(rpt), DP_RBF_RSI(rsi));
 				/* If this is the old leader, then also stop the rebuild
-				 * tracking ULT.
+				 * tracking ULT. It may wait: the tracker can be gone when
+				 * it returns, and the list is walked again.
 				 */
 				rebuild_leader_abort(rsi->rsi_pool_uuid, rsi->rsi_rebuild_ver, -1,
 						     rpt->rt_leader_term);
+				goto older;
 			}
 		}
 	}
 
-	/* check if the rebuild with different leader is already started */
-	rpt = rpt_lookup(rsi->rsi_pool_uuid, -1, rsi->rsi_rebuild_ver, -1 /* gen */);
+	/*
+	 * check if the rebuild with different leader is already started. The execution of
+	 * this very scan first: one of a leader before it may still be there, see below.
+	 */
+	rpt = rpt_lookup(rsi->rsi_pool_uuid, -1, rsi->rsi_rebuild_ver, rsi->rsi_rebuild_gen);
+	if (rpt == NULL)
+		rpt = rpt_lookup(rsi->rsi_pool_uuid, -1, rsi->rsi_rebuild_ver, -1 /* gen */);
 	if (rpt != NULL && rpt->rt_rebuild_op == rsi->rsi_rebuild_op) {
 		if (rpt->rt_global_done) {
 			D_WARN("previous not cleaned up yet " DF_RBF "\n", DP_RBF_RPT(rpt));
@@ -1707,6 +2000,24 @@ rebuild_tgt_scan_handler(crt_rpc_t *rpc)
 		if (rsi->rsi_leader_term <= rpt->rt_leader_term)
 			D_GOTO(out_put, rc = 0);
 
+		/*
+		 * A leader of a later term. In a pool whose reintegration is incremental
+		 * what this engine does for the leader before is not taken over under the
+		 * name of the new one: it is told to stop, and this scan starts an execution
+		 * of its own, which has another generation, see rebuild_leader_start().
+		 */
+		if (strict || rpt->rt_strict) {
+			D_INFO(DF_RBF " stops, a new execution for " DF_RBF "\n", DP_RBF_RPT(rpt),
+			       DP_RBF_RSI(rsi));
+			rpt->rt_abort = 1;
+			if (rpt->rt_leader_rank != rsi->rsi_master_rank)
+				rebuild_leader_abort(rsi->rsi_pool_uuid, rsi->rsi_rebuild_ver, -1,
+						     rpt->rt_leader_term);
+			rpt_put(rpt);
+			rpt = NULL;
+			goto tls_lookup;
+		}
+
 		if (rpt->rt_leader_rank != rsi->rsi_master_rank) {
 			D_DEBUG(DB_REBUILD, "new leader existing " DF_RBF "-> req " DF_RBF "\n",
 				DP_RBF_RPT(rpt), DP_RBF_RSI(rsi));
@@ -1740,9 +2051,35 @@ tls_lookup:
 	if (daos_fail_check(DAOS_REBUILD_TGT_START_FAIL))
 		D_GOTO(out_delete, rc = -DER_INVAL);
 
-	rc = rebuild_tgt_prepare(pool, rsi, &rpt);
+	rc = rebuild_tgt_prepare(pool, rsi, strict, &rpt);
 	if (rc)
 		D_GOTO(out_delete, rc);
+	prepared = true;
+	/*
+	 * It yielded: a notice of a later term may have come meanwhile, or the tracker was
+	 * told to stop. Only now can a request of the execution be let in, and from here to
+	 * the ULTs which work for it nothing yields.
+	 */
+	if (strict &&
+	    (rsi->rsi_leader_term < pool->sp_rb_term || DAOS_FAIL_CHECK(DAOS_REBUILD_PREP_STALE))) {
+		D_INFO(DF_RBF ": a leader of term " DF_U64 " was heard of meanwhile\n",
+		       DP_RBF_RSI(rsi), pool->sp_rb_term);
+		D_GOTO(out_delete, rc = -DER_STALE);
+	}
+	/* Or a later execution of the same leader: this one is superseded, not a duplicate. */
+	if (strict && rsi->rsi_leader_term == pool->sp_rb_term &&
+	    rsi->rsi_rebuild_gen < pool->sp_rb_gen) {
+		D_INFO(DF_RBF ": generation %u of this leader was heard of meanwhile\n",
+		       DP_RBF_RSI(rsi), pool->sp_rb_gen);
+		D_GOTO(out_delete, rc = -DER_STALE);
+	}
+	/* A strict tracker applies for its execution, see rebuild_tgt_status_check_ult(). */
+	rpt->rt_confirmed = !strict;
+	if (rpt->rt_abort) {
+		D_INFO(DF_RBF ": told to stop while it was prepared\n", DP_RBF_RSI(rsi));
+		D_GOTO(out_delete, rc = -DER_SHUTDOWN);
+	}
+	rpt->rt_ready = true;
 
 	rpt_get(rpt);
 	rc = dss_ult_create(rebuild_tgt_status_check_ult, rpt, DSS_XS_SELF,
@@ -1762,8 +2099,16 @@ tls_lookup:
 	}
 
 out_delete:
-	if (rpt && !checker)
+	if (rpt && !checker) {
+		/*
+		 * Not started: nothing of it is left. The same generation is not created
+		 * again, it was heard of: its leader sends a new one.
+		 */
+		rpt->rt_ready = false;
+		if (prepared)
+			rebuild_tgt_prepare_undo(rpt);
 		rpt_delete(rpt);
+	}
 out_put:
 	if (rpt)
 		rpt_put(rpt);

@@ -30,10 +30,19 @@
 /* LIST of internal RPCS in form of:
  * OPCODE, flags, FMT, handler, corpc_hdlr,
  */
-#define REBUILD_PROTO_SRV_RPC_LIST					\
-	X(REBUILD_OBJECTS_SCAN,						\
-		0, &CQF_rebuild_scan,					\
-		rebuild_tgt_scan_handler, &rebuild_tgt_scan_co_ops)
+/*
+ * REBUILD_OBJECTS_STOP is only a notice to stop, with the input of a scan: an engine which
+ * still works for a leader term before rsi_leader_term on rsi_rebuild_ver of the pool stops
+ * that, and nothing is started. The opcode is appended to the list of the protocol version
+ * as it is, without a new version: an engine which does not know it answers that it is not
+ * registered, which the sender takes for "not stopped"; as a flag of the scan such an engine
+ * would have started a scan. To be folded into the next version of the protocol.
+ */
+#define REBUILD_PROTO_SRV_RPC_LIST                                                                 \
+	X(REBUILD_OBJECTS_SCAN, 0, &CQF_rebuild_scan, rebuild_tgt_scan_handler,                    \
+	  &rebuild_tgt_scan_co_ops),                                                               \
+	    X(REBUILD_OBJECTS_STOP, 0, &CQF_rebuild_scan, rebuild_tgt_scan_handler,                \
+	      &rebuild_tgt_scan_co_ops)
 
 /* Define for RPC enum population below */
 #define X(a, b, c, d, e) a
@@ -59,7 +68,17 @@ extern struct crt_proto_format rebuild_proto_fmt;
 	((uint32_t)		(rsi_rebuild_gen)	CRT_VAR) \
 	((uint32_t)		(rsi_layout_ver)	CRT_VAR) \
 	((uint32_t)		(rsi_phase)		CRT_VAR) \
-	((uint64_t)		(rsi_padding)		CRT_VAR)
+	/* REBUILD_SCAN_*; it was a padding: an engine which does not know them scans */ \
+	((uint64_t)		(rsi_flags)		CRT_VAR)
+
+/*
+ * The execution is one of its own: only requests which carry its version, generation and
+ * leader term are let in, and no later leader takes its tracker over. Decided by the leader
+ * which sends the scan, for the whole execution; an engine does not decide it from what it
+ * knows of the pool, which may not have reached it yet.
+ */
+#define REBUILD_SCAN_STRICT    (1ULL << 1)
+
 
 #define DAOS_OSEQ_REBUILD_SCAN	/* output fields */		 \
 	((uint64_t)		(rso_stable_epoch)	CRT_VAR) \

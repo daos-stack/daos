@@ -39,6 +39,7 @@
  * OPCODE, flags, FMT, handler, corpc_hdlr and name
  */
 
+/* clang-format off */
 #define OBJ_PROTO_CLI_RPC_LIST(ver)					\
 	X(DAOS_OBJ_RPC_UPDATE,						\
 		0, ver == 9 ? &CQF_obj_rw : &CQF_obj_rw_v10,		\
@@ -107,7 +108,11 @@
 		NULL, "obj_coll_punch")					\
 	X(DAOS_OBJ_RPC_COLL_QUERY,					\
 		0, &CQF_obj_coll_query, ds_obj_coll_query_handler,	\
-		NULL, "obj_coll_query")
+		NULL, "obj_coll_query")					\
+	X(DAOS_OBJ_RPC_MIGRATE_TERM,					\
+		0, &CQF_obj_migrate_term,				\
+		ds_obj_migrate_handler, NULL, "migrate_term")
+/* clang-format on */
 
 /* Define for RPC enum population below */
 #define X(a, b, c, d, e, f) a,
@@ -423,6 +428,26 @@ CRT_RPC_DECLARE(obj_sync_v10, DAOS_ISEQ_OBJ_SYNC_V10, DAOS_OSEQ_OBJ_SYNC_V10)
 	((struct daos_req_comm_out) (om_comm_out)	CRT_VAR)
 
 CRT_RPC_DECLARE(obj_migrate, DAOS_ISEQ_OBJ_MIGRATE, DAOS_OSEQ_OBJ_MIGRATE)
+
+/*
+ * DAOS_OBJ_RPC_MIGRATE_TERM: a migration request of an execution of its own, see
+ * REBUILD_SCAN_STRICT. The same as DAOS_OBJ_RPC_MIGRATE, the fields of which it begins
+ * with, and om_term: the term of the pool service leader which sent the scan the request is
+ * of, never 0.
+ *
+ * The opcode is appended to the list of the protocol versions as they are, without a new
+ * version: an engine which does not know it answers that it is not registered, and the
+ * rebuild fails, which is what is wanted of it; a new version would only add that clients of
+ * the version before are not served anymore. To be folded into the next version of the
+ * protocol.
+ */
+/* clang-format off */
+#define DAOS_ISEQ_OBJ_MIGRATE_TERM	/* input fields */		\
+	DAOS_ISEQ_OBJ_MIGRATE						\
+	((uint64_t)		(om_term)		CRT_VAR)
+/* clang-format on */
+
+CRT_RPC_DECLARE(obj_migrate_term, DAOS_ISEQ_OBJ_MIGRATE_TERM, DAOS_OSEQ_OBJ_MIGRATE)
 
 /* clang-format off */
 #define DAOS_ISEQ_OBJ_EC_AGG	/* input fields */			\

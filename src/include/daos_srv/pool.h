@@ -128,10 +128,25 @@ struct ds_pool {
 	/* The generation of the properties this engine has, see struct pool_iv_prop. */
 	uint32_t                 sp_prop_seq;
 	uint64_t                 sp_prop_term;
+	/*
+	 * The highest leader term of which a strict scan, or a notice to stop, of this pool
+	 * reached this engine, and the highest rebuild generation of that term: a scan of a
+	 * term before it is refused, see rebuild_tgt_scan_handler(). Written on the system
+	 * xstream; they only grow, and are gone with the pool object.
+	 */
+	uint64_t                 sp_rb_term;
+	uint32_t                 sp_rb_gen;
 	/* pool_uuid + map version + leader term + rebuild generation define a
 	 * rebuild job.
 	 */
 	uint32_t                 sp_rebuild_gen;
+	/* counts the strict executions, see rebuild_strict_gen_next() */
+	uint32_t                 sp_rebuild_strict_gen;
+	/*
+	 * The schedule generation of the rebuild tasks of the pool on this engine: it begins
+	 * each time the engine becomes the pool service leader, ds_rebuild_leader_begin().
+	 */
+	uint64_t                 sp_rebuild_sched_gen;
 	ATOMIC int               sp_discarding;
 	ATOMIC int               sp_rebuilding;
 	/* someone has already messaged this pool to for rebuild object/key enumeration */
@@ -454,6 +469,48 @@ int
      ds_pool_rebuild_finish(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
 			    struct pool_target_id_list *tgts, uint32_t *reclaim_ver);
 
+/** The batch of targets which is being reintegrated, see ds_pool_reint_batch_claim(). */
+struct ds_pool_reint_batch {
+	/** targets of it kept their data: an incremental batch */
+	bool rb_incr;
+	/**
+	 * this leader term committed all its rounds by its last reintegration, and nothing
+	 * claimed it yet, see ds_pool_reint_batch_claim()
+	 */
+	bool rb_fresh;
+	/** its reintegration was given up: it is neither dispatched again nor completed */
+	bool rb_closed;
+};
+
+int
+ds_pool_reint_batch_claim(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
+			  struct ds_pool_reint_batch *batch);
+int
+ds_pool_reint_batch_close(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver);
+
+/**
+ * A chain of rebuild tasks: one dispatch of a rebuild or of an upgrade, its cleanups and
+ * their retries. The pool service records the chain which is not over, see
+ * ds_pool_rebuild_chain_begin(). pc_seq is 0 for "none": the pool does not keep the marker.
+ */
+struct ds_pool_rebuild_chain {
+	uint64_t pc_term;
+	uint64_t pc_seq;
+};
+
+int
+ds_pool_rebuild_chain_begin(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_op,
+			    uint32_t rebuild_ver, struct ds_pool_rebuild_chain *chain,
+			    bool *distrusted);
+int
+ds_pool_rebuild_chain_current(uuid_t pool_uuid, uint64_t term,
+			      const struct ds_pool_rebuild_chain *chain, bool *current);
+int
+ds_pool_rebuild_chain_end(uuid_t pool_uuid, uint64_t term,
+			  const struct ds_pool_rebuild_chain *chain);
+int
+     ds_pool_rebuild_chain_debt(uuid_t pool_uuid, uint64_t term,
+				const struct ds_pool_rebuild_chain *chain);
 int ds_pool_tgt_map_update(struct ds_pool *pool, struct pool_buf *buf,
 			   unsigned int map_version);
 

@@ -1068,6 +1068,11 @@ updates pool map to include rank. While with `incremental`, reintegration will n
 data but will trigger rebuild to sync data only beyond global stable epoch, the reintegration is
 incremental as old data below global stable epoch need not to be migrated.
 
+Only a pool which is enabled for the incremental reintegration is reintegrated in the mode
+`incremental`. A pool which is not enabled can have the property set to `incremental`, but a
+reintegration of it is then refused (`DER_NOTSUPPORTED`) and its ranks stay excluded: set the
+property to `data_sync` and reintegrate again.
+
 NB: with `no_data_sync` enabled, containers will be turned to read-only, daos won't trigger
 rebuild to restore the pool data redundancy on the surviving storage engines if there are
 dead rank events.

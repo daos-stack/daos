@@ -260,7 +260,7 @@ The pool's **reintegration mode** property (`DAOS_PROP_PO_REINT_MODE`, values de
 | **On target exclusion** | Normal rebuild runs: data migrated from surviving replicas/shards to replacement targets | Target immediately marked DOWNOUT — **no rebuild scheduled** (`srv_pool.c:7898–7908`) | Normal rebuild runs (same as DATA_SYNC) |
 | **Client I/O during degraded state** | Reads and writes available (degraded mode) | **Writes blocked** (`-DER_NO_PERM` via `srv_obj.c:2151`); reads available | Reads and writes available (degraded mode) |
 | **Reintegration step 1: data discard?** | Yes — `pool_discard()` wipes the returning target's stale data. The leader validates/filters the target list against the authoritative pool map before sending `POOL_TGT_DISCARD` RPCs: only targets in `PO_COMP_ST_DOWN` or `PO_COMP_ST_DOWNOUT` are included (PR #18643). | No discard (target was never rebuilt, so nothing to discard) | No discard — returning target retains pre-exclusion data; `pool_recov_cont()` performs container-level recovery |
-| **Reintegration step 2: data movement?** | Full rebuild: all object shards rebuilt from surviving sources | No migration — target rejoins map empty, pool at **reduced redundancy** | Delta migration only: uses `global_stable_epoch` (`srv_obj_migrate.c:3455–3472`) to identify data written after exclusion; `reint_post_process_ult` discards stale objects not present in the migrated tree |
+| **Reintegration step 2: data movement?** | Full rebuild: all object shards rebuilt from surviving sources | No migration — target rejoins map empty, pool at **reduced redundancy** | Delta migration only: uses `global_stable_epoch` (`srv_obj_migrate.c:3455–3472`) to identify data written after exclusion. Only for a pool which is enabled for the incremental reintegration; a pool which is not enabled is refused a reintegration in this mode (`-DER_NOTSUPPORTED`) |
 | **Pool property constant** | `DAOS_REINT_MODE_DATA_SYNC` (0) | `DAOS_REINT_MODE_NO_DATA_SYNC` (1) | `DAOS_REINT_MODE_INCREMENTAL` (2) |
 
 #### Per-Mode Details
@@ -276,9 +276,9 @@ Designed for pools that only serve reads after initial population. On exclusion,
 On reintegration, the operation is map-only: no discard, no data migration. The target rejoins with whatever data it had (which may be stale), and the pool remains at reduced redundancy.
 
 **INCREMENTAL:**
-On exclusion, a normal rebuild runs (identical to DATA_SYNC). The key difference is at reintegration: instead of discarding and fully rebuilding, the system performs delta-only migration. The returning target retains its pre-exclusion data. Container recovery (`pool_recov_cont()`) re-establishes container metadata, then only data written *after* the exclusion (determined by `global_stable_epoch`) is migrated to the returning target. A post-processing step (`reint_post_process_ult`) removes stale objects on the returning target that are no longer part of the current placement.
+On exclusion, a normal rebuild runs (identical to DATA_SYNC). The key difference is at reintegration: instead of discarding and fully rebuilding, the system performs delta-only migration. The returning target retains its pre-exclusion data. Container recovery (`pool_recov_cont()`) re-establishes container metadata, then only data written *after* the exclusion (determined by `global_stable_epoch`) is migrated to the returning target. There is no post-processing step anymore: `reint_post_process_ult`, which removed from the returning target the objects no source reported, also removed what was created during the reintegration, and is gone. A pool which is not enabled for the incremental reintegration (the record `ds_pool_prop_incr_enabled`, which only a pool created with it has) is therefore not reintegrated in this mode: the request is refused with `-DER_NOTSUPPORTED` (`pool_update_handler()`), and a rebuild task which would still reintegrate in such a pool fails and its targets are reverted (`rebuild_leader_start()`). With the mode set to DATA_SYNC the pool is reintegrated as usual.
 
-> **Reviewer TODO:** Incremental reintegration code paths (`sp_incr_reint`, `mpt_reintegrating`, `reint_post_process_ult`) are less exercised than the DATA_SYNC path. Careful review and additional testing of epoch-boundary edge cases is recommended.
+> **Reviewer TODO:** Incremental reintegration code paths (`sp_incr_reint`, `mpt_reintegrating`) are less exercised than the DATA_SYNC path. Careful review and additional testing of epoch-boundary edge cases is recommended.
 
 #### DELAY_REBUILD Independence
 
@@ -823,7 +823,7 @@ Success, revert, and retry outcomes are summarized below:
 
 | Condition | Immediate action | Pool map effect | Resulting status state |
 |-----------|------------------|-----------------|------------------------|
-| `RB_OP_REBUILD`/`RB_OP_UPGRADE` succeeds | Schedule `RB_OP_RECLAIM` (for `RB_OP_REBUILD`, after `ds_pool_rebuild_finish()` succeeded) | Targets advanced (DOWN→DOWNOUT, UP→UPIN, etc.); none for `RB_OP_UPGRADE` | `DRS_IN_PROGRESS` while reclaim runs; `DRS_COMPLETED` after reclaim completes |
+| `RB_OP_REBUILD`/`RB_OP_UPGRADE` succeeds | Schedule `RB_OP_RECLAIM` (for `RB_OP_REBUILD`, after `ds_pool_rebuild_finish()` succeeded) | Targets advanced (DOWN→DOWNOUT, UP→UPIN, etc.); none for `RB_OP_UPGRADE` | `DRS_IN_PROGRESS` while reclaim runs; `DRS_COMPLETED` after reclaim completes. `DRS_COMPLETED` at once if there is no reclaim to queue (the task is of a schedule generation before the pool service leader of now); `DRS_IN_PROGRESS` is left, and the error logged, if the reclaim could not be queued because of an error (`rebuild_done_state()`) |
 | Rebuild fails before scan init (`rgt_init_scan == 0`) | `retry_rebuild_task()` | Revert for drain/reint/extend; no change for exclude | Typically remains `DRS_IN_PROGRESS` through retry chain |
 | Rebuild fails after scan init (`rgt_init_scan == 1`) | Schedule `RB_OP_FAIL_RECLAIM` | Revert for drain/reint/extend; no change for exclude | `DRS_IN_PROGRESS` while fail-reclaim runs |
 | Fail-reclaim completes with retry op (exclude) | Reschedule rebuild — effective retry | No change (targets still DOWN) | `DRS_IN_PROGRESS`; error status overwritten on completion |
@@ -1223,7 +1223,6 @@ migration work. Both share a two-level nested structure:
 | **Create** | `migrate_try_create_object_tree()` | VOS-XS of incoming RPC | Created together with `mpt_root_hdl`. |
 | **Insert** | `migrate_object()` → `obj_tree_insert()` | `migrate_ult` on owning VOS-XS | Immediately after spawning `migrate_obj_ult`. This is the **only** insertion point — an OID moves here as it leaves `mpt_root_hdl`. |
 | **Lookup (dedup)** | `migrate_try_obj_insert()` → `obj_tree_lookup()` | VOS-XS of incoming RPC | If an OID is not found in `mpt_root_hdl`, the migrated tree is checked. If found, the OID is a duplicate and is silently dropped. |
-| **Lookup (reint)** | `reint_post_process_ult()` → `obj_tree_lookup_uoid()` | `reint_post_process_ult` on owning VOS-XS | During incremental reintegration post-processing: if a local VOS object is NOT found in this tree, it was not migrated and is stale → `vos_obj_delete()`. |
 | **Destroy** | `migrate_pool_tls_destroy()` → `obj_tree_destroy()` | `migrate_fini_one_ult` on owning VOS-XS | Bulk destruction. No individual item removals occur — the tree accumulates all migrated OIDs for the duration of the rebuild. |
 
 **Threading invariant:** All operations on both trees run on the same owning VOS-XS.

@@ -23,6 +23,7 @@
 #include <daos_srv/dtx_srv.h>
 #include <daos_srv/srv_csum.h>
 #include <daos_srv/rebuild.h>
+#include <daos_srv/obj_migrate_slot.h>
 #include <daos_srv/object.h>
 #include "obj_rpc.h"
 #include "srv_internal.h"
@@ -77,6 +78,13 @@ static inline bool
 migrate_cont_gone(int rc)
 {
 	return rc == -DER_CONT_NONEXIST || rc == -DER_CONT_DESTROYING;
+}
+
+/* An error is turned into success, or something is skipped: see enum ds_rebuild_incomplete. */
+static void
+migrate_incomplete(struct migrate_pool_tls *tls, uint32_t why)
+{
+	ds_rebuild_incomplete(tls->mpt_pool_uuid, tls->mpt_version, tls->mpt_generation, why);
 }
 
 struct migr_res_manager;
@@ -198,6 +206,8 @@ struct migrate_one {
 	daos_epoch_t             mo_epoch;
 	/* mo_iods were enumerated from a parity shard, see migrate_parity_epoch() */
 	uint32_t                  mo_from_parity : 1;
+	/* test only, a punch of this batch was replayed, see migrate_wr_epoch_check() */
+	uint32_t                  mo_punch_done  : 1;
 
 	/* Epochs per recx in mo_iods, used for parity extent rebuild. */
 	daos_epoch_t           **mo_iods_update_ephs;
@@ -320,205 +330,6 @@ migrate_obj_put(struct iter_obj_arg *arg)
 		}
 		obj_iter_arg_free(arg);
 	}
-}
-
-static int
-obj_tree_destory_cb(daos_handle_t ih, d_iov_t *key_iov,
-		    d_iov_t *val_iov, void *data)
-{
-	struct tree_cache_root *root = val_iov->iov_buf;
-	int			rc;
-
-	rc = dbtree_destroy(root->tcr_root_hdl, NULL);
-	if (rc)
-		D_ERROR("dbtree_destroy, cont "DF_UUID" failed: "DF_RC"\n",
-			DP_UUID(*(uuid_t *)key_iov->iov_buf), DP_RC(rc));
-	return rc;
-}
-
-int
-obj_tree_destroy(daos_handle_t btr_hdl)
-{
-	int	rc;
-
-	rc = dbtree_iterate(btr_hdl, DAOS_INTENT_PUNCH, false,
-			    obj_tree_destory_cb, NULL);
-	if (rc) {
-		D_ERROR("dbtree iterate failed: "DF_RC"\n", DP_RC(rc));
-		goto out;
-	}
-
-	rc = dbtree_destroy(btr_hdl, NULL);
-
-out:
-	return rc;
-}
-
-static int
-obj_tree_create(daos_handle_t toh, void *key, size_t key_size,
-		uint32_t class, uint64_t feats, struct tree_cache_root **rootp)
-{
-	d_iov_t			key_iov;
-	d_iov_t			val_iov;
-	struct umem_attr	uma;
-	struct tree_cache_root	root = { 0 };
-	struct tree_cache_root	*tmp_root;
-	int			rc, rc2;
-
-	d_iov_set(&key_iov, key, key_size);
-	d_iov_set(&val_iov, &root, sizeof(root));
-	rc = dbtree_update(toh, &key_iov, &val_iov);
-	if (rc)
-		return rc;
-
-	d_iov_set(&val_iov, NULL, 0);
-	rc = dbtree_lookup(toh, &key_iov, &val_iov);
-	if (rc)
-		D_GOTO(out, rc);
-
-	tmp_root = val_iov.iov_buf;
-
-	memset(&uma, 0, sizeof(uma));
-	uma.uma_id = UMEM_CLASS_VMEM;
-	rc = dbtree_create_inplace(class, feats, 32, &uma, &tmp_root->tcr_btr_root,
-				   &tmp_root->tcr_root_hdl);
-	if (rc) {
-		D_ERROR("failed to create rebuild tree: "DF_RC"\n", DP_RC(rc));
-		D_GOTO(out, rc);
-	}
-
-	*rootp = tmp_root;
-out:
-	if (rc < 0) {
-		rc2 = dbtree_delete(toh, BTR_PROBE_EQ, &key_iov, NULL);
-		if (rc2)
-			D_WARN("failed to delete "DF_KEY": "DF_RC"\n",
-			       DP_KEY(&key_iov), DP_RC(rc2));
-	}
-	return rc;
-}
-
-int
-obj_tree_lookup(daos_handle_t toh, uuid_t co_uuid, daos_unit_oid_t oid,
-		d_iov_t *val_iov)
-{
-	struct tree_cache_root	*cont_root = NULL;
-	d_iov_t			key_iov;
-	d_iov_t			tmp_iov;
-	int			rc;
-
-	/* locate the container first */
-	d_iov_set(&key_iov, co_uuid, sizeof(uuid_t));
-	d_iov_set(&tmp_iov, NULL, 0);
-	rc = dbtree_lookup(toh, &key_iov, &tmp_iov);
-	if (rc < 0) {
-		if (rc != -DER_NONEXIST)
-			D_ERROR("lookup cont "DF_UUID" failed, "DF_RC"\n",
-				DP_UUID(co_uuid), DP_RC(rc));
-		else
-			D_DEBUG(DB_TRACE, "Container "DF_UUID" not exist\n",
-				DP_UUID(co_uuid));
-		return rc;
-	}
-
-	cont_root = tmp_iov.iov_buf;
-	/* Then try to lookup the object under the container */
-	d_iov_set(&key_iov, &oid, sizeof(oid));
-	rc = dbtree_lookup(cont_root->tcr_root_hdl, &key_iov, val_iov);
-	if (rc < 0) {
-		if (rc != -DER_NONEXIST)
-			D_ERROR(DF_UUID"/"DF_UOID" "DF_RC"\n",
-				DP_UUID(co_uuid), DP_UOID(oid), DP_RC(rc));
-		else
-			D_DEBUG(DB_TRACE, DF_UUID"/"DF_UOID " not exist\n",
-				DP_UUID(co_uuid), DP_UOID(oid));
-	}
-
-	return rc;
-}
-
-int
-obj_tree_insert(daos_handle_t toh, uuid_t co_uuid, uint64_t tgt_id, daos_unit_oid_t oid,
-		d_iov_t *val_iov)
-{
-	struct tree_cache_root	*cont_root = NULL;
-	d_iov_t			key_iov;
-	d_iov_t			tmp_iov;
-	int			rc;
-
-	/* locate the container first */
-	d_iov_set(&key_iov, co_uuid, sizeof(uuid_t));
-	d_iov_set(&tmp_iov, NULL, 0);
-	rc = dbtree_lookup(toh, &key_iov, &tmp_iov);
-	if (rc < 0) {
-		if (rc != -DER_NONEXIST) {
-			D_ERROR("lookup cont "DF_UUID" failed: "DF_RC"\n",
-				DP_UUID(co_uuid), DP_RC(rc));
-			return rc;
-		}
-
-		D_DEBUG(DB_TRACE, "Create cont "DF_UUID" tree\n", DP_UUID(co_uuid));
-		if (tgt_id != (uint64_t)(-1))
-			rc = obj_tree_create(toh, co_uuid, sizeof(uuid_t), DBTREE_CLASS_IFV,
-					     BTR_FEAT_UINT_KEY, &cont_root);
-		else
-			rc = obj_tree_create(toh, co_uuid, sizeof(uuid_t), DBTREE_CLASS_NV,
-					     BTR_FEAT_DIRECT_KEY, &cont_root);
-		if (rc) {
-			D_ERROR("tree_create cont "DF_UUID" failed: "DF_RC"\n",
-				DP_UUID(co_uuid), DP_RC(rc));
-			return rc;
-		}
-	} else {
-		cont_root = tmp_iov.iov_buf;
-	}
-
-	/* Then try to insert the object under the container */
-	if (tgt_id != (uint64_t)(-1)) {
-		d_iov_set(&key_iov, &tgt_id, sizeof(tgt_id));
-		d_iov_set(&tmp_iov, NULL, 0);
-		rc = dbtree_lookup(cont_root->tcr_root_hdl, &key_iov, &tmp_iov);
-		if (rc < 0) {
-			if (rc != -DER_NONEXIST) {
-				D_ERROR("lookup tgt "DF_U64" failed: "DF_RC"\n",
-					tgt_id, DP_RC(rc));
-				return rc;
-			}
-
-			D_DEBUG(DB_TRACE, "Create tgt "DF_U64" tree\n", tgt_id);
-			rc = obj_tree_create(cont_root->tcr_root_hdl, &tgt_id, sizeof(tgt_id),
-					     DBTREE_CLASS_NV, BTR_FEAT_DIRECT_KEY, &cont_root);
-			if (rc) {
-				D_ERROR("tree_create tgt "DF_U64" failed: "DF_RC"\n",
-					tgt_id, DP_RC(rc));
-				return rc;
-			}
-		} else {
-			cont_root = tmp_iov.iov_buf;
-		}
-	}
-
-	/* Then try to insert the object under the container */
-	d_iov_set(&key_iov, &oid, sizeof(oid));
-	rc = dbtree_lookup(cont_root->tcr_root_hdl, &key_iov, val_iov);
-	if (rc == 0) {
-		D_DEBUG(DB_TRACE, DF_UOID "/" DF_UUID " already exists\n", DP_UOID(oid),
-			DP_UUID(co_uuid));
-		return -DER_EXIST;
-	}
-
-	rc = dbtree_update(cont_root->tcr_root_hdl, &key_iov, val_iov);
-	if (rc < 0) {
-		D_ERROR("failed to insert "DF_UOID": "DF_RC"\n",
-			DP_UOID(oid), DP_RC(rc));
-		return rc;
-	}
-	cont_root->tcr_count++;
-	D_DEBUG(DB_TRACE, "insert "DF_UOID"/"DF_UUID"/"DF_U64" in"
-		" root %p count %d\n", DP_UOID(oid),
-		DP_UUID(co_uuid), tgt_id, cont_root, cont_root->tcr_count);
-
-	return rc;
 }
 
 static int
@@ -648,6 +459,12 @@ migrate_pool_tls_create(uuid_t pool_uuid, unsigned int version, unsigned int gen
 	int				    rc = 0;
 
 	D_ASSERT(generation != (unsigned int)(-1));
+
+	if (DAOS_FAIL_CHECK(DAOS_MIGRATE_TLS_CREATE_FAIL)) {
+		D_INFO(DF_UUID ": fail the migration state of version %u generation %u\n",
+		       DP_UUID(pool_uuid), version, generation);
+		return -DER_STALE;
+	}
 
 	pool_child = ds_pool_child_lookup(pool_uuid);
 	if (pool_child == NULL) {
@@ -950,7 +767,7 @@ migrate_csum_calc(struct daos_csummer *csummer, struct migrate_one *mrone, daos_
  * Note: the csum_iov is modified so a shallow copy should be sent instead of
  * the original.
  */
-/* Test only: whether \a dkey is the one selected by the fail value, see DAOS_REBUILD_WR_EPOCH. */
+/* Test only: whether \a dkey is the one selected by the fail value, see DAOS_REBUILD_DKEY_HANG. */
 static bool
 migrate_fail_dkey(daos_key_t *dkey)
 {
@@ -994,6 +811,8 @@ migrate_wr_epoch(struct migrate_one *mrone)
 static int
 migrate_wr_epoch_check(struct migrate_pool_tls *tls, struct migrate_one *mrone)
 {
+	int i;
+
 	if (daos_oclass_is_ec(&mrone->mo_oca) || mrone->mo_iod_num == 0)
 		return 0;
 
@@ -1004,6 +823,25 @@ migrate_wr_epoch_check(struct migrate_pool_tls *tls, struct migrate_one *mrone)
 			mrone->mo_max_epoch = 0;
 		else if ((daos_fail_value_get() >> 8) == 2)
 			mrone->mo_max_epoch = mrone->mo_epoch + 1;
+		/*
+		 * 4 for no epoch, of a batch with an akey punch which would be replayed
+		 * only. If a punch of the batch was replayed before this check the error
+		 * is another one, so that a test sees it.
+		 */
+		for (i = 0; (daos_fail_value_get() >> 8) == 4 && i < mrone->mo_iod_num; i++) {
+			if (mrone->mo_akey_punch_ephs[i] == 0 ||
+			    mrone->mo_akey_punch_ephs[i] > tls->mpt_max_eph)
+				continue;
+			D_INFO(DF_RB ": " DF_UOID " dkey " DF_KEY " akey " DF_KEY " punch " DF_X64
+				     ", a punch was replayed: %s\n",
+			       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+			       DP_KEY(&mrone->mo_iods[i].iod_name), mrone->mo_akey_punch_ephs[i],
+			       mrone->mo_punch_done ? "yes" : "no");
+			if (mrone->mo_punch_done)
+				return -DER_IO;
+			mrone->mo_max_epoch = 0;
+			break;
+		}
 	}
 
 	D_DEBUG(DB_REBUILD,
@@ -1036,6 +874,8 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 	char                     iov_buf[OBJ_ENUM_UNPACK_MAX_IODS][MAX_BUF_SIZE];
 	daos_iod_t               drop_iod;
 	int                      drop  = -1;
+	/* the items which had something to migrate before the fetch */
+	bool                     had[OBJ_ENUM_UNPACK_MAX_IODS] = {0};
 	bool			 fetch = false;
 	int			 i;
 	int			 rc = 0;
@@ -1048,6 +888,7 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 	for (i = 0; i < mrone->mo_iod_num; i++) {
 		if (mrone->mo_iods[i].iod_size == 0)
 			continue;
+		had[i] = true;
 
 		/* Let's do real fetch for all EC object, since the
 		 * checksum needs to be re-calculated for EC rebuild,
@@ -1110,6 +951,22 @@ migrate_fetch_update_inline(struct migrate_one *mrone, daos_handle_t oh,
 		drop                          = mrone->mo_iod_num / 2;
 		drop_iod                      = mrone->mo_iods[drop];
 		mrone->mo_iods[drop].iod_size = 0;
+	}
+
+	/*
+	 * An item which was enumerated with a value and comes back empty from a fetch which
+	 * succeeded is skipped below, the other items are written and the result is success:
+	 * what was to be migrated for it is not there. An item which was empty from the
+	 * start is not one of these.
+	 */
+	for (i = 0; i < mrone->mo_iod_num; i++) {
+		if (!had[i] || mrone->mo_iods[i].iod_size != 0)
+			continue;
+		D_WARN(DF_RB ": " DF_UOID " dkey " DF_KEY " akey " DF_KEY ": nothing was fetched "
+			     "for an item which had a value, it is skipped\n",
+		       DP_RB_MRO(mrone), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+		       DP_KEY(&mrone->mo_iods[i].iod_name));
+		migrate_incomplete(mrone->mo_tls, DS_RB_INC_DATA_LOSS);
 	}
 
 	if (!daos_oclass_is_ec(&mrone->mo_oca))
@@ -1554,6 +1411,7 @@ migrate_fetch_update_single(struct migrate_one *mrone, daos_handle_t oh,
 			 DF_RB ": migrate dkey " DF_KEY " failed because of checksum error. "
 			       "Don't fail whole rebuild",
 			 DP_RB_MRO(mrone), DP_KEY(&mrone->mo_dkey));
+		migrate_incomplete(mrone->mo_tls, DS_RB_INC_CSUM);
 		D_GOTO(out, rc = 0);
 	}
 	if (rc) {
@@ -1915,6 +1773,8 @@ migrate_fetch_update_bulk(struct migrate_one *mrone, daos_handle_t oh,
 					       DP_RB_MRO(mrone), DP_UOID(mrone->mo_oid),
 					       DP_RECX(iod.iod_recxs[0]),
 					       mrone->mo_iods_update_ephs[i][j]);
+					/* Nothing here shows that what is there is right. */
+					migrate_incomplete(mrone->mo_tls, DS_RB_INC_PARTIAL);
 					rc = 0;
 				} else {
 					D_GOTO(out, rc);
@@ -1942,6 +1802,7 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 		D_DEBUG(DB_REBUILD, DF_RB ": " DF_UOID " punch dkey " DF_KEY "/" DF_U64 "\n",
 			DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
 			mrone->mo_dkey_punch_eph);
+		mrone->mo_punch_done = 1;
 		rc = vos_obj_punch(cont->sc_hdl, mrone->mo_oid,
 				   mrone->mo_dkey_punch_eph,
 				   tls->mpt_version, VOS_OF_REPLAY_PC,
@@ -1974,6 +1835,7 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 			DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), mrone, DP_KEY(&mrone->mo_dkey),
 			DP_KEY(&mrone->mo_iods[i].iod_name), eph);
 
+		mrone->mo_punch_done = 1;
 		rc = vos_obj_punch(cont->sc_hdl, mrone->mo_oid,
 				   eph, tls->mpt_version,
 				   VOS_OF_REPLAY_PC, &mrone->mo_dkey,
@@ -1995,6 +1857,7 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 			mrone_recx_daos2_vos(mrone, mrone->mo_punch_iods, mrone->mo_punch_iod_num);
 
 again:
+		mrone->mo_punch_done = 1;
 		rc = vos_obj_update(cont->sc_hdl, mrone->mo_oid, mrone->mo_rec_punch_eph,
 				    mrone->mo_version, VOS_OF_REBUILD, &mrone->mo_dkey,
 				    mrone->mo_punch_iod_num, mrone->mo_punch_iods, NULL, NULL);
@@ -2020,6 +1883,8 @@ migrate_get_cont_child(struct migrate_pool_tls *tls, uuid_t cont_uuid,
 	*cont_p = NULL;
 	if (tls->mpt_pool->spc_pool->sp_stopping) {
 		D_DEBUG(DB_REBUILD, DF_RB ": pool is being destroyed.\n", DP_RB_MPT(tls));
+		/* Stopped, which is not the same as destroyed: nothing was migrated. */
+		migrate_incomplete(tls, DS_RB_INC_STOPPING);
 		return 0;
 	}
 
@@ -2044,6 +1909,8 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 	struct ds_cont_child    *cont = NULL;
 	daos_handle_t		 oh  = DAOS_HDL_INVAL;
 	bool                     ec_touched = false;
+	bool                     entered    = false;
+	uint32_t                 cookie     = 0;
 	int			 rc;
 
 	D_ASSERT(dss_get_module_info()->dmi_xs_id != 0);
@@ -2070,6 +1937,12 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 	if (rc != 0)
 		D_GOTO(out, rc);
 
+	/* Not on a target which was prepared for a reintegration since, see the function. */
+	rc = ds_pool_child_rebuild_enter(cont->sc_pool, tls->mpt_version, 0, 0, &cookie);
+	if (rc != 0)
+		D_GOTO(out, rc);
+	entered = true;
+
 	/* From here on the EC object can be modified, with or without error. These writes have
 	 * no DTX and are not from a client, so nothing else tells EC aggregation to scan.
 	 */
@@ -2077,6 +1950,7 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 
 	/* punch the object */
 	if (mrone->mo_obj_punch_eph) {
+		mrone->mo_punch_done = 1;
 		rc = vos_obj_punch(cont->sc_hdl, mrone->mo_oid,
 				   mrone->mo_obj_punch_eph,
 				   tls->mpt_version, VOS_OF_REPLAY_PC,
@@ -2117,6 +1991,8 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 
 out:
 	if (cont != NULL) {
+		if (entered)
+			ds_pool_child_rebuild_exit(cont->sc_pool, cookie);
 		if (ec_touched)
 			ds_cont_ec_nontx_timestamp_update(cont);
 		ds_cont_child_put(cont);
@@ -2400,6 +2276,14 @@ migrate_one_ult(void *arg)
 		dss_sleep(0);
 
 	tls = mrone->mo_tls;
+	if (unlikely(migrate_fail_dkey(&mrone->mo_dkey) &&
+		     DAOS_FAIL_CHECK(DAOS_REBUILD_DKEY_HANG))) {
+		D_INFO(DF_RB ": hold dkey " DF_KEY " of " DF_UOID "\n", DP_RB_MRO(mrone),
+		       DP_KEY(&mrone->mo_dkey), DP_UOID(mrone->mo_oid));
+		while (!tls->mpt_fini && DAOS_FAIL_CHECK(DAOS_REBUILD_DKEY_HANG))
+			dss_sleep(100);
+	}
+
 	if (tls->mpt_fini) {
 		D_WARN(DF_RB " someone aborted the rebuild", DP_RB_MRO(mrone));
 		goto out;
@@ -2421,7 +2305,15 @@ migrate_one_ult(void *arg)
 	if (rc)
 		D_GOTO(out, rc);
 
-	rc = migrate_dkey(tls, mrone, data_size);
+	if (unlikely(migrate_fail_dkey(&mrone->mo_dkey) &&
+		     DAOS_FAIL_CHECK(DAOS_REBUILD_DKEY_FAIL))) {
+		dss_sleep(3000);
+		rc = -DER_STALE;
+		DL_INFO(rc, DF_RB ": fail dkey " DF_KEY " of " DF_UOID, DP_RB_MRO(mrone),
+			DP_KEY(&mrone->mo_dkey), DP_UOID(mrone->mo_oid));
+	} else {
+		rc = migrate_dkey(tls, mrone, data_size);
+	}
 
 	migrate_res_release(tls, &mrone->mo_data_rsh);
 
@@ -2439,6 +2331,14 @@ migrate_one_ult(void *arg)
 	 *   (nonexistent)
 	 * This is just a workaround...
 	 */
+	/*
+	 * What is ignored here is not migrated. A container which is being destroyed on this
+	 * target is known to be; one which is not there may have been destroyed, or not.
+	 */
+	if (rc == -DER_DATA_LOSS)
+		migrate_incomplete(tls, DS_RB_INC_DATA_LOSS);
+	else if (rc == -DER_CONT_NONEXIST)
+		migrate_incomplete(tls, DS_RB_INC_CONT);
 	if (rc != 0 && rc != -DER_CONT_NONEXIST && rc != -DER_CONT_DESTROYING &&
 	    rc != -DER_DATA_LOSS && tls->mpt_status == 0) {
 		DL_ERROR(rc, DF_RB ": " DF_UOID " rebuild failed, set mpt_fini for tgt %d.",
@@ -2775,6 +2675,8 @@ migrate_one_insert_recx(struct migrate_one *mrone, struct dc_object *obj, daos_i
 	 * they were enumerated: rw_iod_pack() may merge them.
 	 */
 	for (i = 0; i < iod->iod_nr; i++) {
+		D_DEBUG(DB_REBUILD, DF_UOID " akey " DF_KEY " rec %d epoch " DF_U64 "\n",
+			DP_UOID(mrone->mo_oid), DP_KEY(&iod->iod_name), i, recx_ephs[i]);
 		if (recx_ephs[i] != 0) {
 			mrone->mo_min_epoch = min(mrone->mo_min_epoch, recx_ephs[i]);
 			mrone->mo_max_epoch = max(mrone->mo_max_epoch, recx_ephs[i]);
@@ -3035,6 +2937,7 @@ migrate_enum_unpack_cb(struct dc_obj_enum_unpack_io *io, void *data)
 
 	if (!daos_oclass_is_valid(daos_obj_id2class(io->ui_oid.id_pub))) {
 		D_WARN("Skip invalid "DF_UOID".\n", DP_UOID(io->ui_oid));
+		migrate_incomplete(tls, DS_RB_INC_OCLASS);
 		return 0;
 	}
 
@@ -3187,6 +3090,7 @@ migrate_obj_punch_one(void *data)
 	struct migrate_pool_tls *tls;
 	struct iter_obj_arg	*arg = data;
 	struct ds_cont_child	*cont;
+	uint32_t                 cookie;
 	int			rc;
 
 	tls = arg->pool_tls;
@@ -3203,9 +3107,12 @@ migrate_obj_punch_one(void *data)
 		D_GOTO(out, rc);
 
 	D_ASSERT(arg->punched_epoch != 0);
-	rc = vos_obj_punch(cont->sc_hdl, arg->oid, arg->punched_epoch,
-			   tls->mpt_version, VOS_OF_REPLAY_PC,
-			   NULL, 0, NULL, NULL);
+	rc = ds_pool_child_rebuild_enter(cont->sc_pool, tls->mpt_version, 0, 0, &cookie);
+	if (rc == 0) {
+		rc = vos_obj_punch(cont->sc_hdl, arg->oid, arg->punched_epoch, tls->mpt_version,
+				   VOS_OF_REPLAY_PC, NULL, 0, NULL, NULL);
+		ds_pool_child_rebuild_exit(cont->sc_pool, cookie);
+	}
 	ds_cont_child_put(cont);
 out:
 	if (rc)
@@ -3350,6 +3257,27 @@ migrate_obj_epoch(struct migrate_pool_tls *tls, struct iter_obj_arg *arg, daos_e
 		enum_flags |= DIOF_TO_SPEC_GROUP;
 	}
 
+	if (unlikely(tls->mpt_opc != RB_OP_UPGRADE && !daos_oclass_is_ec(&unpack_arg.oc_attr))) {
+		uint64_t shard = UINT64_MAX;
+
+		/*
+		 * The shard is the value of DAOS_REBUILD_ENUM_SHARD, or, one more than it, the
+		 * second byte of the value of DAOS_REBUILD_DKEY_FAIL: one fail_loc at a time.
+		 */
+		if (DAOS_FAIL_CHECK(DAOS_REBUILD_ENUM_SHARD))
+			shard = daos_fail_value_get();
+		else if ((daos_fail_value_get() >> 8) != 0 &&
+			 DAOS_FAIL_CHECK(DAOS_REBUILD_DKEY_FAIL))
+			shard = (daos_fail_value_get() >> 8) - 1;
+
+		if (shard != UINT64_MAX) {
+			dc_obj_shard2anchor(&dkey_anchor, shard);
+			enum_flags = DIOF_TO_SPEC_SHARD | DIOF_WITH_SPEC_EPOCH | DIOF_FOR_MIGRATION;
+			D_INFO(DF_RB ": enumerate " DF_UOID " from shard " DF_U64 "\n",
+			       DP_RB_MPT(tls), DP_UOID(arg->oid), shard);
+		}
+	}
+
 	if (daos_oclass_is_ec(&unpack_arg.oc_attr)) {
 		p_csum = NULL;
 		/* EC rotate needs to fetch from all shards, at least with data_tgt_nr alive,
@@ -3490,6 +3418,11 @@ migrate_obj_epoch(struct migrate_pool_tls *tls, struct iter_obj_arg *arg, daos_e
 			    rc == -DER_CONT_DESTROYING) {
 				D_WARN(DF_RB ": mo replicas for " DF_UOID " %d\n", DP_RB_MPT(tls),
 				       DP_UOID(arg->oid), rc);
+				/* A container which is being destroyed is known to be. */
+				if (rc == -DER_DATA_LOSS)
+					migrate_incomplete(tls, DS_RB_INC_ENUM_LOSS);
+				else if (rc == -DER_CONT_NONEXIST)
+					migrate_incomplete(tls, DS_RB_INC_CONT);
 				num = 0;
 				rc = 0;
 			}
@@ -3503,6 +3436,9 @@ migrate_obj_epoch(struct migrate_pool_tls *tls, struct iter_obj_arg *arg, daos_e
 		if (num < minimum_nr && (enum_flags & DIOF_TO_SPEC_GROUP)) {
 			D_INFO(DF_RB ": enumeration buffer %u empty" DF_UOID, DP_RB_MPT(tls), num,
 			       DP_UOID(arg->oid));
+			/* Less than a reply must have, and not the end of the enumeration. */
+			if (!daos_anchor_is_eof(&dkey_anchor))
+				migrate_incomplete(tls, DS_RB_INC_SHORT);
 			break;
 		}
 
@@ -3668,6 +3604,20 @@ migrate_obj_punch(struct iter_obj_arg *arg)
  * Note that this ULT is guaranteed to only be spawned once per object per
  * container per migration session (using mpt_migrated_root)
  */
+/*
+ * The number of snapshots whose ranges an object is migrated by, of the \a snap_cnt which
+ * the destination knows of. An object which a target kept through a reintegration with the
+ * preparation protocol (\a stable_epoch is not 0) is migrated in one range, from that epoch to
+ * the epoch of the rebuild: the pool had no snapshot when the rebuild was opened, see
+ * rebuild_leader_open(), so the ones in the list are later than what is migrated. Anything
+ * else by the ranges of its snapshots, as it always was.
+ */
+static inline uint32_t
+migrate_obj_snap_cnt(bool protocol, daos_epoch_t stable_epoch, uint32_t snap_cnt)
+{
+	return protocol && stable_epoch != 0 ? 0 : snap_cnt;
+}
+
 static void
 migrate_obj_ult(void *data)
 {
@@ -3676,6 +3626,7 @@ migrate_obj_ult(void *data)
 	daos_epoch_range_t	epr;
 	daos_epoch_t		stable_epoch = 0;
 	daos_handle_t            coh          = arg->ioa_coh;
+	uint32_t                 snap_cnt;
 	int			i;
 	int			rc = 0;
 
@@ -3716,7 +3667,9 @@ migrate_obj_ult(void *data)
 		D_GOTO(out, rc);
 	}
 
-	for (i = 0; i < arg->snap_cnt; i++) {
+	snap_cnt = migrate_obj_snap_cnt(ds_pool_prep_protocol(tls->mpt_pool->spc_pool),
+					stable_epoch, arg->snap_cnt);
+	for (i = 0; i < snap_cnt; i++) {
 		daos_epoch_t lower_epoch = 0;
 
 		if (arg->snaps[i] < stable_epoch) {
@@ -3747,12 +3700,26 @@ migrate_obj_ult(void *data)
 	 */
 	if (arg->snap_cnt > 0 && arg->punched_epoch != 0 && arg->punched_epoch != DAOS_EPOCH_MAX &&
 	    arg->punched_epoch > stable_epoch) {
+		if (unlikely(DAOS_FAIL_CHECK(DAOS_REBUILD_PUNCH_REPLAY_HANG))) {
+			D_INFO(DF_RB ": hold the punch " DF_X64 " of " DF_UOID "\n", DP_RB_MPT(tls),
+			       arg->punched_epoch, DP_UOID(arg->oid));
+			while (!tls->mpt_fini && DAOS_FAIL_CHECK(DAOS_REBUILD_PUNCH_REPLAY_HANG))
+				dss_sleep(100);
+		}
 		rc = migrate_obj_punch(arg);
 		if (rc)
 			D_GOTO(free, rc);
 	}
 
-	epr.epr_lo = arg->snaps ? arg->snaps[arg->snap_cnt - 1] + 1 : 0;
+	if (unlikely(arg->snap_cnt > 0 && DAOS_FAIL_CHECK(DAOS_REBUILD_OBJ_HEAD_FAIL))) {
+		dss_sleep(3000);
+		rc = -DER_STALE;
+		DL_INFO(rc, DF_RB ": fail " DF_UOID " after its %d snapshots", DP_RB_MPT(tls),
+			DP_UOID(arg->oid), arg->snap_cnt);
+		D_GOTO(free, rc);
+	}
+
+	epr.epr_lo = snap_cnt > 0 ? arg->snaps[snap_cnt - 1] + 1 : 0;
 	epr.epr_lo = max(epr.epr_lo, stable_epoch);
 	D_ASSERT(tls->mpt_max_eph != 0);
 	epr.epr_hi = tls->mpt_max_eph;
@@ -3790,13 +3757,6 @@ free_notls:
 	migrate_obj_put(arg);
 }
 
-struct migrate_obj_val {
-	daos_epoch_t	epoch;
-	daos_epoch_t	punched_epoch;
-	uint32_t	shard;
-	uint32_t	tgt_idx;
-};
-
 /* This is still running on the main migration ULT */
 static int
 migrate_object(daos_unit_oid_t oid, daos_epoch_t eph, daos_epoch_t punched_eph, unsigned int shard,
@@ -3804,12 +3764,7 @@ migrate_object(daos_unit_oid_t oid, daos_epoch_t eph, daos_epoch_t punched_eph, 
 {
 	struct iter_obj_arg	*obj_arg;
 	struct migrate_pool_tls *tls = cont_arg->pool_tls;
-	daos_handle_t		 toh = tls->mpt_migrated_root_hdl;
-	struct migrate_obj_val	 val;
-	d_iov_t			 val_iov;
 	int			 rc;
-
-	D_ASSERT(daos_handle_is_valid(toh));
 
 	D_ALLOC_PTR(obj_arg);
 	if (obj_arg == NULL)
@@ -3865,24 +3820,26 @@ migrate_object(daos_unit_oid_t oid, daos_epoch_t eph, daos_epoch_t punched_eph, 
 		goto free;
 	}
 
-	val.epoch         = eph;
-	val.punched_epoch = punched_eph;
-	val.shard = shard;
-	val.tgt_idx = tgt_idx;
-
-	d_iov_set(&val_iov, &val, sizeof(struct migrate_obj_val));
-	rc = obj_tree_insert(toh, cont_arg->cont_uuid, -1, oid, &val_iov);
-	D_DEBUG(DB_REBUILD, DF_RB ": insert " DF_UUID "/" DF_UOID ": ult %u/%u " DF_RC "\n",
-		DP_RB_MPT(tls), DP_UUID(cont_arg->cont_uuid), DP_UOID(oid),
-		tls->mpt_tgt_obj_ult_cnt, tls->mpt_tgt_dkey_ult_cnt, DP_RC(rc));
+	/* The ULT is responsible for the object from here on: its slot becomes accepted. */
+	D_DEBUG(DB_REBUILD, DF_RB ": started " DF_UUID "/" DF_UOID ": ult %u/%u\n", DP_RB_MPT(tls),
+		DP_UUID(cont_arg->cont_uuid), DP_UOID(oid), tls->mpt_tgt_obj_ult_cnt,
+		tls->mpt_tgt_dkey_ult_cnt);
 
 	return 0;
 free:
+	/* Nobody is: the task fails, and its failed slot keeps it from being queued again. */
 	obj_iter_arg_free(obj_arg);
 	return rc;
 }
 
 #define DEFAULT_YIELD_FREQ	16
+
+/* obj_slot_start_cb_t */
+static int
+migrate_obj_start(daos_unit_oid_t oid, const struct migrate_obj_val *val, void *arg)
+{
+	return migrate_object(oid, val->epoch, val->punched_epoch, val->shard, val->tgt_idx, arg);
+}
 
 static int
 migrate_obj_iter_cb(daos_handle_t ih, d_iov_t *key_iov, d_iov_t *val_iov, void *data)
@@ -3891,9 +3848,7 @@ migrate_obj_iter_cb(daos_handle_t ih, d_iov_t *key_iov, d_iov_t *val_iov, void *
 	daos_unit_oid_t                  oid           = *(daos_unit_oid_t *)key_iov->iov_buf;
 	struct migrate_obj_val		*obj_val = val_iov->iov_buf;
 	daos_epoch_t			epoch = obj_val->epoch;
-	daos_epoch_t			punched_epoch = obj_val->punched_epoch;
-	unsigned int			tgt_idx = obj_val->tgt_idx;
-	unsigned int                     shard         = obj_val->shard;
+	bool                             started;
 	int				rc;
 
 	if (arg->pool_tls->mpt_fini)
@@ -3903,26 +3858,24 @@ migrate_obj_iter_cb(daos_handle_t ih, d_iov_t *key_iov, d_iov_t *val_iov, void *
 		DF_RB ": obj migrate " DF_UUID "/" DF_UOID " %" PRIx64 " eph " DF_U64 " start\n",
 		DP_RB_MPT(arg->pool_tls), DP_UUID(arg->cont_uuid), DP_UOID(oid), ih.cookie, epoch);
 
-	rc = dbtree_iter_delete(ih, NULL);
-	if (rc) {
-		DL_ERROR(rc, DF_RB ": dbtree_iter_delete failed", DP_RB_MPT(arg->pool_tls));
-		return rc;
-	}
-
-	rc = migrate_object(oid, epoch, punched_epoch, shard, tgt_idx, arg);
+	/*
+	 * The object gets its slot in the tree of the migrated objects before it leaves the
+	 * queue: starting its migration may yield, and a report of it which arrives meanwhile
+	 * (the reply to the first one was lost, the source sends it again) must find it, or
+	 * it is queued and migrated a second time. A slot which cannot be kept fails the task,
+	 * as a start which fails does; a failed slot is not queued again.
+	 */
+	rc = obj_slot_dispatch(ih, arg->pool_tls->mpt_migrated_root_hdl, arg->cont_uuid, oid,
+			       obj_val, migrate_obj_start, arg, &started);
 	if (rc != 0) {
 		DL_ERROR(rc, DF_RB ": obj " DF_UOID " migration failed", DP_RB_MPT(arg->pool_tls),
 			 DP_UOID(oid));
-		if (rc != -DER_SHUTDOWN) {
-			/* NB: rebuild failed anyway, it's not even matter to do this for now,
-			 * but it could be necessary if we want to track rebuild progress
-			 * and support resume in the future.
-			 */
-			migrate_try_obj_insert(arg->pool_tls, arg->cont_uuid, oid, epoch,
-					       punched_epoch, shard, tgt_idx);
-		}
 		return rc;
 	}
+	if (!started)
+		D_INFO(DF_RB ": " DF_UUID "/" DF_UOID " was queued and has a slot: not migrated "
+			     "a second time\n",
+		       DP_RB_MPT(arg->pool_tls), DP_UUID(arg->cont_uuid), DP_UOID(oid));
 
 	if (--arg->yield_freq == 0) {
 		arg->yield_freq = DEFAULT_YIELD_FREQ;
@@ -4124,14 +4077,41 @@ migrate_ult(void *arg)
 
 	D_ASSERT(pool_tls != NULL);
 	pool = pool_tls->mpt_pool;
-	rc   = ds_pool_wait_discard(pool->spc_pool, 0, true, migrate_discard_wait_stop, pool_tls,
-				    NULL);
+	/*
+	 * Until no discard runs on the rank. Its error is that of the last discard of the
+	 * rank, of whatever target: with the preparation protocol what became of the
+	 * preparation of this target is asked below, by its round, and the error of another
+	 * target does not end this migration.
+	 */
+	rc = ds_pool_wait_discard(pool->spc_pool, 0,
+				  !ds_pool_prep_protocol(pool->spc_pool) /* fail_on_error */,
+				  migrate_discard_wait_stop, pool_tls, NULL);
 	if (rc != 0) {
 		/* a finished migration is not an error */
-		if (rc == -DER_SHUTDOWN)
+		if (rc == -DER_SHUTDOWN) {
+			/* Stopped, the pool or this execution: nothing was migrated. */
+			migrate_incomplete(pool_tls, DS_RB_INC_STOPPING);
 			rc = 0;
-		else
+		} else {
 			DL_ERROR(rc, DF_RB ": wait for discard failed", DP_RB_MPT(pool_tls));
+		}
+		D_GOTO(out, rc);
+	}
+
+	/*
+	 * The discard above is whatever discard runs on the rank now. What became of the
+	 * preparation of this target for the round it is being reintegrated in is asked by
+	 * the round: it may have failed before this ULT started.
+	 */
+	rc = ds_pool_prep_wait_round(pool, migrate_discard_wait_stop, pool_tls);
+	if (rc != 0) {
+		if (rc == -DER_SHUTDOWN) {
+			migrate_incomplete(pool_tls, DS_RB_INC_STOPPING);
+			rc = 0;
+		} else {
+			DL_ERROR(rc, DF_RB ": the target is not prepared for this migration",
+				 DP_RB_MPT(pool_tls));
+		}
 		D_GOTO(out, rc);
 	}
 
@@ -4208,21 +4188,20 @@ migrate_try_create_object_tree(struct migrate_pool_tls *tls)
  * the object is visible, or when it was punched.
  */
 static void
-migrate_obj_report_check(struct migrate_pool_tls *tls, uuid_t co_uuid, daos_unit_oid_t oid,
-			 struct migrate_obj_val *first, struct migrate_obj_val *later,
-			 const char *tree)
+migrate_obj_report_conflict(struct migrate_pool_tls *tls, uuid_t co_uuid, daos_unit_oid_t oid,
+			    struct migrate_obj_val *first, struct migrate_obj_val *later)
 {
-	if (first->epoch == later->epoch && first->punched_epoch == later->punched_epoch)
-		return;
-
+	/* Counted as before, the first report is used; see DS_RB_INC_CONFLICT. */
+	migrate_incomplete(tls, DS_RB_INC_CONFLICT);
 	tls->mpt_report_conflicts++;
 	D_CDEBUG(tls->mpt_report_conflicts <= 64, DLOG_INFO, DB_REBUILD,
 		 DF_RB ": " DF_UUID "/" DF_UOID " conflict " DF_U64 ": the first report (%s) is "
 		       "epoch " DF_X64 " punch " DF_X64
 		       " shard %u tgt %u, this one is epoch " DF_X64 " punch " DF_X64
 		       " shard %u tgt %u, not used\n",
-		 DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), tls->mpt_report_conflicts, tree,
-		 first->epoch, first->punched_epoch, first->shard, first->tgt_idx, later->epoch,
+		 DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), tls->mpt_report_conflicts,
+		 first->state == OMS_QUEUED ? "to migrate" : "migrated", first->epoch,
+		 first->punched_epoch, first->shard, first->tgt_idx, later->epoch,
 		 later->punched_epoch, later->shard, later->tgt_idx);
 }
 
@@ -4238,9 +4217,9 @@ migrate_try_obj_insert(struct migrate_pool_tls *tls, uuid_t co_uuid,
 {
 	struct migrate_obj_val	val;
 	struct migrate_obj_val  found;
+	enum obj_migrate_arrive arrive;
 	daos_handle_t		toh = tls->mpt_root_hdl;
-	daos_handle_t		migrated_toh = tls->mpt_migrated_root_hdl;
-	d_iov_t			val_iov;
+	daos_handle_t           migrated_toh = tls->mpt_migrated_root_hdl;
 	int			rc;
 
 	D_ASSERT(daos_handle_is_valid(toh));
@@ -4250,6 +4229,7 @@ migrate_try_obj_insert(struct migrate_pool_tls *tls, uuid_t co_uuid,
 	val.punched_epoch = punched_epoch;
 	val.shard = shard;
 	val.tgt_idx = tgt_idx;
+	val.state         = OMS_QUEUED;
 	D_DEBUG(DB_REBUILD,
 		DF_RB ": insert migrate " DF_UUID "/" DF_UOID " " DF_U64 "/" DF_U64 "/%d/%d\n",
 		DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), epoch, punched_epoch, shard,
@@ -4268,29 +4248,14 @@ migrate_try_obj_insert(struct migrate_pool_tls *tls, uuid_t co_uuid,
 		return -DER_STALE;
 	}
 
-	/* The lookups copy what they find, the report which entered first, into found. */
-	d_iov_set(&val_iov, &found, sizeof(found));
-	rc = obj_tree_lookup(toh, co_uuid, oid, &val_iov);
-	if (rc != -DER_NONEXIST) {
-		D_DEBUG(DB_REBUILD, DF_RB ": " DF_UUID "/" DF_UOID " no insert needed: " DF_RC "\n",
-			DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), DP_RC(rc));
-		if (rc == 0)
-			migrate_obj_report_check(tls, co_uuid, oid, &found, &val, "to migrate");
-		return rc;
+	/* Queued only if it is neither in the queue nor in its slot. */
+	rc = obj_slot_arrive(toh, migrated_toh, co_uuid, oid, &val, &found, &arrive);
+	if (rc == -DER_EXIST) {
+		D_DEBUG(DB_REBUILD, DF_RB ": " DF_UUID "/" DF_UOID " no insert needed: %d\n",
+			DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), arrive);
+		if (arrive == OMA_DUP_CONFLICT)
+			migrate_obj_report_conflict(tls, co_uuid, oid, &found, &val);
 	}
-
-	rc = obj_tree_lookup(migrated_toh, co_uuid, oid, &val_iov);
-	if (rc != -DER_NONEXIST) {
-		D_DEBUG(DB_REBUILD, DF_RB ": " DF_UUID "/" DF_UOID " no insert needed: " DF_RC "\n",
-			DP_RB_MPT(tls), DP_UUID(co_uuid), DP_UOID(oid), DP_RC(rc));
-		if (rc == 0)
-			migrate_obj_report_check(tls, co_uuid, oid, &found, &val, "migrated");
-		return rc;
-	}
-
-	d_iov_set(&val_iov, &val, sizeof(val));
-
-	rc = obj_tree_insert(toh, co_uuid, -1, oid, &val_iov);
 
 	return rc;
 }
@@ -4300,6 +4265,9 @@ struct ds_pool_migrate_arg {
 	struct ds_pool *pma_pool;
 	uint32_t        pma_rebuild_ver;
 	uint32_t        pma_generation;
+	uint64_t        pma_leader_term;
+	/* the execution the request was let in for, see ds_rebuild_exec_hold() */
+	void           *pma_exec;
 	daos_prop_t    *pma_prop;
 	int             pma_tgt_id;
 	uint8_t         pma_tgt_status;
@@ -4312,6 +4280,7 @@ ds_migrate_end_ult(void *arg)
 {
 	struct ds_pool_migrate_arg *pool_arg = (struct ds_pool_migrate_arg *)arg;
 
+	ds_rebuild_exec_put(pool_arg->pma_exec);
 	ds_pool_put(pool_arg->pma_pool);
 	if (pool_arg->pma_prop)
 		daos_prop_free(pool_arg->pma_prop);
@@ -4322,7 +4291,6 @@ static int
 ds_migrate_prepare_ult(void *arg)
 {
 	int                         rc;
-	uint32_t                    rebuild_ver;
 	struct ds_pool_migrate_arg *pool_arg = (struct ds_pool_migrate_arg *)arg;
 	struct pool_target         *tgts;
 
@@ -4331,6 +4299,9 @@ ds_migrate_prepare_ult(void *arg)
 		if (rc == -DER_SHUTDOWN) {
 			D_DEBUG(DB_REBUILD, DF_UUID " pool service is stopping.\n",
 				DP_UUID(pool_arg->pma_pool_uuid));
+			/* Replied as a success, and nothing of the request is migrated. */
+			ds_rebuild_incomplete(pool_arg->pma_pool_uuid, pool_arg->pma_rebuild_ver,
+					      pool_arg->pma_generation, DS_RB_INC_STOPPING);
 			rc = 0;
 		} else {
 			D_DEBUG(DB_REBUILD, DF_UUID " pool service is not started yet. " DF_RC "\n",
@@ -4340,10 +4311,23 @@ ds_migrate_prepare_ult(void *arg)
 		return rc;
 	}
 
-	ds_rebuild_running_query(pool_arg->pma_pool_uuid, -1, &rebuild_ver, NULL, NULL);
-	if (rebuild_ver == 0 || rebuild_ver != pool_arg->pma_rebuild_ver) {
-		rc = -DER_SHUTDOWN;
+	/*
+	 * Let in only for the execution it is of, which is held from here until the caller
+	 * has queued what the request brought, see ds_migrate_end_ult().
+	 */
+	rc = ds_rebuild_exec_hold(pool_arg->pma_pool, pool_arg->pma_rebuild_ver,
+				  pool_arg->pma_generation, pool_arg->pma_leader_term,
+				  &pool_arg->pma_exec);
+	if (rc != 0)
 		D_GOTO(out, rc);
+
+	if (DAOS_FAIL_CHECK(DAOS_REBUILD_ENQ_HOLD)) {
+		D_INFO(DF_UUID ": a migration request of version %u is held after it was let in\n",
+		       DP_UUID(pool_arg->pma_pool_uuid), pool_arg->pma_rebuild_ver);
+		while (daos_fail_value_get() == 1)
+			dss_sleep(500);
+		D_INFO(DF_UUID ": the migration request of version %u goes on\n",
+		       DP_UUID(pool_arg->pma_pool_uuid), pool_arg->pma_rebuild_ver);
 	}
 
 	if (pool_arg->pma_no_iv)
@@ -4371,7 +4355,8 @@ int
 ds_migrate_object(uuid_t pool_uuid, uuid_t po_hdl, uuid_t co_hdl, uuid_t co_uuid, uint32_t version,
 		  unsigned int generation, uint64_t max_eph, uint32_t opc, daos_unit_oid_t *oids,
 		  daos_epoch_t *epochs, daos_epoch_t *punched_epochs, unsigned int *shards,
-		  uint32_t count, unsigned int tgt_idx, uint32_t new_layout_ver)
+		  uint32_t count, unsigned int tgt_idx, uint32_t new_layout_ver,
+		  uint64_t leader_term)
 {
 	struct migrate_pool_tls   *tls = NULL;
 	int                        i;
@@ -4389,6 +4374,7 @@ ds_migrate_object(uuid_t pool_uuid, uuid_t po_hdl, uuid_t co_hdl, uuid_t co_uuid
 	arg.pma_rebuild_ver = version;
 	arg.pma_tgt_id      = tgt_id;
 	arg.pma_generation  = generation;
+	arg.pma_leader_term = leader_term;
 	rc = dss_ult_execute(ds_migrate_prepare_ult, &arg, NULL, NULL, DSS_XS_SYS, 0,
 			     MIGRATE_STACK_SIZE);
 	if (rc || arg.pma_pool == NULL)
@@ -4412,8 +4398,15 @@ ds_migrate_object(uuid_t pool_uuid, uuid_t po_hdl, uuid_t co_hdl, uuid_t co_uuid
 	rc = migrate_pool_tls_create(pool_uuid, version, generation, po_hdl, co_hdl, max_eph,
 				     new_layout_ver, opc, &tls, svc_list, arg.pma_tgt_status,
 				     arg.pma_tgt_in_ver);
-	if (rc != 0)
+	if (rc != 0) {
+		/*
+		 * No migration state was added, so ds_migrate_stop() does not find it: take
+		 * the reference of sp_rebuilding back here, or the pool stays as "rebuilding"
+		 * on this engine. Only for this failure, the later ones have the state.
+		 */
+		atomic_fetch_sub(&arg.pma_pool->sp_rebuilding, 1);
 		D_GOTO(out, rc);
+	}
 skip_create:
 	if (tls->mpt_fini)
 		D_GOTO(out, rc = migrate_pool_tls_get_status(tls));
@@ -4482,9 +4475,19 @@ ds_obj_migrate_handler(crt_rpc_t *rpc)
 	uuid_t			po_hdl_uuid;
 	uuid_t			co_uuid;
 	uuid_t                   co_hdl_uuid;
+	uint64_t                 term = 0;
 	int			rc;
 
 	migrate_in = crt_req_get(rpc);
+	if (opc_get(rpc->cr_opc) == DAOS_OBJ_RPC_MIGRATE_TERM) {
+		term = ((struct obj_migrate_term_in *)migrate_in)->om_term;
+		if (DAOS_FAIL_CHECK(DAOS_REBUILD_OPC_UNREG) && daos_fail_value_get() == 2)
+			D_GOTO(out, rc = -DER_UNREG);
+		if (term == 0) {
+			D_ERROR(DF_RB ": no leader term\n", DP_RB_OMI(migrate_in));
+			D_GOTO(out, rc = -DER_INVAL);
+		}
+	}
 	oids = migrate_in->om_oids.ca_arrays;
 	oids_count = migrate_in->om_oids.ca_count;
 	ephs = migrate_in->om_ephs.ca_arrays;
@@ -4513,249 +4516,11 @@ ds_obj_migrate_handler(crt_rpc_t *rpc)
 	rc = ds_migrate_object(po_uuid, po_hdl_uuid, co_hdl_uuid, co_uuid, migrate_in->om_version,
 			       migrate_in->om_generation, migrate_in->om_max_eph,
 			       migrate_in->om_opc, oids, ephs, punched_ephs, shards, oids_count,
-			       migrate_in->om_tgt_idx, migrate_in->om_new_layout_ver);
+			       migrate_in->om_tgt_idx, migrate_in->om_new_layout_ver, term);
 out:
 	migrate_out = crt_reply_get(rpc);
 	migrate_out->om_status = rc;
 	dss_rpc_reply(rpc, DAOS_REBUILD_DROP_OBJ);
-}
-
-static int
-obj_tree_lookup_cont(daos_handle_t toh, uuid_t co_uuid, daos_handle_t *cont_toh)
-{
-	struct tree_cache_root	*cont_root = NULL;
-	d_iov_t			 key_iov;
-	d_iov_t			 tmp_iov;
-	daos_handle_t		 migrated_toh;
-	struct umem_attr	 uma;
-	int			 rc;
-
-	D_ASSERT(daos_handle_is_valid(toh));
-
-	d_iov_set(&key_iov, co_uuid, sizeof(uuid_t));
-	d_iov_set(&tmp_iov, NULL, 0);
-	rc = dbtree_lookup(toh, &key_iov, &tmp_iov);
-	if (rc < 0) {
-		if (rc != -DER_NONEXIST)
-			D_ERROR("lookup cont "DF_UUID" failed, "DF_RC"\n",
-				DP_UUID(co_uuid), DP_RC(rc));
-		else
-			D_DEBUG(DB_TRACE, "Container "DF_UUID" not exist\n",
-				DP_UUID(co_uuid));
-		return rc;
-	}
-
-	memset(&uma, 0, sizeof(uma));
-	uma.uma_id = UMEM_CLASS_VMEM;
-	cont_root = tmp_iov.iov_buf;
-	D_ASSERT(daos_handle_is_valid(cont_root->tcr_root_hdl));
-	rc = dbtree_open_inplace(&cont_root->tcr_btr_root, &uma, &migrated_toh);
-	if (rc == 0)
-		*cont_toh = migrated_toh;
-	else
-		DL_ERROR(rc, DF_UUID" failed to open cont migrated tree", DP_UUID(co_uuid));
-
-	return rc;
-}
-
-static int
-obj_tree_lookup_uoid(daos_handle_t cont_toh, daos_unit_oid_t uoid)
-{
-	struct migrate_obj_val	val;
-	d_iov_t			key_iov;
-	d_iov_t			val_iov;
-
-	d_iov_set(&key_iov, &uoid, sizeof(uoid));
-	d_iov_set(&val_iov, &val, sizeof(struct migrate_obj_val));
-	return dbtree_lookup(cont_toh, &key_iov, &val_iov);
-}
-
-#define REINT_ITER_YIELD_CNT	(256)
-struct reint_post_iter_arg {
-	daos_handle_t			 ria_migrated_tree_hdl;
-	struct migrate_pool_tls		*ria_tls;
-	daos_handle_t			 ria_cont_toh;
-	uuid_t				 ria_co_uuid;
-	int				 ria_yield_cnt;
-};
-
-static int
-reint_post_obj_iter_cb(daos_handle_t ch, vos_iter_entry_t *entry,
-		       vos_iter_type_t type, vos_iter_param_t *iter_param,
-		       void *data, unsigned *acts)
-{
-	struct reint_post_iter_arg	*arg = data;
-	struct migrate_pool_tls		*tls = arg->ria_tls;
-	daos_unit_oid_t			 uoid = entry->ie_oid;
-	int				 rc = 0;
-
-	/* for non-replica obj don't try to delete it */
-	if (daos_obj_id2ord(uoid.id_pub) == OR_RP_1)
-		goto out;
-
-	rc = obj_tree_lookup_uoid(arg->ria_cont_toh, uoid);
-	if (rc) {
-		if (rc == -DER_NONEXIST) {
-			D_DEBUG(DB_TRACE, DF_RB": cont "DF_UUID", uoid "DF_UOID
-				" non-exist in migrate tree, discard it.\n",
-				DP_RB_MPT(tls), DP_UUID(arg->ria_co_uuid), DP_UOID(uoid));
-			rc = vos_obj_delete(iter_param->ip_hdl, uoid);
-			if (rc) {
-				DL_ERROR(rc, DF_RB " vos_obj_delete, cont "DF_UUID", obj "DF_UOID
-					 " failed", DP_RB_MPT(tls), DP_UUID(arg->ria_co_uuid),
-					 DP_UOID(uoid));
-				goto out;
-			}
-			*acts |= VOS_ITER_CB_DELETE;
-			goto out;
-		}
-
-		DL_ERROR(rc, DF_RB " obj_tree_lookup_uoid "DF_UOID" failed",
-			 DP_RB_MPT(tls), DP_UOID(uoid));
-		goto out;
-	}
-
-out:
-	if (--arg->ria_yield_cnt <= 0) {
-		D_DEBUG(DB_REBUILD, DF_RB " rebuild yield: %d\n", DP_RB_MPT(tls), rc);
-		arg->ria_yield_cnt = REINT_ITER_YIELD_CNT;
-		if (rc == 0)
-			dss_sleep(0);
-		*acts |= VOS_ITER_CB_YIELD;
-	}
-	return rc;
-}
-
-static int
-reint_post_cont_iter_cb(daos_handle_t ih, vos_iter_entry_t *entry,
-			vos_iter_type_t type, vos_iter_param_t *iter_param,
-			void *data, unsigned *acts)
-{
-	struct reint_post_iter_arg	*arg = data;
-	struct migrate_pool_tls		*tls = arg->ria_tls;
-	vos_iter_param_t		 param = { 0 };
-	struct vos_iter_anchors		 anchor = { 0 };
-	daos_handle_t			 toh = arg->ria_migrated_tree_hdl;
-	daos_handle_t			 cont_toh = { 0 };
-	struct ds_cont_child		*cont_child = NULL;
-	int				 rc;
-
-	rc = obj_tree_lookup_cont(toh, entry->ie_couuid, &cont_toh);
-	if (rc) {
-		if (rc == -DER_NONEXIST) {
-			D_DEBUG(DB_TRACE, DF_RB": cont "DF_UUID" non-exist in migrate tree, "
-				"discard it.\n", DP_RB_MPT(tls), DP_UUID(entry->ie_couuid));
-			rc = ds_cont_child_destroy(tls->mpt_pool_uuid, entry->ie_couuid);
-			if (rc) {
-				DL_ERROR(rc, DF_RB " destroy container "DF_UUID" failed",
-					 DP_RB_MPT(tls), DP_UUID(entry->ie_couuid));
-				goto out;
-			}
-			*acts |= VOS_ITER_CB_DELETE;
-			goto out;
-		}
-
-		DL_ERROR(rc, DF_RB " obj_tree_lookup_cont "DF_UUID" failed",
-			 DP_RB_MPT(tls), DP_UUID(entry->ie_couuid));
-		goto out;
-	}
-
-	D_ASSERT(daos_handle_is_valid(cont_toh));
-
-	rc = ds_cont_child_lookup(tls->mpt_pool_uuid, entry->ie_couuid, &cont_child);
-	if (rc == -DER_CONT_NONEXIST || rc == -DER_CONT_DESTROYING) {
-		D_DEBUG(DB_REBUILD, DF_RB" co_uuid "DF_UUID" already destroyed or destroying, "
-			DF_RC"\n", DP_RB_MPT(tls), DP_UUID(entry->ie_couuid), DP_RC(rc));
-		rc = 0;
-		goto out;
-	}
-	if (rc != 0) {
-		DL_ERROR(rc, DF_RB " Container " DF_UUID ", ds_cont_child_lookup failed",
-			 DP_RB_MPT(tls), DP_UUID(entry->ie_couuid));
-		D_GOTO(out, rc);
-	}
-
-	param.ip_hdl = cont_child->sc_hdl;
-	param.ip_epr.epr_lo = 0;
-	param.ip_epr.epr_hi = DAOS_EPOCH_MAX;
-	param.ip_flags = VOS_IT_FOR_MIGRATION;
-	uuid_copy(arg->ria_co_uuid, entry->ie_couuid);
-	arg->ria_cont_toh = cont_toh;
-	rc = vos_iterate(&param, VOS_ITER_OBJ, false, &anchor,
-			 reint_post_obj_iter_cb, NULL, arg, NULL);
-	if (rc)
-		DL_ERROR(rc, DF_RB " iterate container " DF_UUID " failed", DP_RB_MPT(tls),
-			 DP_UUID(entry->ie_couuid));
-	ds_cont_child_put(cont_child);
-
-out:
-	if (daos_handle_is_valid(cont_toh))
-		dbtree_close(cont_toh);
-	if (--arg->ria_yield_cnt <= 0) {
-		D_DEBUG(DB_REBUILD, DF_RB " rebuild yield: %d\n", DP_RB_MPT(tls), rc);
-		arg->ria_yield_cnt = REINT_ITER_YIELD_CNT;
-		if (rc == 0)
-			dss_sleep(0);
-		*acts |= VOS_ITER_CB_YIELD;
-	}
-
-	return rc;
-}
-
-struct reint_post_ult_arg {
-	struct migrate_pool_tls		*rpa_tls;
-	struct btr_root			*rpa_migrated_root;
-};
-
-static void
-reint_post_process_ult(void *data)
-{
-	struct reint_post_ult_arg	*arg = data;
-	struct migrate_pool_tls		*tls;
-	struct ds_pool_child		*pool_child = NULL;
-	struct reint_post_iter_arg	 iter_arg = { 0 };
-	vos_iter_param_t		 param = { 0 };
-	struct vos_iter_anchors		 anchor = { 0 };
-	daos_handle_t			 toh = { 0 };
-	struct umem_attr		 uma;
-	int				 rc = 0;
-
-	tls = arg->rpa_tls;
-	pool_child = ds_pool_child_lookup(tls->mpt_pool_uuid);
-	if (pool_child == NULL) {
-		rc = -DER_NONEXIST;
-		DL_ERROR(rc, DF_RB": pool child lookup failed", DP_RB_MPT(tls));
-		goto out;
-	}
-
-	memset(&uma, 0, sizeof(uma));
-	uma.uma_id = UMEM_CLASS_VMEM;
-	rc = dbtree_open_inplace(arg->rpa_migrated_root, &uma, &toh);
-	if (rc) {
-		DL_ERROR(rc, DF_RB" migrated tree open failed", DP_RB_MPT(tls));
-		goto out;
-	}
-
-	param.ip_hdl = pool_child->spc_hdl;
-	param.ip_flags = VOS_IT_FOR_MIGRATION;
-	iter_arg.ria_tls = tls;
-	iter_arg.ria_yield_cnt = REINT_ITER_YIELD_CNT;
-	iter_arg.ria_migrated_tree_hdl = toh;
-	rc = vos_iterate(&param, VOS_ITER_COUUID, false, &anchor,
-			 reint_post_cont_iter_cb, NULL, &iter_arg, NULL);
-	if (rc)
-		DL_ERROR(rc, DF_RB" vos_iterate failed.", DP_RB_MPT(tls));
-
-out:
-	if (daos_handle_is_valid(toh))
-		dbtree_close(toh);
-	if (pool_child != NULL)
-		ds_pool_child_put(pool_child);
-	if (tls->mpt_status == 0)
-		tls->mpt_status = rc;
-	tls->mpt_reintegrating = 0;
-	D_FREE(arg);
-	migrate_pool_tls_put(tls);
 }
 
 struct migrate_query_arg {
@@ -4767,8 +4532,7 @@ struct migrate_query_arg {
 	uint32_t			generation;
 	uint32_t                        ult_running;
 	daos_rebuild_opc_t		rebuild_op;
-	uint32_t mpt_reintegrating : 1, reint_post_start : 1, reint_post_processing : 1,
-	    res_watchdog : 1;
+	uint32_t                        res_watchdog : 1;
 };
 
 #define MIGR_STALL_LOG_INTERVAL 120 /* log at most once per 120 s */
@@ -4856,12 +4620,9 @@ migr_res_watchdog(void)
 static int
 migrate_check_one(void *data)
 {
-	struct migrate_query_arg	*arg = data;
-	struct reint_post_ult_arg	*ult_arg;
+	struct migrate_query_arg        *arg = data;
 	struct migrate_pool_tls		*tls;
-	uint32_t			 ult_cnt;
-	bool				 reint_post_start = false;
-	int				 rc = 0;
+	uint32_t                         ult_cnt;
 
 	tls = migrate_pool_tls_lookup(arg->pool_uuid, arg->version, arg->generation);
 	if (tls == NULL)
@@ -4878,23 +4639,6 @@ migrate_check_one(void *data)
 		arg->dms.dm_status = tls->mpt_status;
 	arg->total_ult_cnt += ult_cnt;
 	arg->ult_running += tls->mpt_ult_running;
-	if (tls->mpt_reintegrating) {
-		arg->mpt_reintegrating = 1;
-		if (arg->reint_post_start) {
-			D_ASSERTF(arg->total_ult_cnt == 0, "total_ult_cnt %d, ult_cnt %d\n",
-				  arg->total_ult_cnt, ult_cnt);
-			if (tls->mpt_status == 0) {
-				arg->reint_post_processing = 1;
-				reint_post_start = true;
-			} else {
-				D_ERROR(DF_RB ": mpt_status %d, will not initiate reint post "
-					"processing.\n", DP_RB_MPT(tls), tls->mpt_status);
-				tls->mpt_reintegrating = 0;
-			}
-		} else if (tls->mpt_post_process_started) {
-			arg->reint_post_processing = 1;
-		}
-	}
 	if (migr_tls_trigger_watchdog(tls))
 		arg->res_watchdog = true;
 
@@ -4905,32 +4649,6 @@ migrate_check_one(void *data)
 		DP_RB_MQA(arg), tls->mpt_status, arg->dms.dm_status, tls->mpt_tgt_obj_ult_cnt,
 		tls->mpt_tgt_dkey_ult_cnt, tls->mpt_rec_count, tls->mpt_obj_count, tls->mpt_size);
 
-	if (reint_post_start && !tls->mpt_post_process_started) {
-		migrate_pool_tls_get(tls);
-		tls->mpt_post_process_started = 1;
-		D_ALLOC_PTR(ult_arg);
-		if (ult_arg == NULL) {
-			migrate_pool_tls_put(tls);
-			D_GOTO(out, rc = -DER_NOMEM);
-		}
-
-		ult_arg->rpa_tls = tls;
-		ult_arg->rpa_migrated_root = &tls->mpt_migrated_root;
-		rc = dss_ult_create(reint_post_process_ult, ult_arg, DSS_XS_SELF, 0,
-				    MIGRATE_STACK_SIZE, NULL);
-		if (rc) {
-			DL_ERROR(rc, DF_RB ": create reint post process ULT failed",
-				 DP_RB_MPT(tls));
-			tls->mpt_reintegrating = 0;
-			migrate_pool_tls_put(tls);
-			D_FREE(ult_arg);
-			goto out;
-		}
-	}
-
-out:
-	if (tls->mpt_status == 0)
-		tls->mpt_status = rc;
 	migrate_pool_tls_put(tls);
 	return 0;
 }
@@ -4955,22 +4673,10 @@ ds_migrate_query_status(uuid_t pool_uuid, uint32_t ver, unsigned int generation,
 	if (rc)
 		D_GOTO(out, rc);
 
-	/* when globally scan done, and locally pull done, for reintegration need to do some post
-	 * processing, cannot report riv_pull_done before the post processing complete.
-	 */
-	if (gl_scan_done && arg.total_ult_cnt == 0 && !arg.ult_running && arg.mpt_reintegrating &&
-	    !arg.reint_post_processing) {
-		arg.reint_post_start = 1;
-		rc = ds_pool_thread_collective(pool_uuid, PO_COMP_ST_NEW | PO_COMP_ST_DOWN |
-					       PO_COMP_ST_DOWNOUT, migrate_check_one, &arg, 0);
-		if (rc)
-			D_GOTO(out, rc);
-	}
-
 	if (arg.res_watchdog)
 		migr_res_watchdog();
 
-	if (!gl_scan_done || arg.total_ult_cnt > 0 || arg.ult_running || arg.reint_post_processing)
+	if (!gl_scan_done || arg.total_ult_cnt > 0 || arg.ult_running)
 		arg.dms.dm_migrating = 1;
 	else
 		arg.dms.dm_migrating = 0;
@@ -4980,10 +4686,10 @@ ds_migrate_query_status(uuid_t pool_uuid, uint32_t ver, unsigned int generation,
 
 	D_DEBUG(DB_REBUILD,
 		DF_RB " migrating=%s, obj_count=" DF_U64 ", rec_count=" DF_U64 ", size=" DF_U64
-		      " ult_cnt %u, mpt_ult_running %d, reint_post_processing %d, status %d\n",
+		      " ult_cnt %u, mpt_ult_running %d, status %d\n",
 		DP_RB_MQA(&arg), arg.dms.dm_migrating ? "yes" : "no", arg.dms.dm_obj_count,
 		arg.dms.dm_rec_count, arg.dms.dm_total_size, arg.total_ult_cnt, arg.ult_running,
-		arg.reint_post_processing, arg.dms.dm_status);
+		arg.dms.dm_status);
 
 out:
 	ABT_mutex_free(&arg.status_lock);
@@ -5020,7 +4726,7 @@ ds_object_migrate_send(struct ds_pool *pool, uuid_t pool_hdl_uuid, uuid_t cont_h
 		       uuid_t cont_uuid, int tgt_id, uint32_t version, unsigned int generation,
 		       uint64_t max_eph, daos_unit_oid_t *oids, daos_epoch_t *ephs,
 		       daos_epoch_t *punched_ephs, unsigned int *shards, int cnt,
-		       uint32_t new_layout_ver, uint32_t migrate_opc,
+		       uint32_t new_layout_ver, uint32_t migrate_opc, uint64_t leader_term,
 		       uint64_t *enqueue_id, uint32_t *max_delay)
 {
 	struct obj_migrate_in	*migrate_in = NULL;
@@ -5033,10 +4739,20 @@ ds_object_migrate_send(struct ds_pool *pool, uuid_t pool_hdl_uuid, uuid_t cont_h
 	int			rc;
 	uint32_t		rpc_timeout = 0;
 	uint8_t                  rpc_ver;
+	/* With a term: of an execution of its own, which an engine must know to take it. */
+	bool                     with_term = leader_term != 0;
 
 	rc = ds_obj_rpc_protocol(&rpc_ver);
 	if (rc)
 		return rc;
+	if (DAOS_FAIL_CHECK(DAOS_REBUILD_MIGRATE_TERM)) {
+		if (daos_fail_value_get() == 1)
+			leader_term = 0;
+		else if (daos_fail_value_get() == 2)
+			with_term = false;
+		else
+			leader_term++;
+	}
 
 	ABT_rwlock_rdlock(pool->sp_lock);
 	rc = pool_map_find_target(pool->sp_map, tgt_id, &target);
@@ -5057,7 +4773,8 @@ ds_object_migrate_send(struct ds_pool *pool, uuid_t pool_hdl_uuid, uuid_t cont_h
 	index = target->ta_comp.co_index;
 	ABT_rwlock_unlock(pool->sp_lock);
 	tgt_ep.ep_tag = daos_rpc_tag(DAOS_REQ_TGT, index);
-	opcode        = DAOS_RPC_OPCODE(DAOS_OBJ_RPC_MIGRATE, DAOS_OBJ_MODULE, rpc_ver);
+	opcode = DAOS_RPC_OPCODE(with_term ? DAOS_OBJ_RPC_MIGRATE_TERM : DAOS_OBJ_RPC_MIGRATE,
+				 DAOS_OBJ_MODULE, rpc_ver);
 	rc = crt_req_create(dss_get_module_info()->dmi_ctx, &tgt_ep, opcode,
 			    &rpc);
 	if (rc) {
@@ -5076,6 +4793,8 @@ ds_object_migrate_send(struct ds_pool *pool, uuid_t pool_hdl_uuid, uuid_t cont_h
 	migrate_in->om_tgt_idx = index;
 	migrate_in->om_new_layout_ver = new_layout_ver;
 	migrate_in->om_opc = migrate_opc;
+	if (with_term)
+		((struct obj_migrate_term_in *)migrate_in)->om_term = leader_term;
 
 	migrate_in->om_oids.ca_arrays = oids;
 	migrate_in->om_oids.ca_count = cnt;
