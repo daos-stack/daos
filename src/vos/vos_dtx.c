@@ -1117,7 +1117,7 @@ vos_dtx_reuse_cmt_blob(struct vos_container *cont)
 	umem_off_t                 vcm_dbd_off;
 	umem_off_t                 new_head_off;
 	umem_off_t                 cur_tail_off;
-	daos_epoch_t               epoch = 0;
+	daos_epoch_t               epoch;
 	uint32_t                   count = 0;
 	int                        rc;
 	int                        i;
@@ -1131,6 +1131,7 @@ vos_dtx_reuse_cmt_blob(struct vos_container *cont)
 
 	cur_cont_df = cont->vc_cont_df;
 	vcm_cont_df = vcm_cont->vc_cont_df;
+	epoch       = vcm_cont_df->cd_newest_aggregated;
 	vcm_dbd_off = vcm_cont_df->cd_dtx_committed_head;
 	vcm_dbd     = umem_off2ptr(umm, vcm_dbd_off);
 	D_ASSERT(vcm_dbd != NULL);
