@@ -1131,6 +1131,13 @@ enum {
  * replied is given up with -DER_IO, nothing is committed.
  */
 #define DAOS_POOL_PREP_CONT_FULL           (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x117)
+/**
+ * A target which gets an EC aggregation request takes its global stable epoch to be zero
+ * (value 0) or a minute lower than it is (another value).
+ */
+#define DAOS_OBJ_EC_AGG_PEER_STABLE        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x118)
+/** an EC aggregation round which iterated without an error is taken to have conflicted */
+#define DAOS_OBJ_EC_AGG_BUSY               (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x119)
 
 /** DLCK fault injection */
 #define DLCK_DECOMMISSIONED_00             (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x100)

@@ -446,6 +446,102 @@ forced_scan_idle(void **state)
 	assert_int_equal(sh.sh_agg_eph, 300);
 }
 
+/**
+ * The loop of agg_peer_update_ult() and of agg_process_holes_ult() over the peer parity targets
+ * of a stripe: \a answers are what the peers reply, in the order they are asked. Returns
+ * what the sender does with the stripe (0: it goes on locally), and in \a asked the number of
+ * peers which were asked.
+ */
+static int
+peers_ask(const int *answers, int nr, int *asked)
+{
+	int peer_updated = 0;
+	int peer_rc      = 0;
+	int rc           = 0;
+	int i;
+
+	for (i = 0; i < nr; i++) {
+		rc = answers[i];
+		peer_updated += rc == 0;
+		if (ec_agg_peer_answer(rc, &peer_updated, &peer_rc)) {
+			i++;
+			break;
+		}
+	}
+	*asked = i;
+	return ec_agg_peers_result(rc, peer_updated, peer_rc);
+}
+
+/*
+ * A peer which refuses the request ends the stripe for the round, whether a peer before it
+ * did the request or not: the sender does not complete the stripe locally. Its gate is
+ * closed or the sender is excluded (-DER_OP_CANCELED), or the request is above its global
+ * stable epoch (-DER_AGAIN).
+ */
+static void
+peer_refuses(void **state)
+{
+	const int refusals[] = {-DER_OP_CANCELED, -DER_AGAIN};
+	int       answers[3];
+	int       asked;
+	int       i;
+
+	for (i = 0; i < 2; i++) {
+		/* [0, refused] */
+		answers[0] = 0;
+		answers[1] = refusals[i];
+		assert_int_equal(peers_ask(answers, 2, &asked), refusals[i]);
+		assert_int_equal(asked, 2);
+		/* [refused, 0]: the second peer is not asked */
+		answers[0] = refusals[i];
+		answers[1] = 0;
+		assert_int_equal(peers_ask(answers, 2, &asked), refusals[i]);
+		assert_int_equal(asked, 1);
+		/* [0, refused, 0]: the third peer is not asked */
+		answers[0] = 0;
+		answers[1] = refusals[i];
+		answers[2] = 0;
+		assert_int_equal(peers_ask(answers, 3, &asked), refusals[i]);
+		assert_int_equal(asked, 2);
+		/* [error, refused] is never asked: an error without a peer done ends it */
+		answers[0] = -DER_IO;
+		answers[1] = refusals[i];
+		assert_int_equal(peers_ask(answers, 2, &asked), -DER_IO);
+		assert_int_equal(asked, 1);
+		/* the only peer */
+		assert_int_equal(peers_ask(&refusals[i], 1, &asked), refusals[i]);
+	}
+}
+
+/* Any other error of a peer is as it was: once one peer did the request the stripe is done. */
+static void
+peer_fails(void **state)
+{
+	int answers[3];
+	int asked;
+
+	answers[0] = 0;
+	answers[1] = -DER_IO;
+	answers[2] = 0;
+	assert_int_equal(peers_ask(answers, 3, &asked), 0);
+	assert_int_equal(asked, 3);
+
+	answers[0] = 0;
+	answers[1] = -DER_HG;
+	assert_int_equal(peers_ask(answers, 2, &asked), 0);
+	assert_int_equal(asked, 2);
+
+	answers[0] = -DER_IO;
+	answers[1] = 0;
+	assert_int_equal(peers_ask(answers, 2, &asked), -DER_IO);
+	assert_int_equal(asked, 1);
+
+	answers[0] = 0;
+	answers[1] = 0;
+	assert_int_equal(peers_ask(answers, 2, &asked), 0);
+	assert_int_equal(asked, 2);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -461,6 +557,8 @@ main(int argc, char **argv)
 	    cmocka_unit_test(object_filter),
 	    cmocka_unit_test(key_filter),
 	    cmocka_unit_test(forced_scan_idle),
+	    cmocka_unit_test(peer_refuses),
+	    cmocka_unit_test(peer_fails),
 	};
 
 	return cmocka_run_group_tests_name("EC aggregation epoch ranges", tests, NULL, NULL);
