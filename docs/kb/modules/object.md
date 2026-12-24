@@ -94,6 +94,36 @@ Server (`daos_engine`, module `obj`):
   folded into parity by EC aggregation.
 - Protocol change -> bump `DAOS_OBJ_VERSION` and keep older formats (note the `ver == 9 ?` cases
   in `OBJ_PROTO_CLI_RPC_LIST`).
+- Punch of a parent key: a key punch which leaves its dkey without an akey also punches the dkey
+  (`src/vos/vos_obj.c::key_punch`, `vos_propagate_check`), inferred from what the target has; a
+  dkey punch which leaves the object without a dkey punches the object only if
+  `DAOS_DKEY_PUNCH_PROPAGATE` is set, it is off by default. A shard which is being rebuilt or
+  reintegrated does not have all the keys yet, so each attempt of a key punch is told by the
+  leader of the transaction whether a shard may infer at all
+  (`src/object/srv_obj.c::obj_punch_no_propagate`, from the write layout of the object at the
+  pool map version of the request): the leader does not judge whether a subtree is empty. If the
+  redundancy group of the dkey has a shard which is rebuilt or reintegrated, an additional slot,
+  or a target which is not UPIN in the pool map of the layout, or if the leader cannot tell, no
+  shard infers (`VOS_OF_PUNCH_NO_INFER`). The answer travels as `ORF_PUNCH_NO_PROPAGATE` (punch
+  RPC) or `DCSR_PUNCH_NO_PROPAGATE` (per CPD sub-request; when the client sent the sub-requests
+  by bulk the leader re-encodes them and forwards a bulk of its own, `obj_cpd_punch_decide`; once
+  a flag was changed every later round of the same RPC forwards a bulk of the leader). A request
+  which is sent or tried again is decided again, the same way; a shard which already executed
+  does not execute again. What this gives: a sibling key which was not migrated to a shard yet
+  is not covered by a punch which that shard inferred. Known limits: this punch does not infer the
+  punch of the parent, so a dkey of an affected group all akeys of which are punched stays,
+  without akeys, on the shards which execute the punch; a migration does not guarantee that a
+  dkey without akeys is kept (it carries what is visible), so after a rebuild the replicas can
+  differ on whether that dkey exists, without any request being sent again. The difference is
+  seen by an enumeration or a key query, by a conditional fetch, update or punch of the dkey
+  and by a "check, then write" inside a transaction (they succeed or fail by the replica which
+  answers), and possibly by the object verification. The same dkey can stay, on every replica
+  alike, in a healthy group when the leader of that one punch could not tell (no placement map
+  of the request's pool map version on that engine, a placement error), without any retry; a
+  leader without memory for the layout fails the punch with `-DER_INPROGRESS` instead. Replicas
+  can differ as well when two attempts of one punch are decided differently and the first
+  reached a part of the shards. An engine which does not know the flags ignores them, so
+  nothing is guaranteed while engine versions are mixed.
 
 ## Tests
 

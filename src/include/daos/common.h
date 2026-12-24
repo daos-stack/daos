@@ -1039,6 +1039,15 @@ enum {
  * DAOS_EPOCH_MAX, as the engines did which reported the upper bound of their scan
  */
 #define DAOS_REBUILD_SCAN_MAX_PUNCH        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x104)
+/**
+ * On an engine, with the fail value 1: its migration is held, as with
+ * DAOS_REBUILD_TGT_REBUILD_HANG, and as a participant of a distributed transaction it asks
+ * once, before it executes anything, for the request to be tried again (fail value 2 from
+ * then on). What it gets next of that transaction must be the same request tried again, and
+ * every akey punch in it must carry what the leader decided (DCSR_PUNCH_NO_PROPAGATE): if
+ * not, it answers -DER_IO, which fails the commit of the test.
+ */
+#define DAOS_OBJ_CPD_AGAIN_HELD            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x105)
 
 /** DLCK fault injection */
 #define DLCK_DECOMMISSIONED_00             (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x100)

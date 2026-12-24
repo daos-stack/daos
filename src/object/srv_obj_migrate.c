@@ -2396,7 +2396,8 @@ migrate_one_ult(void *arg)
 	uint64_t                 data_units;
 	int			rc = 0;
 
-	while (daos_fail_check(DAOS_REBUILD_TGT_REBUILD_HANG))
+	while (daos_fail_check(DAOS_REBUILD_TGT_REBUILD_HANG) ||
+	       daos_fail_check(DAOS_OBJ_CPD_AGAIN_HELD))
 		dss_sleep(0);
 
 	tls = mrone->mo_tls;

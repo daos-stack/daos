@@ -195,6 +195,14 @@ enum obj_rpc_flags {
 	ORF_CPD_RDONLY		= (1 << 25),
 	/* Use for rebuild fetch epoch selection */
 	ORF_FETCH_EPOCH_EC_AGG_BOUNDARY = (1 << 26),
+	/*
+	 * The key punch of the request does not punch a parent key which it leaves without a
+	 * child, see obj_punch_no_propagate(). Decided once, by the leader of the transaction,
+	 * and the same on every shard. An engine which does not know the flag ignores it: not
+	 * guaranteed while the engines of a system are of mixed versions. For the punches of
+	 * a CPD request see DCSR_PUNCH_NO_PROPAGATE.
+	 */
+	ORF_PUNCH_NO_PROPAGATE = (1 << 27),
 };
 /* clang-format on */
 
@@ -567,6 +575,16 @@ struct daos_cpd_read {
  * Each daos_cpd_sub_req stands for one simple DAOS operation that can be
  * handled via single VOS API call.
  */
+/*
+ * In daos_cpd_sub_req::dcsr_api_flags of a key punch: as ORF_PUNCH_NO_PROPAGATE, for this
+ * sub-request. Written by the leader of the transaction, whatever the client sent. A client
+ * sends there the flags of the API call without its conditions (flags & ~DAOS_COND_MASK),
+ * and the conditions, bits 0 to 7, are the only flags the API defines for an update or a
+ * punch; what is left is handed to VOS as its flags, which are 32 bits. Bit 32 is neither.
+ */
+#define DCSR_PUNCH_NO_PROPAGATE (1ULL << 32)
+D_CASSERT((DCSR_PUNCH_NO_PROPAGATE & (DAOS_COND_MASK | 0xffffffffULL)) == 0);
+
 struct daos_cpd_sub_req {
 	/* See enum daos_cpd_sub_opc.*/
 	uint16_t			 dcsr_opc;
