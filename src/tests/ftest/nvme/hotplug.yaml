@@ -4,12 +4,6 @@ hosts:
 
 timeout: 1200
 
-launch:
-  # Generate a single all-role NVMe tier per engine for 'storage: auto'. The system xstream (sys
-  # target) only uses one SSD per engine, leaving others that can be hot-removed while the engine
-  # keeps running. With separate wal and data/meta tiers, every SSD is used by the sys target.
-  max_nvme_tiers: 1
-
 setup:
   start_servers_once: false
 
@@ -25,7 +19,10 @@ server_config:
         - D_LOG_MASK=INFO,BIO=DEBUG
         - DD_MASK=mgmt
         - DD_SUBSYS=bio
-      storage: auto
+      # 'auto_1_nvme_tier' places all of each engine's SSDs in a single all-role NVMe tier. The sys
+      # target uses only one SSD per engine, leaving others that can be hot-removed while the engine
+      # keeps running. With separate wal and data/meta tiers, every SSD is used by the sys target.
+      storage: auto_1_nvme_tier
     1:
       pinned_numa_node: 1
       nr_xs_helpers: 1
@@ -34,7 +31,7 @@ server_config:
         - D_LOG_MASK=INFO,BIO=DEBUG
         - DD_MASK=mgmt
         - DD_SUBSYS=bio
-      storage: auto
+      storage: auto_1_nvme_tier
 
 pool:
   size: 90%

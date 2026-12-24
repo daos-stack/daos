@@ -16,6 +16,7 @@ from job_manager_utils import get_job_manager
 from run_utils import command_as_user, run_remote
 
 HOTPLUG_DEVICE_TIMEOUT = 300
+MIN_CTRLRS_PER_ENGINE = 2
 
 
 class NvmeHotplug(TestWithServers):
@@ -33,25 +34,33 @@ class NvmeHotplug(TestWithServers):
         self.dmg_host = self.hostlist_servers[0]
         if self.dmg.hostlist_suffix:
             self.dmg_host = nodeset_append_suffix([self.dmg_host], self.dmg.hostlist_suffix)[0]
-        self.skip_if_vmd_enabled()
+        self.verify_device_count()
 
-    def skip_if_vmd_enabled(self):
-        """Skip this test if any detected NVMe device is behind a VMD controller.
+    def verify_device_count(self):
+        """Verify each engine on the first server host has enough NVMe controllers to hot-swap.
 
-        The sysfs-based unplug/rescan/rebind sequence used by these tests targets a device's
-        own direct PCI address. A VMD-backed device uses a composite address and is serviced
-        through its VMD controller instead, so the same sequence is not applicable.
-
-        Hot-removal of a VMD-backed device could be emulated with the SPDK vmd_remove_device and
-        vmd_rescan RPC methods, issued through the engine's optional spdk_rpc_server. That is not
-        yet implemented, so VMD configurations are skipped.
+        An engine's system xstream (sys target) uses one SSD and the engine stops if that SSD is
+        removed, so every engine needs at least one other controller that can be hot-removed while
+        it keeps running. A host without enough NVMe controllers for the configured engines cannot
+        run this test, so fail with the controller count found for each rank.
         """
+        ranks = self.server_managers[0].get_host_ranks(NodeSet(self.hostlist_servers[0]))
+        if not ranks:
+            self.fail(f"No engine ranks found on {self.hostlist_servers[0]}")
+        ctrlrs = {str(rank): set() for rank in ranks}
         for device in get_storage_query_device_info(self.dmg, host=self.dmg_host):
-            pci_addr = device['ctrlr']['pci_addr']
-            if len(pci_addr.split(':')[0]) > 4:
-                self.cancel(
-                    f"Skipping test: device {pci_addr} is behind a VMD controller "
-                    "(VMD hotplug emulation is not yet supported)")
+            ctrlrs.setdefault(str(device['rank']), set()).add(device['ctrlr']['pci_addr'])
+        self.log.info(
+            "NVMe controllers per engine rank on %s: %s",
+            self.dmg_host, {rank: sorted(addrs) for rank, addrs in ctrlrs.items()})
+        too_few = {
+            rank: len(ctrlrs[str(rank)]) for rank in ranks
+            if len(ctrlrs[str(rank)]) < MIN_CTRLRS_PER_ENGINE}
+        if too_few:
+            self.fail(
+                f"Each of the {len(ranks)} engine(s) on {self.hostlist_servers[0]} needs at least "
+                f"{MIN_CTRLRS_PER_ENGINE} NVMe controllers (one is used by the sys target); "
+                f"controllers found per rank: {too_few}")
 
     def select_device(self):
         """Select a device on the first server that can be hot-removed while its engine runs.

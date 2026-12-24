@@ -532,7 +532,11 @@ def main():
         "\t<address>[,<address>]",
         "\t\treplace any test bdev_list placeholders with the addresses specified as long as the",
         "\t\taddress exists on each server host. If generating automatic storage extra files, use ",
-        "\t\ta 'class: dcpm' first storage tier."
+        "\t\ta 'class: dcpm' first storage tier.",
+        "",
+        "A test yaml 'storage: auto' engine value generates the NVMe tiers allowed by the --nvme",
+        "option. A 'storage: auto_<N>_nvme_tier' value limits that to <N> NVMe tiers, e.g.",
+        "'auto_1_nvme_tier' places each engine's NVMe devices in a single tier with all roles."
     ]
     parser = ArgumentParser(
         prog="launcher.py",
