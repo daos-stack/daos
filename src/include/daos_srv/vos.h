@@ -1193,6 +1193,19 @@ int
 vos_cont_set_global_stable_epoch(daos_handle_t coh, daos_epoch_t epoch);
 
 /**
+ * Reset the global stable epoch of the given container to zero, persistently: the data of
+ * the container on this target is not known to be complete up to any epoch anymore. This is
+ * the only way to move the global stable epoch backward. The objects are not changed.
+ *
+ * \param coh	[IN]	Container open handle
+ *
+ * \return		Zero on success, negative value if error: then the global stable
+ *			epoch is not changed.
+ */
+int
+vos_cont_reset_global_stable_epoch(daos_handle_t coh);
+
+/**
  * Set the lowest allowed modification epoch for the given container.
  *
  * \param coh	[IN]	Container open handle

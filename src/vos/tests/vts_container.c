@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2016-2022 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -148,6 +149,90 @@ co_ref_count_test(void **state)
 
 	ret = vos_cont_destroy(arg->poh, arg->uuid[0].uuid);
 	assert_rc_equal(ret, 0);
+}
+
+/* Reset of the global stable epoch: persistent, the objects are kept, and it can advance again */
+static void
+co_reset_stable_epoch_test(void **state)
+{
+	struct vc_test_args *arg = *state;
+	daos_unit_oid_t      oid;
+	daos_handle_t        coh;
+	daos_epoch_t         lse;
+	daos_key_t           dkey;
+	daos_iod_t           iod = {0};
+	d_sg_list_t          sgl = {0};
+	d_iov_t              sg_iov;
+	char                 val = 'a';
+	int                  rc;
+
+	rc = vos_cont_create(arg->poh, arg->uuid[0].uuid);
+	assert_rc_equal(rc, 0);
+	rc = vos_cont_open(arg->poh, arg->uuid[0].uuid, &coh);
+	assert_rc_equal(rc, 0);
+
+	/* No-op on a container whose global stable epoch is zero */
+	assert_int_equal(vos_cont_get_global_stable_epoch(coh), 0);
+	rc = vos_cont_reset_global_stable_epoch(coh);
+	assert_rc_equal(rc, 0);
+
+	oid = dts_unit_oid_gen(0, 0);
+	d_iov_set(&dkey, "d", 1);
+	d_iov_set(&iod.iod_name, "a", 1);
+	iod.iod_type = DAOS_IOD_SINGLE;
+	iod.iod_size = 1;
+	iod.iod_nr   = 1;
+	d_iov_set(&sg_iov, &val, 1);
+	sgl.sg_nr   = 1;
+	sgl.sg_iovs = &sg_iov;
+	rc          = vos_obj_update(coh, oid, d_hlc_get(), 0, 0, &dkey, 1, &iod, NULL, &sgl);
+	assert_rc_equal(rc, 0);
+	assert_true(vos_oi_exist(coh, oid));
+
+	lse = vos_cont_get_local_stable_epoch(coh);
+	assert_true(lse > 1);
+	rc = vos_cont_set_global_stable_epoch(coh, lse);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(vos_cont_get_global_stable_epoch(coh), lse);
+
+	/* It cannot be moved backward by setting it */
+	rc = vos_cont_set_global_stable_epoch(coh, lse - 1);
+	assert_rc_equal(rc, -DER_NO_PERM);
+	rc = vos_cont_set_global_stable_epoch(coh, 0);
+	assert_rc_equal(rc, -DER_NO_PERM);
+	assert_int_equal(vos_cont_get_global_stable_epoch(coh), lse);
+
+	rc = vos_cont_reset_global_stable_epoch(coh);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(vos_cont_get_global_stable_epoch(coh), 0);
+	/* The object is still there: a migration which finds it pulls from epoch zero */
+	assert_true(vos_oi_exist(coh, oid));
+
+	/* Persistent */
+	rc = vos_cont_close(coh);
+	assert_rc_equal(rc, 0);
+	rc = vos_cont_open(arg->poh, arg->uuid[0].uuid, &coh);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(vos_cont_get_global_stable_epoch(coh), 0);
+	assert_true(vos_oi_exist(coh, oid));
+
+	/* It advances again */
+	lse = vos_cont_get_local_stable_epoch(coh);
+	rc  = vos_cont_set_global_stable_epoch(coh, lse);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(vos_cont_get_global_stable_epoch(coh), lse);
+
+	rc = vos_cont_close(coh);
+	assert_rc_equal(rc, 0);
+}
+
+static int
+co_reset_stable_epoch_setup(void **state)
+{
+	struct vc_test_args *arg = *state;
+
+	uuid_generate_time_safe(arg->uuid[0].uuid);
+	return 0;
 }
 
 static int
@@ -344,17 +429,14 @@ co_tests(void **state)
 }
 
 static const struct CMUnitTest vos_co_tests[] = {
-	{ "VOS100: container create test", co_ops_run, co_create_tests,
-		co_unit_teardown},
-	{ "VOS101: container all APIs", co_ops_run, co_tests,
-		co_unit_teardown},
-	{ "VOS102: container uuid iter test", co_iter_test, co_iter_tests_setup,
-		co_unit_teardown},
-	{ "VOS103: container uuid iter test with anchor",
-		co_iter_test_with_anchor, co_iter_tests_setup,
-		co_unit_teardown},
-	{ "VOS104: container handle ref count tests", co_ref_count_test,
-		co_ref_count_setup, NULL},
+    {"VOS100: container create test", co_ops_run, co_create_tests, co_unit_teardown},
+    {"VOS101: container all APIs", co_ops_run, co_tests, co_unit_teardown},
+    {"VOS102: container uuid iter test", co_iter_test, co_iter_tests_setup, co_unit_teardown},
+    {"VOS103: container uuid iter test with anchor", co_iter_test_with_anchor, co_iter_tests_setup,
+     co_unit_teardown},
+    {"VOS104: container handle ref count tests", co_ref_count_test, co_ref_count_setup, NULL},
+    {"VOS105: reset the global stable epoch", co_reset_stable_epoch_test,
+     co_reset_stable_epoch_setup, co_unit_teardown},
 };
 
 int
