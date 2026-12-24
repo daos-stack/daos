@@ -961,6 +961,35 @@ func TestControl_AutoConfig_remoteVMD(t *testing.T) {
 	}
 }
 
+func TestControl_AutoConfig_vmdTargetCountUsesBackingSSDs(t *testing.T) {
+	hs := &HostStorage{
+		ScmNamespaces: storage.ScmNamespaces{storage.MockScmNamespace(0), storage.MockScmNamespace(1)},
+		NvmeDevices: storage.NvmeControllers{
+			{PciAddr: "5d0505:01:00.0", SocketID: 1},
+			{PciAddr: "5d0505:02:00.0", SocketID: 1},
+			{PciAddr: "5d0505:03:00.0", SocketID: 1},
+			{PciAddr: "5d0505:04:00.0", SocketID: 1},
+		},
+		SysMemInfo: MockSysMemInfo(),
+	}
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+	req := ConfGenerateReq{
+		Log: log, NrEngines: 1, NetClass: hardware.Ether,
+		NetProvider: "ofi+tcp", MgmtSvcReplicas: []string{"localhost"},
+		AllowNumaImbalance: true,
+	}
+	hf := &HostFabric{Interfaces: []*HostFabricInterface{eth0}, NumaCount: 2, CoresPerNuma: 26}
+
+	resp, err := ConfGenerate(req, DefaultEngineCfg, hf, hs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	test.AssertEqual(t, 16, resp.Engines[0].TargetCount,
+		"target count should be divisible by the four backing SSDs behind the VMD")
+}
+
 func TestControl_AutoConfig_providerScopedSSDPlacement(t *testing.T) {
 	hs := &HostStorage{
 		ScmNamespaces: storage.ScmNamespaces{
@@ -1942,6 +1971,7 @@ func TestControl_AutoConfig_getThreadCounts(t *testing.T) {
 		nodeSet       []int // set of NUMA nodes
 		numaCoreCount int   // physical( cores per NUMA node
 		numaSSDs      numaSSDsMap
+		nvmeDevices   storage.NvmeControllers
 		expNrTgts     int
 		expNrHlprs    int
 		expErr        error
@@ -2025,6 +2055,56 @@ func TestControl_AutoConfig_getThreadCounts(t *testing.T) {
 			expNrTgts:  16,
 			expNrHlprs: 4,
 		},
+		"26 cores 1 VMD with 4 backing SSDs": {
+			nodeSet:       []int{1},
+			numaCoreCount: 26,
+			numaSSDs: numaSSDsMap{
+				1: hardware.MustNewPCIAddressSet("0000:5d:05.5"),
+			},
+			nvmeDevices: storage.NvmeControllers{
+				{PciAddr: "5d0505:01:00.0", SocketID: 1},
+				{PciAddr: "5d0505:02:00.0", SocketID: 1},
+				{PciAddr: "5d0505:03:00.0", SocketID: 1},
+				{PciAddr: "5d0505:04:00.0", SocketID: 1},
+			},
+			expNrTgts:  16,
+			expNrHlprs: 4,
+		},
+		"26 cores unequal VMD backing counts use common multiple": {
+			nodeSet:       []int{0, 1},
+			numaCoreCount: 26,
+			numaSSDs: numaSSDsMap{
+				0: hardware.MustNewPCIAddressSet("0000:5d:05.5"),
+				1: hardware.MustNewPCIAddressSet("0000:d7:05.5"),
+			},
+			nvmeDevices: storage.NvmeControllers{
+				{PciAddr: "5d0505:01:00.0", SocketID: 0},
+				{PciAddr: "5d0505:02:00.0", SocketID: 0},
+				{PciAddr: "5d0505:03:00.0", SocketID: 0},
+				{PciAddr: "d70505:01:00.0", SocketID: 1},
+				{PciAddr: "d70505:02:00.0", SocketID: 1},
+			},
+			expNrTgts:  18,
+			expNrHlprs: 4,
+		},
+		"8 cores 1 VMD with 8 backing SSDs preserves core budget": {
+			nodeSet:       []int{1},
+			numaCoreCount: 8,
+			numaSSDs: numaSSDsMap{
+				1: hardware.MustNewPCIAddressSet("0000:5d:05.5"),
+			},
+			nvmeDevices: storage.NvmeControllers{
+				{PciAddr: "5d0505:01:00.0", SocketID: 1},
+				{PciAddr: "5d0505:02:00.0", SocketID: 1},
+				{PciAddr: "5d0505:03:00.0", SocketID: 1},
+				{PciAddr: "5d0505:04:00.0", SocketID: 1},
+				{PciAddr: "5d0505:05:00.0", SocketID: 1},
+				{PciAddr: "5d0505:06:00.0", SocketID: 1},
+				{PciAddr: "5d0505:07:00.0", SocketID: 1},
+				{PciAddr: "5d0505:08:00.0", SocketID: 1},
+			},
+			expNrTgts: 6,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			log, buf := logging.NewTestLogger(t.Name())
@@ -2032,8 +2112,19 @@ func TestControl_AutoConfig_getThreadCounts(t *testing.T) {
 
 			// TODO DAOS-11859: Test calculation based on MD-on-SSD (bdev tiers)
 
+			nvmeDevices := tc.nvmeDevices
+			if nvmeDevices == nil {
+				for numaID, ssds := range tc.numaSSDs {
+					for _, addr := range ssds.Strings() {
+						nvmeDevices = append(nvmeDevices, &storage.NvmeController{
+							PciAddr: addr, SocketID: int32(numaID),
+						})
+					}
+				}
+			}
+
 			gotCounts, gotErr := getThreadCounts(log, tc.nodeSet, tc.numaCoreCount,
-				tc.numaSSDs)
+				tc.numaSSDs, nvmeDevices)
 			test.CmpErr(t, tc.expErr, gotErr)
 			if tc.expErr != nil {
 				return
