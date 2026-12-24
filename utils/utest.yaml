@@ -188,6 +188,11 @@
   base: "BUILD_DIR"
   tests:
     - cmd: ["src/pool/tests/pool_cli_tests"]
+- name: pool_reint
+  base: "BUILD_DIR"
+  tests:
+    - cmd: ["src/pool/tests/incr_win_tests"]
+    - cmd: ["src/pool/tests/recov_tests"]
 - name: cart
   tsan: True
   base: "BUILD_DIR"

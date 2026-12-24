@@ -1,4 +1,4 @@
-"""Build pool client tests"""
+"""Build pool tests"""
 
 
 def scons():
@@ -16,6 +16,21 @@ def scons():
 
     denv.d_test_program('pool_cli_tests', 'pool_cli_tests.c',
                         LIBS=['daos', 'daos_common', 'gurt', 'cart', 'uuid', 'cmocka'])
+
+    if not prereqs.server_requested():
+        return
+
+    # compiled once for the tests which change pool maps as the pool service does
+    pool_map = denv.Object('test_srv_pool_map', '../srv_pool_map.c')
+
+    incr_win = denv.Object('test_srv_incr_win', '../srv_incr_win.c')
+
+    denv.d_test_program('incr_win_tests',
+                        ['incr_win_tests.c'] + incr_win + pool_map,
+                        LIBS=['daos_common', 'gurt', 'cart', 'uuid', 'cmocka'])
+    denv.d_test_program('recov_tests',
+                        ['recov_tests.c', '../srv_recov.c'] + incr_win + pool_map,
+                        LIBS=['daos_common', 'gurt', 'cart', 'uuid', 'cmocka'])
 
 
 if __name__ == "SCons.Script":
