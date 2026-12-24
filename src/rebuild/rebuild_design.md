@@ -673,7 +673,7 @@ The scan ULT runs on each participating target, on the system XS (XS 0) for each
 
 1. **EC aggregation pause.** Before the scan collective, `rebuild_scan_leader` runs `ds_cont_child_wait_ec_agg_pause()` on every local target, and sets `rt_ec_paused`. The engine reports its `riv_dtx_resyc_version` as 0 until `rt_ec_paused` is set, so the global DTX resync wait (§8) also acts as the global EC aggregation pause barrier: no engine starts VOS iteration before every participating engine has paused EC aggregation. The wait is not skipped based on a previous rebuild's global DTX resync result for this reason. See §13 for the aggregation fence contract. **RB-03 (fixed):** a local pause timeout returns `-DER_TIMEDOUT` and fails the rebuild, which is then retried; see §18.
 
-2. **DTX orphan cleanup.** Calls `dtx_cleanup_orphan(pool_uuid, sp_dtx_resync_version)` to resolve any uncommitted distributed transactions that survived the DTX resync phase. See §8 for DTX coordination.
+2. **DTX orphan cleanup.** Calls `dtx_resync_start(rpt->rt_pool, rpt->rt_pool->sp_dtx_resync_version, RESYNC_FOR_ORPHAN, true)` to resolve any uncommitted distributed transactions that survived the DTX resync phase. See §8 for DTX coordination.
 
 3. **VOS iteration.** `rebuild_scanner` (one per VOS-XS, spawned via `ds_pool_thread_collective` inside `rebuild_scan_leader`) iterates all locally owned objects using `vos_iterate` → `rebuild_container_scan_cb` → `rebuild_obj_scan_cb`. For each object, placement is recalculated against the new pool map to determine what action is needed. Three cases arise:
 
@@ -922,11 +922,11 @@ while (rpt->rt_global_dtx_resync_version < rpt->rt_rebuild_ver) {
 }
 ```
 
-**DTX orphan cleanup.** Before beginning the VOS scan, each target calls `dtx_cleanup_orphan()` (`scan.c:1011`) to resolve DTX entries whose coordinator crashed before the transaction committed or aborted. This prevents rebuild from migrating uncommitted data.
+**DTX orphan cleanup.** Before beginning the VOS scan, the engine calls `dtx_resync_start(RESYNC_FOR_ORPHAN)` to resolve DTX entries (on every target) whose coordinator crashed before the transaction committed or aborted. This prevents rebuild from migrating uncommitted data.
 
 **Cross-module contract:** DTX resync is performed by the DTX module (`src/dtx/`), not by rebuild. Rebuild depends on:
 - `sp_dtx_resync_version` being updated by the DTX resync ULT.
-- `dtx_cleanup_orphan()` correctly resolving all orphaned entries before returning.
+- `dtx_resync_start(RESYNC_FOR_ORPHAN)` correctly resolving all orphaned entries before returning.
 - Any changes to DTX resync semantics (e.g., batching, lazy cleanup) must not delay the version update past the point where rebuild needs it.
 
 ---
@@ -1544,7 +1544,7 @@ This is a readiness gate: it ensures that all distributed transactions for the
 current placement have been resolved on all target engines before scanning begins.
 The DTX resync module owns this version counter.
 
-**Orphan cleanup:** `dtx_cleanup_orphan()` is called before the scan. If this function leaves unresolved entries, rebuild may migrate uncommitted data.
+**Orphan cleanup:** `dtx_resync_start(RESYNC_FOR_ORPHAN)` is called before the scan. If this function leaves unresolved entries, rebuild may migrate uncommitted data.
 
 **Contract:** DTX resync must complete at or above `rt_rebuild_ver` before signaling the condition variable. Any DTX committed after the stable epoch must not be visible to the rebuild scan.
 

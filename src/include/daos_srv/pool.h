@@ -102,6 +102,8 @@ struct ds_pool {
 	struct sched_request	*sp_ec_ephs_req;
 
 	uint32_t                 sp_dtx_resync_version;
+	uint32_t                 sp_dtx_resync_workers; /* Managed on the system xstream. */
+	ATOMIC int               sp_stop_dtx_resync;    /* Also read by target workers. */
 	/* Special pool/container handle uuid, which are
 	 * created on the pool leader step up, and propagated
 	 * to all servers by IV. Then they will be used by server

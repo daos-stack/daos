@@ -290,6 +290,10 @@ enum dtx_flags {
 	DTX_LEADER_DELAY = (1 << 13),
 };
 
+enum dtx_resync_flags {
+	RESYNC_FOR_ORPHAN = (1 << 0),
+};
+
 enum dtx_check_intent {
 	DCI_DEFAULT         = 0, /* Only check existence without additional action. */
 	DCI_REFRESH         = 1, /* For DTX refresh. */
@@ -449,9 +453,9 @@ dtx_is_real_handle(const struct dtx_handle *dth)
 }
 
 struct dtx_scan_args {
-	uuid_t		pool_uuid;
-	uint32_t	version;
-	bool            for_orphan;
+	struct ds_pool *pool;
+	uint32_t        version;
+	uint32_t        flags;
 };
 
 struct dtx_resync_entry {
@@ -478,9 +482,8 @@ dtx_dre_release(struct dtx_resync_entry *dre)
 	}
 }
 
-int dtx_cleanup_orphan(uuid_t po_uuid, uint32_t pm_ver);
-int dtx_resync(daos_handle_t po_hdl, struct ds_cont_child *cont, uint32_t ver);
-void dtx_resync_ult(void *arg);
+int dtx_resync_start(struct ds_pool *pool, uint32_t pm_ver, uint32_t flags, bool wait);
+void dtx_resync_stop(struct ds_pool *pool, bool wait);
 /* clang-format on */
 
 #endif /* __DAOS_DTX_SRV_H__ */
