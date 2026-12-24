@@ -1255,33 +1255,49 @@ type PoolDiscardRankResult struct {
 
 // PoolDiscardResp contains the per-rank discard submission results.
 type PoolDiscardResp struct {
-	Results []*PoolDiscardRankResult `json:"results"`
+	Results          []*PoolDiscardRankResult `json:"results"`
+	submissionErrors []error
 }
 
-// Errors reports ranks whose discard acceptance was not confirmed.
+// Errors reports submission errors and ranks whose discard acceptance was not confirmed.
 func (resp *PoolDiscardResp) Errors() error {
 	if resp == nil {
 		return errors.Errorf("nil %T", resp)
 	}
+
+	var errMsgs []string
 	if len(resp.Results) == 0 {
-		return errors.New("no pool discard submission results")
+		errMsgs = append(errMsgs, "no pool discard submission results")
+	} else {
+		ranks := ranklist.NewRankSet()
+		for _, result := range resp.Results {
+			if result == nil {
+				// A manually constructed response may contain nil result entries.
+				errMsgs = append(errMsgs, "nil pool discard submission result")
+				continue
+			}
+			if result.Status == 0 && (result.Outcome == PoolDiscardOutcomeAccepted ||
+				result.Outcome == PoolDiscardOutcomeReused) {
+				continue
+			}
+			ranks.Add(result.Rank)
+		}
+		if ranks.Count() > 0 {
+			errMsgs = append(errMsgs, fmt.Sprintf(
+				"pool discard acceptance not confirmed on rank(s) %s", ranks.RangedString()))
+		}
 	}
 
-	ranks := ranklist.NewRankSet()
-	for _, result := range resp.Results {
-		if result == nil {
-			return errors.New("nil pool discard submission result")
+	for _, err := range resp.submissionErrors {
+		if err != nil {
+			errMsgs = append(errMsgs, err.Error())
 		}
-		if result.Status == 0 && (result.Outcome == PoolDiscardOutcomeAccepted ||
-			result.Outcome == PoolDiscardOutcomeReused) {
-			continue
-		}
-		ranks.Add(result.Rank)
 	}
-	if ranks.Count() > 0 {
-		return errors.Errorf("pool discard acceptance not confirmed on rank(s) %s", ranks.RangedString())
+
+	if len(errMsgs) == 0 {
+		return nil
 	}
-	return nil
+	return errors.New(strings.Join(errMsgs, "; "))
 }
 
 // PoolDiscard starts an admin-initiated discard of DOWN/DOWNOUT ranks. The
@@ -1341,7 +1357,7 @@ func PoolDiscard(ctx context.Context, rpcClient UnaryInvoker, req *PoolDiscardRe
 	// Then overwrite each slot if that rank replies a valid result.
 	resp := &PoolDiscardResp{Results: make([]*PoolDiscardRankResult, ranks.Count())}
 	resultIdx := make(map[ranklist.Rank]int, ranks.Count())
-	seen := make([]bool, ranks.Count())
+	firstSeen := make([]*mgmtpb.PoolDiscardResp_RankResult, ranks.Count())
 	for i, rank := range ranks.Ranks() {
 		resultIdx[rank] = i
 		resp.Results[i] = &PoolDiscardRankResult{
@@ -1350,50 +1366,55 @@ func PoolDiscard(ctx context.Context, rpcClient UnaryInvoker, req *PoolDiscardRe
 			Outcome: PoolDiscardOutcomeUnknown,
 		}
 	}
-	var resultErr error
 	recordError := func(err error) {
-		if resultErr == nil {
-			resultErr = err
-		}
+		resp.submissionErrors = append(resp.submissionErrors, err)
 	}
 	if len(pbResp.Results) != len(resp.Results) {
 		recordError(errors.Errorf("expected %d discard results, got %d", len(resp.Results), len(pbResp.Results)))
 	}
+
+	fmtResult := func(r *mgmtpb.PoolDiscardResp_RankResult) string {
+		return fmt.Sprintf("status=%d, outcome=%s", r.Status, r.Outcome.String())
+	}
 	for _, result := range pbResp.Results {
 		if result == nil {
-			recordError(errors.New("invalid discard result for some rank"))
-			continue
+			// this should not happen, return hard failure rather than recording it in resp.
+			return nil, submissionError(errors.New("nil discard result for some rank"))
 		}
 		i, ok := resultIdx[ranklist.Rank(result.Rank)]
 		if !ok {
-			recordError(errors.Errorf("unexpected discard result for rank %d", result.Rank))
+			recordError(errors.Errorf("unexpected discard result for rank %d (%s)", result.Rank, fmtResult(result)))
 			continue
 		}
-		if seen[i] {
-			// Do not select one of multiple replies as proof of acceptance.
-			resp.Results[i].Status = int32(daos.ProtocolError)
-			resp.Results[i].Outcome = PoolDiscardOutcomeUnknown
-			recordError(errors.Errorf("duplicate discard result for rank %d", result.Rank))
-			continue
-		}
-		seen[i] = true
+
 		accepted := false
 		switch PoolDiscardOutcome(result.Outcome) {
 		case PoolDiscardOutcomeAccepted, PoolDiscardOutcomeReused:
 			accepted = true
 		case PoolDiscardOutcomeUnknown, PoolDiscardOutcomeRejected, PoolDiscardOutcomeNotSent:
 		default:
-			recordError(errors.Errorf("invalid discard outcome %d for rank %d", result.Outcome, result.Rank))
-			continue
+			// this should not happen, return hard failure rather than recording it in resp.
+			return nil, submissionError(errors.Errorf("invalid discard outcome %d for rank %d", result.Outcome, result.Rank))
 		}
 		if (result.Status == 0) != accepted {
-			recordError(errors.Errorf("invalid discard status %d for rank %d outcome %d", result.Status, result.Rank, result.Outcome))
+			// this should not happen, return hard failure rather than recording it in resp.
+			return nil, submissionError(errors.Errorf("invalid discard status %d for rank %d outcome %s", result.Status, result.Rank, result.Outcome.String()))
+		}
+
+		if first := firstSeen[i]; first != nil {
+			recordError(errors.Errorf("duplicate discard result for rank %d: first (%s), duplicate (%s)",
+				result.Rank, fmtResult(first), fmtResult(result)))
+
+			// Do not select one of multiple replies as proof of acceptance.
+			resp.Results[i].Status = int32(daos.ProtocolError)
+			resp.Results[i].Outcome = PoolDiscardOutcomeUnknown
 			continue
 		}
+		firstSeen[i] = result
 		resp.Results[i].Status = result.Status
 		resp.Results[i].Outcome = PoolDiscardOutcome(result.Outcome)
 	}
-	return resp, submissionError(resultErr)
+	return resp, nil
 }
 
 // PoolDiscardPhase indicates the phase of a rank's local discard flow.
@@ -1488,7 +1509,8 @@ type PoolDiscardQueryReq struct {
 
 // PoolDiscardQueryResp returns the per-rank discard progress.
 type PoolDiscardQueryResp struct {
-	States []*PoolDiscardRankState `json:"states"`
+	States      []*PoolDiscardRankState `json:"states"`
+	queryErrors []error
 }
 
 // Errors reports rank query failures, not failures of the recorded discard.
@@ -1496,23 +1518,38 @@ func (resp *PoolDiscardQueryResp) Errors() error {
 	if resp == nil {
 		return errors.Errorf("nil %T", resp)
 	}
+
+	var errMsgs []string
 	if len(resp.States) == 0 {
-		return errors.New("no pool discard query states")
+		errMsgs = append(errMsgs, "no pool discard query states")
+	} else {
+		ranks := ranklist.NewRankSet()
+		for _, state := range resp.States {
+			if state == nil {
+				// A manually constructed response may contain nil state entries.
+				errMsgs = append(errMsgs, "nil pool discard query state")
+				continue
+			}
+			if state.QueryStatus != 0 {
+				ranks.Add(state.Rank)
+			}
+		}
+		if ranks.Count() > 0 {
+			errMsgs = append(errMsgs,
+				fmt.Sprintf("pool discard query failed on rank(s) %s", ranks.RangedString()))
+		}
 	}
 
-	ranks := ranklist.NewRankSet()
-	for _, state := range resp.States {
-		if state == nil {
-			return errors.New("nil pool discard query state")
-		}
-		if state.QueryStatus != 0 {
-			ranks.Add(state.Rank)
+	for _, err := range resp.queryErrors {
+		if err != nil {
+			errMsgs = append(errMsgs, err.Error())
 		}
 	}
-	if ranks.Count() > 0 {
-		return errors.Errorf("pool discard query failed on rank(s) %s", ranks.RangedString())
+
+	if len(errMsgs) == 0 {
+		return nil
 	}
-	return nil
+	return errors.New(strings.Join(errMsgs, "; "))
 }
 
 // PoolDiscardQuery collects the per-rank state of the last local discard,
@@ -1545,9 +1582,13 @@ func PoolDiscardQuery(ctx context.Context, rpcClient UnaryInvoker, req *PoolDisc
 		return nil, err
 	}
 
-	pbResp := new(mgmtpb.PoolDiscardQueryResp)
-	if err := convertMSResponse(ur, pbResp); err != nil {
+	msResp, err := ur.getMSResponse()
+	if err != nil {
 		return nil, err
+	}
+	pbResp, ok := msResp.(*mgmtpb.PoolDiscardQueryResp)
+	if !ok || pbResp == nil {
+		return nil, errors.New("unable to extract PoolDiscardQueryResp from MS response")
 	}
 	rpcClient.Debugf("Query DAOS pool discard response: %+v\n", pbUtil.Debug(pbResp))
 
@@ -1559,37 +1600,47 @@ func PoolDiscardQuery(ctx context.Context, rpcClient UnaryInvoker, req *PoolDisc
 	// Then overwrite each slot if that rank replies a valid result.
 	resp := &PoolDiscardQueryResp{States: make([]*PoolDiscardRankState, ranks.Count())}
 	stateIdx := make(map[ranklist.Rank]int, ranks.Count())
-	seen := make([]bool, ranks.Count())
+	firstSeen := make([]*mgmtpb.PoolDiscardQueryResp_RankState, ranks.Count())
 	for i, rank := range ranks.Ranks() {
 		stateIdx[rank] = i
 		resp.States[i] = &PoolDiscardRankState{Rank: rank, QueryStatus: int32(daos.ProtocolError)}
 	}
-	var stateErr error
 	recordError := func(err error) {
-		if stateErr == nil {
-			stateErr = err
-		}
+		resp.queryErrors = append(resp.queryErrors, err)
 	}
 	if len(pbResp.States) != len(resp.States) {
 		recordError(errors.Errorf("expected %d discard query states, got %d", len(resp.States), len(pbResp.States)))
 	}
+
+	fmtState := func(s *mgmtpb.PoolDiscardQueryResp_RankState) string {
+		return fmt.Sprintf("query_status=%d phase=%s done_age_sec=%d status=%d map_version=%d source=%s",
+			s.QueryStatus, s.Phase.String(), s.DoneAgeSec, s.Status, s.MapVersion, s.Source.String())
+	}
+
 	for _, s := range pbResp.States {
 		if s == nil {
-			recordError(errors.New("invalid discard query state for some rank"))
-			continue
+			// this should not happen, return hard failure rather than recording it in resp.
+			return nil, errors.New("nil discard query state for some rank")
 		}
 		i, ok := stateIdx[ranklist.Rank(s.Rank)]
 		if !ok {
-			recordError(errors.Errorf("unexpected discard query state for rank %d", s.Rank))
+			recordError(errors.Errorf("unexpected discard query state for rank %d (%s)", s.Rank, fmtState(s)))
 			continue
 		}
-		if seen[i] {
+
+		if first := firstSeen[i]; first != nil {
+			recordError(errors.Errorf("duplicate discard query state for rank %d: first (%s), duplicate (%s)",
+				s.Rank, fmtState(first), fmtState(s)))
+
 			// Conflicting replies must not leave valid-looking historical metadata.
-			resp.States[i] = &PoolDiscardRankState{Rank: ranklist.Rank(s.Rank), QueryStatus: int32(daos.ProtocolError)}
-			recordError(errors.Errorf("duplicate discard query state for rank %d", s.Rank))
+			resp.States[i] = &PoolDiscardRankState{
+				Rank:        ranklist.Rank(s.Rank),
+				QueryStatus: int32(daos.ProtocolError),
+			}
 			continue
 		}
-		seen[i] = true
+
+		firstSeen[i] = s
 		resp.States[i] = &PoolDiscardRankState{
 			Rank:        ranklist.Rank(s.Rank),
 			QueryStatus: s.QueryStatus,
@@ -1600,7 +1651,7 @@ func PoolDiscardQuery(ctx context.Context, rpcClient UnaryInvoker, req *PoolDisc
 			Source:      PoolDiscardSource(s.Source),
 		}
 	}
-	return resp, errors.Wrap(stateErr, "pool discard query failed")
+	return resp, nil
 }
 
 // ListPoolsReq contains the inputs for the list pools command.

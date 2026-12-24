@@ -1453,14 +1453,13 @@ settle. Quiesce is a timed wait, not a GC completion check. A few minutes is usu
 use a longer `--quiesce-sec` value for a more conservative margin. This step does not enable
 targets or replace reintegration.
 
-Reintegration's automatic discard step remains in place. Without a manual discard, reintegration
-works as before: automatic discard performs the cleanup. After a manual discard completes
-successfully, reintegration still runs automatic discard, even if there is nothing left to clean;
-repeating cleanup is safe because discard is idempotent. **Reintegration can also proceed while manual
-discard is still running**. No fault is returned solely because it has not completed: reintegration
-reuses the active manual cleanup and skips any remaining quiesce, while migration waits for cleanup
-to finish. Note that starting reintegration early does not avoid the associated performance
-degradation.
+Reintegration's automatic discard step remains in place, so manual discard is optional:
+- **Without manual discard**, automatic discard performs the cleanup.
+- **After manual discard completes**, automatic discard still runs, but repeating cleanup is safe
+  because discard is idempotent.
+- **While manual discard is running**, reintegration can proceed: it reuses the cleanup and skips
+  any remaining quiesce, while migration waits for cleanup to finish. Starting reintegration early
+  does not avoid the performance impact.
 
 Using manual discard is recommended: correlate per-rank submission results with `query-discard`
 progress to confirm successful cleanup on each rank before reintegration. This lets you detect and
@@ -1509,11 +1508,10 @@ contains `rank`, `status`, and the string `outcome`:
 | `"rejected"`   | Target refused or failed to queue cleanup.     | Nonzero error |
 | `"not_sent"`   | Leader failed before calling the send helper.  | Nonzero error |
 
-The command exits successfully only when every result is `"accepted"` or `"reused"`. Otherwise it
-exits with an error but retains the full result list, including successful ranks. For automation, use
-`dmg --json pool discard`, inspect the outer `status`/`error`, and inspect the complete
-`response.results` even on a nonzero exit. These are submission results, not cleanup results.
-Use `query-discard` to check the last discard execution status.
+The command succeeds only if every rank reports `accepted` or `reused`. Otherwise, it exits with an
+error but still reports every rank, including successful ones. These are submission results, not
+proof that cleanup finished. In automation, inspect the top-level `status`/`error` and all
+`response.results`, then use `query-discard` to check progress.
 
 Subject to the normal safety and rebuilding checks, a repeated request for the same pool/rank and
 original `--quiesce-sec` value reuses an active manual cleanup. It does not restart cleanup or its
@@ -1588,12 +1586,10 @@ and the complete rank set, then inspect each `response.states` entry's `query_st
   discard attempt failed to start or complete, with its error in `status`. The CLI prints
   `discard failed: ...` together with the recorded source and map version.
 
-If any rank has a nonzero `query_status`, the CLI exits nonzero in both text and JSON modes while
-still returning the complete per-rank response. A valid response with zero `query_status` for **every**
-rank yields a successful CLI exit. This also applies when a retrieved phase is `"failed"`: the discard
-failed, but the query successfully retrieved its state. A query error neither stops an active
-discard nor changes its recorded result. Resolve the query error and query again; do not treat it as
-proof that discard failed or completed.
+The CLI exit code reflects whether the query succeeded, not whether discard succeeded. A nonzero
+`query_status` for any rank makes the query exit nonzero, but its response still includes all ranks.
+If every `query_status` is zero, the query exits successfully—even when a rank's discard phase is
+`"failed"`. Resolve query errors and query again; they do not prove that discard failed or completed.
 
 A query reports the **last recorded local discard**, including an automatic discard during
 reintegration or extension. `"done"`/`"failed"` and their source/version remain until another discard
