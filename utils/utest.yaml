@@ -192,6 +192,7 @@
   base: "BUILD_DIR"
   tests:
     - cmd: ["src/pool/tests/incr_win_tests"]
+    - cmd: ["src/pool/tests/prep_tests"]
     - cmd: ["src/pool/tests/recov_tests"]
 - name: cart
   tsan: True

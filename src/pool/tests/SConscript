@@ -28,6 +28,8 @@ def scons():
     denv.d_test_program('incr_win_tests',
                         ['incr_win_tests.c'] + incr_win + pool_map,
                         LIBS=['daos_common', 'gurt', 'cart', 'uuid', 'cmocka'])
+    denv.d_test_program('prep_tests', ['prep_tests.c', '../srv_prep.c'],
+                        LIBS=['daos_common', 'gurt', 'cart', 'uuid', 'cmocka'])
     denv.d_test_program('recov_tests',
                         ['recov_tests.c', '../srv_recov.c'] + incr_win + pool_map,
                         LIBS=['daos_common', 'gurt', 'cart', 'uuid', 'cmocka'])

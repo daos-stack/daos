@@ -39,6 +39,8 @@
 #include "srv_internal.h"
 #include "srv_layout.h"
 #include "srv_pool_map.h"
+#include "srv_incr_win.h"
+#include "srv_recov.h"
 
 #define DAOS_POOL_GLOBAL_VERSION_WITH_HDL_CRED    1
 #define DAOS_POOL_GLOBAL_VERSION_WITH_SVC_OPS_KVS 3
@@ -235,6 +237,29 @@ struct pool_svc {
 	uint32_t                ps_ops_enabled;        /* cached ds_pool_prop_svc_ops_enabled */
 	uint32_t                ps_ops_max;            /* cached ds_pool_prop_svc_ops_max */
 	uint32_t                ps_ops_age;            /* cached ds_pool_prop_svc_ops_age */
+	/*
+	 * Preparation of reintegrations, extensions and manual discards, see srv_prep.h: the
+	 * slot of the pool, of this leader term, and the lock of the slot. The lock is only
+	 * held to read or change the slot: not across an RPC, an RDB TX or another lock.
+	 */
+	ABT_mutex               ps_prep_lock;
+	struct pool_prep_slot   ps_prep_slot;
+	/*
+	 * The pool is enabled for the incremental reintegration, see
+	 * ds_pool_prop_incr_enabled: read when the leader steps up, before anything asks.
+	 */
+	bool                    ps_incr_enabled;
+	/* The last number this leader gave to the properties it sent to the engines. */
+	uint32_t                ps_prop_seq;
+
+	/*
+	 * The lock of the container directory, see ds_pool_cont_dir_changed(). Read: a
+	 * transaction which changes the directory. Write: a reintegration or an extension
+	 * from its last check of the change counter to the result of its transaction. It
+	 * is always the last lock taken: after cs_lock of the container service, or after
+	 * ps_lock; nothing which needs one of these is waited for under it.
+	 */
+	ABT_rwlock              ps_cont_dir_lock;
 };
 
 /* Pool service failed to start */
@@ -532,6 +557,86 @@ pool_prop_default_copy(daos_prop_t *prop_def, daos_prop_t *prop)
 	}
 
 	return 0;
+}
+
+/*
+ * Whether the pool is enabled for the incremental reintegration, see
+ * ds_pool_prop_incr_enabled: only by that key, never by the global version or by any other
+ * record. A pool without the key, or with a value which is not the format, is not enabled,
+ * and is used as a pool which was upgraded: it is not an error of the pool. An error of the
+ * lookup is neither answer: it is returned.
+ */
+static int
+pool_incr_enabled_read(struct rdb_tx *tx, const rdb_path_t *root, uuid_t uuid, bool *enabled)
+{
+	struct pool_incr_enabled *en;
+	d_iov_t                   value;
+	int                       rc;
+
+	*enabled = false;
+	d_iov_set(&value, NULL, 0);
+	rc = rdb_tx_lookup(tx, root, &ds_pool_prop_incr_enabled, &value);
+	if (DAOS_FAIL_CHECK(DAOS_POOL_ENABLED_READ_FAIL))
+		rc = -DER_IO;
+	if (rc == -DER_NONEXIST) {
+		D_INFO(DF_UUID ": not enabled for the incremental reintegration: the pool was "
+			       "not created with it\n",
+		       DP_UUID(uuid));
+		return 0;
+	}
+	if (rc != 0) {
+		DL_ERROR(rc,
+			 DF_UUID ": failed to look up whether the pool is enabled for the "
+				 "incremental reintegration",
+			 DP_UUID(uuid));
+		return rc;
+	}
+	en = value.iov_buf;
+	if (value.iov_len != sizeof(*en) || en->pie_magic != POOL_INCR_ENABLED_MAGIC ||
+	    en->pie_format != POOL_INCR_ENABLED_FORMAT) {
+		D_WARN(DF_UUID ": not enabled for the incremental reintegration: the record "
+			       "of it is not understood (%zu bytes, magic %#x, format %u)\n",
+		       DP_UUID(uuid), value.iov_len,
+		       value.iov_len >= sizeof(*en) ? en->pie_magic : 0,
+		       value.iov_len >= sizeof(*en) ? en->pie_format : 0);
+		return 0;
+	}
+	*enabled = true;
+	return 0;
+}
+
+/*
+ * Whether the pool service keeps the windows, the debts and the marker of the rebuild chain
+ * of this pool, and may reintegrate it incrementally: the one answer of this leader term.
+ */
+static inline bool
+pool_incr_enabled(struct pool_svc *svc)
+{
+	return svc->ps_incr_enabled;
+}
+
+/*
+ * Send the properties of the pool to the engines, with what this leader read of
+ * ds_pool_prop_incr_enabled and with their generation: the term of this leader and the
+ * number \a seq which was given to them when they were read, pool_svc_prop_seq_next(). An
+ * engine does not go back to an older one, see ds_pool_tgt_prop_update().
+ */
+static int
+pool_svc_iv_prop_update(struct pool_svc *svc, daos_prop_t *prop, uint32_t seq)
+{
+	return ds_pool_iv_prop_update(svc->ps_pool, prop, pool_incr_enabled(svc),
+				      svc->ps_rsvc.s_term, seq);
+}
+
+/*
+ * The number of the properties which were just read, to be taken where they are read, under
+ * ps_lock and without a yield in between: so the numbers are in the order of what was read,
+ * whatever the order in which the requests get to send them.
+ */
+static inline uint32_t
+pool_svc_prop_seq_next(struct pool_svc *svc)
+{
+	return ++svc->ps_prop_seq;
 }
 
 static int
@@ -1453,9 +1558,23 @@ pool_svc_alloc_cb(d_iov_t *id, struct ds_rsvc **rsvc)
 		goto err_lock;
 	}
 
+	rc = ABT_mutex_create(&svc->ps_prep_lock);
+	if (rc != ABT_SUCCESS) {
+		D_ERROR("failed to create ps_prep_lock: %d\n", rc);
+		rc = dss_abterr2der(rc);
+		goto err_psc_lock;
+	}
+
+	rc = ABT_rwlock_create(&svc->ps_cont_dir_lock);
+	if (rc != ABT_SUCCESS) {
+		D_ERROR("failed to create ps_cont_dir_lock: %d\n", rc);
+		rc = dss_abterr2der(rc);
+		goto err_prep_lock;
+	}
+
 	rc = rdb_path_init(&svc->ps_root);
 	if (rc != 0)
-		goto err_psc_lock;
+		goto err_cont_dir_lock;
 	rc = rdb_path_push(&svc->ps_root, &rdb_path_root_key);
 	if (rc != 0)
 		goto err_root;
@@ -1524,6 +1643,10 @@ err_handles:
 	rdb_path_fini(&svc->ps_handles);
 err_root:
 	rdb_path_fini(&svc->ps_root);
+err_cont_dir_lock:
+	ABT_rwlock_free(&svc->ps_cont_dir_lock);
+err_prep_lock:
+	ABT_mutex_free(&svc->ps_prep_lock);
 err_psc_lock:
 	ABT_mutex_free(&svc->ps_space_cache.psc_lock);
 err_lock:
@@ -2012,6 +2135,8 @@ pool_svc_free_cb(struct ds_rsvc *rsvc)
 	rdb_path_fini(&svc->ps_user);
 	rdb_path_fini(&svc->ps_handles);
 	rdb_path_fini(&svc->ps_root);
+	ABT_rwlock_free(&svc->ps_cont_dir_lock);
+	ABT_mutex_free(&svc->ps_prep_lock);
 	ABT_rwlock_free(&svc->ps_lock);
 	ds_pool_put(svc->ps_pool);
 	D_FREE(svc);
@@ -2236,6 +2361,22 @@ read_db_for_stepping_up(struct pool_svc *svc, struct pool_buf **map_buf_out,
 			svc->ps_error = rc;
 		goto out_lock;
 	}
+
+	/* Read once for the term: one answer for every place which asks, pool_incr_enabled(). */
+	rc = pool_incr_enabled_read(&tx, &svc->ps_root, svc->ps_uuid, &svc->ps_incr_enabled);
+	if (rc != 0)
+		goto out_free;
+	/*
+	 * This engine was told before that the pool is enabled, and what it reads now says
+	 * it is not: the record was damaged since. Only warned about: a pool service which
+	 * cannot have a leader is worse, and what an engine was told is not taken back.
+	 */
+	if (!svc->ps_incr_enabled && svc->ps_pool != NULL &&
+	    svc->ps_pool->sp_incr_enabled == DS_POOL_ENABLED_YES)
+		D_WARN(DF_UUID ": the record that the pool is enabled for the incremental "
+			       "reintegration is missing or damaged, and this engine knows the "
+			       "pool as enabled\n",
+		       DP_UUID(svc->ps_uuid));
 
 	rc = pool_prop_read(&tx, svc, DAOS_PO_QUERY_PROP_ALL, &prop);
 	if (rc != 0) {
@@ -2617,6 +2758,9 @@ pool_svc_step_up_cb(struct ds_rsvc *rsvc)
 
 	D_ASSERTF(svc->ps_error == 0, "ps_error: " DF_RC "\n", DP_RC(svc->ps_error));
 
+	/* Once per term, before any request is served: the attempts of this leader. */
+	pool_prep_slot_init(&svc->ps_prep_slot, svc->ps_rsvc.s_term);
+
 	/*
 	 * If this is the only voting replica, it may have become the leader
 	 * without doing any RPC. The primary group may have yet to be
@@ -2688,7 +2832,7 @@ pool_svc_step_up_cb(struct ds_rsvc *rsvc)
 		goto out;
 	}
 
-	rc = ds_pool_iv_prop_update(svc->ps_pool, prop);
+	rc = pool_svc_iv_prop_update(svc, prop, pool_svc_prop_seq_next(svc));
 	if (rc != 0) {
 		DL_ERROR(rc, DF_UUID ": ds_pool_iv_prop_update failed", DP_UUID(svc->ps_uuid));
 		goto out;
@@ -2778,6 +2922,11 @@ pool_svc_step_down_cb(struct ds_rsvc *rsvc)
 {
 	struct pool_svc *svc  = pool_svc_obj(rsvc);
 	d_rank_t         rank = dss_self_rank();
+
+	/* The attempts of this term are over: none gets a grant or commits anymore. */
+	ABT_mutex_lock(svc->ps_prep_lock);
+	pool_prep_slot_fini(&svc->ps_prep_slot);
+	ABT_mutex_unlock(svc->ps_prep_lock);
 
 	if (svc->ps_error == 0) {
 		pool_svc_step_down_metrics(svc);
@@ -5905,6 +6054,7 @@ ds_pool_prop_set_handler(crt_rpc_t *rpc)
 	struct ds_pool_svc_op_val        op_val          = {0};
 	bool                             fi_pass_noreply = DAOS_FAIL_CHECK(DAOS_MD_OP_PASS_NOREPLY);
 	bool                             fi_fail_noreply = DAOS_FAIL_CHECK(DAOS_MD_OP_FAIL_NOREPLY);
+	uint32_t                         prop_seq        = 0;
 	int				rc;
 
 	D_DEBUG(DB_MD, DF_UUID": processing rpc %p\n",
@@ -5976,17 +6126,18 @@ out_commit:
 		D_GOTO(out_lock, rc);
 	}
 	D_ASSERT(prop != NULL);
+	prop_seq = pool_svc_prop_seq_next(svc);
 
 	rc = op_val.ov_rc;
 out_lock:
 	ABT_rwlock_unlock(svc->ps_lock);
 	rdb_tx_end(&tx);
 	/*
-	 * TODO: Introduce prop version to avoid inconsistent prop over targets
-	 *	 caused by the out of order IV sync.
+	 * The properties have a generation, so that an engine does not go back to older
+	 * ones when the IV updates of two requests arrive out of order.
 	 */
 	if (!rc && prop != NULL) {
-		rc = ds_pool_iv_prop_update(svc->ps_pool, prop);
+		rc = pool_svc_iv_prop_update(svc, prop, prop_seq);
 		if (rc)
 			D_ERROR(DF_UUID": failed to update prop IV for pool, "
 				"%d.\n", DP_UUID(in->psi_op.pi_uuid), rc);
@@ -6486,7 +6637,7 @@ pool_upgrade_props(struct rdb_tx *tx, struct pool_svc *svc, uuid_t pool_uuid, cr
 		rc = pool_prop_read(tx, svc, DAOS_PO_QUERY_PROP_ALL, &prop);
 		if (rc)
 			D_GOTO(out_free, rc);
-		rc = ds_pool_iv_prop_update(svc->ps_pool, prop);
+		rc = pool_svc_iv_prop_update(svc, prop, pool_svc_prop_seq_next(svc));
 		daos_prop_free(prop);
 	}
 
@@ -6609,7 +6760,7 @@ __ds_pool_mark_upgrade_completed(uuid_t pool_uuid, struct pool_svc *svc, int rc)
 	rc1 = pool_prop_read(&tx, svc, DAOS_PO_QUERY_PROP_ALL, &prop);
 	if (rc1)
 		D_GOTO(out_tx, rc1);
-	rc1 = ds_pool_iv_prop_update(svc->ps_pool, prop);
+	rc1 = pool_svc_iv_prop_update(svc, prop, pool_svc_prop_seq_next(svc));
 	daos_prop_free(prop);
 	if (rc1)
 		D_GOTO(out_tx, rc1);
@@ -10809,13 +10960,197 @@ ds_pool_svc_upgrade_vos_pool(struct ds_pool *pool)
 	return rc;
 }
 
+/*
+ * Whether the pool counts the changes of its container directory, ds_pool_prop_cont_dir_ver.
+ * A pool of an older global version only has the flag ds_pool_prop_recov_cont, which one
+ * request sets and any change of the directory clears: a request which listed the containers
+ * before cannot tell its own flag from the one another request set after the change.
+ */
+static bool
+pool_cont_dir_counted(struct pool_svc *svc)
+{
+	return pool_incr_enabled(svc);
+}
+
+/* What a pool which never stored the counter has. */
+#define POOL_CONT_DIR_VER_INIT 1
+
+static int
+pool_cont_dir_ver_read(struct rdb_tx *tx, struct pool_svc *svc, uint64_t *ver)
+{
+	d_iov_t value;
+	int     rc;
+
+	d_iov_set(&value, ver, sizeof(*ver));
+	rc = rdb_tx_lookup(tx, &svc->ps_root, &ds_pool_prop_cont_dir_ver, &value);
+	if (rc == -DER_NONEXIST) {
+		*ver = POOL_CONT_DIR_VER_INIT;
+		rc   = 0;
+	}
+	if (rc != 0)
+		DL_ERROR(rc, DF_UUID ": failed to read the container directory version",
+			 DP_UUID(svc->ps_uuid));
+	return rc;
+}
+
+static int
+pool_incr_win_lookup_u32(struct rdb_tx *tx, struct pool_svc *svc, d_iov_t *key, uint32_t dflt,
+			 uint32_t *val)
+{
+	d_iov_t value;
+	int     rc;
+
+	d_iov_set(&value, val, sizeof(*val));
+	rc = rdb_tx_lookup(tx, &svc->ps_root, key, &value);
+	if (rc == -DER_NONEXIST) {
+		*val = dflt;
+		rc   = 0;
+	}
+
+	return rc;
+}
+
+/* Read the configuration an attempt relies upon from RDB, under ps_lock. */
+static int
+pool_prep_cfg_read(struct rdb_tx *tx, struct pool_svc *svc, struct pool_prep_cfg *cfg,
+		   uint32_t *upgrade_status)
+{
+	int rc;
+
+	rc = pool_incr_win_lookup_u32(tx, svc, &ds_pool_prop_map_version, 0, &cfg->ppc_map_ver);
+	if (rc == 0)
+		rc =
+		    pool_incr_win_lookup_u32(tx, svc, &ds_pool_prop_reint_mode,
+					     DAOS_PROP_PO_REINT_MODE_DEFAULT, &cfg->ppc_reint_mode);
+	if (rc == 0 && upgrade_status != NULL)
+		rc = pool_incr_win_lookup_u32(tx, svc, &ds_pool_prop_upgrade_status,
+					      DAOS_UPGRADE_STATUS_NOT_STARTED, upgrade_status);
+	cfg->ppc_global_ver = svc->ps_global_version;
+	cfg->ppc_enabled    = pool_incr_enabled(svc);
+	cfg->ppc_debt_seq   = 0;
+	/* Nothing is told by container yet. */
+	cfg->ppc_policy_seq = 0;
+	if (DAOS_FAIL_CHECK(DAOS_POOL_PREP_CONT_FULL))
+		cfg->ppc_policy_seq = (daos_fail_value_get() >> 32) & 0xffff;
+	if (rc == 0 && pool_incr_enabled(svc)) {
+		uint32_t quar = 0;
+		d_iov_t  value;
+
+		d_iov_set(&value, NULL, 0);
+		rc = rdb_tx_lookup(tx, &svc->ps_root, &ds_pool_prop_reint_recov, &value);
+		if (rc == -DER_NONEXIST) {
+			d_iov_set(&value, NULL, 0);
+			rc = 0;
+		}
+		if (rc == 0)
+			rc = pool_incr_win_lookup_u32(tx, svc, &ds_pool_prop_reint_recov_quar, 0,
+						      &quar);
+		if (rc == 0)
+			cfg->ppc_debt_seq =
+			    pool_recov_debt_seq(value.iov_buf, value.iov_len, quar != 0);
+	}
+
+	if (rc != 0)
+		DL_ERROR(rc, DF_UUID ": failed to read the pool configuration",
+			 DP_UUID(svc->ps_uuid));
+	return rc;
+}
+
+/*
+ * Handler of POOL_PREP_GRANT: a rank asks whether its job may start to work for an attempt.
+ * A grant is a check at one moment, not a lock; see srv_prep.h for what it holds with.
+ */
+void
+ds_pool_prep_grant_handler(crt_rpc_t *rpc)
+{
+	struct pool_prep_grant_in  *in  = crt_req_get(rpc);
+	struct pool_prep_grant_out *out = crt_reply_get(rpc);
+	struct pool_prep_id         id  = {.ppi_term = in->pgi_term, .ppi_seq = in->pgi_seq};
+	struct pool_prep_cfg        cur;
+	struct pool_svc            *svc;
+	struct rdb_tx               tx;
+	bool                        dropped = false;
+	d_rank_t                    src;
+	int                         rc;
+
+	/* A rank asks for itself. */
+	rc = crt_req_src_rank_get(rpc, &src);
+	if (rc == 0 && src != in->pgi_rank)
+		rc = -DER_INVAL;
+	if (rc != 0)
+		goto out;
+
+	rc = pool_svc_lookup_leader(in->pgi_uuid, &svc, NULL /* hint */);
+	if (rc != 0)
+		goto out;
+
+	/* What there is now, read and released before the slot is looked at. */
+	rc = rdb_tx_begin(svc->ps_rsvc.s_db, svc->ps_rsvc.s_term, &tx);
+	if (rc != 0)
+		goto out_svc;
+	ABT_rwlock_rdlock(svc->ps_lock);
+	rc = pool_prep_cfg_read(&tx, svc, &cur, NULL);
+	ABT_rwlock_unlock(svc->ps_lock);
+	rdb_tx_end(&tx);
+	if (rc != 0)
+		goto out_svc;
+
+	ABT_mutex_lock(svc->ps_prep_lock);
+	rc = pool_prep_attempt_grant(&svc->ps_prep_slot, &id, in->pgi_rank, in->pgi_instance, &cur,
+				     &dropped);
+	ABT_mutex_unlock(svc->ps_prep_lock);
+
+	D_INFO(DF_UUID ": attempt " DF_PREP_ID ": rank %u job " DF_X64 ": %s%s\n",
+	       DP_UUID(svc->ps_uuid), DP_PREP_ID(&id), in->pgi_rank, in->pgi_instance,
+	       rc == 0 ? "granted" : "not granted", dropped ? ", attempt given up" : "");
+out_svc:
+	pool_svc_put_leader(svc);
+out:
+	out->pgo_rc = rc;
+	crt_reply_send(rpc);
+}
+
 int
-ds_pool_prop_recov_cont_reset(struct rdb_tx *tx, struct ds_rsvc *rsvc)
+ds_pool_cont_dir_changed(struct rdb_tx *tx, struct ds_rsvc *rsvc)
 {
 	struct pool_svc *svc = pool_svc_obj(rsvc);
+	uint64_t         ver;
+	d_iov_t          value;
 	int              rc;
 
-	rc = pool_prop_recov_cont_check_and_update(tx, svc, false, true);
+	if (DAOS_FAIL_CHECK(DAOS_POOL_CONT_DIR_FAIL))
+		return -DER_IO;
 
-	return rc < 0 ? rc : 0;
+	/* The flag, for every pool: a leader which does not look at the counter relies on it. */
+	rc = pool_prop_recov_cont_check_and_update(tx, svc, false, true);
+	if (rc < 0)
+		return rc;
+	if (!pool_cont_dir_counted(svc))
+		return 0;
+
+	/* It only grows, in the transaction of the change. */
+	rc = pool_cont_dir_ver_read(tx, svc, &ver);
+	if (rc != 0)
+		return rc;
+	if (ver == UINT64_MAX)
+		return -DER_OVERFLOW;
+	ver++;
+	d_iov_set(&value, &ver, sizeof(ver));
+	rc = rdb_tx_update(tx, &svc->ps_root, &ds_pool_prop_cont_dir_ver, &value);
+	if (rc != 0)
+		DL_ERROR(rc, DF_UUID ": failed to update the container directory version",
+			 DP_UUID(svc->ps_uuid));
+	return rc;
+}
+
+void
+ds_pool_cont_dir_rdlock(struct ds_rsvc *rsvc)
+{
+	ABT_rwlock_rdlock(pool_svc_obj(rsvc)->ps_cont_dir_lock);
+}
+
+void
+ds_pool_cont_dir_unlock(struct ds_rsvc *rsvc)
+{
+	ABT_rwlock_unlock(pool_svc_obj(rsvc)->ps_cont_dir_lock);
 }

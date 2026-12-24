@@ -167,11 +167,17 @@ Defined in `src/pool/rpc.h`
 | `POOL_ACL_DELETE` | server->server | `ds_pool_acl_delete_handler` | `src/pool/srv_pool.c` |  |
 | `POOL_RANKS_GET` | server->server | `ds_pool_ranks_get_handler` | `src/pool/srv_pool.c` |  |
 | `POOL_UPGRADE` | server->server | `ds_pool_upgrade_handler` | `src/pool/srv_pool.c` |  |
-| `POOL_TGT_DISCARD` | server->server | `ds_pool_tgt_discard_handler` | `src/pool/srv_target.c` |  |
+| `POOL_TGT_DISCARD` | server->server | `ds_pool_tgt_discard_handler` | `src/pool/srv_target.c` | yes |
 | `POOL_REBUILD_STOP` | server->server | `ds_pool_rebuild_stop_handler` | `src/pool/srv_pool.c` |  |
 | `POOL_REBUILD_START` | server->server | `ds_pool_rebuild_start_handler` | `src/pool/srv_pool.c` |  |
 | `POOL_EVAL_SELF_HEAL` | server->server | `ds_pool_eval_self_heal_handler` | `src/pool/srv_pool.c` |  |
-| `POOL_RECOV_CONT` | server->server | `ds_pool_recov_cont_handler` | `src/pool/srv_target.c` |  |
+| `POOL_RECOV_CONT` | server->server | `ds_pool_recov_cont_handler` | `src/pool/srv_target.c` | yes |
+| `POOL_DISCARD` | server->server | `ds_pool_discard_handler` | `src/pool/srv_pool.c` |  |
+| `POOL_DISCARD_QUERY` | server->server | `ds_pool_discard_query_handler` | `src/pool/srv_pool.c` |  |
+| `POOL_TGT_DISCARD_MANUAL` | server->server | `ds_pool_tgt_discard_manual_handler` | `src/pool/srv_target.c` |  |
+| `POOL_TGT_DISCARD_QUERY` | server->server | `ds_pool_tgt_discard_query_handler` | `src/pool/srv_target.c` |  |
+| `POOL_TGT_PREP` | server->server | `ds_pool_tgt_prep_handler` | `src/pool/srv_prep_tgt.c` |  |
+| `POOL_PREP_GRANT` | server->server | `ds_pool_prep_grant_handler` | `src/pool/srv_pool.c` |  |
 
 ## rdb
 

@@ -755,6 +755,14 @@ pool_iv_prop_ent_copy(struct pool_iv_entry *dst_iv, struct pool_iv_entry *src_iv
 	}
 
 	pool_iv_prop_l2g(prop_fetch, &dst_iv->piv_prop);
+	/*
+	 * What is not a property does not go through daos_prop_t: without this an entry which
+	 * is copied into the cache, or out of it for a fetch, loses it, and an engine which
+	 * fetches gets "not known" for ever.
+	 */
+	dst_iv->piv_prop.pip_incr_enabled = src_iv->piv_prop.pip_incr_enabled;
+	dst_iv->piv_prop.pip_prop_seq     = src_iv->piv_prop.pip_prop_seq;
+	dst_iv->piv_prop.pip_prop_term    = src_iv->piv_prop.pip_prop_term;
 out:
 	daos_prop_free(prop_fetch);
 
@@ -928,6 +936,9 @@ pool_iv_ent_update(struct ds_iv_entry *entry, struct ds_iv_key *key,
 		}
 	} else if (entry->iv_class->iv_class_id == IV_POOL_PROP) {
 		rc = ds_pool_tgt_prop_update(pool, &src_iv->piv_prop);
+		/* Older than what the engine has: neither applied nor cached. */
+		if (rc > 0)
+			D_GOTO(out_put, rc = 0);
 		if (rc)
 			D_GOTO(out_put, rc);
 	} else if (entry->iv_class->iv_class_id == IV_POOL_CONN) {
@@ -1047,6 +1058,9 @@ pool_iv_ent_refresh(struct ds_iv_entry *entry, struct ds_iv_key *key,
 	src_iv = src->sg_iovs[0].iov_buf;
 	if (entry->iv_class->iv_class_id == IV_POOL_PROP) {
 		rc = ds_pool_tgt_prop_update(pool, &src_iv->piv_prop);
+		/* Older than what the engine has: neither applied nor cached. */
+		if (rc > 0)
+			D_GOTO(out_put, rc = 0);
 	} else if (entry->iv_class->iv_class_id == IV_POOL_CONN) {
 		struct pool_iv_conn *conn;
 		char *end;
@@ -1571,7 +1585,8 @@ out:
 }
 
 int
-ds_pool_iv_prop_update(struct ds_pool *pool, daos_prop_t *prop)
+ds_pool_iv_prop_update(struct ds_pool *pool, daos_prop_t *prop, bool incr_enabled, uint64_t term,
+		       uint32_t seq)
 {
 	struct pool_iv_entry	*iv_entry = NULL;
 	uint32_t		 iv_entry_size;
@@ -1596,6 +1611,11 @@ ds_pool_iv_prop_update(struct ds_pool *pool, daos_prop_t *prop)
 		D_GOTO(out, rc = -DER_NOMEM);
 
 	pool_iv_prop_l2g(prop, &iv_entry->piv_prop);
+	/* Not a property: what the pool service leader read of ds_pool_prop_incr_enabled. */
+	iv_entry->piv_prop.pip_incr_enabled =
+	    incr_enabled ? DS_POOL_ENABLED_YES : DS_POOL_ENABLED_NO;
+	iv_entry->piv_prop.pip_prop_term = term;
+	iv_entry->piv_prop.pip_prop_seq  = seq;
 
 	rc = pool_iv_update(pool->sp_iv_ns, IV_POOL_PROP, pool->sp_uuid, 0, iv_entry, iv_entry_size,
 			    CRT_IV_SHORTCUT_NONE, CRT_IV_SYNC_LAZY, true);
@@ -1661,6 +1681,53 @@ ds_pool_iv_svc_fetch(struct ds_pool *pool, d_rank_list_t **svc_p)
 	*svc_p = ia.ia_svc;
 	return 0;
 failed:
+	return rc;
+}
+
+/**
+ * Get the properties of the pool from the IV, and apply them to this engine, see
+ * ds_pool_tgt_prop_update(): for an engine which does not know them, or does not know
+ * whether the pool is enabled for the incremental reintegration. Whether they come from the
+ * pool service leader or from the cache of this engine: a fetch which the cache answers does
+ * not refresh the engine by itself. On the system xstream; may yield.
+ */
+int
+ds_pool_iv_prop_refresh(struct ds_pool *pool)
+{
+	struct pool_iv_entry *iv_entry;
+	uint32_t              iv_entry_size;
+	d_sg_list_t           sgl = {0};
+	d_iov_t               iov = {0};
+	struct ds_iv_key      key;
+	struct pool_iv_key   *pool_key;
+	int                   rc;
+
+	iv_entry_size = pool_iv_prop_ent_size(DAOS_ACL_MAX_ACE_LEN, PROP_SVC_LIST_MAX_TMP);
+	D_ALLOC(iv_entry, iv_entry_size);
+	if (iv_entry == NULL)
+		return -DER_NOMEM;
+
+	d_iov_set(&iov, iv_entry, iv_entry_size);
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &iov;
+
+	memset(&key, 0, sizeof(key));
+	key.class_id             = IV_POOL_PROP;
+	pool_key                 = (struct pool_iv_key *)key.key_buf;
+	pool_key->pik_entry_size = iv_entry_size;
+	rc                       = ds_iv_fetch(pool->sp_iv_ns, &key, &sgl, false /* retry */);
+	if (rc != 0) {
+		DL_CDEBUG(rc == -DER_NOTLEADER || rc == -DER_SHUTDOWN, DB_ANY, DLOG_ERR, rc,
+			  DF_UUID ": fetch of the properties", DP_UUID(pool->sp_uuid));
+		goto out;
+	}
+	rc = ds_pool_tgt_prop_update(pool, &iv_entry->piv_prop);
+	/* Older than what the engine has got meanwhile: that is what it knows now. */
+	if (rc > 0)
+		rc = 0;
+out:
+	D_FREE(iv_entry);
 	return rc;
 }
 
