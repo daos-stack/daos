@@ -3479,6 +3479,76 @@ agg_tst_teardown(void **state)
 	return 0;
 }
 
+struct agg_busy_arg {
+	/* how often the aggregation yielded */
+	int aba_yields;
+	/* the call from which on the yield asks the aggregation to give up; 0: never */
+	int aba_abort_at;
+};
+
+static int
+agg_busy_yield(void *arg)
+{
+	struct agg_busy_arg *aba = arg;
+
+	aba->aba_yields++;
+	/* An aggregation which goes on after it was asked to give up never ends. */
+	assert_true(aba->aba_abort_at == 0 || aba->aba_yields <= aba->aba_abort_at);
+	return aba->aba_abort_at != 0 && aba->aba_yields >= aba->aba_abort_at ? -1 : 0;
+}
+
+/*
+ * An aggregation which hits a conflict (-DER_BUSY) yields and tries again. If who yields for
+ * it asks it to give up, it does: at once, with an error, and the highest aggregated epoch
+ * is where it was. It used to try again whatever the answer.
+ */
+static void
+aggregate_40(void **state)
+{
+	struct io_test_args *arg = *state;
+	struct agg_busy_arg  aba = {0};
+	daos_epoch_range_t   epr = {.epr_lo = 0, .epr_hi = 100};
+	vos_cont_info_t      before;
+	vos_cont_info_t      after;
+	int                  rc;
+
+	FAULT_INJECTION_REQUIRED();
+
+	rc = vos_cont_query(arg->ctx.tc_co_hdl, &before);
+	assert_rc_equal(rc, 0);
+
+	/*
+	 * A scan of everything: an aggregation of a range in which nothing was written since
+	 * the last one does not iterate at all.
+	 *
+	 * Asked to give up at the first yield: one yield, no retry.
+	 */
+	daos_fail_loc_set(DAOS_VOS_AGG_BUSY | DAOS_FAIL_ALWAYS);
+	aba.aba_abort_at = 1;
+	rc = vos_aggregate(arg->ctx.tc_co_hdl, &epr, agg_busy_yield, &aba, VOS_AGG_FL_FORCE_SCAN);
+	assert_rc_equal(rc, -DER_BUSY);
+	assert_int_equal(aba.aba_yields, 1);
+
+	/* Not asked the first two times: tried again; given up at the third. */
+	aba.aba_yields   = 0;
+	aba.aba_abort_at = 3;
+	rc = vos_aggregate(arg->ctx.tc_co_hdl, &epr, agg_busy_yield, &aba, VOS_AGG_FL_FORCE_SCAN);
+	assert_rc_equal(rc, -DER_BUSY);
+	assert_int_equal(aba.aba_yields, 3);
+	daos_fail_loc_set(0);
+
+	/* Nothing was aggregated as far as the container knows. */
+	rc = vos_cont_query(arg->ctx.tc_co_hdl, &after);
+	assert_rc_equal(rc, 0);
+	assert_true(after.ci_hae == before.ci_hae);
+
+	/* Without the conflict it completes, and is not asked to give up. */
+	aba.aba_yields   = 0;
+	aba.aba_abort_at = 0;
+	rc = vos_aggregate(arg->ctx.tc_co_hdl, &epr, agg_busy_yield, &aba, VOS_AGG_FL_FORCE_SCAN);
+	assert_rc_equal(rc, 0);
+}
+
 static const struct CMUnitTest discard_tests[] = {
     {"VOS451: Discard SV with specified epoch", discard_1, NULL, agg_tst_teardown},
     {"VOS452: Discard SV with confined epr", discard_2, NULL, agg_tst_teardown},
@@ -3551,6 +3621,8 @@ static const struct CMUnitTest aggregate_tests[] = {
     {"VOS437: Aggregate EV, multiple objects, flat dkeys", aggregate_37, NULL, agg_tst_teardown},
     {"VOS438: Enumeration anchor across aggregation split", aggregate_38, NULL, agg_tst_teardown},
     {"VOS439: Concurrent copies with DMA buffer shortage", aggregate_39, NULL, agg_tst_teardown},
+    {"VOS440: A conflict, and the aggregation is asked to give up", aggregate_40, NULL,
+     agg_tst_teardown},
 };
 
 int

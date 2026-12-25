@@ -961,6 +961,14 @@ enum {
  * was stored, it may have failed for its epoch and been retried: see the engine log.
  */
 #define DAOS_OBJ_ATTACH_HANG               (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x88)
+/**
+ * Move the modification fence of the VOS pool to the fail value while a DTX begins its local
+ * transaction, after the first check of the fence: as if umem_tx_begin() yielded for the WAL
+ * space and the fence was set meanwhile.
+ */
+#define DAOS_VOS_TX_BEGIN_FENCE            (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x89)
+/** the iteration of a VOS aggregation ends with -DER_BUSY, as on a conflict with a discard */
+#define DAOS_VOS_AGG_BUSY                  (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x8a)
 
 #define DAOS_VOS_AGG_RANDOM_YIELD	(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x90)
 #define DAOS_VOS_AGG_MW_THRESH		(DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x91)

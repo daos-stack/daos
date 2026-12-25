@@ -1096,6 +1096,72 @@ bool
 vos_dtx_fence_busy(daos_handle_t coh, struct vos_dtx_blocker *blocker);
 
 /**
+ * Check whether the container still has a DTX entry which was in its active DTX table when
+ * the modification fence of the pool was moved the last time, and which is modifying, or
+ * may still modify, the container on this target:
+ * - its local transaction is running, or it is being committed or aborted;
+ * - its request is being handled, it is not prepared, and its pool map version is not older
+ *   than the fence, so it is not rejected when it starts its local transaction.
+ *
+ * Unlike vos_dtx_fence_busy(), an entry which is prepared and idle is not reported: nothing
+ * of it is written anymore until it is committed or aborted. When this returns false, and
+ * as long as no DTX of the fence version or newer is started, what is stored in the
+ * container only changes by the commit or the abort of the prepared entries.
+ *
+ * \param coh	[IN]	Container open handle
+ * \param blocker	[OUT]	Optional, the first such entry
+ *
+ * \return		true if there is such an entry, false also if no fence was set.
+ */
+bool
+vos_dtx_fence_modifying(daos_handle_t coh, struct vos_dtx_blocker *blocker);
+
+/**
+ * Resolve the DTX entries of the container which were in its active DTX table when the
+ * modification fence of the pool was moved the last time, and which nobody is going to
+ * resolve otherwise, e.g. on a target which is excluded, where no DTX resync runs:
+ * - those which are committable, or partially committed, are committed;
+ * - the other ones which are prepared are aborted, with the version of the fence, also
+ *   those which are marked as orphan: nobody else resolves them, and the container is to
+ *   be discarded;
+ * - one which is marked as corrupted is neither committed nor aborted: its records are not
+ *   walked through, the call fails.
+ *
+ * For a container which is about to be discarded or destroyed on a target which is not UPIN
+ * in the pool map of the fence (the preparation of a reintegration); a container which keeps
+ * its data is not resolved here, its prepared entries are left to the DTX resync which runs
+ * once the target is UP. Only the entries of this target are resolved, and nothing is sent:
+ * the other participants are resolved by their leader or by the DTX resync, with a pool map
+ * which does not have this target. What is decided here does not have to agree with them:
+ * everything of the container on this target is discarded next and rebuilt from the others.
+ * The entries are resolved so that none of them is committed or aborted after the discard.
+ *
+ * Nothing is done as long as vos_dtx_fence_modifying() reports an entry. The caller is not
+ * in a local transaction; this function may yield, but does not have to: at most
+ * VOS_DTX_FENCE_RESOLVE_MAX entries are resolved by one call, for the caller to yield before
+ * the next one.
+ *
+ * \param coh	[IN]	Container open handle
+ * \param blocker	[OUT]	Optional, the entry which is in the way if not zero is returned
+ *
+ * \return		Zero if no such entry is left: vos_dtx_fence_busy() returns false.
+ *			-DER_AGAIN if VOS_DTX_FENCE_RESOLVE_MAX entries were resolved and
+ *			more may be left: yield and call again.
+ *			-DER_BUSY if an entry has to be finished by who handles it: wait and
+ *			call again.
+ *			-DER_NO_PERM if no fence was set.
+ *			-DER_DATA_LOSS if an entry is marked as corrupted; it is left as it
+ *			is, and so are those behind it.
+ *			Other negative value if an entry cannot be committed or aborted; it is
+ *			left as it is.
+ */
+int
+vos_dtx_fence_resolve(daos_handle_t coh, struct vos_dtx_blocker *blocker);
+
+/** The most entries which one call of vos_dtx_fence_resolve() resolves. */
+#define VOS_DTX_FENCE_RESOLVE_MAX 64
+
+/**
  * Calculate current locally known stable epoch for the given container.
  *
  * \param coh	[IN]	Container open handle
