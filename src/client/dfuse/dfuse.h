@@ -201,6 +201,12 @@ struct dfuse_obj_hdl {
 	off_t                     doh_linear_read_pos;
 	bool                      doh_linear_read;
 	bool                      doh_linear_read_eof;
+	/** Adaptive read-ahead state, protected by the active inode lock */
+	uint32_t                  doh_ra_id;
+	uint32_t                  doh_ra_run;
+	uint32_t                  doh_ra_win;
+	uint64_t                  doh_ra_hi;
+	uint64_t                  doh_ra_pf;
 
 	/** True if caching is enabled for this file. */
 	bool                      doh_caching;
@@ -497,6 +503,8 @@ struct dfuse_pool {
 	ACTION(RENAME)                                                                             \
 	ACTION(OPEN)                                                                               \
 	ACTION(PRE_READ)                                                                           \
+	ACTION(PREFETCH)                                                                           \
+	ACTION(PREFETCH_USED)                                                                      \
 	ACTION(READ)                                                                               \
 	ACTION(WRITE)                                                                              \
 	ACTION(STATFS)
