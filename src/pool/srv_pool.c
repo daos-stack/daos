@@ -8587,6 +8587,9 @@ pool_discard(crt_context_t ctx, struct pool_svc *svc, struct pool_target_addr_li
 		return pool_join_send_per_rank(ctx, svc, opc, POOL_TGT_DISCARD, list, CRT_BULK_NULL,
 					       0, failed_ranks);
 
+	D_INFO("disable discard in reint\n");
+	return 0;
+
 	rank_list = d_rank_list_alloc(list->pta_number);
 	if (rank_list == NULL)
 		D_GOTO(out, rc = -DER_NOMEM);
