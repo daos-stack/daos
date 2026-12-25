@@ -1314,6 +1314,158 @@ ec_array_key_query(void **state)
 	par_barrier(PAR_COMM_WORLD);
 } /* End ec_array_key_query */
 
+enum empty_io_op {
+	EMPTY_IO_READ,
+	EMPTY_IO_WRITE,
+	EMPTY_IO_PUNCH,
+	EMPTY_IO_NR,
+};
+
+/** an operation with nothing to do that is not done by then is considered hung (in usec) */
+#define EMPTY_IO_TIMEOUT 30000000
+#define EMPTY_IO_CELLS   4
+
+static void
+empty_io(test_arg_t *arg, daos_handle_t oh, enum empty_io_op op, daos_array_iod_t *iod,
+	 d_sg_list_t *sgl, int exp_rc)
+{
+	daos_event_t  ev;
+	daos_event_t *evp = NULL;
+	int           rc;
+
+	if (arg->async) {
+		rc = daos_event_init(&ev, arg->eq, NULL);
+		assert_rc_equal(rc, 0);
+		evp = &ev;
+	}
+
+	switch (op) {
+	case EMPTY_IO_READ:
+		rc = daos_array_read(oh, DAOS_TX_NONE, iod, sgl, evp);
+		break;
+	case EMPTY_IO_WRITE:
+		rc = daos_array_write(oh, DAOS_TX_NONE, iod, sgl, evp);
+		break;
+	default:
+		rc = daos_array_punch(oh, DAOS_TX_NONE, iod, evp);
+		break;
+	}
+
+	if (!arg->async) {
+		assert_rc_equal(rc, exp_rc);
+		return;
+	}
+
+	/** the error, if any, is reported through the event */
+	assert_rc_equal(rc, 0);
+	evp = NULL;
+	rc  = daos_eq_poll(arg->eq, 0, EMPTY_IO_TIMEOUT, 1, &evp);
+	assert_rc_equal(rc, 1);
+	assert_ptr_equal(evp, &ev);
+	assert_rc_equal(ev.ev_error, exp_rc);
+
+	rc = daos_event_fini(&ev);
+	assert_rc_equal(rc, 0);
+}
+
+static void
+empty_ranges_io_helper(void **state, daos_size_t cell_size)
+{
+	test_arg_t      *arg = *state;
+	daos_obj_id_t    oid;
+	daos_handle_t    oh;
+	daos_array_iod_t iod      = {};
+	daos_range_t     rgs[2]   = {};
+	d_sg_list_t      sgl      = {};
+	d_iov_t          iov      = {};
+	daos_size_t      buf_size = EMPTY_IO_CELLS * cell_size;
+	daos_size_t      size;
+	char            *wbuf;
+	char            *rbuf;
+	int              op;
+	int              rc;
+
+	par_barrier(PAR_COMM_WORLD);
+	oid = daos_test_oid_gen(arg->coh, OC_SX, (cell_size == 1) ? typeb : type, 0, arg->myrank);
+
+	rc = daos_array_create(arg->coh, oid, DAOS_TX_NONE, cell_size, chunk_size, &oh, NULL);
+	assert_rc_equal(rc, 0);
+
+	D_ALLOC(wbuf, buf_size);
+	assert_non_null(wbuf);
+	D_ALLOC(rbuf, buf_size);
+	assert_non_null(rbuf);
+	memset(wbuf, 'A', buf_size);
+
+	/** populate the array, to verify later that the empty operations left it alone */
+	iod.arr_nr    = 1;
+	iod.arr_rgs   = rgs;
+	rgs[0].rg_idx = 0;
+	rgs[0].rg_len = EMPTY_IO_CELLS;
+	sgl.sg_nr     = 1;
+	sgl.sg_iovs   = &iov;
+	d_iov_set(&iov, wbuf, buf_size);
+	rc = daos_array_write(oh, DAOS_TX_NONE, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+
+	print_message("IO where every range is empty\n");
+	iod.arr_nr    = 2;
+	rgs[0].rg_idx = 0;
+	rgs[0].rg_len = 0;
+	rgs[1].rg_idx = EMPTY_IO_CELLS / 2;
+	rgs[1].rg_len = 0;
+	d_iov_set(&iov, rbuf, 0);
+	for (op = 0; op < EMPTY_IO_NR; op++) {
+		iod.arr_nr_read       = buf_size;
+		iod.arr_nr_short_read = buf_size;
+		empty_io(arg, oh, op, &iod, &sgl, 0);
+		if (op == EMPTY_IO_READ) {
+			assert_int_equal(iod.arr_nr_read, 0);
+			assert_int_equal(iod.arr_nr_short_read, 0);
+		}
+	}
+
+	print_message("IO with no ranges\n");
+	iod.arr_nr = 0;
+	for (op = 0; op < EMPTY_IO_NR; op++)
+		empty_io(arg, oh, op, &iod, &sgl, -DER_INVAL);
+
+	iod.arr_nr  = 2;
+	iod.arr_rgs = NULL;
+	for (op = 0; op < EMPTY_IO_NR; op++)
+		empty_io(arg, oh, op, &iod, &sgl, -DER_INVAL);
+
+	/** the array is unchanged */
+	rc = daos_array_get_size(oh, DAOS_TX_NONE, &size, NULL);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(size, EMPTY_IO_CELLS);
+
+	iod.arr_nr    = 1;
+	iod.arr_rgs   = rgs;
+	rgs[0].rg_idx = 0;
+	rgs[0].rg_len = EMPTY_IO_CELLS;
+	d_iov_set(&iov, rbuf, buf_size);
+	rc = daos_array_read(oh, DAOS_TX_NONE, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+	assert_memory_equal(wbuf, rbuf, buf_size);
+
+	D_FREE(rbuf);
+	D_FREE(wbuf);
+
+	rc = daos_array_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+	par_barrier(PAR_COMM_WORLD);
+} /* End empty_ranges_io_helper */
+
+static void
+empty_ranges_io(void **state)
+{
+	print_message("Testing with a byte array\n");
+	empty_ranges_io_helper(state, 1);
+	print_message("Testing with an array of cell size %zu\n", sizeof(int));
+	empty_ranges_io_helper(state, sizeof(int));
+}
+
 /* clang-format off */
 static const struct CMUnitTest array_api_tests[] = {
 	{"Array 0 API: create/open/close (blocking)",
@@ -1344,6 +1496,10 @@ static const struct CMUnitTest array_api_tests[] = {
 	 array_size_first_record, async_disable, NULL},
 	{"Array 13 API: shrink to first record of next chunk",
 	 array_size_first_record_next_chunk, async_disable, NULL},
+	{"Array 14 API: IO with empty ranges (blocking)",
+	 empty_ranges_io, async_disable, NULL},
+	{"Array 15 API: IO with empty ranges (non-blocking)",
+	 empty_ranges_io, async_enable, NULL},
 };
 /* clang-format on */
 
