@@ -4813,23 +4813,26 @@ vos_dtx_renew_epoch(struct dtx_handle *dth)
 	struct vos_container    *cont;
 
 	if (dae != NULL) {
-		/*
-		 * Only a solo DTX renews its epoch, and the epoch of a solo DTX is chosen by
-		 * this engine: its entry is epoch sorted.
-		 */
-		D_ASSERT(DAE_FLAGS(dae) & DTE_EPOCH_SORTED);
 		DAE_EPOCH(dae) = dth->dth_epoch;
 		/*
 		 * The new epoch is the HLC of now, later than the epoch of any entry which was
 		 * added behind this one: move the entry to where an entry with that epoch is
-		 * added, the tail of the sorted list. Otherwise it may be the first of the list
-		 * with an epoch above the ones behind it, and the local stable epoch is
-		 * estimated from the first, see vos_cont_get_local_stable_epoch().
+		 * added, the tail of its list. Otherwise it may be the first of its list with
+		 * an epoch above the ones behind it, and the local stable epoch is estimated
+		 * from the first, see vos_cont_get_local_stable_epoch().
+		 *
+		 * The entry stays in the list which its DTE_EPOCH_SORTED flag tells. A solo
+		 * DTX is not always the owner of its epoch: a TX with one conditional update
+		 * of an object with one target gets its epoch from the fetch which checks the
+		 * existence, and that fetch is not among the reads of the TX; its entry is in
+		 * the unsorted list.
 		 */
 		if (!d_list_empty(&dae->dae_order_link)) {
 			cont = vos_hdl2cont(dth->dth_coh);
 			D_ASSERT(cont != NULL);
-			d_list_move_tail(&dae->dae_order_link, &cont->vc_dtx_sorted_list);
+			d_list_move_tail(&dae->dae_order_link, (DAE_FLAGS(dae) & DTE_EPOCH_SORTED)
+								   ? &cont->vc_dtx_sorted_list
+								   : &cont->vc_dtx_unsorted_list);
 		}
 	}
 

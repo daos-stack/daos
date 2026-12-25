@@ -1299,13 +1299,13 @@ dtx_24(void **state)
 }
 
 /*
- * A DTX whose epoch is renewed after its entry is in the sorted list, as a solo DTX is when
- * its handler yielded (the epoch of a solo DTX is chosen locally): A is added first, B behind it
- * with a later epoch; later A gets the epoch of then, which is later than the one of B. The local
- * stable epoch stays below the epoch of B while B is not resolved, and below the one of A.
+ * A DTX whose epoch is renewed after its entry is in its list, as a solo DTX is when its
+ * handler yielded: A is added first, B behind it with a later epoch; later A gets the epoch
+ * of then, which is later than the one of B. The local stable epoch stays below the epoch of
+ * B while B is not resolved, and below the one of A.
  */
 static void
-vts_lse_renew(struct io_test_args *args)
+vts_lse_renew(struct io_test_args *args, bool sorted)
 {
 	struct vts_lse_ent ents[2];
 	struct dtx_handle *dth   = NULL;
@@ -1333,13 +1333,13 @@ vts_lse_renew(struct io_test_args *args)
 	/* A: its entry is allocated, it has modified nothing yet. */
 	oid = dts_unit_oid_gen(args->otype, 0);
 	rc  = vts_dtx_begin_int(&oid, args->ctx.tc_co_hdl, base + 70, dkey_hash, VTS_DTX_VER, false,
-				false, true, &dth);
+				false, sorted, &dth);
 	assert_rc_equal(rc, 0);
 	ents[0].le_xid      = dth->dth_xid;
 	ents[0].le_epoch    = base + 70;
 	ents[0].le_resolved = false;
 	/* B, behind A. */
-	vts_lse_add(args, &ents[1], base + 80, true);
+	vts_lse_add(args, &ents[1], base + 80, sorted);
 
 	/* Both get older than "now - vos_agg_gap"; then A is renewed to now. */
 	sleep(2);
@@ -1373,7 +1373,8 @@ dtx_27(void **state)
 	vts_lse_agg_gap = vos_agg_gap;
 	vos_agg_gap     = 1;
 
-	vts_lse_renew(args);
+	vts_lse_renew(args, true);
+	vts_lse_renew(args, false);
 }
 
 static int
@@ -1672,7 +1673,7 @@ vts_fence_active(struct io_test_args *args, uint32_t ver, bool solo)
 			    &rex, update_buf, UPDATE_BUF_SIZE, UPDATE_REC_SIZE, &dkey_hash, &epoch,
 			    false);
 
-	rc = vts_dtx_begin_int(&args->oid, coh, epoch, dkey_hash, ver, false, solo, solo, &dth);
+	rc = vts_dtx_begin_int(&args->oid, coh, epoch, dkey_hash, ver, false, solo, false, &dth);
 	assert_rc_equal(rc, 0);
 	xid = dth->dth_xid;
 
