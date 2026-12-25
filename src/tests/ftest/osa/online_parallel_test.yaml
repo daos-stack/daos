@@ -36,11 +36,17 @@ server_config:
 pool:
   scm_size: 12000000000
   nvme_size: 108000000000
+  rebuild_timeout: 240
 
 container:
   type: POSIX
   properties: cksum:crc16,cksum_size:16384,srv_cksum:on,rd_fac:2
   oclass: EC_2P2G1
+  object_qty: 10
+  record_qty: 1
+  akey_size: 5
+  dkey_size: 5
+  data_size: 1024
 
 ior:
   no_parallel_job: 2

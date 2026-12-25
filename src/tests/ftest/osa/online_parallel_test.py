@@ -150,6 +150,8 @@ class OSAOnlineParallelTest(OSAUtils):
         for pool in pools:
             self.pool = pool
             initial_total_targets = self.pool.get_total_targets(refresh=True)
+            disposable_container = self.get_container(self.pool)
+            disposable_container.write_objects()
 
             dmg_threads = []
             test_seq = self.ior_test_sequence[0]
@@ -191,26 +193,27 @@ class OSAOnlineParallelTest(OSAUtils):
             for dmg_thrd in dmg_threads:
                 dmg_thrd.start()
 
-            # Wait to finish the dmg threads
-            for dmg_thrd in dmg_threads:
-                dmg_thrd.join()
+            try:
+                self.pool.wait_for_rebuild_to_start()
+                self.assertEqual(
+                    self.pool.get_rebuild_state(), "busy",
+                    "Rebuild completed before container destruction")
+                self.assertTrue(
+                    disposable_container.destroy(),
+                    "Failed to destroy container during rebuild")
+            finally:
+                # Wait to finish the dmg and IOR threads
+                for dmg_thrd in dmg_threads:
+                    dmg_thrd.join()
+                ior_thread.join()
+                if racer is True:
+                    daos_racer_thread.join()
 
             # Fail the test if any dmg command reported a failure via the queue
             dmg_failures = []
             while not self.out_queue.empty():
                 dmg_failures.append(self.out_queue.get())
             self.assertEqual(dmg_failures, [], "dmg command(s) failed: {}".format(dmg_failures))
-
-            # Wait to finish the ior thread
-            ior_thread.join()
-
-            # Check data consistency for IOR in future
-            # Presently, we are running daos_racer in parallel
-            # to IOR and checking the data consistency only
-            # for the daos_racer objects after exclude
-            # and reintegration.
-            if racer is True:
-                daos_racer_thread.join()
 
         self.log_step("Verify disabled ranks and total targets after OSA operations")
         for pool in pools:
@@ -224,6 +227,11 @@ class OSAOnlineParallelTest(OSAUtils):
             output = self.dmg_command.pool_query(self.pool.identifier)
             self.check_ranks(expected_disabled_ranks, output, "disabled_ranks")
 
+        # Check data consistency for IOR in future
+        # Presently, we are running daos_racer in parallel
+        # to IOR and checking the data consistency only
+        # for the daos_racer objects after exclude
+        # and reintegration.
         self.log_step("Check data consistency")
         # Perform a data consistency check.
         for pool in pools:
