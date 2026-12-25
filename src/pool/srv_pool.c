@@ -4797,16 +4797,10 @@ out:
 }
 
 static int
-pool_disconnect_hdls(struct rdb_tx *tx, struct pool_svc *svc, uuid_t *hdl_uuids,
-		     int n_hdl_uuids, crt_context_t ctx)
+pool_disconnect_hdls_prepare(struct pool_svc *svc, uuid_t *hdl_uuids, int n_hdl_uuids,
+			     crt_context_t ctx)
 {
-	d_iov_t			 value;
-	uint32_t		 nhandles;
-	struct pool_metrics     *metrics;
-	int			 i;
-	int			 rc;
-
-	D_ASSERTF(n_hdl_uuids > 0, "%d\n", n_hdl_uuids);
+	int rc;
 
 	D_DEBUG(DB_MD, DF_UUID": disconnecting %d hdls: hdl_uuids[0]="DF_UUID
 		"\n", DP_UUID(svc->ps_uuid), n_hdl_uuids,
@@ -4819,16 +4813,27 @@ pool_disconnect_hdls(struct rdb_tx *tx, struct pool_svc *svc, uuid_t *hdl_uuids,
 	rc = ds_cont_close_by_pool_hdls(svc->ps_uuid, hdl_uuids, n_hdl_uuids,
 					ctx);
 	if (rc != 0)
-		D_GOTO(out, rc);
+		return rc;
 
-	rc = pool_disconnect_bcast(ctx, svc, hdl_uuids, n_hdl_uuids);
-	if (rc != 0)
-		D_GOTO(out, rc);
+	return pool_disconnect_bcast(ctx, svc, hdl_uuids, n_hdl_uuids);
+}
+
+/*
+ * Since this reads and updates ds_pool_prop_nhandles, tx must not have
+ * updated that value already.
+ */
+static int
+pool_delete_hdls(struct rdb_tx *tx, struct pool_svc *svc, uuid_t *hdl_uuids, int n_hdl_uuids)
+{
+	d_iov_t  value;
+	uint32_t nhandles;
+	int      i;
+	int      rc;
 
 	d_iov_set(&value, &nhandles, sizeof(nhandles));
 	rc = rdb_tx_lookup(tx, &svc->ps_root, &ds_pool_prop_nhandles, &value);
 	if (rc != 0)
-		D_GOTO(out, rc);
+		return rc;
 
 	nhandles -= n_hdl_uuids;
 
@@ -4838,20 +4843,79 @@ pool_disconnect_hdls(struct rdb_tx *tx, struct pool_svc *svc, uuid_t *hdl_uuids,
 		d_iov_set(&key, hdl_uuids[i], sizeof(uuid_t));
 		rc = rdb_tx_delete(tx, &svc->ps_handles, &key);
 		if (rc != 0)
-			D_GOTO(out, rc);
+			return rc;
 	}
 
 	d_iov_set(&value, &nhandles, sizeof(nhandles));
-	rc = rdb_tx_update(tx, &svc->ps_root, &ds_pool_prop_nhandles, &value);
-	if (rc != 0)
-		D_GOTO(out, rc);
+	return rdb_tx_update(tx, &svc->ps_root, &ds_pool_prop_nhandles, &value);
+}
 
-	metrics = svc->ps_pool->sp_metrics[DAOS_POOL_MODULE];
-	d_tm_dec_gauge(metrics->open_handles, n_hdl_uuids);
-out:
-	if (rc == 0)
-		D_INFO(DF_UUID": success\n", DP_UUID(svc->ps_uuid));
-	return rc;
+static int
+pool_disconnect_one_hdl(struct rdb_tx *tx, struct pool_svc *svc, uuid_t *hdl_uuid,
+			crt_context_t ctx)
+{
+	struct pool_metrics *metrics = svc->ps_pool->sp_metrics[DAOS_POOL_MODULE];
+	int                  rc;
+
+	rc = pool_disconnect_hdls_prepare(svc, hdl_uuid, 1 /* n_hdl_uuids */, ctx);
+	if (rc != 0)
+		return rc;
+
+	rc = pool_delete_hdls(tx, svc, hdl_uuid, 1 /* n_hdl_uuids */);
+	if (rc != 0)
+		return rc;
+
+	d_tm_dec_gauge(metrics->open_handles, 1);
+	return 0;
+}
+
+static int
+pool_disconnect_hdls(struct pool_svc *svc, uuid_t *hdl_uuids, int n_hdl_uuids, crt_context_t ctx,
+		     uint32_t *n_evicted_out)
+{
+	struct pool_metrics *metrics = svc->ps_pool->sp_metrics[DAOS_POOL_MODULE];
+	int                  rc;
+
+	D_ASSERTF(n_hdl_uuids > 0, "%d\n", n_hdl_uuids);
+
+	if (n_evicted_out != NULL)
+		*n_evicted_out = 0;
+
+	rc = pool_disconnect_hdls_prepare(svc, hdl_uuids, n_hdl_uuids, ctx);
+	if (rc != 0)
+		return rc;
+
+	/* Limit the size of an RDB TX as n_hdl_uuids may be large. */
+	for (;;) {
+		struct rdb_tx tx;
+		int           n = min(n_hdl_uuids, 128);
+
+		rc = rdb_tx_begin(svc->ps_rsvc.s_db, svc->ps_rsvc.s_term, &tx);
+		if (rc != 0)
+			return rc;
+		rc = pool_delete_hdls(&tx, svc, hdl_uuids, n);
+		if (rc == 0)
+			rc = rdb_tx_commit(&tx);
+		rdb_tx_end(&tx);
+		if (rc != 0)
+			return rc;
+
+		d_tm_dec_gauge(metrics->open_handles, n);
+		if (n_evicted_out != NULL) {
+			*n_evicted_out += n;
+			d_tm_inc_counter(metrics->evict_total, n);
+		}
+
+		hdl_uuids += n;
+		n_hdl_uuids -= n;
+		if (n_hdl_uuids == 0)
+			break;
+
+		/* The rdb_tx_commit call above does not yield if there is no other replica. */
+		ABT_thread_yield();
+	}
+
+	return 0;
 }
 
 static void
@@ -4905,8 +4969,7 @@ pool_disconnect_handler(crt_rpc_t *rpc, int handler_version)
 		D_GOTO(out_commit, rc);
 	}
 
-	rc = pool_disconnect_hdls(&tx, svc, &pdi->pdi_op.pi_hdl,
-				  1 /* n_hdl_uuids */, rpc->cr_ctx);
+	rc = pool_disconnect_one_hdl(&tx, svc, &pdi->pdi_op.pi_hdl, rpc->cr_ctx);
 	if (rc != 0)
 		goto out_commit;
 
@@ -6100,10 +6163,9 @@ pool_upgrade_props(struct rdb_tx *tx, struct pool_svc *svc, uuid_t pool_uuid, cr
 			return rc;
 		D_DEBUG(DB_MD, "number of handles found was: %d\n", n_hdl_uuids);
 	}
-
 	if (n_hdl_uuids > 0) {
-		rc = pool_disconnect_hdls(tx, svc, hdl_uuids, n_hdl_uuids,
-					  rpc->cr_ctx);
+		rc = pool_disconnect_hdls(svc, hdl_uuids, n_hdl_uuids, rpc->cr_ctx,
+					  NULL /* n_evicted_out */);
 		if (rc != 0)
 			D_GOTO(out_free, rc);
 		need_commit = true;
@@ -9559,6 +9621,7 @@ ds_pool_evict_handler(crt_rpc_t *rpc)
 	uuid_t                   *hdl_uuids = NULL;
 	size_t                    hdl_uuids_size;
 	int                       n_hdl_uuids     = 0;
+	uint32_t                  reply_count     = 0;
 	bool                      fi_pass_noreply = DAOS_FAIL_CHECK(DAOS_MD_OP_PASS_NOREPLY);
 	bool                      fi_fail_noreply = DAOS_FAIL_CHECK(DAOS_MD_OP_FAIL_NOREPLY);
 	int                       rc;
@@ -9609,23 +9672,17 @@ ds_pool_evict_handler(crt_rpc_t *rpc)
 		if (in->pvi_pool_destroy && !in->pvi_pool_destroy_force) {
 			D_DEBUG(DB_MD, DF_UUID": busy, %u open handles\n",
 				DP_UUID(in->pvi_op.pi_uuid), n_hdl_uuids);
+			reply_count = n_hdl_uuids;
 			D_GOTO(out_free, rc = -DER_BUSY);
 		} else {
 			/* Pool evict, or pool destroy with force=true */
 			if (DAOS_FAIL_CHECK(DAOS_POOL_EVICT_FAIL))
 				rc = 0; /* unrealistic */
 			else
-				rc = pool_disconnect_hdls(&tx, svc, hdl_uuids, n_hdl_uuids,
-							  rpc->cr_ctx);
-			if (rc != 0) {
+				rc = pool_disconnect_hdls(svc, hdl_uuids, n_hdl_uuids, rpc->cr_ctx,
+							  &reply_count);
+			if (rc != 0)
 				goto out_free;
-			} else {
-				struct pool_metrics *metrics;
-
-				/** update metric */
-				metrics = svc->ps_pool->sp_metrics[DAOS_POOL_MODULE];
-				d_tm_inc_counter(metrics->evict_total, n_hdl_uuids);
-			}
 		}
 	}
 
@@ -9685,7 +9742,7 @@ out:
 	}
 
 	out->pvo_op.po_rc = rc;
-	out->pvo_n_hdls_evicted = n_hdl_uuids;
+	out->pvo_n_hdls_evicted = reply_count;
 	D_DEBUG(DB_MD, DF_UUID ": replying rpc: %p " DF_RC "\n", DP_UUID(in->pvi_op.pi_uuid), rpc,
 		DP_RC(rc));
 	crt_reply_send(rpc);
@@ -10715,7 +10772,7 @@ int
 ds_pool_svc_evict_all(struct ds_pool_svc *ds_svc)
 {
 	struct pool_svc		*svc = pool_ds2svc(ds_svc);
-	struct pool_metrics	*metrics;
+	uint32_t                 n_evicted;
 	uuid_t			*hdl_uuids = NULL;
 	struct rdb_tx		 tx = { 0 };
 	size_t			 hdl_uuids_size = 0;
@@ -10739,17 +10796,14 @@ ds_pool_svc_evict_all(struct ds_pool_svc *ds_svc)
 	}
 
 	if (n_hdl_uuids > 0) {
-		rc = pool_disconnect_hdls(&tx, svc, hdl_uuids, n_hdl_uuids,
-					  dss_get_module_info()->dmi_ctx);
-		if (rc != 0)
+		rc = pool_disconnect_hdls(svc, hdl_uuids, n_hdl_uuids,
+					  dss_get_module_info()->dmi_ctx, &n_evicted);
+		if (rc != 0) {
+			D_ERROR("Failed to evict pool " DF_UUIDF
+				" connections after %u of %d: " DF_RC "\n",
+				DP_UUID(svc->ps_uuid), n_evicted, n_hdl_uuids, DP_RC(rc));
 			D_GOTO(out_lock, rc);
-
-		metrics = svc->ps_pool->sp_metrics[DAOS_POOL_MODULE];
-		d_tm_inc_counter(metrics->evict_total, n_hdl_uuids);
-		rc = rdb_tx_commit(&tx);
-		if (rc != 0)
-			D_ERROR("Failed to commit TX for evict pool "DF_UUIDF" connections: "
-				DF_RC"\n", DP_UUID(svc->ps_uuid), DP_RC(rc));
+		}
 	}
 
 out_lock:
