@@ -1047,6 +1047,90 @@ enum {
  * DAOS_EPOCH_MAX, as the engines did which reported the upper bound of their scan
  */
 #define DAOS_REBUILD_SCAN_MAX_PUNCH        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x104)
+/** A preparation job (POOL_TGT_PREP) finds a DTX which it has to wait for, while it is set */
+#define DAOS_POOL_PREP_DTX_BUSY            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x106)
+/** The request of a preparation job for its grant fails with -DER_IO: it is not known granted */
+#define DAOS_POOL_PREP_GRANT_DROP          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x107)
+/** A preparation job fails before it resets a stable epoch or discards anything */
+#define DAOS_POOL_PREP_RESET_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x108)
+/** The discard ULT of a pool fails with -DER_IO after it discarded its targets */
+#define DAOS_POOL_TGT_DISCARD_FAIL         (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x109)
+/** A preparation job finds that the containers of its targets are not those of its plan */
+#define DAOS_POOL_PREP_DIR_CHANGED         (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x10a)
+/** The pool shard of a target is taken as one without storage where it is checked before use */
+#define DAOS_POOL_CHILD_UNUSABLE           (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x10b)
+/** The discard ULT of a pool finds its pool stopping when it starts to run */
+#define DAOS_POOL_TGT_DISCARD_STOPPING     (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x10c)
+/** A preparation job fails the check of what its discard left, after the check itself passed */
+#define DAOS_POOL_PREP_VERIFY_FAIL         (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x10d)
+/** The change of the container directory cannot be counted: the create or destroy fails */
+#define DAOS_POOL_CONT_DIR_FAIL            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x10e)
+/** a migration finds nothing known of the preparation of its target, as after a restart */
+#define DAOS_POOL_PREP_RES_LOST            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x10f)
+/** the storage of a target is of another generation whenever it is asked for */
+#define DAOS_POOL_CHILD_REOPENED           (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x110)
+/** only for the discard of a preparation: the storage of its target is of another generation */
+#define DAOS_POOL_DISCARD_REOPENED         (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x111)
+/**
+ * Aggregation rounds of the engine are held, and what became of them is asserted, by the fail
+ * value: DAOS_POOL_AGG_HOLD_*.
+ */
+#define DAOS_POOL_AGG_HOLD                 (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x112)
+enum {
+	/** a round which may start waits before it enters, until the value changes */
+	DAOS_POOL_AGG_HOLD_BEFORE = 0,
+	/** the rounds which waited go on; one which is let in although its gate refuses asserts */
+	DAOS_POOL_AGG_HOLD_RELEASE = 1,
+	/** assert that a round of the target waited and was then not let in */
+	DAOS_POOL_AGG_HOLD_REFUSED = 2,
+	/** a round which entered waits until a preparation found the target busy with it */
+	DAOS_POOL_AGG_HOLD_AFTER = 3,
+	/** assert that a preparation found the target busy with a round */
+	DAOS_POOL_AGG_HOLD_WAITED = 4,
+	/**
+	 * this value and the ones after it: every round is let in, as on an engine which was
+	 * cut off and has the pool map of before its rank was excluded
+	 */
+	DAOS_POOL_AGG_HOLD_LET_IN = 5,
+
+	/**
+	 * count the rounds which were ready to go beyond the global stable epoch of their
+	 * container and were cut at it; a range above it which is given to a round asserts
+	 */
+	DAOS_POOL_AGG_HOLD_CUT = 6,
+	/** assert that an EC round of the target was counted by the above */
+	DAOS_POOL_AGG_HOLD_WAS_CUT = 7,
+};
+/**
+ * A target which refuses the work of older rebuilds, see ds_pool_child_rebuild_enter(),
+ * takes every rebuild to be an older one.
+ */
+#define DAOS_POOL_REBUILD_OLD              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x113)
+/**
+ * The pool children of the rank are stopped, which waits until nothing uses them, and
+ * started again on the VOS pools they had, at the point of a preparation job which is the
+ *fail value: 1 before its first step, 2 after it recovered the containers, 4 before the
+ * result of its discard is recorded. Value 3: the pool child of one target, before the
+ * discard of the job looks it up. Values 5 and 6: as 1, and each start waits, before it
+ * opens anything, until the fail value is changed; if it is changed to 7 one start fails,
+ * and is tried a second time.
+ */
+#define DAOS_POOL_CHILD_RESTART            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x114)
+/**
+ * With the fail value 1: the first properties of a pool which arrive on the engine are
+ * held while they are applied, after their generation was published, and the fail value
+ * becomes 2. They go on when the fault injection is cleared.
+ */
+#define DAOS_POOL_PROP_HOLD                (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x115)
+/** The lookup of whether a pool is enabled for the incremental reintegration fails. */
+#define DAOS_POOL_ENABLED_READ_FAIL        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x116)
+/**
+ * On the pool service leader, what a preparation tells its targets by container. The low 32
+ * bits of the fail value: the container whose UUID begins with them is told "in full". Bits
+ * 32 to 47: the policy sequence of the preparation. Bit 63: an attempt whose ranks all
+ * replied is given up with -DER_IO, nothing is committed.
+ */
+#define DAOS_POOL_PREP_CONT_FULL           (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x117)
 
 /** DLCK fault injection */
 #define DLCK_DECOMMISSIONED_00             (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x100)

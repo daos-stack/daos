@@ -28,6 +28,8 @@
 #include <gurt/atomic.h>
 #include <daos_srv/rdb.h>
 #include <daos_srv/rsvc.h>
+#include <daos_srv/pool_mod_reg.h>
+#include <daos_srv/pool_agg_rule.h>
 
 /* Pool service (opaque) */
 struct ds_pool_svc;
@@ -113,7 +115,19 @@ struct ds_pool {
 	uuid_t			sp_srv_pool_hdl;
 	uint32_t sp_stopping : 1, sp_cr_checked : 1, sp_immutable : 1, sp_disable_rebuild : 1,
 	    sp_disable_dtx_resync : 1, sp_incr_reint : 1, sp_hdl_fetched : 1,
-	    sp_retry_dtx_resync : 1;
+	    sp_retry_dtx_resync : 1,
+	    /* the properties of the pool reached this engine, see ds_pool_tgt_prop_update() */
+	    sp_prop_known       : 1;
+	/*
+	 * enum ds_pool_enabled: whether the pool is enabled for the incremental
+	 * reintegration, as the pool service leader told this engine with the properties,
+	 * see ds_pool_tgt_prop_update(). DS_POOL_ENABLED_UNKNOWN from the start of the pool
+	 * on this engine. Read it with ds_pool_incr_state().
+	 */
+	uint32_t                 sp_incr_enabled;
+	/* The generation of the properties this engine has, see struct pool_iv_prop. */
+	uint32_t                 sp_prop_seq;
+	uint64_t                 sp_prop_term;
 	/* pool_uuid + map version + leader term + rebuild generation define a
 	 * rebuild job.
 	 */
@@ -173,6 +187,10 @@ struct ds_pool {
 	uint32_t		 sp_reint_mode;
 	/* Hold wlock when recover container, rlock when handle container create/destroy RPC. */
 	ABT_rwlock               sp_recov_lock;
+	/* Preparation of the targets of this rank for a reintegration, an extension or a manual
+	 * discard: struct pool_prep_tgt_state, see src/pool/srv_prep_tgt.c.
+	 */
+	void                    *sp_prep;
 	/* Highest stable epoch of the rebuilds seen by this engine, set by the rebuild IV and never
 	 * reset. Updates at or below it are rejected, see check_update_rebuild_race(), and EC
 	 * aggregation rounds below it check for newer updates, see agg_stripe_has_newer().
@@ -240,6 +258,14 @@ struct ds_pool_child {
 	ABT_eventual	spc_ref_eventual;
 
 	uint64_t                 spc_no_storage : 1; /* The pool shard has no storage. */
+	/*
+	 * The generation of the storage of the target: given by each start which opened the
+	 * VOS pool, never twice, also not after a restart of the engine; 0 while the child is
+	 * not started or has no storage. What was found or done on the target under one
+	 * generation says nothing of the target under another: the pool child was restarted,
+	 * or its storage replaced, in between. Read it with ds_pool_child_storage_gen().
+	 */
+	uint64_t                 spc_storage_gen;
 
 	uint32_t	spc_reint_mode;
 	uint32_t	*spc_state;	/* Pointer to ds_pool->sp_states[i] */
@@ -253,7 +279,87 @@ struct ds_pool_child {
 
 	/* The remaining time (seconds) for waiting container local stable epoch (LSE). */
 	int                      spc_remaining_wait_time;
+
+	/*
+	 * Set by the preparation of the target for a reintegration, an extension or a manual
+	 * discard, see src/pool/srv_prep_freeze.c; read and written on the xstream of the
+	 * target only.
+	 *
+	 * spc_prep_fence_ver: the pool service leader confirmed that the target is not UPIN
+	 * in this pool map version, 0 if never. Nothing which relies on an older pool map
+	 * may act on the target anymore. It is not reset: it is gone with the pool child.
+	 *
+	 * The gate of the global stable epochs: closed with the fence, open again once the
+	 * target is UPIN in a newer pool map. An update of a global stable epoch is inside
+	 * the gate from its checks to its end, see ds_pool_child_stable_gate_enter().
+	 */
+	uint32_t                 spc_prep_fence_ver;
+	/*
+	 * See ds_pool_child_rebuild_enter(). spc_prep_term, spc_prep_gen: the leader term of
+	 * the preparation which raised the fence last, and the highest rebuild generation of
+	 * that term which had reached this engine then.
+	 */
+	bool                     spc_prep_isolate;
+	uint64_t                 spc_prep_term;
+	uint32_t                 spc_prep_gen;
+	bool                     spc_stable_gate_closed;
+	uint32_t                 spc_stable_gate_users;
+	/*
+	 * The object requests at work on the target, see daos_srv/pool_mod_reg.h: they enter
+	 * where spc_prep_fence_ver is checked and leave when their I/O context ends. The
+	 * preparation waits for those which entered below its fence.
+	 */
+	struct ds_pool_mod_reg   spc_prep_reqs;
+	/*
+	 * The aggregation rounds, VOS and EC, of the containers of the target which were
+	 * let in by ds_pool_child_agg_enter() and did not leave yet. The preparation waits
+	 * until there is none. A count on the pool child and not the flags of the
+	 * containers: a container is taken off the list of the pool child before its
+	 * aggregation is stopped, and put on it after it is started.
+	 */
+	uint32_t                 spc_agg_rounds;
+	/*
+	 * For the tests of the above only, see DAOS_POOL_AGG_HOLD: rounds which were held
+	 * and then not let in; rounds which are held after they entered; how often a
+	 * preparation found the target busy with a round.
+	 */
+	uint32_t                 spc_agg_test_refused;
+	uint32_t                 spc_agg_test_held_in;
+	uint32_t                 spc_agg_test_busy_seen;
+	/* DAOS_POOL_AGG_HOLD_CUT: bit 0 a VOS round, bit 1 an EC round */
+	uint32_t                 spc_agg_test_cut;
+
+	/*
+	 * For the aggregation, see daos_srv/pool_agg_rule.h; on the xstream of the target.
+	 *
+	 * spc_gate_incr: the preparation which closed the gate last was granted the
+	 * incremental mode by the pool service leader.
+	 *
+	 * spc_open_unconfirmed: the pool child was stopped, and the pool map was not got
+	 * from the pool service again since it was started; spc_open_seq counts the stops.
+	 * spc_confirming, spc_confirm_time: one ULT at a time asks, not more often than
+	 * every few seconds, see ds_pool_child_agg_confirm().
+	 */
+	bool                     spc_gate_incr;
+	/* See ds_pool_child_incr(); never cleared. */
+	bool                     spc_incr_seen;
+	bool                     spc_open_unconfirmed;
+
+	bool                     spc_confirming;
+	uint32_t                 spc_open_seq;
+	uint64_t                 spc_confirm_time;
 };
+
+/*
+ * Enter the gate of the global stable epochs of the target, on its xstream, before one of
+ * them is updated; ds_pool_child_stable_gate_leave() after the update is stored and visible.
+ *
+ * \return	false if the gate is closed: the update is given up, the next one will come.
+ */
+bool
+ds_pool_child_stable_gate_enter(struct ds_pool_child *child);
+void
+ds_pool_child_stable_gate_leave(struct ds_pool_child *child);
 
 struct ds_pool_svc_op_key {
 	uint64_t ok_client_time;
@@ -318,6 +424,8 @@ ds_pool_svc_ops_save(struct rdb_tx *tx, void *pool_svc, uuid_t pool_uuid, uuid_t
 struct ds_pool_child *ds_pool_child_find(const uuid_t uuid);
 /* Find ds_pool_child in STARTING or STARTED state, hold one reference */
 struct ds_pool_child *ds_pool_child_lookup(const uuid_t uuid);
+int
+	 ds_pool_child_usable(struct ds_pool_child *child);
 /* Put the reference held by ds_pool_child_lookup() */
 void ds_pool_child_put(struct ds_pool_child *child);
 /* Start ds_pool child */
@@ -345,6 +453,7 @@ ds_pool_rebuild_revert(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
 int
      ds_pool_rebuild_finish(uuid_t pool_uuid, uint64_t term, uint32_t rebuild_ver,
 			    struct pool_target_id_list *tgts, uint32_t *reclaim_ver);
+
 int ds_pool_tgt_map_update(struct ds_pool *pool, struct pool_buf *buf,
 			   unsigned int map_version);
 
@@ -433,7 +542,11 @@ void ds_pool_iv_ns_update(struct ds_pool *pool, unsigned int master_rank, uint64
 
 int ds_pool_iv_map_update(struct ds_pool *pool, struct pool_buf *buf,
 		       uint32_t map_ver);
-int ds_pool_iv_prop_update(struct ds_pool *pool, daos_prop_t *prop);
+int
+ds_pool_iv_prop_refresh(struct ds_pool *pool);
+int
+ds_pool_iv_prop_update(struct ds_pool *pool, daos_prop_t *prop, bool incr_enabled, uint64_t term,
+		       uint32_t seq);
 int ds_pool_iv_prop_fetch(struct ds_pool *pool, daos_prop_t *prop);
 int ds_pool_iv_svc_fetch(struct ds_pool *pool, d_rank_list_t **svc_p);
 
@@ -500,6 +613,43 @@ int dsc_pool_open(uuid_t pool_uuid, uuid_t pool_hdl_uuid,
 		       daos_handle_t *ph);
 int dsc_pool_close(daos_handle_t ph);
 int ds_pool_tgt_discard(uuid_t pool_uuid, uint64_t epoch);
+uint64_t
+ds_pool_child_storage_gen(struct ds_pool_child *child);
+void
+ds_pool_child_restart_test(uuid_t pool_uuid, uint64_t point, bool self);
+
+int
+ds_pool_prep_wait_round(struct ds_pool_child *child, bool (*should_stop)(void *arg),
+			void                 *stop_arg);
+bool
+ds_pool_prep_protocol(struct ds_pool *pool);
+enum ds_pool_incr
+ds_pool_incr_state(struct ds_pool *pool);
+enum ds_pool_incr
+ds_pool_incr_state_ask(struct ds_pool *pool);
+bool
+ds_pool_child_incr(struct ds_pool_child *child);
+bool
+ds_pool_child_agg_allowed(struct ds_pool_child *child);
+
+bool
+ds_pool_child_agg_confirm(struct ds_pool_child *child);
+bool
+ds_pool_child_agg_enter(struct ds_pool_child *child);
+
+int
+ds_pool_child_rebuild_enter(struct ds_pool_child *child, uint32_t ver, uint64_t term, uint32_t gen,
+			    uint32_t *cookie);
+bool
+ds_pool_child_rebuild_old(struct ds_pool_child *child, uint32_t ver, uint64_t term, uint32_t gen);
+void
+ds_pool_child_rebuild_exit(struct ds_pool_child *child, uint32_t cookie);
+bool
+ds_pool_child_agg_gate_refuses(struct ds_pool_child *child);
+void
+ds_pool_child_agg_leave(struct ds_pool_child *child);
+int
+ds_pool_prep_wait_rank(struct ds_pool *pool, bool (*should_stop)(void *arg), void *stop_arg);
 int
 ds_pool_wait_discard(struct ds_pool *pool, uint32_t timeout_secs, bool fail_on_error,
 		     bool (*should_stop)(void *arg), void *stop_arg, uint32_t *waited_secs);
@@ -634,8 +784,21 @@ int ds_pool_svc_lookup_leader(uuid_t uuid, struct ds_pool_svc **ds_svcp, struct 
 
 void ds_pool_svc_put_leader(struct ds_pool_svc *ds_svc);
 
+/*
+ * The container directory of the pool: which containers a list of them returns. A container
+ * creation, and the transaction which marks a container as being destroyed, change it.
+ *
+ * Such a transaction calls ds_pool_cont_dir_changed() for itself, and holds the read lock
+ * of the directory from before it to after its commit, taken after the metadata lock of the
+ * container service. A reintegration or an extension which recovered the containers by a
+ * list then notices, when it changes the pool map, that the list is of the past.
+ */
 int
-ds_pool_prop_recov_cont_reset(struct rdb_tx *tx, struct ds_rsvc *rsvc);
+ds_pool_cont_dir_changed(struct rdb_tx *tx, struct ds_rsvc *rsvc);
+void
+ds_pool_cont_dir_rdlock(struct ds_rsvc *rsvc);
+void
+ds_pool_cont_dir_unlock(struct ds_rsvc *rsvc);
 
 static inline bool
 is_pool_rebuild_allowed(struct ds_pool *pool, uint64_t self_heal, bool auto_recovery)

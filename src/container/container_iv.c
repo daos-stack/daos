@@ -195,6 +195,7 @@ cont_iv_ent_copy(struct ds_iv_entry *entry, struct cont_iv_key *key,
 	case IV_CONT_TRACK_EPOCH:
 		dst->iv_track_eph.ite_ec_agg_eph = src->iv_track_eph.ite_ec_agg_eph;
 		dst->iv_track_eph.ite_stable_eph = src->iv_track_eph.ite_stable_eph;
+		dst->iv_track_eph.ite_map_ver    = src->iv_track_eph.ite_map_ver;
 		break;
 	default:
 		rc = -DER_INVAL;
@@ -575,7 +576,7 @@ again:
 					 */
 					rc = ds_cont_tgt_refresh_track_eph(entry->ns->iv_pool_uuid,
 									   civ_key->cont_uuid,
-									   ec_agg_eph, 0);
+									   ec_agg_eph, 0, 0);
 					if (rc == 0)
 						goto again;
 				}
@@ -626,9 +627,9 @@ cont_iv_ent_track_eph_refresh(struct ds_iv_entry *entry, struct ds_iv_key *key,
 	struct cont_iv_key	*civ_key = key2priv(key);
 	int			rc;
 
-	rc = ds_cont_tgt_refresh_track_eph(entry->ns->iv_pool_uuid, civ_key->cont_uuid,
-					   civ_ent->iv_track_eph.ite_ec_agg_eph,
-					   civ_ent->iv_track_eph.ite_stable_eph);
+	rc = ds_cont_tgt_refresh_track_eph(
+	    entry->ns->iv_pool_uuid, civ_key->cont_uuid, civ_ent->iv_track_eph.ite_ec_agg_eph,
+	    civ_ent->iv_track_eph.ite_stable_eph, civ_ent->iv_track_eph.ite_map_ver);
 	return rc;
 }
 
@@ -1135,8 +1136,8 @@ cont_iv_retryable_error(int rc)
 
 static int
 cont_iv_track_eph_update_internal(void *ns, uuid_t cont_uuid, daos_epoch_t ec_agg_eph,
-				  daos_epoch_t stable_eph, unsigned int shortcut,
-				  unsigned int sync_mode,  uint32_t op)
+				  daos_epoch_t stable_eph, uint32_t map_ver, unsigned int shortcut,
+				  unsigned int sync_mode, uint32_t op)
 {
 	struct cont_iv_entry	iv_entry = { 0 };
 	int			rc;
@@ -1145,6 +1146,7 @@ cont_iv_track_eph_update_internal(void *ns, uuid_t cont_uuid, daos_epoch_t ec_ag
 	D_ASSERT(dss_get_module_info()->dmi_xs_id == 0);
 	iv_entry.iv_track_eph.ite_ec_agg_eph = ec_agg_eph;
 	iv_entry.iv_track_eph.ite_stable_eph = stable_eph;
+	iv_entry.iv_track_eph.ite_map_ver    = map_ver;
 	uuid_copy(iv_entry.cont_uuid, cont_uuid);
 	rc = crt_group_rank(NULL, &iv_entry.iv_track_eph.ite_rank);
 	if (rc) {
@@ -1163,15 +1165,15 @@ cont_iv_track_eph_update_internal(void *ns, uuid_t cont_uuid, daos_epoch_t ec_ag
 
 static int
 cont_iv_track_eph_retry(void *ns, uuid_t cont_uuid, daos_epoch_t ec_agg_eph,
-			daos_epoch_t stable_eph, unsigned int shortcut, unsigned int sync_mode,
-			uint32_t op, struct sched_request *req)
+			daos_epoch_t stable_eph, uint32_t map_ver, unsigned int shortcut,
+			unsigned int sync_mode, uint32_t op, struct sched_request *req)
 {
 	int sleep_ms = 1000; /* 1 second retry interval */
 	int rc       = 0;
 
 	while (1) {
 		rc = cont_iv_track_eph_update_internal(ns, cont_uuid, ec_agg_eph, stable_eph,
-						       shortcut, sync_mode, op);
+						       map_ver, shortcut, sync_mode, op);
 		if (rc == 0)
 			break;
 
@@ -1194,17 +1196,17 @@ int
 cont_iv_track_eph_update(void *ns, uuid_t cont_uuid, daos_epoch_t ec_agg_eph,
 			 daos_epoch_t stable_eph, struct sched_request *req)
 {
-	return cont_iv_track_eph_retry(ns, cont_uuid, ec_agg_eph, stable_eph,
+	return cont_iv_track_eph_retry(ns, cont_uuid, ec_agg_eph, stable_eph, 0 /* map_ver */,
 				       CRT_IV_SHORTCUT_TO_ROOT, CRT_IV_SYNC_NONE,
 				       IV_CONT_TRACK_EPOCH_REPORT, req);
 }
 
 int
 cont_iv_track_eph_refresh(void *ns, uuid_t cont_uuid, daos_epoch_t ec_agg_eph,
-			  daos_epoch_t stable_eph, struct sched_request *req)
+			  daos_epoch_t stable_eph, uint32_t map_ver, struct sched_request *req)
 {
-	return cont_iv_track_eph_retry(ns, cont_uuid, ec_agg_eph, stable_eph, 0, CRT_IV_SYNC_EAGER,
-				       IV_CONT_TRACK_EPOCH, req);
+	return cont_iv_track_eph_retry(ns, cont_uuid, ec_agg_eph, stable_eph, map_ver, 0,
+				       CRT_IV_SYNC_EAGER, IV_CONT_TRACK_EPOCH, req);
 }
 
 int

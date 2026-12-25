@@ -28,7 +28,9 @@ def scons():
                               'srv_cli.c',
                               'srv_pool_scrub_ult.c', 'srv_pool_map.c',
                               'srv_metrics.c', 'srv_pool_chkpt.c',
-                              'srv_pool_check.c', common],
+                              'srv_pool_check.c', 'srv_incr_win.c', 'srv_recov.c',
+                              'srv_prep.c',
+                              'srv_prep_tgt.c', 'srv_prep_freeze.c', common],
                              install_off="../..")
     senv.Install('$PREFIX/lib64/daos_srv', ds_pool)
 

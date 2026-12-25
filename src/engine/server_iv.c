@@ -913,6 +913,12 @@ ds_iv_ns_reint_prep(struct ds_iv_ns *ns)
 	while (ns->iv_refcount > 2) {
 		msec = min(5000, msec * 2);
 		dss_sleep(msec);
+		/*
+		 * The namespace is being stopped: its reference is dropped, so the count
+		 * above does not tell anymore whether an IV operation is in flight.
+		 */
+		if (ns->iv_stop)
+			return -DER_SHUTDOWN;
 		total += msec;
 		if (total > 30000) {
 			rc = -DER_BUSY;
@@ -925,6 +931,9 @@ ds_iv_ns_reint_prep(struct ds_iv_ns *ns)
 			       DP_UUID(ns->iv_pool_uuid), ns->iv_refcount, min(1, total / 1000));
 		}
 	}
+
+	if (ns->iv_stop)
+		return -DER_SHUTDOWN;
 
 	/* no yield for the cleanup */
 	d_list_for_each_entry_safe(entry, tmp, &ns->iv_entry_list, iv_link) {
