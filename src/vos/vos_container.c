@@ -973,6 +973,11 @@ struct vos_iter_ops vos_cont_iter_ops = {
  * The local stable epoch can be used to calculate global stable epoch: all the container
  * shards report each own local stable epoch to some leader who will find out the smallest
  * one as the global stable epoch and dispatch it to all related container shards.
+ *
+ * It is strictly below the epoch of any active DTX entry of the container: an incremental
+ * reintegration aborts such a DTX on the reintegrated target, and pulls again from the global
+ * stable epoch. Being below, not equal, it does not matter whether who pulls takes that epoch
+ * as included or not.
  */
 daos_epoch_t
 vos_cont_get_local_stable_epoch(daos_handle_t coh)
@@ -1002,14 +1007,14 @@ vos_cont_get_local_stable_epoch(daos_handle_t coh)
 	 * epoch difference will NOT exceed 'vos_agg_gap' since any DTX with older
 	 * epoch will be rejected (and restart with newer epoch).
 	 *
-	 * So "DAE_EPOCH(header) - vos_agg_gap" can be used to estimate the local
+	 * So "DAE_EPOCH(header) - vos_agg_gap - 1" can be used to estimate the local
 	 * stable epoch for unsorted DTX entries.
 	 */
 	if (!d_list_empty(&cont->vc_dtx_unsorted_list)) {
 		dae = d_list_entry(cont->vc_dtx_unsorted_list.next,
 				   struct vos_dtx_act_ent, dae_order_link);
-		if (epoch > DAE_EPOCH(dae) - gap)
-			epoch = DAE_EPOCH(dae) - gap;
+		if (epoch >= DAE_EPOCH(dae) - gap)
+			epoch = DAE_EPOCH(dae) - gap - 1;
 	}
 
 	/*
@@ -1022,8 +1027,9 @@ vos_cont_get_local_stable_epoch(daos_handle_t coh)
 	if (unlikely(!d_list_empty(&cont->vc_dtx_reindex_list))) {
 		dae = d_list_entry(cont->vc_dtx_reindex_list.next,
 				   struct vos_dtx_act_ent, dae_order_link);
-		if (epoch > DAE_EPOCH(dae) - cont->vc_dtx_reindex_eph_diff)
-			epoch = DAE_EPOCH(dae) - cont->vc_dtx_reindex_eph_diff;
+		/* The difference can be exact, so one more: below the oldest entry. */
+		if (epoch >= DAE_EPOCH(dae) - cont->vc_dtx_reindex_eph_diff)
+			epoch = DAE_EPOCH(dae) - cont->vc_dtx_reindex_eph_diff - 1;
 	}
 
 	/*

@@ -4109,8 +4109,8 @@ vos_dtx_act_reindex(struct vos_container *cont, struct checker *ck)
 				}
 
 				d_list_add_tail(&dae->dae_order_link, &cont->vc_dtx_reindex_list);
+				prev = dae;
 			}
-			prev = dae;
 			dbd_count++;
 		}
 
@@ -4602,6 +4602,30 @@ cmt:
 	return 0;
 }
 
+static void
+dtx_blocker_fill(struct vos_dtx_act_ent *dae, struct vos_dtx_blocker *blocker)
+{
+	if (blocker == NULL)
+		return;
+
+	blocker->vdb_xid        = DAE_XID(dae);
+	blocker->vdb_epoch      = DAE_EPOCH(dae);
+	blocker->vdb_ver        = DAE_VER(dae);
+	blocker->vdb_flags      = DAE_FLAGS(dae);
+	blocker->vdb_start_time = dae->dae_start_time;
+	blocker->vdb_state      = 0;
+	if (dae->dae_preparing)
+		blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARING;
+	if (dae->dae_prepared)
+		blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARED;
+	if (dae->dae_committable)
+		blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTABLE;
+	if (dae->dae_committing)
+		blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTING;
+	if (dae->dae_aborting)
+		blocker->vdb_state |= VOS_DTX_BLOCKER_ABORTING;
+}
+
 bool
 vos_dtx_fence_busy(daos_handle_t coh, struct vos_dtx_blocker *blocker)
 {
@@ -4626,38 +4650,191 @@ vos_dtx_fence_busy(daos_handle_t coh, struct vos_dtx_blocker *blocker)
 		if (dae->dae_committed || dae->dae_aborted)
 			continue;
 
-		if (blocker != NULL) {
-			blocker->vdb_xid        = DAE_XID(dae);
-			blocker->vdb_epoch      = DAE_EPOCH(dae);
-			blocker->vdb_ver        = DAE_VER(dae);
-			blocker->vdb_flags      = DAE_FLAGS(dae);
-			blocker->vdb_start_time = dae->dae_start_time;
-			blocker->vdb_state      = 0;
-			if (dae->dae_preparing)
-				blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARING;
-			if (dae->dae_prepared)
-				blocker->vdb_state |= VOS_DTX_BLOCKER_PREPARED;
-			if (dae->dae_committable)
-				blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTABLE;
-			if (dae->dae_committing)
-				blocker->vdb_state |= VOS_DTX_BLOCKER_COMMITTING;
-			if (dae->dae_aborting)
-				blocker->vdb_state |= VOS_DTX_BLOCKER_ABORTING;
-		}
-
+		dtx_blocker_fill(dae, blocker);
 		return true;
 	}
 
 	return false;
 }
 
+bool
+vos_dtx_fence_modifying(daos_handle_t coh, struct vos_dtx_blocker *blocker)
+{
+	struct vos_container   *cont = vos_hdl2cont(coh);
+	struct vos_pool        *pool;
+	struct vos_dtx_act_ent *dae;
+	struct dtx_handle      *dth;
+
+	D_ASSERT(cont != NULL);
+	pool = cont->vc_pool;
+
+	if (pool->vp_mod_fence_ver == 0)
+		return false;
+
+	/* Unlike vos_dtx_fence_busy(), all the entries ahead of the fence are checked. */
+	d_list_for_each_entry(dae, &cont->vc_dtx_act_list, dae_link) {
+		if (dae->dae_seq > pool->vp_mod_fence_seq)
+			break;
+
+		if (dae->dae_committed || dae->dae_aborted)
+			continue;
+
+		dth = dae->dae_dth;
+		/* Its local TX, or the local TX which commits or aborts it, is running. */
+		if (dae->dae_preparing || dae->dae_committing || dae->dae_aborting ||
+		    (dth != NULL && dth->dth_local_tx_started))
+			goto found;
+
+		/*
+		 * It may still start its local TX: its request is being handled, and the
+		 * fence does not reject it, see vos_tx_begin().
+		 */
+		if (dth != NULL && !dae->dae_prepared && dth->dth_ver >= pool->vp_mod_fence_ver)
+			goto found;
+	}
+
+	return false;
+
+found:
+	dtx_blocker_fill(dae, blocker);
+	return true;
+}
+
+int
+vos_dtx_fence_resolve(daos_handle_t coh, struct vos_dtx_blocker *blocker)
+{
+	struct vos_container   *cont = vos_hdl2cont(coh);
+	struct vos_pool        *pool;
+	struct vos_dtx_act_ent *dae;
+	struct vos_dtx_blocker  ent;
+	struct dtx_id           last = {0};
+	uint32_t                ver;
+	int                     resolved = 0;
+	bool                    found;
+	int                     rc;
+
+	D_ASSERT(cont != NULL);
+	pool = cont->vc_pool;
+
+	if (pool->vp_mod_fence_ver == 0)
+		return -DER_NO_PERM;
+
+	while (1) {
+		/* Whoever still modifies has to finish by itself. */
+		if (vos_dtx_fence_modifying(coh, blocker))
+			return -DER_BUSY;
+
+		found = false;
+		d_list_for_each_entry(dae, &cont->vc_dtx_act_list, dae_link) {
+			if (dae->dae_seq > pool->vp_mod_fence_seq)
+				break;
+
+			if (dae->dae_committed || dae->dae_aborted)
+				continue;
+
+			found = true;
+			break;
+		}
+
+		if (!found)
+			return 0;
+
+		/*
+		 * The local TX of a commit or an abort does not yield with pmem: do not keep
+		 * the xstream for a table of any size.
+		 */
+		if (resolved >= VOS_DTX_FENCE_RESOLVE_MAX)
+			return -DER_AGAIN;
+
+		dtx_blocker_fill(dae, &ent);
+		if (blocker != NULL)
+			*blocker = ent;
+
+		/*
+		 * Not prepared: its request is being handled and the fence rejects it, its
+		 * owner removes it then. Of the fence version or newer: it was added before
+		 * the fence was set, the fence does not cover it. The same entry again: it
+		 * could not be removed, or somebody else handles it.
+		 */
+		if (!dae->dae_prepared || ent.vdb_ver >= pool->vp_mod_fence_ver ||
+		    daos_dti_equal(&ent.vdb_xid, &last)) {
+			D_INFO("DTX " DF_DTI " ahead of fence %u of " DF_UUID
+			       " is left to its owner: epoch " DF_X64 ", ver %u, flags %#x, "
+			       "state %#x\n",
+			       DP_DTI(&ent.vdb_xid), pool->vp_mod_fence_ver, DP_UUID(cont->vc_id),
+			       ent.vdb_epoch, ent.vdb_ver, ent.vdb_flags, ent.vdb_state);
+			return -DER_BUSY;
+		}
+
+		if (ent.vdb_flags & DTE_CORRUPTED) {
+			rc = -DER_DATA_LOSS;
+			DL_ERROR(rc,
+				 "DTX " DF_DTI " ahead of fence %u of " DF_UUID
+				 " is corrupted, leave it: epoch " DF_X64 ", ver %u, flags %#x, "
+				 "state %#x",
+				 DP_DTI(&ent.vdb_xid), pool->vp_mod_fence_ver, DP_UUID(cont->vc_id),
+				 ent.vdb_epoch, ent.vdb_ver, ent.vdb_flags, ent.vdb_state);
+			return rc;
+		}
+
+		last = ent.vdb_xid;
+		resolved++;
+		/* The entry may be gone after the commit or the abort, which may yield. */
+		if (dae->dae_committable || (ent.vdb_flags & DTE_PARTIAL_COMMITTED)) {
+			/* The decision was to commit: it cannot be aborted anymore. */
+			rc = vos_dtx_commit(coh, &ent.vdb_xid, 1, false, NULL);
+			if (rc >= 0)
+				continue;
+		} else {
+			/*
+			 * The version of the fence is above the pool map version of the entry,
+			 * and of the leader which checked it for the DTX resync if that one is
+			 * ahead of the fence too.
+			 */
+			ver = pool->vp_mod_fence_ver;
+			rc  = vos_dtx_abort(coh, &ent.vdb_xid, ent.vdb_epoch, ver);
+			if (rc == 0 || rc == -DER_NONEXIST)
+				continue;
+		}
+
+		DL_ERROR(rc,
+			 "Cannot resolve DTX " DF_DTI " ahead of fence %u of " DF_UUID
+			 ": epoch " DF_X64 ", ver %u, flags %#x, state %#x",
+			 DP_DTI(&ent.vdb_xid), pool->vp_mod_fence_ver, DP_UUID(cont->vc_id),
+			 ent.vdb_epoch, ent.vdb_ver, ent.vdb_flags, ent.vdb_state);
+		return rc;
+	}
+}
+
 void
 vos_dtx_renew_epoch(struct dtx_handle *dth)
 {
 	struct vos_dtx_act_ent	*dae = dth->dth_ent;
+	struct vos_container    *cont;
 
-	if (dae != NULL)
+	if (dae != NULL) {
 		DAE_EPOCH(dae) = dth->dth_epoch;
+		/*
+		 * The new epoch is the HLC of now, later than the epoch of any entry which was
+		 * added behind this one: move the entry to where an entry with that epoch is
+		 * added, the tail of its list. Otherwise it may be the first of its list with
+		 * an epoch above the ones behind it, and the local stable epoch is estimated
+		 * from the first, see vos_cont_get_local_stable_epoch().
+		 *
+		 * The entry stays in the list which its DTE_EPOCH_SORTED flag tells. A solo
+		 * DTX is not always the owner of its epoch: a TX with one conditional update
+		 * of an object with one target gets its epoch from the fetch which checks the
+		 * existence, and that fetch is not among the reads of the TX; its entry is in
+		 * the unsorted list.
+		 */
+		if (!d_list_empty(&dae->dae_order_link)) {
+			cont = vos_hdl2cont(dth->dth_coh);
+			D_ASSERT(cont != NULL);
+			d_list_move_tail(&dae->dae_order_link, (DAE_FLAGS(dae) & DTE_EPOCH_SORTED)
+								   ? &cont->vc_dtx_sorted_list
+								   : &cont->vc_dtx_unsorted_list);
+		}
+	}
 
 	if (dth->dth_local_stub != NULL)
 		lrua_refresh_key(dth->dth_local_stub, dth->dth_epoch);
