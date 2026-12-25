@@ -1,5 +1,5 @@
 # Copyright 2019-2023 Intel Corporation
-# Copyright 2025 Hewlett Packard Enterprise Development LP
+# Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -60,7 +60,7 @@ class _env_module():  # pylint: disable=invalid-name
         try:
             if not self._silent:
                 print(' '.join(cmd))
-            proc = Popen(cmd, stdout=PIPE, stderr=PIPE)
+            proc = Popen(cmd, stdout=PIPE, stderr=PIPE, env=os.environ.copy())
         except OSError as error:
             if error.errno == errno.ENOENT:
                 return None, None
