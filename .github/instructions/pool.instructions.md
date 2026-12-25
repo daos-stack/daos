@@ -1,5 +1,5 @@
 ---
-applyTo: "src/pool/**,src/rdb/**,src/rsvc/**,src/include/daos_srv/pool.h,src/include/daos_srv/rdb.h,src/include/daos_srv/rsvc.h,src/include/daos/pool.h,src/include/daos/pool_map.h,src/common/pool_map.c"
+applyTo: "src/pool/**,src/include/daos_srv/pool.h,src/include/daos/pool.h,src/include/daos/pool_map.h,src/common/pool_map.c"
 description: "Pool, pool service and pool map context and rules"
 ---
 # Working in the pool module
