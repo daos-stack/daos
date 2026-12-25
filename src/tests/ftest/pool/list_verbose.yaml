@@ -36,6 +36,7 @@ container:
   oclass: S1
 
 ior:
+  api: DFS
   block_size: 1G
   flags: "-w -W -k"
   test_file: test_file_1

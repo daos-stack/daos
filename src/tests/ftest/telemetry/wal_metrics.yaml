@@ -20,9 +20,9 @@ container:
 ior: &ior_base
   ppn: 4
   api: DFS
+  dfs_oclass: SX
   transfer_size: 512K
   block_size: 1G
-  dfs_oclass: SX
 
 ior_write:
   <<: *ior_base

@@ -33,13 +33,13 @@ ior:
   client_processes:
     ppn: 32
   api: DFS
+  dfs_oclass: SX
   test_file: testFile
   write_flags: "-w -C -e -g -G 27 -k -Q 1"
   read_flags: "-r -R -C -e -g -G 27 -k -Q 1"
   sw_deadline: 15
   sw_wearout: 1
   sw_status_file: stoneWallingStatusFile
-  dfs_oclass: SX
   transfer_size: 1M
   block_size: 150G
   # inf in CI to disable threshold check, due to the varying nature of different clusters in CI.

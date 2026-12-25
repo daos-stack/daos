@@ -41,6 +41,8 @@ largefilecount:
       - EC_2P1G1
 
 ior:
+  api: DFS
+  dfs_oclass: SX
   np: 30
   dfs_destroy: false
   flags: "-v -D 300 -W -w -r -R"

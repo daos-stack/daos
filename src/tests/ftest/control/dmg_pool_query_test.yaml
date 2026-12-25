@@ -17,6 +17,7 @@ pool:
 container:
   type: POSIX
 ior:
+  api: DFS
   flags: "-k -w -r"
   transfer_size: "64M"
   block_size: "2G"
