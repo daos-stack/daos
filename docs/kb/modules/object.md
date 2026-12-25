@@ -83,6 +83,10 @@ Server (`daos_engine`, module `obj`):
 
 ## Invariants and gotchas
 
+- Internal fetches can set `DIOF_SERVER_VERIFY_CSUM` with no checksum output IOV.
+  `ORF_SERVER_VERIFY_CSUM` makes the target verify stored chunks before data transfer
+  (`src/object/srv_csum.c::ds_csum_verify_fetch`). The sponsor still verifies checksums
+  returned by older targets and does not retry checksum failures on another replica.
 - Every I/O RPC carries the client's pool map version. The server (`obj_ioc_begin()`) rejects
   stale requests with `-DER_STALE`; the client refreshes the pool map and retries
   (`src/object/cli_obj.c::obj_retry_cb`). Don't swallow `-DER_STALE`.

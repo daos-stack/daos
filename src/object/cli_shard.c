@@ -1161,6 +1161,10 @@ dc_rw_cb(tse_task_t *task, void *arg)
 		if (rc != 0)
 			goto out;
 
+		/* Old target may ignore the flag and return checksums for us to verify. */
+		if ((orw->orw_flags & ORF_SERVER_VERIFY_CSUM) && !orwo->orw_iod_csums.ca_count)
+			goto copy_maps;
+
 		if (rw_cb_csum_verify_defer(task, rw_args)) {
 			struct rw_csum_verify_deferred deferred;
 
@@ -1181,6 +1185,7 @@ dc_rw_cb(tse_task_t *task, void *arg)
 				goto out;
 		}
 
+copy_maps:
 		if (rw_args->maps != NULL && orwo->orw_maps.ca_count > 0) {
 			daos_iom_t			*reply_maps;
 			struct daos_recx_ep_list	*recov_list;

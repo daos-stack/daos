@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2019-2022 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -686,6 +687,95 @@ ds_csum_add2iod(daos_iod_t *iod, struct daos_csummer *csummer, struct bio_sglist
 
 	return ds_csum_add2iod_array(iod, csummer, bsgl, biov_csums,
 				     biov_csums_used, iod_csums);
+}
+
+static int
+verify_fetch_sv(struct daos_csummer *csummer, struct bio_sglist *bsgl, struct dcs_csum_info *ci)
+{
+	struct bio_iov *biov;
+	uint8_t         sum[daos_csummer_get_csum_len(csummer)];
+	int             i;
+	int             rc;
+
+	/* A gang address splits one checksummed value across multiple BIO buffers. */
+	memset(sum, 0, sizeof(sum));
+	daos_csummer_set_buffer(csummer, sum, sizeof(sum));
+	rc = daos_csummer_reset(csummer);
+	for (i = 0; rc == 0 && i < bsgl->bs_nr_out; i++) {
+		biov = bio_sgl_iov(bsgl, i);
+		rc   = daos_csummer_update(csummer, bio_iov2req_buf(biov), bio_iov2req_len(biov));
+	}
+
+	if (rc == 0)
+		rc = daos_csummer_finish(csummer);
+
+	if (rc == 0 && !daos_csummer_csum_compare(csummer, sum, ci->cs_csum, sizeof(sum)))
+		rc = -DER_CSUM;
+
+	return rc;
+}
+
+int
+ds_csum_verify_fetch(struct daos_csummer *csummer, daos_iod_t *iod, struct bio_sglist *bsgl,
+		     struct dcs_ci_list *csums, uint32_t *idx)
+{
+	uint32_t   i;
+	uint32_t   r      = 0;
+	daos_off_t offset = 0;
+
+	if (!csum_iod_is_supported(iod))
+		return 0;
+
+	for (i = 0; i < bsgl->bs_nr_out; i++) {
+		struct bio_iov       *biov = bio_sgl_iov(bsgl, i);
+		struct dcs_csum_info *ci;
+		struct dcs_csum_info  selected;
+		daos_recx_t           raw = {0};
+		d_iov_t               data;
+		int                   rc;
+
+		if (iod->iod_type == DAOS_IOD_ARRAY) {
+			while (r < iod->iod_nr && offset == iod->iod_recxs[r].rx_nr) {
+				r++;
+				offset = 0;
+			}
+
+			if (r == iod->iod_nr)
+				return -DER_CSUM;
+
+			raw.rx_idx =
+			    iod->iod_recxs[r].rx_idx + offset - biov->bi_prefix_len / iod->iod_size;
+			raw.rx_nr = bio_iov2raw_len(biov) / iod->iod_size;
+			offset += bio_iov2req_len(biov) / iod->iod_size;
+		}
+
+		if (bio_addr_is_hole(&biov->bi_addr))
+			continue;
+
+		ci = dcs_csum_info_get(csums, *idx);
+		if (!ci_is_valid(ci) || ci->cs_type != daos_csummer_get_type(csummer) ||
+		    ci->cs_len != daos_csummer_get_csum_len(csummer) ||
+		    ci->cs_nr > ci->cs_buf_len / ci->cs_len)
+			return -DER_CSUM;
+
+		(*idx)++;
+		if (iod->iod_type == DAOS_IOD_SINGLE)
+			return verify_fetch_sv(csummer, bsgl, ci);
+
+		/* VOS aligns the raw buffer to whole chunks but may retain trailing checksums. */
+		selected       = *ci;
+		selected.cs_nr = daos_recx_calc_chunks(
+		    raw, iod->iod_size, daos_csummer_get_rec_chunksize(csummer, iod->iod_size));
+		if (selected.cs_nr > ci->cs_nr)
+			return -DER_CSUM;
+
+		d_iov_set(&data, bio_iov2raw_buf(biov), bio_iov2raw_len(biov));
+		rc = daos_csummer_verify_value(csummer, &raw, iod->iod_size, &data, &selected);
+		if (rc != 0)
+			return rc;
+	}
+
+	return 0;
 }
 
 int

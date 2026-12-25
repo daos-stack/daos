@@ -972,6 +972,62 @@ csum_add2iods(daos_handle_t ioh, daos_iod_t *iods, uint32_t iods_nr,
 }
 
 static int
+obj_fetch_csum_verify(daos_handle_t ioh, struct daos_csummer *csummer, daos_iod_t *iods,
+		      uint32_t iods_nr, daos_unit_oid_t oid)
+{
+	struct bio_desc    *biod  = vos_ioh2desc(ioh);
+	struct dcs_ci_list *csums = vos_ioh2ci(ioh);
+	uint32_t            idx   = 0;
+	int                 rc;
+	int                 i;
+
+	for (i = 0; i < iods_nr; i++) {
+		rc = ds_csum_verify_fetch(csummer, &iods[i], bio_iod_sgl(biod, i), csums, &idx);
+		if (rc != 0) {
+			DL_ERROR(rc, DF_UOID " fetch verify failed for IOD %u", DP_UOID(oid), i);
+			return rc;
+		}
+	}
+	return 0;
+}
+
+static int
+obj_fetch_csum_prepare(daos_handle_t ioh, struct ds_cont_child *cont, struct obj_rw_in *orw,
+		       struct obj_rw_out *orwo, daos_iod_t *iods, uint8_t *skips)
+{
+	struct obj_iod_array *oia = &orw->orw_iod_array;
+	int                   rc;
+	int                   i;
+	int                   j;
+
+	if (oia->oia_iods != iods) {
+		/* Copy local IOD sizes back to the original request for checksum allocation. */
+		for (i = 0, j = 0; i < oia->oia_iod_nr; i++) {
+			if (skips != NULL && isset(skips, i))
+				oia->oia_iods[i].iod_size = 0;
+			else
+				oia->oia_iods[i].iod_size = iods[j++].iod_size;
+		}
+	}
+
+	rc = obj_fetch_csum_init(cont, orw, orwo);
+	if (rc != 0) {
+		DL_ERROR(rc, DF_UOID " fetch csum init failed", DP_UOID(orw->orw_oid));
+		return rc;
+	}
+
+	if (!cont->sc_props.dcp_csum_enabled)
+		return 0;
+
+	rc = csum_add2iods(ioh, oia->oia_iods, oia->oia_iod_nr, skips, cont->sc_csummer,
+			   orwo->orw_iod_csums.ca_arrays, orw->orw_oid, &orw->orw_dkey);
+	if (rc != 0)
+		DL_ERROR(rc, DF_UOID " fetch verify failed", DP_UOID(orw->orw_oid));
+
+	return rc;
+}
+
+static int
 csum_verify_keys(struct daos_csummer *csummer, daos_key_t *dkey,
 		 struct dcs_csum_info *dkey_csum,
 		 struct obj_iod_array *oia, daos_unit_oid_t *uoid)
@@ -1752,38 +1808,14 @@ obj_local_rw_internal(crt_rpc_t *rpc, struct obj_io_context *ioc, daos_iod_t *io
 
 	if (obj_rpc_is_fetch(rpc) && !spec_fetch &&
 	    daos_csummer_initialized(ioc->ioc_coc->sc_csummer)) {
-		if (orw->orw_iod_array.oia_iods != iods) {
-			/* Need to copy iod sizes for checksums */
-			int j;
-
-			for (i = 0, j = 0; i < orw->orw_iod_array.oia_iod_nr; i++) {
-				if (skips != NULL && isset(skips, i)) {
-					orw->orw_iod_array.oia_iods[i].iod_size = 0;
-					continue;
-				}
-				orw->orw_iod_array.oia_iods[i].iod_size = iods[j].iod_size;
-				j++;
-			}
-		}
-
-		rc = obj_fetch_csum_init(ioc->ioc_coc, orw, orwo);
-		if (rc) {
-			D_ERROR(DF_UOID " fetch csum init failed: %d.\n", DP_UOID(orw->orw_oid),
-				rc);
+		if ((orw->orw_flags & ORF_SERVER_VERIFY_CSUM) &&
+		    ioc->ioc_coc->sc_props.dcp_csum_enabled)
+			rc = obj_fetch_csum_verify(ioh, ioc->ioc_coc->sc_csummer, iods, iods_nr,
+						   orw->orw_oid);
+		else
+			rc = obj_fetch_csum_prepare(ioh, ioc->ioc_coc, orw, orwo, iods, skips);
+		if (rc != 0)
 			goto post;
-		}
-
-		if (ioc->ioc_coc->sc_props.dcp_csum_enabled) {
-			rc = csum_add2iods(ioh, orw->orw_iod_array.oia_iods,
-					   orw->orw_iod_array.oia_iod_nr, skips,
-					   ioc->ioc_coc->sc_csummer, orwo->orw_iod_csums.ca_arrays,
-					   orw->orw_oid, &orw->orw_dkey);
-			if (rc) {
-				D_ERROR(DF_UOID" fetch verify failed: %d.\n",
-					DP_UOID(orw->orw_oid), rc);
-				goto post;
-			}
-		}
 	}
 	bio_pre_latency = daos_get_ntime() - time;
 
