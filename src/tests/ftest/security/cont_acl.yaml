@@ -1,9 +1,9 @@
-# change host names to your reserved nodes, the
-# required quantity is indicated by the placeholders
 hosts:
   test_servers: 1
   test_clients: 1
+
 timeout: 1200
+
 server_config:
   name: daos_server
   port: 10001
@@ -18,10 +18,11 @@ server_config:
           scm_mount: /mnt/daos
           scm_size: 4
   system_ram_reserved: 1
+
 pool:
-  scm_size: 138374182
-container_acl:
-  acl_file_name: cont_test_acl1.txt
+  size: 2G
+
+container_user_acl:
   new_user: root
   new_group: root
   attribute:
@@ -30,35 +31,61 @@ container_acl:
   property:
     - label
     - HappyTesting
-  daos_user: !mux
-    owner:
-      testuser: OWNER
-    user:
-      testuser: user
-    groupuser:
-      testuser: group
-    group:
-      testuser: GROUP
-    everyone:
-      testuser: EVERYONE
-  permissions: !mux
-    no_permission:
-      perm_expect:
-        - ""     # container read/write permission
-        - deny   # read expect
-        - deny   # write expect
-    read_only:
-      perm_expect:
-        - r
-        - pass
-        - deny
-    write_only:
-      perm_expect:
-        - w
-        - deny
-        - pass
-    read_write:
-      perm_expect:
-        - rw
-        - pass
-        - pass
+  daos_users:
+    - OWNER
+    - user
+    - group
+    - GROUP
+    - EVERYONE
+  permissions:
+    - ["", deny, deny]
+    - [r, pass, deny]
+    - [w, deny, pass]
+    - [rw, pass, pass]
+
+delete_container_acl:
+  invalid_principals:
+    - 123456789
+    - NoT_vAliD
+    - 1ab2@3c4$%(
+
+get_container_acl:
+  valid_out_filename:
+    - "123456789"
+    - vAliD.txt
+    - 1ab2@3c4$%(
+    - normal_filename.txt
+
+overwrite_container_acl:
+  invalid_acl_filename:
+    - 123456789
+    - NoT_vAliD.txt
+    - 1ab2@3c4$%(
+  invalid_acl_file_content:
+    - []
+    - ["@$%656672!7", "987654321", "A::OWNER@:dtTaAo"]
+    - ["B::OWNER@:dtTaAo", "C::GROUP@:dtTaAo"]
+    - ["A::OWNER@:NOTPERMISSIONS", "A::OWNER@:123456"]
+    - ["A::OWNER:dtTaAo", "A:G:GROUP:dtTaAo"]
+  valid_acl_file:
+    - ["A::OWNER@:dtTaAo", "A:G:my_great_test@:rw", "A::person@:r"]
+
+update_container_acl:
+  invalid_acl_entries:
+    - "@$%656672!7"
+    - "987654321"
+    - "B::OWNER@:dtTaAo"
+    - "A::OWNER@:NOTPERMISSIONS"
+    - "A::OWNER:dtTaAo"
+  invalid_acl_filename:
+    - 123456789
+    - NoT_vAliD.txt
+    - 1ab2@3c4$%(
+  invalid_acl_file_content:
+    - []
+    - ["@$%656672!7", "987654321", "A::OWNER@:dtTaAo"]
+    - ["B::OWNER@:dtTaAo", "C::GROUP@:dtTaAo"]
+    - ["A::OWNER@:NOTPERMISSIONS", "A::OWNER@:123456"]
+    - ["A::OWNER:dtTaAo", "A:G:GROUP:dtTaAo"]
+  valid_acl_file:
+    - ["A::OWNER@:dtTaAo", "A:G:my_great_test@:rw", "A::person@:r"]
