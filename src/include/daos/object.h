@@ -678,6 +678,8 @@ enum daos_io_flags {
 	DIOF_FETCH_EPOCH_EC_AGG_BOUNDARY = 0x1000,
 	/* Do not degrade enumeration/fetch if data shard failed */
 	DIOF_EC_NO_DEGRADE = 0x2000,
+	/* Verify fetched data on the serving shard instead of the sponsor. */
+	DIOF_SERVER_VERIFY_CSUM = 0x4000,
 };
 
 /**

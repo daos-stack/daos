@@ -2353,6 +2353,8 @@ obj_ec_recov_cb(tse_task_t *task, struct dc_object *obj,
 			extra_flags |= DIOF_EC_RECOV_SNAP;
 		if (obj_auxi->flags & ORF_FOR_MIGRATION)
 			extra_flags |= DIOF_FOR_MIGRATION;
+		if (obj_auxi->flags & ORF_SERVER_VERIFY_CSUM)
+			extra_flags |= DIOF_SERVER_VERIFY_CSUM;
 		rc = dc_obj_fetch_task_create(args->oh, th, 0, args->dkey, 1,
 					      extra_flags,
 					      &recov_task->ert_iod,
@@ -5752,8 +5754,12 @@ obj_comp_cb(tse_task_t *task, void *data)
 
 		if (task->dt_result == -DER_CSUM || task->dt_result == -DER_TX_UNCERTAIN ||
 		    task->dt_result == -DER_NVME_IO) {
-			if (!obj_auxi->spec_shard && !obj_auxi->spec_group &&
-			    !obj_auxi->no_retry && !obj_auxi->ec_wait_recov) {
+			if (task->dt_result == -DER_CSUM &&
+			    (obj_auxi->flags & ORF_SERVER_VERIFY_CSUM)) {
+				/* Do not mask corruption by retrying another shard. */
+				obj_auxi->io_retry = 0;
+			} else if (!obj_auxi->spec_shard && !obj_auxi->spec_group &&
+				   !obj_auxi->no_retry && !obj_auxi->ec_wait_recov) {
 				/* Retry fetch on alternative shard */
 				if (obj_auxi->opc == DAOS_OBJ_RPC_FETCH) {
 					if (task->dt_result == -DER_CSUM)
@@ -6557,6 +6563,7 @@ obj_cond_fetch_prep(tse_task_t *task, struct obj_auxi_args *obj_auxi)
 	d_sg_list_t		*sgl;
 	bool			 per_akey = args->flags & DAOS_COND_PER_AKEY;
 	uint64_t		 fetch_flags;
+	uint32_t                 extra_flags = args->extra_flags & DIOF_SERVER_VERIFY_CSUM;
 	uint32_t		 i;
 	int			 rc = 0;
 
@@ -6575,8 +6582,9 @@ obj_cond_fetch_prep(tse_task_t *task, struct obj_auxi_args *obj_auxi)
 		fetch_flags = per_akey ? args->iods[i].iod_flags : args->flags;
 		sgl = args->sgls != NULL ? &args->sgls[i] : NULL;
 		rc = dc_obj_fetch_task_create(args->oh, obj_auxi->th, fetch_flags, args->dkey, 1,
-					      0, &args->iods[i], sgl, NULL, NULL, NULL,
-					      NULL, tse_task2sched(task), &sub_task);
+					      args->csum_iov == NULL ? extra_flags : 0,
+					      &args->iods[i], sgl, NULL, NULL, NULL, NULL,
+					      tse_task2sched(task), &sub_task);
 		if (rc) {
 			D_ERROR("task %p "DF_OID" dc_obj_fetch_task_create failed, "DF_RC"\n",
 				task, DP_OID(obj_auxi->obj->cob_md.omd_id), DP_RC(rc));
@@ -6671,6 +6679,8 @@ dc_obj_fetch_task(tse_task_t *task)
 		obj_auxi->flags |= ORF_EC_RECOV_FROM_PARITY;
 	if (args->extra_flags & DIOF_FETCH_EPOCH_EC_AGG_BOUNDARY)
 		obj_auxi->flags |= ORF_FETCH_EPOCH_EC_AGG_BOUNDARY;
+	if ((args->extra_flags & DIOF_SERVER_VERIFY_CSUM) && args->csum_iov == NULL)
+		obj_auxi->flags |= ORF_SERVER_VERIFY_CSUM;
 
 	if (args->extra_flags & DIOF_FOR_FORCE_DEGRADE ||
 	    DAOS_FAIL_CHECK(DAOS_OBJ_FORCE_DEGRADE))
