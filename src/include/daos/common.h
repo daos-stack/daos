@@ -1018,6 +1018,7 @@ enum {
 #define DAOS_CHK_VERIFY_CONT_SHARDS     (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xba)
 #define DAOS_CHK_ORPHAN_POOL_SHARD        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xbb)
 #define DAOS_CHK_REPORT_FAILURE            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xbc)
+#define DAOS_CHK_ZERO_POOL_RF              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xbd)
 
 /* vos_fetch_begin() sees a gang address on a listed array extent, as in a corrupted VOS */
 #define DAOS_VOS_GANG_RECX                 (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0xc0)

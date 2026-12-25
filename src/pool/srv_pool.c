@@ -7775,26 +7775,17 @@ pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclud
 	    !DAOS_FAIL_CHECK(DAOS_POOL_TGT_UPDATE_SKIP_RF_CHECK)) {
 		int failed_cnt;
 
-		rc = pool_map_update_failed_cnt(map);
-		if (rc != 0) {
-			DL_ERROR(rc, DF_UUID": pool_map_update_failed_cnt failed.",
-				 DP_UUID(svc->ps_uuid));
-			goto out_map;
-		}
-
-		/* TODO DAOS-6353: Update to FAULT when supported */
-		failed_cnt = pool_map_get_failed_cnt(map, PO_COMP_TP_NODE);
-		D_DEBUG(DB_MD, DF_UUID ": tgt_addrs->pta_number=%d failed_cnt=%d\n",
-			DP_UUID(svc->ps_uuid), tgt_addrs->pta_number, failed_cnt);
-		if (failed_cnt > pw_rf) {
-			rc = -DER_RF;
+		rc = ds_pool_map_rf_check(map, &failed_cnt, NULL);
+		if (rc == -DER_RF) {
 			DL_ERROR(rc,
 				 DF_UUID ": cannot exclude %d targets/ranks: "
 					 "unavailable FDs (%d) > pool RF (%d)",
 				 DP_UUID(svc->ps_uuid), tgt_addrs->pta_number, failed_cnt, pw_rf);
 			log_unavailable_targets(svc, map);
-			goto out_map;
 		}
+
+		if (rc != 0)
+			goto out_map;
 	}
 
 	/* Write the new pool map. */
@@ -10588,6 +10579,30 @@ ds_pool_svc_load_map(struct ds_pool_svc *ds_svc, struct pool_map **map)
 			DP_UUID(svc->ps_uuid), DP_RC(rc));
 
 	return rc;
+}
+
+int
+ds_pool_map_rf_check(struct pool_map *map, int *failed_cnt, uint32_t *rf)
+{
+	int cnt;
+	int rc;
+
+	rc = pool_map_update_failed_cnt(map);
+	if (rc != 0)
+		return rc;
+
+	/* TODO DAOS-6353: Update to FAULT when supported */
+	cnt = pool_map_get_failed_cnt(map, PO_COMP_TP_NODE);
+	if (cnt < 0)
+		return cnt;
+
+	if (failed_cnt != NULL)
+		*failed_cnt = cnt;
+
+	if (rf != NULL)
+		*rf = pw_rf;
+
+	return cnt > pw_rf ? -DER_RF : 0;
 }
 
 int

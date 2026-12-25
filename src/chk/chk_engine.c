@@ -503,11 +503,108 @@ chk_engine_pm_orphan(struct chk_pool_rec *cpr, d_rank_t rank, int index, uint32_
 }
 
 struct chk_pm_dangling_args {
-	struct chk_pool_rec   *cpda_pool;
-	struct pool_map       *cpda_map;
-	struct pool_component *cpda_comp;
-	uint32_t               cpda_status;
+	struct chk_pool_rec         *cpda_pool;
+	struct pool_map             *cpda_map;
+	struct pool_component       *cpda_comp;
+	uint32_t                     cpda_status;
+	/* For rank entry: the count of ULTs for its targets that are still in processing. */
+	uint32_t                     cpda_pending;
+	/* For target entry: the one for its dangling parent (rank) entry if has. */
+	struct chk_pm_dangling_args *cpda_parent;
 };
+
+/*
+ * Check whether marking the given pool map target as DOWN will break the pool RF or make the
+ * already broken RF to be worse. Only simulate the change in DRAM, the pool map is not changed.
+ *
+ * NOTE: All the ULTs that handle dangling pool map entries for the same pool run on the same
+ *	 XS, and neither this function nor applying the change to the pool map (in DRAM) yields.
+ *	 So as long as the caller applies its change right after the check, the result is always
+ *	 based on the changes that have been made by the other ULTs for the same pool.
+ *
+ * Return true if the RF will (or may, if cannot verify) be broken, with the reason in \a msg.
+ */
+static bool
+chk_engine_pm_break_rf(struct pool_map *map, struct pool_component *comp, uint32_t status,
+		       char *msg, size_t len)
+{
+	uint8_t  old    = comp->co_status;
+	uint32_t rf     = 0;
+	int      before = 0;
+	int      after  = 0;
+	int      rc;
+
+	msg[0] = '\0';
+
+	/* Only the DOWN target is counted as unavailable against the pool RF. */
+	if (comp->co_type != PO_COMP_TP_TARGET || status != PO_COMP_ST_DOWN ||
+	    old == PO_COMP_ST_DOWN)
+		return false;
+
+	rc = ds_pool_map_rf_check(map, &before, &rf);
+	if (rc != 0 && rc != -DER_RF)
+		goto out;
+
+	comp->co_status = status;
+	rc              = ds_pool_map_rf_check(map, &after, &rf);
+	comp->co_status = old;
+	/* Restore the failure counts in the map that were changed by the simulation. */
+	ds_pool_map_rf_check(map, NULL, NULL);
+
+out:
+	if (rc != 0 && rc != -DER_RF) {
+		snprintf(msg, len, ", that may break pool RF (cannot verify: %d)", rc);
+		return true;
+	}
+
+	/* Regard the pool RF as zero, then single lost rank is enough to break the RF. */
+	if (DAOS_FAIL_CHECK(DAOS_CHK_ZERO_POOL_RF))
+		rf = 0;
+
+	if (after <= rf || after <= before)
+		return false;
+
+	snprintf(msg, len, ", that will break pool RF (unavailable domains %d > RF %u)", after, rf);
+
+	return true;
+}
+
+static inline void
+chk_engine_pm_dangling_repair(struct chk_pool_rec *cpr, struct pool_map *map,
+			      struct pool_component *comp, uint32_t status)
+{
+	cpr->cpr_map_refreshed = 1;
+
+	comp->co_status = status;
+	comp->co_fseq   = pool_map_bump_version(map);
+
+	D_INFO(DF_ENGINE " mark %s (rank %u, index %u, ID %u) as %s in pool map for " DF_UUIDF
+			 ", fseq %u\n",
+	       DP_ENGINE(cpr->cpr_ins), comp->co_type == PO_COMP_TP_RANK ? "rank" : "target",
+	       comp->co_rank, comp->co_index, comp->co_id, pool_map_status2name(status),
+	       DP_UUID(cpr->cpr_uuid), comp->co_fseq);
+}
+
+/* How many targets on the rank are still regarded as available (or to be available). */
+static int
+chk_engine_pm_alive_targets(struct pool_map *map, d_rank_t rank)
+{
+	struct pool_domain *dom;
+	int                 cnt = 0;
+	int                 i;
+
+	dom = pool_map_find_dom_by_rank(map, rank);
+	if (dom == NULL)
+		return 0;
+
+	for (i = 0; i < dom->do_target_nr; i++) {
+		if (dom->do_targets[i].ta_comp.co_status != PO_COMP_ST_DOWN &&
+		    dom->do_targets[i].ta_comp.co_status != PO_COMP_ST_DOWNOUT)
+			cnt++;
+	}
+
+	return cnt;
+}
 
 static void
 chk_engine_pm_dangling_ult(void *args)
@@ -527,9 +624,12 @@ chk_engine_pm_dangling_ult(void *args)
 	d_sg_list_t                 *details = NULL;
 	Chk__CheckInconsistClass     cla;
 	Chk__CheckInconsistAction    act;
-	char                         suggested[CHK_MSG_BUFLEN] = {0};
-	char                         msg[CHK_MSG_BUFLEN]       = {0};
-	uint64_t                     seq                       = 0;
+	char                         change[CHK_MSG_BUFLEN] = {0};
+	char                         msg[CHK_MSG_BUFLEN]    = {0};
+	char                         rf_msg[96]             = {0};
+	char                         extra[80]              = {0};
+	const char                  *dead_msg               = "";
+	uint64_t                     seq                    = 0;
 	uint32_t                     options[2];
 	uint32_t                     option_nr = 0;
 	uint32_t                     detail_nr = 0;
@@ -537,13 +637,55 @@ chk_engine_pm_dangling_ult(void *args)
 	int                          decision  = -1;
 	int                          result    = 0;
 	int                          rc        = 0;
+	int                          alive;
+	bool                         is_rank  = comp->co_type == PO_COMP_TP_RANK;
+	bool                         break_rf = false;
 
 	D_ASSERTF(status == PO_COMP_ST_DOWNOUT || status == PO_COMP_ST_DOWN,
 		  "Unexpected pool map status %u\n", status);
 
 	cla = CHK__CHECK_INCONSIST_CLASS__CIC_ENGINE_HAS_NO_STORAGE;
 	act = prop->cp_policies[cla];
+
+	/*
+	 * The dangling rank entry is handled after all its targets: it can be disabled only if
+	 * all its targets have been disabled. Otherwise, it will be inconsistent with the admin
+	 * decision (or the policy) for its targets.
+	 */
+	while (cpda->cpda_pending > 0)
+		dss_sleep(200);
+
+	if (is_rank && cpr->cpr_stop)
+		D_GOTO(out, rc = 1);
+
 	cbk->cb_statistics.cs_total++;
+
+	/*
+	 * NOTE: If some rank is dead before the pool cleanup done, then its pool shard will not
+	 *	 be offered to (or will be ignored by) the PS leader. Under such case, related
+	 *	 entries in the pool map look like dangling ones although the storage on such
+	 *	 rank may be still there. Tell the admin about that.
+	 */
+	if (ins->ci_ranks != NULL && !chk_rank_in_list(ins->ci_ranks, comp->co_rank))
+		dead_msg = ", the rank is dead or not in check";
+
+	if (is_rank) {
+		alive = chk_engine_pm_alive_targets(map, comp->co_rank);
+		if (alive > 0) {
+			snprintf(extra, sizeof(extra), ", keep it for %d not disabled target(s)",
+				 alive);
+			act = CHK__CHECK_INCONSIST_ACTION__CIA_IGNORE;
+			cbk->cb_statistics.cs_ignored++;
+			cpr->cpr_skip = 1;
+			goto report;
+		}
+	}
+
+	/*
+	 * Changing the pool map for the dangling entry may break the pool RF. If so, it must not be
+	 * done silently: the admin needs to be noticed and make the decision before the change.
+	 */
+	break_rf = chk_engine_pm_break_rf(map, comp, status, rf_msg, sizeof(rf_msg));
 
 	switch (act) {
 	case CHK__CHECK_INCONSIST_ACTION__CIA_DEFAULT:
@@ -554,14 +696,15 @@ chk_engine_pm_dangling_ult(void *args)
 		 * Fall through.
 		 */
 	case CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_TARGET:
-		act = CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_TARGET;
 		/*
-		 * NOTE: For dryrun mode, we will not persistently store the change in
-		 *	 subsequent step. Here we only fix the inconsistency in DRAM.
+		 * Neither the default action nor the pre-defined policy can be regarded as that
+		 * the admin has been aware of the RF broken, switch to interaction mode.
 		 */
-		cpr->cpr_map_refreshed = 1;
-		comp->co_status = status;
-		comp->co_fseq = pool_map_bump_version(map);
+		if (break_rf)
+			goto interact;
+
+		act = CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_TARGET;
+		chk_engine_pm_dangling_repair(cpr, map, comp, status);
 		cbk->cb_statistics.cs_repaired++;
 		break;
 	case CHK__CHECK_INCONSIST_ACTION__CIA_IGNORE:
@@ -581,23 +724,40 @@ chk_engine_pm_dangling_ult(void *args)
 		 * Fall through.
 		 */
 	case CHK__CHECK_INCONSIST_ACTION__CIA_INTERACT:
+
+interact:
 		if (prop->cp_flags & CHK__CHECK_FLAG__CF_AUTO) {
 			/* Ignore the inconsistency if admin does not want interaction. */
 			act = CHK__CHECK_INCONSIST_ACTION__CIA_IGNORE;
 			cbk->cb_statistics.cs_ignored++;
 			cpr->cpr_skip = 1;
 		} else {
-			act = CHK__CHECK_INCONSIST_ACTION__CIA_INTERACT;
-
-			options[0] = CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_TARGET;
-			options[1] = CHK__CHECK_INCONSIST_ACTION__CIA_IGNORE;
+			act       = CHK__CHECK_INCONSIST_ACTION__CIA_INTERACT;
 			option_nr = 2;
 
-			snprintf(suggested, CHK_MSG_BUFLEN - 1,
-				 "Change pool map for the dangling map entry as %s [suggested].",
-				 pool_map_status2name(status));
-			strs[0] = suggested;
-			strs[1] = "Keep the dangling map entry in pool map, repair nothing.";
+			if (break_rf) {
+				/* Do not suggest the change that will break the pool RF. */
+				options[0] = CHK__CHECK_INCONSIST_ACTION__CIA_IGNORE;
+				options[1] = CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_TARGET;
+
+				snprintf(change, CHK_MSG_BUFLEN - 1,
+					 "Change pool map for the dangling map entry as %s%s.",
+					 pool_map_status2name(status), rf_msg);
+				strs[0] = "Keep the dangling map entry in pool map, repair "
+					  "nothing [suggested].";
+				strs[1] = change;
+			} else {
+				options[0] = CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_TARGET;
+				options[1] = CHK__CHECK_INCONSIST_ACTION__CIA_IGNORE;
+
+				snprintf(change, CHK_MSG_BUFLEN - 1,
+					 "Change pool map for the dangling map entry as %s "
+					 "[suggested].",
+					 pool_map_status2name(status));
+				strs[0] = change;
+				strs[1] = "Keep the dangling map entry in pool map, repair "
+					  "nothing.";
+			}
 
 			d_iov_set(&iovs[0], strs[0], strlen(strs[0]));
 			d_iov_set(&iovs[1], strs[1], strlen(strs[1]));
@@ -622,11 +782,10 @@ report:
 	cru.cru_pool = (uuid_t *)&cpr->cpr_uuid;
 	cru.cru_pool_label = cpr->cpr_label;
 	snprintf(msg, CHK_MSG_BUFLEN - 1,
-		 "Check engine detects dangling %s entry in pool map for pool "
-		 DF_UUIDF", rank %u, index %u, (want) mark as %s\n",
-		 comp->co_type == PO_COMP_TP_RANK ? "rank" : "target",
-		 DP_UUID(cpr->cpr_uuid), comp->co_rank, comp->co_index,
-		 pool_map_status2name(status));
+		 "Check engine detects dangling %s entry in pool map for pool " DF_UUIDF
+		 ", rank %u, index %u%s, (want) mark as %s%s%s\n",
+		 is_rank ? "rank" : "target", DP_UUID(cpr->cpr_uuid), comp->co_rank, comp->co_index,
+		 dead_msg, pool_map_status2name(status), rf_msg, extra);
 	cru.cru_msg = msg;
 	cru.cru_options = options;
 	cru.cru_details = details;
@@ -635,13 +794,12 @@ report:
 	rc = chk_report(ins, &cru, &seq, &decision);
 
 	D_CDEBUG(result != 0 || rc != 0, DLOG_ERR, DLOG_INFO,
-		 DF_ENGINE" detects dangling %s entry in pool map for pool "
-		 DF_UUIDF" rank %u, index %u, action %u (%s), handle_rc %d, report_rc %d, "
-		 "decision %d, (want) mark as %s\n",
-		 DP_ENGINE(ins), comp->co_type == PO_COMP_TP_RANK ? "rank" : "target",
-		 DP_UUID(cpr->cpr_uuid), comp->co_rank, comp->co_index, act,
-		 option_nr ? "need interact" : "no interact", result, rc, decision,
-		 pool_map_status2name(status));
+		 DF_ENGINE " detects dangling %s entry in pool map for pool " DF_UUIDF
+			   " rank %u, index %u, action %u (%s), handle_rc %d, report_rc %d, "
+			   "decision %d, (want) mark as %s%s%s%s\n",
+		 DP_ENGINE(ins), is_rank ? "rank" : "target", DP_UUID(cpr->cpr_uuid), comp->co_rank,
+		 comp->co_index, act, option_nr ? "need interact" : "no interact", result, rc,
+		 decision, pool_map_status2name(status), rf_msg, dead_msg, extra);
 
 	if (rc < 0 && option_nr > 0) {
 		cbk->cb_statistics.cs_failed++;
@@ -658,13 +816,30 @@ report:
 
 	option_nr = 0;
 	detail_nr = 0;
+	details   = NULL;
+
+	/*
+	 * The pool map may have been changed by the repair for other dangling entries during the
+	 * interaction. If the decision was made without being aware of the RF broken, ask again.
+	 */
+	if (decision == CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_TARGET && !break_rf &&
+	    chk_engine_pm_break_rf(map, comp, status, rf_msg, sizeof(rf_msg))) {
+		/*
+		 * Ask via new report instead of reusing the former one, the control plane may be
+		 * recording the admin's decision against the former one at the same time.
+		 */
+		break_rf = true;
+		decision = -1;
+		seq      = 0;
+		goto interact;
+	}
 
 	switch (decision) {
 	default:
-		D_ERROR(DF_ENGINE" got invalid decision %d for dangling %s entry in pool map "
-			"for pool "DF_UUIDF", rank %u, index %u, (want) mark as %s. Ignore.\n",
-			DP_ENGINE(ins), decision,
-			comp->co_type == PO_COMP_TP_RANK ? "rank" : "target",
+		D_ERROR(DF_ENGINE " got invalid decision %d for dangling %s entry in pool map "
+				  "for pool " DF_UUIDF
+				  ", rank %u, index %u, (want) mark as %s. Ignore.\n",
+			DP_ENGINE(ins), decision, is_rank ? "rank" : "target",
 			DP_UUID(cpr->cpr_uuid), comp->co_rank, comp->co_index,
 			pool_map_status2name(status));
 		/*
@@ -679,13 +854,7 @@ report:
 		break;
 	case CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_TARGET:
 		act = CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_TARGET;
-		/*
-		 * NOTE: For dryrun mode, we will not persistently store the change in
-		 *	 subsequent step. Here we only fix the inconsistency in DRAM.
-		 */
-		cpr->cpr_map_refreshed = 1;
-		comp->co_status = status;
-		comp->co_fseq = pool_map_bump_version(map);
+		chk_engine_pm_dangling_repair(cpr, map, comp, status);
 		cbk->cb_statistics.cs_repaired++;
 		break;
 	}
@@ -693,21 +862,25 @@ report:
 	goto report;
 
 out:
+	if (cpda->cpda_parent != NULL) {
+		D_ASSERT(cpda->cpda_parent->cpda_pending > 0);
+		cpda->cpda_parent->cpda_pending--;
+	}
+
 	ult             = container_of(args, struct chk_engine_ult, ceu_data);
 	ult->ceu_result = chk_engine_post_repair(cpr, &result, rc <= 0);
 }
 
-static int
-chk_engine_pm_dangling(struct chk_pool_rec *cpr, struct pool_map *map, struct pool_component *comp,
-		       uint32_t status)
+static struct chk_engine_ult *
+chk_engine_pm_dangling_prep(struct chk_pool_rec *cpr, struct pool_map *map,
+			    struct pool_component *comp, uint32_t status)
 {
 	struct chk_engine_ult       *ult;
 	struct chk_pm_dangling_args *args;
-	int                          rc;
 
 	D_ALLOC(ult, sizeof(*ult) + sizeof(*args));
 	if (ult == NULL)
-		return -DER_NOMEM;
+		return NULL;
 
 	args              = (struct chk_pm_dangling_args *)&ult->ceu_data[0];
 	args->cpda_pool   = cpr;
@@ -716,19 +889,70 @@ chk_engine_pm_dangling(struct chk_pool_rec *cpr, struct pool_map *map, struct po
 	args->cpda_status = status;
 
 	ult->ceu_ult = ABT_THREAD_NULL;
+	D_INIT_LIST_HEAD(&ult->ceu_link);
+
+	return ult;
+}
+
+/*
+ * Start the ULT to handle the dangling pool map entry.
+ *
+ * If \a keep is true, then the \a ult is kept in the pool's ULT list even if failed to create the
+ * ULT, because it may be still referenced (as the parent) by other ULTs that are in the same list
+ * and in front of it. It will be released via chk_engine_wait_ults() after these ULTs exited.
+ */
+static int
+chk_engine_pm_dangling_start(struct chk_engine_ult *ult, bool keep)
+{
+	struct chk_pm_dangling_args *args = (struct chk_pm_dangling_args *)&ult->ceu_data[0];
+	struct chk_pool_rec         *cpr  = args->cpda_pool;
+	struct pool_component       *comp = args->cpda_comp;
+	int                          rc;
+
 	d_list_add_tail(&ult->ceu_link, &cpr->cpr_ult_list);
+	if (args->cpda_parent != NULL)
+		args->cpda_parent->cpda_pending++;
 
 	rc = dss_ult_create(chk_engine_pm_dangling_ult, args, DSS_XS_SYS, 0, 0, &ult->ceu_ult);
 	if (rc != 0) {
-		d_list_del(&ult->ceu_link);
-		D_FREE(ult);
 		D_ERROR(DF_ENGINE " failed to create ULT to handle PM dangling for pool " DF_UUID
 				  ", type %x, index %d, id %u, status %s: " DF_RC "\n",
 			DP_ENGINE(cpr->cpr_ins), DP_UUID(cpr->cpr_uuid), comp->co_type,
-			comp->co_index, comp->co_id, pool_map_status2name(status), DP_RC(rc));
+			comp->co_index, comp->co_id, pool_map_status2name(args->cpda_status),
+			DP_RC(rc));
+
+		if (args->cpda_parent != NULL)
+			args->cpda_parent->cpda_pending--;
+
+		ult->ceu_ult = ABT_THREAD_NULL;
+		if (keep) {
+			ult->ceu_result = rc;
+		} else {
+			d_list_del(&ult->ceu_link);
+			D_FREE(ult);
+		}
 	}
 
 	return rc;
+}
+
+static int
+chk_engine_pm_dangling(struct chk_pool_rec *cpr, struct pool_map *map, struct pool_component *comp,
+		       uint32_t status, struct chk_engine_ult *parent)
+{
+	struct chk_engine_ult       *ult;
+	struct chk_pm_dangling_args *args;
+
+	ult = chk_engine_pm_dangling_prep(cpr, map, comp, status);
+	if (ult == NULL)
+		return -DER_NOMEM;
+
+	if (parent != NULL) {
+		args              = (struct chk_pm_dangling_args *)&ult->ceu_data[0];
+		args->cpda_parent = (struct chk_pm_dangling_args *)&parent->ceu_data[0];
+	}
+
+	return chk_engine_pm_dangling_start(ult, false);
 }
 
 struct chk_engine_unknown_args {
@@ -895,7 +1119,8 @@ chk_engine_pool_mbs_one(struct chk_pool_rec *cpr, struct pool_map *map, struct c
 			    mbs->cpm_tgt_status[comp->co_index] == DS_POOL_TGT_NONEXIST ||
 			    mbs->cpm_tgt_status[comp->co_index] == DS_POOL_TGT_EMPTY)
 				/* Dangling new entry in pool map, directly mark as 'DOWNOUT'. */
-				rc = chk_engine_pm_dangling(cpr, map, comp, PO_COMP_ST_DOWNOUT);
+				rc = chk_engine_pm_dangling(cpr, map, comp, PO_COMP_ST_DOWNOUT,
+							    NULL);
 			break;
 		default:
 			D_WARN(DF_ENGINE" hit knownn pool target status %u for "DF_UUIDF
@@ -914,7 +1139,7 @@ chk_engine_pool_mbs_one(struct chk_pool_rec *cpr, struct pool_map *map, struct c
 				 * Some data may be on the lost target, mark as 'DOWN' that
 				 * will be handled via rebuild in subsequent process.
 				 */
-				rc = chk_engine_pm_dangling(cpr, map, comp, PO_COMP_ST_DOWN);
+				rc = chk_engine_pm_dangling(cpr, map, comp, PO_COMP_ST_DOWN, NULL);
 			else if (mbs->cpm_tgt_status[comp->co_index] == DS_POOL_TGT_NORMAL &&
 				 unknown)
 				/*
@@ -976,14 +1201,17 @@ out:
 static int
 chk_engine_find_dangling_pm(struct chk_pool_rec *cpr, struct pool_map *map)
 {
-	struct pool_domain	*doms = NULL;
-	struct pool_component	*r_comp;
-	struct pool_component	*t_comp;
-	int			 rank_nr;
-	int			 rc = 0;
-	int			 i;
-	int			 j;
-	bool			 down;
+	struct pool_domain          *doms = NULL;
+	struct pool_component       *r_comp;
+	struct pool_component       *t_comp;
+	struct chk_engine_ult       *r_ult;
+	struct chk_pm_dangling_args *r_args;
+	int                          rank_nr;
+	int                          rc = 0;
+	int                          rc1;
+	int                          i;
+	int                          j;
+	bool                         down;
 
 	rank_nr = pool_map_find_ranks(map, PO_COMP_ID_ALL, &doms);
 	if (rank_nr <= 0)
@@ -995,9 +1223,22 @@ chk_engine_find_dangling_pm(struct chk_pool_rec *cpr, struct pool_map *map)
 		    r_comp->co_status == PO_COMP_ST_DOWN || r_comp->co_status == PO_COMP_ST_DOWNOUT)
 			continue;
 
-		down = false;
+		/*
+		 * The dangling parent domain (rank) is handled after all its targets, so its ULT
+		 * is created after the ones for its targets. But these ULTs need to reference it,
+		 * then prepare it firstly. The status will be refreshed before starting the ULT.
+		 *
+		 * Here, PO_COMP_ST_DOWNOUT is placeholder for the rank ULT, it will be refreshed
+		 * after all its targets have been processed (before chk_engine_pm_dangling_start).
+		 */
+		r_ult = chk_engine_pm_dangling_prep(cpr, map, r_comp, PO_COMP_ST_DOWNOUT);
+		if (r_ult == NULL)
+			D_GOTO(out, rc = -DER_NOMEM);
 
-		for (j = 0; j < doms[i].do_target_nr; j++) {
+		r_args = (struct chk_pm_dangling_args *)&r_ult->ceu_data[0];
+		down   = false;
+
+		for (j = 0; j < doms[i].do_target_nr && rc == 0; j++) {
 			t_comp = &doms[i].do_targets[j].ta_comp;
 
 			switch (t_comp->co_status) {
@@ -1009,7 +1250,8 @@ chk_engine_find_dangling_pm(struct chk_pool_rec *cpr, struct pool_map *map)
 				break;
 			case PO_COMP_ST_NEW:
 				/* Dangling new entry in pool map, directly mark as 'DOWNOUT'. */
-				rc = chk_engine_pm_dangling(cpr, map, t_comp, PO_COMP_ST_DOWNOUT);
+				rc = chk_engine_pm_dangling(cpr, map, t_comp, PO_COMP_ST_DOWNOUT,
+							    r_ult);
 				break;
 			default:
 				D_WARN(DF_ENGINE" hit knownn pool target status %u for "DF_UUIDF
@@ -1025,14 +1267,23 @@ chk_engine_find_dangling_pm(struct chk_pool_rec *cpr, struct pool_map *map)
 				 * Some data may be on the lost target, mark as 'DOWN' that
 				 * will be handled via rebuild in subsequent process.
 				 */
-				rc = chk_engine_pm_dangling(cpr, map, t_comp, PO_COMP_ST_DOWN);
+				rc = chk_engine_pm_dangling(cpr, map, t_comp, PO_COMP_ST_DOWN,
+							    r_ult);
 				break;
 			}
 
-			if (rc != 0)
-				goto out;
+			if (rc == 0)
+				t_comp->co_flags |= PO_COMPF_CHK_DONE;
+		}
 
-			t_comp->co_flags |= PO_COMPF_CHK_DONE;
+		if (rc != 0) {
+			/*
+			 * Some ULTs for the targets may have been started with referencing the
+			 * @r_ult, keep it in the list until these ULTs exit.
+			 */
+			r_ult->ceu_result = rc;
+			d_list_add_tail(&r_ult->ceu_link, &cpr->cpr_ult_list);
+			goto out;
 		}
 
 		/*
@@ -1040,12 +1291,13 @@ chk_engine_find_dangling_pm(struct chk_pool_rec *cpr, struct pool_map *map)
 		 *
 		 * NOTE: When we arrive here, all the pool membership information have already been
 		 *	 scanned via chk_engine_pool_mbs_one(). No service for this pool is started
-		 *	 on the rank (dangling parent domain). So it is safe to "DOWN{OUT}" it.
+		 *	 on the rank (dangling parent domain). So it is safe to "DOWN{OUT}" it once
+		 *	 all its targets have been disabled.
 		 */
-		rc = chk_engine_pm_dangling(cpr, map, r_comp,
-					    down ? PO_COMP_ST_DOWN : PO_COMP_ST_DOWNOUT);
-		if (rc != 0)
-			goto out;
+		r_args->cpda_status = down ? PO_COMP_ST_DOWN : PO_COMP_ST_DOWNOUT;
+		rc1                 = chk_engine_pm_dangling_start(r_ult, true);
+		if (rc1 != 0)
+			D_GOTO(out, rc = rc1);
 
 		r_comp->co_flags |= PO_COMPF_CHK_DONE;
 	}
@@ -2055,6 +2307,18 @@ chk_engine_pool_ult(void *args)
 	if (cbk->cb_phase > CHK__CHECK_SCAN_PHASE__CSP_POOL_CLEANUP)
 		goto cont;
 
+	if (cpr->cpr_delay_label) {
+		rc = chk_engine_bad_pool_label(cpr, svc);
+		if (rc != 0 || cpr->cpr_stop)
+			goto out;
+
+		if (DAOS_FAIL_CHECK(DAOS_CHK_LEADER_BLOCK)) {
+			while (!cpr->cpr_stop)
+				dss_sleep(300);
+			goto out;
+		}
+	}
+
 	if (cbk->cb_phase < CHK__CHECK_SCAN_PHASE__CSP_POOL_CLEANUP) {
 		cbk->cb_phase = CHK__CHECK_SCAN_PHASE__CSP_POOL_CLEANUP;
 		chk_engine_pool_notify(cpr);
@@ -2066,7 +2330,7 @@ chk_engine_pool_ult(void *args)
 	}
 
 	rc = ds_pool_svc_load_map(svc, &map);
-	if (rc != 0)
+	if (rc != 0 || cpr->cpr_stop)
 		goto out;
 
 	for (i = 0; i < cpr->cpr_shard_nr && !cpr->cpr_stop; i++) {
@@ -2100,21 +2364,16 @@ chk_engine_pool_ult(void *args)
 		 * distribute the pool map to other pool shards.
 		 */
 		rc = ds_pool_svc_flush_map(svc, map);
-		if (rc != 0 || cpr->cpr_skip || cpr->cpr_stop)
+		if (rc != 0)
 			goto out;
 	}
 
-	if (cpr->cpr_delay_label) {
-		rc = chk_engine_bad_pool_label(cpr, svc);
-		if (rc != 0 || cpr->cpr_skip || cpr->cpr_stop)
-			goto out;
-
-		if (DAOS_FAIL_CHECK(DAOS_CHK_LEADER_BLOCK)) {
-			while (!cpr->cpr_stop)
-				dss_sleep(300);
-			goto out;
-		}
-	}
+	/*
+	 * Some inconsistent pool map entry is not repaired (by the policy, or by the admin, or for
+	 * failure), then the subsequent check that is based on the pool map may fail, skip it.
+	 */
+	if (cpr->cpr_skip || cpr->cpr_stop)
+		goto out;
 
 	/*
 	 * Cleanup all old connections. It is no matter even if we cannot evict some
@@ -3374,6 +3633,7 @@ chk_engine_pool_mbs(uint64_t gen, uuid_t uuid, uint32_t phase, const char *label
 	struct chk_pool_rec		*cpr = NULL;
 	struct ds_pool_svc		*svc = NULL;
 	struct chk_pool_mbs_args	*cpma = NULL;
+	struct chk_pool_mbs             *mbs;
 	char				 uuid_str[DAOS_UUID_STR_SIZE];
 	d_iov_t				 riov;
 	d_iov_t				 kiov;
@@ -3412,16 +3672,26 @@ chk_engine_pool_mbs(uint64_t gen, uuid_t uuid, uint32_t phase, const char *label
 	if (cpr->cpr_mbs == NULL)
 		D_GOTO(put, rc = -DER_NOMEM);
 
-	cpr->cpr_shard_nr = mbs_nr;
+	cpr->cpr_shard_nr = 0;
 	for (i = 0; i < mbs_nr; i++) {
-		D_ALLOC_ARRAY(cpr->cpr_mbs[i].cpm_tgt_status, mbs_array[i].cpm_tgt_nr);
-		if (cpr->cpr_mbs[i].cpm_tgt_status == NULL)
+		/*
+		 * The shard without target is the placeholder for the rank that is dead after the
+		 * check leader generated the pool membership, see chk_leader_mbs_del_rank(). Skip
+		 * it, then related pool map entries will be handled as dangling ones.
+		 */
+		if (unlikely(mbs_array[i].cpm_tgt_nr == 0))
+			continue;
+
+		mbs = &cpr->cpr_mbs[cpr->cpr_shard_nr];
+		D_ALLOC_ARRAY(mbs->cpm_tgt_status, mbs_array[i].cpm_tgt_nr);
+		if (mbs->cpm_tgt_status == NULL)
 			D_GOTO(put, rc = -DER_NOMEM);
 
-		cpr->cpr_mbs[i].cpm_rank = mbs_array[i].cpm_rank;
-		cpr->cpr_mbs[i].cpm_tgt_nr = mbs_array[i].cpm_tgt_nr;
-		memcpy(cpr->cpr_mbs[i].cpm_tgt_status, mbs_array[i].cpm_tgt_status,
+		mbs->cpm_rank   = mbs_array[i].cpm_rank;
+		mbs->cpm_tgt_nr = mbs_array[i].cpm_tgt_nr;
+		memcpy(mbs->cpm_tgt_status, mbs_array[i].cpm_tgt_status,
 		       sizeof(*mbs_array[i].cpm_tgt_status) * mbs_array[i].cpm_tgt_nr);
+		cpr->cpr_shard_nr++;
 	}
 
 	rc = chk_dup_string(&cpr->cpr_label, label, label != NULL ? strlen(label) : 0);
