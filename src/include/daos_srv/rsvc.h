@@ -167,6 +167,10 @@ struct ds_rsvc_create_params {
 int ds_rsvc_dist_start(enum ds_rsvc_class_id class, d_iov_t *id, const uuid_t dbid,
 		       const d_rank_list_t *ranks, uint64_t caller_term,
 		       enum ds_rsvc_start_mode mode, struct ds_rsvc_create_params *create_params);
+int ds_rsvc_dist_start_ex(enum ds_rsvc_class_id class, d_iov_t *id, const uuid_t dbid,
+			  const d_rank_list_t *ranks, uint64_t caller_term,
+			  enum ds_rsvc_start_mode mode, struct ds_rsvc_create_params *create_params,
+			  int *rpc_rc);
 int ds_rsvc_dist_stop(enum ds_rsvc_class_id class, d_iov_t *id, const d_rank_list_t *ranks,
 		      d_rank_list_t *excluded, uint64_t caller_term, bool destroy);
 enum ds_rsvc_state ds_rsvc_get_state(struct ds_rsvc *svc);

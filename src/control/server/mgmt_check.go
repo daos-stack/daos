@@ -988,7 +988,10 @@ func (svc *mgmtSvc) SystemCheckEngineReport(ctx context.Context, req *sharedpb.C
 	}
 
 	if err := svc.verifyCheckerReady(); err != nil {
-		return nil, err
+		// The checker can detect engine loss before the rank is administratively excluded.
+		if req.Report.Class != chkpb.CheckInconsistClass_CIC_ENGINE_LOST || !checker.IsIncorrectMemberStates(err) {
+			return nil, err
+		}
 	}
 
 	if req.Report.PoolLabel == "" && req.Report.PoolUuid != "" {

@@ -113,6 +113,9 @@ embed `src/control/lib/control/response.go::HostErrorsResp`; MS responses are un
 - Server -> engine: `EngineHarness.CallDrpc` -> `src/control/server/instance_drpc.go::EngineInstance.CallDrpc`.
 - Engine -> server: `src/control/server/mgmt_drpc.go::srvModule` (notify ready, cluster events,
   pool service lookups), checker upcalls in `src/control/server/mgmt_drpc_checker.go`.
+  `src/control/server/mgmt_check.go::SystemCheckEngineReport` accepts `CIC_ENGINE_LOST`
+  before administrative exclusion. Only this report class can bypass the member-state
+  check; checker mode and MS leadership are still required.
 - libdaos -> agent: `src/control/cmd/daos_agent/mgmt_rpc.go::mgmtModule.handleGetAttachInfo`
   (served from `src/control/cmd/daos_agent/infocache.go::InfoCache`) and
   `src/control/cmd/daos_agent/security_rpc.go::SecurityModule` (signed credentials).

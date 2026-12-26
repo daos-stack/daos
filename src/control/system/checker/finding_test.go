@@ -42,6 +42,21 @@ func TestChecker_AnnotateFinding(t *testing.T) {
 					ActMsgs:  []string{"Wait for the lost engine to be back, or stop the check explicitly"},
 				}),
 		},
+		"lost engine: discard": {
+			rpt: &chkpb.CheckReport{
+				Class:    chkpb.CheckInconsistClass_CIC_ENGINE_LOST,
+				Action:   chkpb.CheckInconsistAction_CIA_DISCARD,
+				PoolUuid: test.MockUUID(),
+			},
+			expFinding: checker.NewFinding(
+				&chkpb.CheckReport{
+					Class:    chkpb.CheckInconsistClass_CIC_ENGINE_LOST,
+					Action:   chkpb.CheckInconsistAction_CIA_DISCARD,
+					PoolUuid: test.MockUUID(),
+					Msg:      "Inconsistency found: CIC_ENGINE_LOST (details: [])",
+					ActMsgs:  []string{"Exclude the lost engine from this pool check before pool cleanup"},
+				}),
+		},
 		"lost engine: abort": {
 			rpt: &chkpb.CheckReport{
 				Seq:      972946141031694342,
@@ -56,7 +71,7 @@ func TestChecker_AnnotateFinding(t *testing.T) {
 					Action:   chkpb.CheckInconsistAction_CIA_ABORT,
 					PoolUuid: test.MockUUID(),
 					Msg:      "Inconsistency found: CIC_ENGINE_LOST (details: [])",
-					ActMsgs:  []string{"The check is stopped for the lost PS leader, restart it later"},
+					ActMsgs:  []string{"The pool check stopped because an engine was lost; restart it later"},
 				}),
 		},
 		// Ideally each report should have a list of details to match the

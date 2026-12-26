@@ -110,7 +110,8 @@ chk_pool_alloc(struct btr_instance *tins, d_iov_t *key_iov, d_iov_t *val_iov,
 			(*cpb->cpb_shard_nr)++;
 	}
 
-	cpr->cpr_rank_hdl = DAOS_HDL_INVAL;
+	cpr->cpr_ps_leader = CRT_NO_RANK;
+	cpr->cpr_rank_hdl  = DAOS_HDL_INVAL;
 	D_INIT_LIST_HEAD(&cpr->cpr_rank_list);
 
 	d_iov_set(val_out, cpr, sizeof(*cpr));
@@ -1505,6 +1506,201 @@ chk_prop_prepare(d_rank_t leader, uint32_t flags, uint32_t policy_nr, struct chk
 	return rc;
 }
 
+struct chk_lost_rank *
+chk_lost_rank_find(struct chk_instance *ins, d_rank_t rank)
+{
+	struct chk_lost_rank *clr;
+
+	d_list_for_each_entry(clr, &ins->ci_lost_ranks, clr_link) {
+		if (clr->clr_rank == rank)
+			return clr;
+	}
+
+	return NULL;
+}
+
+int
+chk_lost_rank_add(struct chk_instance *ins, d_rank_t rank, struct chk_lost_rank **p_clr)
+{
+	struct chk_lost_rank *clr;
+
+	clr = chk_lost_rank_find(ins, rank);
+	if (clr == NULL) {
+		D_ALLOC_PTR(clr);
+		if (clr == NULL)
+			return -DER_NOMEM;
+
+		clr->clr_rank = rank;
+		d_list_add_tail(&clr->clr_link, &ins->ci_lost_ranks);
+	}
+
+	if (p_clr != NULL)
+		*p_clr = clr;
+
+	return 0;
+}
+
+/* Match the actual RPC recipients, not all shards belonging to the pool. */
+static d_rank_t
+chk_lost_recipient(struct chk_pool_rec *cpr, d_rank_list_t *ranks, struct ds_pool *pool)
+{
+	struct chk_instance  *ins = cpr->cpr_ins;
+	struct chk_lost_rank *clr;
+	struct pool_domain   *dom;
+	d_rank_t              rank = CRT_NO_RANK;
+	uint32_t              i;
+
+	if (d_list_empty(&ins->ci_lost_ranks))
+		return rank;
+
+	if (ranks != NULL) {
+		d_list_for_each_entry(clr, &ins->ci_lost_ranks, clr_link) {
+			if (!d_rank_list_find(ranks, clr->clr_rank, NULL))
+				continue;
+			if (!ins->ci_is_leader)
+				return clr->clr_rank;
+			/* The leader records only pools assigned WAIT for this loss. */
+			for (i = 0; i < clr->clr_report_nr; i++)
+				if (uuid_compare(clr->clr_reports[i].clp_pool, cpr->cpr_uuid) == 0)
+					return clr->clr_rank;
+		}
+		return rank;
+	}
+
+	/* Mirror the exclusions in ds_pool_bcast_create(). */
+	ABT_rwlock_rdlock(pool->sp_lock);
+	if (pool->sp_map != NULL) {
+		d_list_for_each_entry(clr, &ins->ci_lost_ranks, clr_link) {
+			dom = pool_map_find_dom_by_rank(pool->sp_map, clr->clr_rank);
+			if (dom != NULL && dom->do_comp.co_status != PO_COMP_ST_DOWN &&
+			    dom->do_comp.co_status != PO_COMP_ST_DOWNOUT) {
+				rank = clr->clr_rank;
+				break;
+			}
+		}
+	}
+	ABT_rwlock_unlock(pool->sp_lock);
+	return rank;
+}
+
+/* Retry only a failed RPC to a missing recipient, never a local repair or reply error. */
+bool
+chk_wait_lost(struct chk_pool_rec *cpr, d_rank_list_t *ranks, struct ds_pool *pool, int rc)
+{
+	struct chk_instance *ins = cpr->cpr_ins;
+	struct chk_bookmark *cbk = &cpr->cpr_bk;
+	char                 uuid_str[DAOS_UUID_STR_SIZE];
+	d_rank_t             rank;
+	bool                 pending;
+
+	if (rc != -DER_OOG && rc != -DER_GRPVER && rc != -DER_EXCLUDED && rc != -DER_UNREACH &&
+	    rc != -DER_TIMEDOUT)
+		return false;
+
+	D_ASSERT((ranks == NULL) != (pool == NULL));
+	if (ins->ci_prop.cp_policies[CHK__CHECK_INCONSIST_CLASS__CIC_ENGINE_LOST] ==
+	    CHK__CHECK_INCONSIST_ACTION__CIA_ABORT)
+		return false;
+	rank = chk_lost_recipient(cpr, ranks, pool);
+	if (rank == CRT_NO_RANK || cpr->cpr_stop || cpr->cpr_skip || !ins->ci_sched_running ||
+	    ins->ci_sched_exiting)
+		return false;
+
+	D_WARN("Check for pool " DF_UUIDF " at phase %u waiting for rank %u: " DF_RC "\n",
+	       DP_UUID(cpr->cpr_uuid), cbk->cb_phase, rank, DP_RC(rc));
+	pending = !ins->ci_is_leader && cbk->cb_pool_status == CHK__CHECK_POOL_STATUS__CPS_CHECKING;
+	if (pending) {
+		chk_uuid_unparse(ins, cpr->cpr_uuid, uuid_str);
+		cbk->cb_pool_status = CHK__CHECK_POOL_STATUS__CPS_PENDING;
+		chk_bk_update_pool(cbk, uuid_str);
+	}
+
+	while (!cpr->cpr_stop && !cpr->cpr_skip && ins->ci_sched_running &&
+	       !ins->ci_sched_exiting) {
+		if (!chk_rank_is_lost(ins, rank)) {
+			if (pending && cbk->cb_pool_status == CHK__CHECK_POOL_STATUS__CPS_PENDING &&
+			    d_list_empty(&cpr->cpr_pending_list)) {
+				cbk->cb_pool_status = CHK__CHECK_POOL_STATUS__CPS_CHECKING;
+				chk_bk_update_pool(cbk, uuid_str);
+			}
+			return true;
+		}
+		dss_sleep(500);
+	}
+	return false;
+}
+
+void
+chk_lost_ranks_fini(struct chk_instance *ins)
+{
+	struct chk_lost_rank *clr;
+
+	while ((clr = d_list_pop_entry(&ins->ci_lost_ranks, struct chk_lost_rank, clr_link)) !=
+	       NULL) {
+		/* Someone is reporting the lost rank, it will not access the @clr after that. */
+		while (clr->clr_busy)
+			dss_sleep(100);
+
+		D_FREE(clr->clr_reports);
+		D_FREE(clr);
+	}
+}
+
+/* Add the rank into the sorted rank list. */
+int
+chk_ranks_add(d_rank_list_t *rlist, d_rank_t rank)
+{
+	int rc;
+
+	if (chk_rank_in_list(rlist, rank))
+		return 0;
+
+	rc = d_rank_list_append(rlist, rank);
+	if (rc == 0)
+		d_rank_list_sort(rlist);
+
+	return rc;
+}
+
+/*
+ * Store the check ranks persistently. The lost ranks are not in ins->ci_ranks, but they are still
+ * part of the check ranks: if they are back, the check can go ahead; otherwise, the rank list from
+ * control plane for next check start will be different from the stored one, that will cause the
+ * check to be reset.
+ */
+int
+chk_prop_update_ranks(struct chk_instance *ins)
+{
+	struct chk_property  *prop = &ins->ci_prop;
+	struct chk_lost_rank *clr;
+	d_rank_list_t        *ranks = NULL;
+	int                   rc;
+
+	if (d_list_empty(&ins->ci_lost_ranks)) {
+		prop->cp_rank_nr = ins->ci_ranks->rl_nr;
+		return chk_prop_update(prop, ins->ci_ranks);
+	}
+
+	rc = d_rank_list_dup(&ranks, ins->ci_ranks);
+	if (rc != 0)
+		goto out;
+
+	d_list_for_each_entry(clr, &ins->ci_lost_ranks, clr_link) {
+		rc = d_rank_list_append(ranks, clr->clr_rank);
+		if (rc != 0)
+			goto out;
+	}
+
+	d_rank_list_sort(ranks);
+	prop->cp_rank_nr = ranks->rl_nr;
+	rc               = chk_prop_update(prop, ranks);
+
+out:
+	d_rank_list_free(ranks);
+
+	return rc;
+}
+
 void
 chk_ins_merge_info(uint32_t *status_dst, uint32_t status_src, uint32_t *phase_dst,
 		   uint32_t phase_src, uint64_t *gen_dst, uint64_t gen_src)
@@ -1600,6 +1796,7 @@ chk_ins_cleanup(struct chk_instance *ins)
 {
 	chk_stop_sched(ins);
 	ins->ci_inited = 0;
+	chk_lost_ranks_fini(ins);
 
 	chk_iv_ns_destroy(ins);
 }
@@ -1644,6 +1841,7 @@ chk_ins_init(struct chk_instance **p_ins)
 		D_GOTO(out_mutex, rc = dss_abterr2der(rc));
 
 	D_INIT_LIST_HEAD(&ins->ci_dead_ranks);
+	D_INIT_LIST_HEAD(&ins->ci_lost_ranks);
 
 	D_GOTO(out_init, rc = 0);
 
@@ -1676,6 +1874,7 @@ chk_ins_fini(struct chk_instance **p_ins)
 
 	d_rank_list_free(ins->ci_ranks);
 	D_ASSERT(d_list_empty(&ins->ci_dead_ranks));
+	D_ASSERT(d_list_empty(&ins->ci_lost_ranks));
 
 	D_ASSERT(daos_handle_is_inval(ins->ci_rank_hdl));
 	D_ASSERT(d_list_empty(&ins->ci_rank_list));

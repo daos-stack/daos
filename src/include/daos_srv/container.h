@@ -326,7 +326,8 @@ int ds_cont_rf_check(uuid_t pool_uuid, uuid_t cont_uuid, struct rdb_tx *tx);
 
 int ds_cont_existence_check(struct cont_svc *svc, uuid_t uuid, daos_prop_t **prop);
 
-int ds_cont_destroy_orphan(struct cont_svc *svc, uuid_t uuid);
+int
+    ds_cont_destroy_orphan(struct cont_svc *svc, uuid_t uuid, int *rpc_rc);
 
 int ds_cont_iterate_labels(struct cont_svc *svc, rdb_iterate_cb_t cb, void *arg);
 

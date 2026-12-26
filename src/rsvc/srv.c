@@ -1502,11 +1502,13 @@ dist_start_set_create_timeout(crt_rpc_t *rpc, const uuid_t dbid, size_t size)
  * \param[in]	caller_term	caller term if not RDB_NIL_TERM (see rdb_open)
  * \param[in]	mode		mode of starting the replicated service
  * \param[in]	create_params	parameters used when \a mode is DS_RSVC_CREATE
+ * \param[out]	rpc_rc		optional RPC send error, excluding replica replies
  */
 int
-ds_rsvc_dist_start(enum ds_rsvc_class_id class, d_iov_t *id, const uuid_t dbid,
-		   const d_rank_list_t *ranks, uint64_t caller_term, enum ds_rsvc_start_mode mode,
-		   struct ds_rsvc_create_params *create_params)
+ds_rsvc_dist_start_ex(enum ds_rsvc_class_id class, d_iov_t *id, const uuid_t dbid,
+		      const d_rank_list_t *ranks, uint64_t caller_term,
+		      enum ds_rsvc_start_mode mode, struct ds_rsvc_create_params *create_params,
+		      int *rpc_rc)
 {
 	crt_rpc_t		*rpc;
 	struct rsvc_start_in	*in;
@@ -1521,6 +1523,8 @@ ds_rsvc_dist_start(enum ds_rsvc_class_id class, d_iov_t *id, const uuid_t dbid,
 
 	rc = bcast_create(RSVC_START, ranks != NULL /* filter_invert */,
 			  (d_rank_list_t *)ranks, &rpc);
+	if (rpc_rc != NULL)
+		*rpc_rc = 0;
 	if (rc != 0)
 		goto out;
 	in = crt_req_get(rpc);
@@ -1544,6 +1548,8 @@ ds_rsvc_dist_start(enum ds_rsvc_class_id class, d_iov_t *id, const uuid_t dbid,
 	}
 
 	rc = dss_rpc_send(rpc);
+	if (rpc_rc != NULL)
+		*rpc_rc = rc;
 	if (rc != 0)
 		goto out_rpc;
 
@@ -1562,6 +1568,15 @@ out_rpc:
 	crt_req_decref(rpc);
 out:
 	return rc;
+}
+
+int
+ds_rsvc_dist_start(enum ds_rsvc_class_id class, d_iov_t *id, const uuid_t dbid,
+		   const d_rank_list_t *ranks, uint64_t caller_term, enum ds_rsvc_start_mode mode,
+		   struct ds_rsvc_create_params *create_params)
+{
+	return ds_rsvc_dist_start_ex(class, id, dbid, ranks, caller_term, mode, create_params,
+				     NULL);
 }
 
 static void

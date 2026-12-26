@@ -1045,6 +1045,12 @@ func TestServer_mgmtSvc_SystemCheckQuery(t *testing.T) {
 func TestServer_mgmtSvc_SystemCheckEngineReport(t *testing.T) {
 	uuids := testPoolUUIDs(5)
 
+	lossReport := &chkpb.CheckReport{
+		Seq:      14,
+		Class:    chkpb.CheckInconsistClass_CIC_ENGINE_LOST,
+		Action:   chkpb.CheckInconsistAction_CIA_DISCARD,
+		PoolUuid: uuids[0],
+	}
 	validReport := &chkpb.CheckReport{
 		Seq:      13,
 		Class:    chkpb.CheckInconsistClass_CIC_CONT_BAD_LABEL,
@@ -1087,6 +1093,28 @@ func TestServer_mgmtSvc_SystemCheckEngineReport(t *testing.T) {
 			req: &sharedpb.CheckReportReq{
 				Report: validReport,
 			},
+			expErr: checker.FaultCheckerNotEnabled,
+		},
+		"engine loss before administrative exclusion": {
+			createMS: func(t *testing.T, l logging.Logger) *mgmtSvc {
+				return testSvcCheckerEnabled(t, l, system.MemberStateStopped, uuids)
+			},
+			req:           &sharedpb.CheckReportReq{Report: lossReport},
+			expReportInDB: true,
+			expResp:       &sharedpb.CheckReportResp{},
+		},
+		"ordinary report with stopped member": {
+			createMS: func(t *testing.T, l logging.Logger) *mgmtSvc {
+				return testSvcCheckerEnabled(t, l, system.MemberStateStopped, uuids)
+			},
+			req:    &sharedpb.CheckReportReq{Report: validReport},
+			expErr: errors.New("expected states"),
+		},
+		"engine loss outside checker mode": {
+			createMS: func(t *testing.T, l logging.Logger) *mgmtSvc {
+				return testSvcWithMemberState(t, l, system.MemberStateStopped, uuids)
+			},
+			req:    &sharedpb.CheckReportReq{Report: lossReport},
 			expErr: checker.FaultCheckerNotEnabled,
 		},
 		"bad pool UUID": {
