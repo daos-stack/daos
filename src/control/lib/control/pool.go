@@ -201,6 +201,11 @@ func (r *poolRequest) canRetry(reqErr error, try uint) bool {
 	}
 
 	// Otherwise, apply a default retry test to all pool requests.
+	return poolRequestCanRetry(reqErr)
+}
+
+// poolRequestCanRetry is the default retry test of the pool requests.
+func poolRequestCanRetry(reqErr error) bool {
 	switch e := reqErr.(type) {
 	case daos.Status:
 		switch e {
@@ -889,10 +894,227 @@ type PoolRankResult struct {
 	Msg     string        `json:"msg"`
 }
 
+// poolReintEnumString returns the lower case name of a value, or its number if this version
+// doesn't know it.
+func poolReintEnumString(value int32, names map[int32]string) string {
+	if name, ok := names[value]; ok {
+		return strings.ToLower(name)
+	}
+	return strconv.FormatInt(int64(value), 10)
+}
+
+// unmarshalPoolReintEnum accepts a name or a number. A number which this version doesn't
+// know is kept as it is: what a newer server reports about one rank is not to make the
+// whole response, which may cover other ranks and pools, impossible to decode.
+func unmarshalPoolReintEnum(data []byte, name2Vals map[string]int32) (int32, error) {
+	var value int32
+	if err := json.Unmarshal(data, &value); err == nil {
+		return value, nil
+	}
+
+	var name string
+	if err := json.Unmarshal(data, &name); err != nil {
+		return 0, err
+	}
+	if value, ok := name2Vals[strings.ToUpper(name)]; ok {
+		return value, nil
+	}
+	parsed, err := strconv.ParseInt(name, 10, 32)
+	if err != nil {
+		return 0, errors.Errorf("unable to resolve enum name %q", name)
+	}
+	return int32(parsed), nil
+}
+
+// PoolReintMode tells how the targets of a rank were reintegrated.
+type PoolReintMode int32
+
+const (
+	// PoolReintModeUnknown indicates that the mode was not reported.
+	PoolReintModeUnknown = PoolReintMode(mgmtpb.PoolReintRankInfo_UNKNOWN)
+	// PoolReintModeIncremental indicates that only what the targets missed is pulled.
+	PoolReintModeIncremental = PoolReintMode(mgmtpb.PoolReintRankInfo_INCREMENTAL)
+	// PoolReintModeIncrPartialFull indicates an incremental reintegration in which some
+	// containers of the rank were discarded and are pulled in full.
+	PoolReintModeIncrPartialFull = PoolReintMode(mgmtpb.PoolReintRankInfo_INCR_PARTIAL_FULL)
+	// PoolReintModeFull indicates that local data is discarded and everything is pulled.
+	PoolReintModeFull = PoolReintMode(mgmtpb.PoolReintRankInfo_FULL)
+	// PoolReintModeNotApplicable indicates a pool whose reintegration property is not
+	// incremental.
+	PoolReintModeNotApplicable = PoolReintMode(mgmtpb.PoolReintRankInfo_NOT_APPLICABLE)
+	// PoolReintModeSkipped indicates that the targets were up or up-in already.
+	PoolReintModeSkipped = PoolReintMode(mgmtpb.PoolReintRankInfo_SKIPPED)
+)
+
+// String returns the mode name, or the number of a value which is not known.
+func (mode PoolReintMode) String() string {
+	return poolReintEnumString(int32(mode), mgmtpb.PoolReintRankInfo_Mode_name)
+}
+
+// MarshalJSON encodes the mode as a string.
+func (mode PoolReintMode) MarshalJSON() ([]byte, error) {
+	return json.Marshal(mode.String())
+}
+
+// UnmarshalJSON decodes a mode name or numeric value.
+func (mode *PoolReintMode) UnmarshalJSON(data []byte) error {
+	value, err := unmarshalPoolReintEnum(data, mgmtpb.PoolReintRankInfo_Mode_value)
+	if err != nil {
+		return errors.Wrap(err, "failed to unmarshal PoolReintMode")
+	}
+	*mode = PoolReintMode(value)
+	return nil
+}
+
+// PoolReintReason tells why a reintegrate request is incremental or not.
+type PoolReintReason int32
+
+const (
+	// PoolReintReasonNone indicates that the reason was not evaluated or not reported.
+	PoolReintReasonNone = PoolReintReason(mgmtpb.PoolReintRankInfo_NONE)
+	// PoolReintReasonSatisfied indicates that the request can be incremental.
+	PoolReintReasonSatisfied = PoolReintReason(mgmtpb.PoolReintRankInfo_SATISFIED)
+	// PoolReintReasonNoWindow indicates that no incremental window is recorded.
+	PoolReintReasonNoWindow = PoolReintReason(mgmtpb.PoolReintRankInfo_NO_WINDOW)
+	// PoolReintReasonNotTopWindow indicates that the request doesn't have all the members
+	// of the latest incremental window.
+	PoolReintReasonNotTopWindow = PoolReintReason(mgmtpb.PoolReintRankInfo_NOT_TOP_WINDOW)
+	// PoolReintReasonAlignedNotAll indicates whole incremental windows, but not all of them
+	// or with a baseline which is not healthy.
+	PoolReintReasonAlignedNotAll = PoolReintReason(mgmtpb.PoolReintRankInfo_ALIGNED_NOT_ALL)
+	// PoolReintReasonNotAligned indicates that the request is not aligned with the
+	// incremental windows.
+	PoolReintReasonNotAligned = PoolReintReason(mgmtpb.PoolReintRankInfo_NOT_ALIGNED)
+	// PoolReintReasonRecordUnreadable indicates that the window record cannot be read.
+	PoolReintReasonRecordUnreadable = PoolReintReason(mgmtpb.PoolReintRankInfo_RECORD_UNREADABLE)
+	// PoolReintReasonPoolConfig indicates a pool configuration which incremental
+	// reintegration doesn't support.
+	PoolReintReasonPoolConfig = PoolReintReason(mgmtpb.PoolReintRankInfo_POOL_CONFIG)
+	// PoolReintReasonPoolNotEnabled indicates a pool which is not enabled for incremental
+	// reintegration: it was created by an earlier version.
+	PoolReintReasonPoolNotEnabled = PoolReintReason(mgmtpb.PoolReintRankInfo_POOL_NOT_ENABLED)
+	// PoolReintReasonOwesFull indicates that the targets owe a full reintegration.
+	PoolReintReasonOwesFull = PoolReintReason(mgmtpb.PoolReintRankInfo_OWES_FULL)
+	// PoolReintReasonContSnapshot indicates that a container of the pool has snapshots:
+	// the rank is reintegrated in full.
+	PoolReintReasonContSnapshot = PoolReintReason(mgmtpb.PoolReintRankInfo_CONT_SNAPSHOT)
+)
+
+// String returns the reason name, or the number of a value which is not known.
+func (reason PoolReintReason) String() string {
+	return poolReintEnumString(int32(reason), mgmtpb.PoolReintRankInfo_Reason_name)
+}
+
+// MarshalJSON encodes the reason as a string.
+func (reason PoolReintReason) MarshalJSON() ([]byte, error) {
+	return json.Marshal(reason.String())
+}
+
+// UnmarshalJSON decodes a reason name or numeric value.
+func (reason *PoolReintReason) UnmarshalJSON(data []byte) error {
+	value, err := unmarshalPoolReintEnum(data, mgmtpb.PoolReintRankInfo_Reason_value)
+	if err != nil {
+		return errors.Wrap(err, "failed to unmarshal PoolReintReason")
+	}
+	*reason = PoolReintReason(value)
+	return nil
+}
+
+// PoolReintRebuild tells whether a reintegrate request scheduled a rebuild.
+type PoolReintRebuild int32
+
+const (
+	// PoolReintRebuildUnknown indicates that it was not reported.
+	PoolReintRebuildUnknown = PoolReintRebuild(mgmtpb.PoolReintResp_UNKNOWN)
+	// PoolReintRebuildScheduled indicates that a rebuild was scheduled: queued, which
+	// doesn't tell that it is running.
+	PoolReintRebuildScheduled = PoolReintRebuild(mgmtpb.PoolReintResp_SCHEDULED)
+	// PoolReintRebuildNotScheduled indicates that no rebuild was scheduled: nothing to
+	// reintegrate, or a pool that doesn't sync data on reintegration.
+	PoolReintRebuildNotScheduled = PoolReintRebuild(mgmtpb.PoolReintResp_NOT_SCHEDULED)
+)
+
+// String returns the name, or the number of a value which is not known.
+func (rebuild PoolReintRebuild) String() string {
+	return poolReintEnumString(int32(rebuild), mgmtpb.PoolReintResp_Rebuild_name)
+}
+
+// MarshalJSON encodes the value as a string.
+func (rebuild PoolReintRebuild) MarshalJSON() ([]byte, error) {
+	return json.Marshal(rebuild.String())
+}
+
+// UnmarshalJSON decodes a name or numeric value.
+func (rebuild *PoolReintRebuild) UnmarshalJSON(data []byte) error {
+	value, err := unmarshalPoolReintEnum(data, mgmtpb.PoolReintResp_Rebuild_value)
+	if err != nil {
+		return errors.Wrap(err, "failed to unmarshal PoolReintRebuild")
+	}
+	*rebuild = PoolReintRebuild(value)
+	return nil
+}
+
+// PoolReintRankInfo tells how the targets of a rank were handled by a successful reintegrate
+// request.
+type PoolReintRankInfo struct {
+	Rank   ranklist.Rank   `json:"rank"`
+	Mode   PoolReintMode   `json:"mode"`
+	Reason PoolReintReason `json:"reason"`
+}
+
 // PoolRanksResp struct contains response from operation on multiple pool-ranks.
+//
+// The fields after Results are set by reintegrate only, and only if the engine reports them,
+// so that the JSON of the other operations is not changed. Preparing tells that the request
+// is still being prepared: it committed no pool map update, although the ranks may have
+// started to prepare their data; every rank is errored and the same request is to be sent
+// again later. PreparingRanks are the ranks which are not ready, if known; it may be empty
+// with Preparing set, and is then an empty list in JSON rather than left out. RankInfo and
+// Rebuild describe a successful request.
 type PoolRanksResp struct {
-	ID      string            `json:"id"`
-	Results []*PoolRankResult `json:"results"`
+	ID             string               `json:"id"`
+	Results        []*PoolRankResult    `json:"results"`
+	Preparing      bool                 `json:"preparing,omitempty"`
+	PreparingRanks []ranklist.Rank      `json:"preparing_ranks,omitempty"`
+	RankInfo       []*PoolReintRankInfo `json:"rank_info,omitempty"`
+	Rebuild        PoolReintRebuild     `json:"rebuild,omitempty"`
+}
+
+// MarshalJSON always gives the list of the ranks which are not ready with Preparing set,
+// empty if no rank is named, so that the state never depends on a field being there. It is
+// left out otherwise.
+func (resp PoolRanksResp) MarshalJSON() ([]byte, error) {
+	type toJSON PoolRanksResp
+
+	if !resp.Preparing {
+		return json.Marshal(toJSON(resp))
+	}
+
+	ranks := resp.PreparingRanks
+	if ranks == nil {
+		ranks = []ranklist.Rank{}
+	}
+	return json.Marshal(struct {
+		toJSON
+		PreparingRanks []ranklist.Rank `json:"preparing_ranks"`
+	}{
+		toJSON:         toJSON(resp),
+		PreparingRanks: ranks,
+	})
+}
+
+// UnmarshalJSON makes the list of the ranks which are not ready an empty one, not nil, with
+// Preparing set and no rank named: the MS leaves an empty list out.
+func (resp *PoolRanksResp) UnmarshalJSON(data []byte) error {
+	type fromJSON PoolRanksResp
+
+	if err := json.Unmarshal(data, (*fromJSON)(resp)); err != nil {
+		return err
+	}
+	if resp.Preparing && resp.PreparingRanks == nil {
+		resp.PreparingRanks = []ranklist.Rank{}
+	}
+	return nil
 }
 
 // Errors returns either a generic failure based on the requested rankset failure or a rank-specific
@@ -911,6 +1133,11 @@ func (resp *PoolRanksResp) Errors() error {
 		if res.Errored {
 			rs.Add(res.Rank)
 		}
+	}
+
+	// Told by the state, not by the ranks: there may be none to name.
+	if resp.Preparing {
+		return errors.Wrapf(daos.ReintPreparing, "nothing reintegrated on pool %s", id)
 	}
 
 	if rs.Count() > 0 {
@@ -934,6 +1161,49 @@ func (resp *PoolRanksResp) HasSuccess() bool {
 		}
 	}
 	return false
+}
+
+// poolReintOutcomeUnknown tells whether an attempt of a reintegrate request which ended
+// with the error may have been performed by the pool service: the engine gave up waiting
+// for it, or the attempt timed out. Not an error which tells that the request did not run,
+// such as not finding the leader or a pool which is locked.
+func poolReintOutcomeUnknown(reqErr error) bool {
+	if reqErr == nil {
+		return false
+	}
+	if status, ok := errors.Cause(reqErr).(daos.Status); ok {
+		return status == daos.TimedOut
+	}
+	return isTimeout(reqErr)
+}
+
+// outcomeUnknown is to be called for a successful reintegrate response which follows an
+// attempt whose outcome is not known. If it says that no target of any rank was to be
+// changed and that no rebuild was scheduled, that may be because the earlier attempt
+// changed them and scheduled their rebuild: then neither is known, and they are reported
+// as unknown, as the engine does when it sends its own request again. Unknown is not a
+// proof that a rebuild was scheduled.
+func (resp *PoolRanksResp) outcomeUnknown() {
+	if len(resp.RankInfo) == 0 || resp.Rebuild == PoolReintRebuildScheduled {
+		return
+	}
+	for _, ri := range resp.RankInfo {
+		if ri.Mode != PoolReintModeSkipped {
+			return
+		}
+	}
+	for _, ri := range resp.RankInfo {
+		ri.Mode = PoolReintModeUnknown
+	}
+	resp.Rebuild = PoolReintRebuildUnknown
+}
+
+// RebuildTriggered reports whether the operation may have started a rebuild, which is
+// what a follow-up wait-for-rebuild needs to know: unlike HasSuccess, it is false when a
+// reintegration reports that it scheduled none (all the targets were up already, or the
+// pool doesn't sync data on reintegration), for which a wait would never end.
+func (resp *PoolRanksResp) RebuildTriggered() bool {
+	return resp.HasSuccess() && resp.Rebuild != PoolReintRebuildNotScheduled
 }
 
 // Validate the request and set its timeout.
@@ -1130,6 +1400,24 @@ func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanks
 		return mgmtpb.NewMgmtSvcClient(conn).PoolReintegrate(ctx, pbReq)
 	})
 
+	// The request is sent again after some errors. Remember whether an attempt ended
+	// without its outcome being known: the retry test is called with the error of each
+	// round, where the retry is decided, by the routine which runs the request.
+	outcomeUnknown := false
+	retryTestFn := req.retryTestFn
+	req.retryTestFn = func(reqErr error, try uint) bool {
+		if poolReintOutcomeUnknown(reqErr) {
+			outcomeUnknown = true
+		}
+		if retryTestFn != nil {
+			return retryTestFn(reqErr, try)
+		}
+		return poolRequestCanRetry(reqErr)
+	}
+	defer func() {
+		req.retryTestFn = retryTestFn
+	}()
+
 	rpcClient.Debugf("Reintegrate DAOS pool-ranks targets request: %s", pbUtil.Debug(pbReq))
 	pbResp := new(mgmtpb.PoolReintResp)
 	ur, err := rpcClient.InvokeUnaryRPC(ctx, req)
@@ -1143,6 +1431,8 @@ func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanks
 		}
 	}
 
+	resp := &PoolRanksResp{ID: req.ID}
+
 	var msg string
 	if err != nil {
 		rpcClient.Debugf("pool %s ranks %v failed: %s", req.ID, req.Ranks, err.Error())
@@ -1151,9 +1441,39 @@ func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanks
 		// error may be raised after the pool map update); only the server knows, and
 		// says so in its error when it rejected the request before any change.
 		msg = err.Error()
+
+		// Still being prepared: no pool map update was committed and the same request is
+		// to be sent again. It is the error which tells it, whether or not it names
+		// ranks which are not ready, and it is reported as an error of every rank so
+		// that no caller takes it for a success.
+		if system.IsPoolReintPreparing(err) {
+			resp.Preparing = true
+			resp.PreparingRanks = []ranklist.Rank{}
+			if pe, ok := errors.Cause(err).(*system.ErrPoolReintPreparing); ok {
+				resp.PreparingRanks = append(resp.PreparingRanks, pe.Ranks...)
+			} else if len(pbResp.PreparingRanks) > 0 {
+				resp.PreparingRanks = ranklist.RanksFromUint32(pbResp.PreparingRanks)
+			}
+			msg = daos.ReintPreparing.Error()
+		}
+	} else {
+		// Reported by the engine or not at all: nothing is derived here.
+		for _, ri := range pbResp.RankInfo {
+			if ri == nil {
+				continue
+			}
+			resp.RankInfo = append(resp.RankInfo, &PoolReintRankInfo{
+				Rank:   ranklist.Rank(ri.Rank),
+				Mode:   PoolReintMode(ri.Mode),
+				Reason: PoolReintReason(ri.Reason),
+			})
+		}
+		resp.Rebuild = PoolReintRebuild(pbResp.Rebuild)
+		if outcomeUnknown {
+			resp.outcomeUnknown()
+		}
 	}
 
-	resp := &PoolRanksResp{ID: req.ID}
 	for _, rank := range req.Ranks {
 		resp.Results = append(resp.Results, &PoolRankResult{
 			Rank:    rank,

@@ -1684,6 +1684,7 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 		drpcOK      bool // the dRPC itself succeeds, whatever is expected from the handler
 		expDrpcReq  *mgmtpb.PoolReintReq
 		expErr      error
+		expPrep     bool // the error tells that the request is still being prepared
 		expNoDrpc   bool
 	}{
 		"nil request": {
@@ -1773,6 +1774,59 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 			drpcOK:     true,
 			expDrpcReq: expDrpcReq(oneRank),
 		},
+		"modes of the ranks and rebuild returned as they are": {
+			reqIn: &mgmtpb.PoolReintReq{Id: mockUUID, RankTargets: twoRanks},
+			drpcResp: &mgmtpb.PoolReintResp{
+				RankInfo: []*mgmtpb.PoolReintRankInfo{
+					{
+						Rank:   2,
+						Mode:   mgmtpb.PoolReintRankInfo_INCR_PARTIAL_FULL,
+						Reason: mgmtpb.PoolReintRankInfo_SATISFIED,
+					},
+					{Rank: 1, Mode: mgmtpb.PoolReintRankInfo_SKIPPED},
+				},
+				Rebuild: mgmtpb.PoolReintResp_SCHEDULED,
+			},
+			expDrpcReq: expDrpcReq(twoRanks),
+		},
+		"multiple ranks; still being prepared; ranks not ready reported in error": {
+			reqIn: &mgmtpb.PoolReintReq{Id: mockUUID, RankTargets: twoRanks},
+			drpcResp: &mgmtpb.PoolReintResp{
+				Status:         int32(daos.ReintPreparing),
+				PreparingRanks: []uint32{1},
+			},
+			drpcOK:  true,
+			expErr:  &system.ErrPoolReintPreparing{Ranks: []ranklist.Rank{1}},
+			expPrep: true,
+		},
+		"multiple ranks; still being prepared; no rank reported": {
+			reqIn: &mgmtpb.PoolReintReq{Id: mockUUID, RankTargets: twoRanks},
+			drpcResp: &mgmtpb.PoolReintResp{
+				Status: int32(daos.ReintPreparing),
+			},
+			drpcOK:  true,
+			expErr:  &system.ErrPoolReintPreparing{},
+			expPrep: true,
+		},
+		"single rank; still being prepared; no rank reported": {
+			drpcResp: &mgmtpb.PoolReintResp{
+				Status: int32(daos.ReintPreparing),
+			},
+			drpcOK:  true,
+			expErr:  &system.ErrPoolReintPreparing{},
+			expPrep: true,
+		},
+		"still being prepared takes precedence over failed ranks": {
+			reqIn: &mgmtpb.PoolReintReq{Id: mockUUID, RankTargets: twoRanks},
+			drpcResp: &mgmtpb.PoolReintResp{
+				Status:         int32(daos.ReintPreparing),
+				FailedRanks:    []uint32{2},
+				PreparingRanks: []uint32{2},
+			},
+			drpcOK:  true,
+			expErr:  &system.ErrPoolReintPreparing{Ranks: []ranklist.Rank{2}},
+			expPrep: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			buf.Reset()
@@ -1822,6 +1876,16 @@ func TestServer_MgmtSvc_PoolReintegrate(t *testing.T) {
 			test.CmpErr(t, tc.expErr, gotErr)
 			if tc.expNoDrpc {
 				test.AssertEqual(t, 0, len(mdc.calls.get()), "unexpected dRPC call")
+			}
+			test.AssertEqual(t, tc.expPrep, system.IsPoolReintPreparing(gotErr),
+				"request still being prepared")
+			if tc.expPrep {
+				// Not a success, and not retried here.
+				test.AssertTrue(t, gotResp == nil, "unexpected response")
+				test.AssertEqual(t, 1, len(mdc.calls.get()), "unexpected number of dRPC calls")
+				if diff := cmp.Diff(tc.expErr, gotErr); diff != "" {
+					t.Fatalf("unexpected error (-want, +got)\n%s\n", diff)
+				}
 			}
 			if tc.expErr != nil {
 				return

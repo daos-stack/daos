@@ -31,6 +31,7 @@ import (
 	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/lib/ranklist"
 	"github.com/daos-stack/daos/src/control/logging"
+	"github.com/daos-stack/daos/src/control/system"
 )
 
 func Test_Dmg_PoolTierRatioFlag(t *testing.T) {
@@ -2117,6 +2118,288 @@ func TestDmg_PoolRanksCmds_WaitFailure(t *testing.T) {
 			if got.Error == nil || !strings.Contains(*got.Error, tc.expErr.Error()) {
 				t.Fatalf("JSON error %v does not contain %q", got.Error, tc.expErr)
 			}
+		})
+	}
+}
+
+// TestDmg_PoolReintegrateCmd_Results covers what the command prints and returns for each kind
+// of reply to a reintegrate request: text, JSON, exit status and whether --wait waits.
+func TestDmg_PoolReintegrateCmd_Results(t *testing.T) {
+	poolUUID := test.MockUUID(1)
+	msAddr := "10.0.0.1:10001"
+	prepMsg := daos.ReintPreparing.Error()
+	prepErr := errors.Wrapf(daos.ReintPreparing, "nothing reintegrated on pool %s", poolUUID)
+	doneQuery := control.MockMSResponse(msAddr, nil, &mgmtpb.PoolQueryResp{
+		Uuid:    poolUUID,
+		Rebuild: &mgmtpb.PoolRebuildStatus{State: mgmtpb.PoolRebuildStatus_DONE},
+	})
+
+	for name, tc := range map[string]struct {
+		ranks      string
+		msErr      error
+		msResp     *mgmtpb.PoolReintResp
+		wait       bool
+		json       bool
+		expErr     error
+		expInvokes int
+		expOut     []string
+		expNotOut  []string
+		expJSON    *control.PoolRanksResp
+		expStatus  daos.Status
+	}{
+		"nothing reported; output unchanged": {
+			ranks:      "0-1",
+			msResp:     &mgmtpb.PoolReintResp{},
+			expInvokes: 1,
+			expOut:     []string{"Result Reason \n", "0-1   OK     -"},
+			expNotOut:  []string{"Mode", "rebuild scheduled", "PREPARING", "preparing_ranks"},
+		},
+		"nothing reported; wait for rebuild as before": {
+			ranks:      "0",
+			msResp:     &mgmtpb.PoolReintResp{},
+			wait:       true,
+			expInvokes: 2,
+		},
+		"modes reported": {
+			ranks: "0-2",
+			msResp: &mgmtpb.PoolReintResp{
+				RankInfo: []*mgmtpb.PoolReintRankInfo{
+					{
+						Rank:   0,
+						Mode:   mgmtpb.PoolReintRankInfo_INCREMENTAL,
+						Reason: mgmtpb.PoolReintRankInfo_SATISFIED,
+					},
+					{
+						Rank:   1,
+						Mode:   mgmtpb.PoolReintRankInfo_INCR_PARTIAL_FULL,
+						Reason: mgmtpb.PoolReintRankInfo_SATISFIED,
+					},
+					{Rank: 2, Mode: mgmtpb.PoolReintRankInfo_SKIPPED},
+				},
+				Rebuild: mgmtpb.PoolReintResp_SCHEDULED,
+			},
+			wait:       true,
+			expInvokes: 2,
+			expOut: []string{
+				"0     OK     -      incremental ",
+				"1     OK     -      incremental, partial full",
+				"2     OK     -      skipped",
+				"rebuild scheduled",
+			},
+		},
+		"modes reported; json": {
+			ranks: "0-1",
+			msResp: &mgmtpb.PoolReintResp{
+				RankInfo: []*mgmtpb.PoolReintRankInfo{
+					{
+						Rank:   0,
+						Mode:   mgmtpb.PoolReintRankInfo_FULL,
+						Reason: mgmtpb.PoolReintRankInfo_NOT_ALIGNED,
+					},
+					{
+						Rank:   1,
+						Mode:   mgmtpb.PoolReintRankInfo_FULL,
+						Reason: mgmtpb.PoolReintRankInfo_NOT_ALIGNED,
+					},
+				},
+				Rebuild: mgmtpb.PoolReintResp_SCHEDULED,
+			},
+			json:       true,
+			expInvokes: 1,
+			expOut: []string{
+				`"mode": "full"`, `"reason": "not_aligned"`, `"rebuild": "scheduled"`,
+			},
+			expJSON: &control.PoolRanksResp{
+				ID:      poolUUID,
+				Results: []*control.PoolRankResult{{Rank: 0}, {Rank: 1}},
+				RankInfo: []*control.PoolReintRankInfo{
+					{
+						Rank:   0,
+						Mode:   control.PoolReintModeFull,
+						Reason: control.PoolReintReasonNotAligned,
+					},
+					{
+						Rank:   1,
+						Mode:   control.PoolReintModeFull,
+						Reason: control.PoolReintReasonNotAligned,
+					},
+				},
+				Rebuild: control.PoolReintRebuildScheduled,
+			},
+		},
+		"nothing done; no rebuild to wait for": {
+			ranks: "0-1",
+			msResp: &mgmtpb.PoolReintResp{
+				RankInfo: []*mgmtpb.PoolReintRankInfo{
+					{Rank: 0, Mode: mgmtpb.PoolReintRankInfo_SKIPPED},
+					{Rank: 1, Mode: mgmtpb.PoolReintRankInfo_SKIPPED},
+				},
+				Rebuild: mgmtpb.PoolReintResp_NOT_SCHEDULED,
+			},
+			wait:       true,
+			expInvokes: 1,
+			expOut:     []string{"0-1   OK     -      skipped", "nothing to reintegrate"},
+			expNotOut:  []string{"rebuild scheduled"},
+		},
+		"no data sync; no rebuild to wait for": {
+			ranks: "0",
+			msResp: &mgmtpb.PoolReintResp{
+				RankInfo: []*mgmtpb.PoolReintRankInfo{
+					{Rank: 0, Mode: mgmtpb.PoolReintRankInfo_NOT_APPLICABLE},
+				},
+				Rebuild: mgmtpb.PoolReintResp_NOT_SCHEDULED,
+			},
+			wait:       true,
+			expInvokes: 1,
+			expOut:     []string{"0     OK     -      not applicable"},
+			expNotOut:  []string{"rebuild scheduled", "nothing to reintegrate"},
+		},
+		"still being prepared; multiple ranks; ranks not ready named": {
+			ranks:      "0-2",
+			msErr:      &system.ErrPoolReintPreparing{Ranks: []ranklist.Rank{1, 2}},
+			wait:       true,
+			expErr:     prepErr,
+			expInvokes: 1,
+			expOut: []string{
+				"0-2   PREPARING " + prepMsg,
+				"reintegration is still being prepared. No pool map update was " +
+					"committed by this request. Data preparation may already " +
+					"be in progress. Ranks [1-2] not ready yet. Run the same " +
+					"command again later.",
+			},
+			expNotOut: []string{"FAIL", " OK ", "nothing was changed"},
+		},
+		"still being prepared; multiple ranks; no rank named": {
+			ranks:      "0-2",
+			msErr:      &system.ErrPoolReintPreparing{},
+			expErr:     prepErr,
+			expInvokes: 1,
+			expOut: []string{
+				"0-2   PREPARING " + prepMsg,
+				"The pool cannot start it yet",
+				"Run the same command again later.",
+			},
+			expNotOut: []string{"FAIL", " OK ", "not ready yet"},
+		},
+		"still being prepared; single rank; no rank named": {
+			ranks:      "3",
+			msErr:      daos.ReintPreparing,
+			wait:       true,
+			expErr:     prepErr,
+			expInvokes: 1,
+			expOut: []string{
+				"3     PREPARING " + prepMsg,
+				"The pool cannot start it yet",
+			},
+			expNotOut: []string{"FAIL", " OK ", "not ready yet"},
+		},
+		"still being prepared; multiple ranks; ranks not ready named; json": {
+			ranks:      "0-1",
+			msErr:      &system.ErrPoolReintPreparing{Ranks: []ranklist.Rank{1}},
+			json:       true,
+			expErr:     prepErr,
+			expInvokes: 1,
+			expOut:     []string{`"preparing": true`, `"preparing_ranks": [`},
+			expJSON: &control.PoolRanksResp{
+				ID: poolUUID,
+				Results: []*control.PoolRankResult{
+					{Rank: 0, Errored: true, Msg: prepMsg},
+					{Rank: 1, Errored: true, Msg: prepMsg},
+				},
+				Preparing:      true,
+				PreparingRanks: []ranklist.Rank{1},
+			},
+			expStatus: daos.ReintPreparing,
+		},
+		"still being prepared; single rank; no rank named; json": {
+			ranks:      "3",
+			msErr:      daos.ReintPreparing,
+			json:       true,
+			expErr:     prepErr,
+			expInvokes: 1,
+			// The list is there, and empty.
+			expOut: []string{`"preparing": true`, `"preparing_ranks": []`},
+			expJSON: &control.PoolRanksResp{
+				ID: poolUUID,
+				Results: []*control.PoolRankResult{
+					{Rank: 3, Errored: true, Msg: prepMsg},
+				},
+				Preparing:      true,
+				PreparingRanks: []ranklist.Rank{},
+			},
+			expStatus: daos.ReintPreparing,
+		},
+		"failure is not taken for a preparation": {
+			ranks:      "0-1",
+			msErr:      daos.Busy,
+			expErr:     errors.Errorf("ranks [0-1] failed on pool %s", poolUUID),
+			expInvokes: 1,
+			expOut:     []string{"0-1   FAIL   " + daos.Busy.Error()},
+			expNotOut:  []string{"PREPARING", "still being prepared"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, buf := logging.NewTestLogger(t.Name())
+			defer test.ShowBufferOnFailure(t, buf)
+
+			mi := control.NewMockInvoker(log, &control.MockInvokerConfig{
+				UnaryResponseSet: []*control.UnaryResponse{
+					control.MockMSResponse(msAddr, tc.msErr, tc.msResp),
+					doneQuery,
+				},
+			})
+
+			cmd := new(poolReintegrateCmd)
+			if err := cmd.Args.Pool.UnmarshalFlag(poolUUID); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.RankList.UnmarshalFlag(tc.ranks); err != nil {
+				t.Fatal(err)
+			}
+			cmd.setInvoker(mi)
+			cmd.SetLog(log)
+			cmd.Wait = waitFlag{Set: tc.wait}
+			var out bytes.Buffer
+			if tc.json {
+				cmd.EnableJSONOutput(&out, nil)
+			}
+
+			gotErr := cmd.Execute(nil)
+			test.CmpErr(t, tc.expErr, gotErr)
+			test.AssertEqual(t, tc.expInvokes, mi.GetInvokeCount(),
+				"unexpected number of requests")
+
+			gotOut := buf.String()
+			if tc.json {
+				gotOut = out.String()
+			}
+			for _, exp := range tc.expOut {
+				if !strings.Contains(gotOut, exp) {
+					t.Fatalf("expected output to contain %q:\n%s", exp, gotOut)
+				}
+			}
+			for _, notExp := range tc.expNotOut {
+				if strings.Contains(gotOut, notExp) {
+					t.Fatalf("expected output not to contain %q:\n%s", notExp, gotOut)
+				}
+			}
+
+			if !tc.json {
+				return
+			}
+			var got struct {
+				Response *control.PoolRanksResp `json:"response"`
+				Error    *string                `json:"error"`
+				Status   int                    `json:"status"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatalf("unmarshal JSON output %q: %s", out.String(), err)
+			}
+			if diff := cmp.Diff(tc.expJSON, got.Response); diff != "" {
+				t.Fatalf("unexpected JSON response (-want, +got):\n%s\n", diff)
+			}
+			test.AssertEqual(t, int(tc.expStatus), got.Status, "unexpected JSON status")
+			test.AssertEqual(t, tc.expErr != nil, got.Error != nil, "unexpected JSON error")
 		})
 	}
 }
