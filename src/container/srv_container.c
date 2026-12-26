@@ -1448,7 +1448,7 @@ out:
 }
 
 static int
-cont_destroy_bcast(struct cont_svc *svc, const uuid_t cont_uuid)
+cont_destroy_bcast(struct cont_svc *svc, const uuid_t cont_uuid, int *rpc_rc)
 {
 	crt_rpc_t *rpc;
 	int        rc;
@@ -1458,6 +1458,7 @@ cont_destroy_bcast(struct cont_svc *svc, const uuid_t cont_uuid)
 		return rc;
 
 	rc = dss_rpc_send(rpc);
+	*rpc_rc = rc;
 	rc = cont_destroy_bcast_process_rc(svc, cont_uuid, rpc, rc);
 	crt_req_decref(rpc);
 	return rc;
@@ -7132,13 +7133,14 @@ out:
  * to the container service (then without open handle).
  */
 int
-ds_cont_destroy_orphan(struct cont_svc *svc, uuid_t uuid)
+ds_cont_destroy_orphan(struct cont_svc *svc, uuid_t uuid, int *rpc_rc)
 {
 	struct rdb_tx	tx;
 	d_iov_t		key;
 	d_iov_t		tmp;
 	int		rc;
 
+	*rpc_rc = 0;
 	rc = rdb_tx_begin(svc->cs_rsvc->s_db, svc->cs_rsvc->s_term, &tx);
 	if (rc != 0)
 		goto out;
@@ -7153,7 +7155,7 @@ ds_cont_destroy_orphan(struct cont_svc *svc, uuid_t uuid)
 		/* Forbid to destroy non-orphan container. */
 		D_GOTO(out, rc = -DER_BUSY);
 
-	rc = cont_destroy_bcast(svc, uuid);
+	rc = cont_destroy_bcast(svc, uuid, rpc_rc);
 	if (rc == 0)
 		cont_track_eph_leader_delete(svc, uuid);
 

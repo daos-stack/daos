@@ -130,12 +130,12 @@ ds_chk_mark_hdlr(crt_rpc_t *rpc)
 	struct chk_mark_out	*cmo = crt_reply_get(rpc);
 	int			 rc;
 
-	rc = chk_engine_mark_rank_dead(cmi->cmi_gen, cmi->cmi_rank, cmi->cmi_version);
+	rc = chk_engine_mark_rank(cmi->cmi_gen, cmi->cmi_rank, cmi->cmi_version, cmi->cmi_event);
 
 	cmo->cmo_status = rc;
 	rc = crt_reply_send(rpc);
 	if (rc != 0)
-		D_ERROR("Failed to reply check mark rank dead: "DF_RC"\n", DP_RC(rc));
+		D_ERROR("Failed to reply check mark rank: " DF_RC "\n", DP_RC(rc));
 }
 
 static void
@@ -230,8 +230,8 @@ ds_chk_rejoin_hdlr(crt_rpc_t *rpc)
 	int                    pool_nr = 0;
 	int                    rc;
 
-	rc = chk_leader_rejoin(cri->cri_gen, cri->cri_rank, cri->cri_iv_uuid, &cro->cro_flags,
-			       &cro->cro_ns_ver, &pool_nr, &pools, &ranks);
+	rc = chk_leader_rejoin(cri->cri_gen, cri->cri_rank, cri->cri_iv_uuid, cri->cri_ready,
+			       &cro->cro_flags, &cro->cro_ns_ver, &pool_nr, &pools, &ranks);
 
 	cro->cro_status = rc;
 	if (rc == 0) {

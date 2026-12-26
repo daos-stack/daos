@@ -135,11 +135,10 @@ typedef enum _Chk__CheckInconsistClass {
    */
   CHK__CHECK_INCONSIST_CLASS__CIC_OBJ_DATA_INCONSIST = 20,
   /*
-   * Some engine (rank) is dead (lost) during the check after related pool cleanup, then the
-   * pool map cannot be adjusted for it any more. It is reported by the check leader.
-   * Action: CIA_WAIT if the lost engine is not the PS leader that drives the pool check, the
-   * check that depends on it may be blocked until it is back or the check is stopped.
-   * Otherwise CIA_ABORT, the check for the pool is stopped automatically.
+   * An engine was lost during the check. Default: CIA_WAIT for it to rejoin.
+   * CIA_ABORT stops affected pools. CIA_DISCARD removes the rank before pool cleanup.
+   * From pool cleanup phase, losing the PS leader always aborts the pool check;
+   * otherwise CIA_DISCARD falls back to CIA_WAIT.
    */
   CHK__CHECK_INCONSIST_CLASS__CIC_ENGINE_LOST = 21,
   /*

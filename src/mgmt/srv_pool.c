@@ -71,7 +71,7 @@ pool_destroy_rpc_timeout(crt_rpc_t *td_req, uuid_t pool_uuid, uint32_t min_timeo
  * \a min_timeout seconds (0 for no minimum).
  */
 static int
-pool_destroy_ranks(uuid_t pool_uuid, d_rank_list_t *filter_ranks, uint32_t min_timeout)
+pool_destroy_ranks(uuid_t pool_uuid, d_rank_list_t *filter_ranks, uint32_t min_timeout, int *rpc_rc)
 {
 	crt_rpc_t			*td_req;
 	struct mgmt_tgt_destroy_in	*td_in;
@@ -104,6 +104,8 @@ pool_destroy_ranks(uuid_t pool_uuid, d_rank_list_t *filter_ranks, uint32_t min_t
 		DP_UUID(pool_uuid), timeout);
 
 	rc = dss_rpc_send(td_req);
+	if (rpc_rc != NULL)
+		*rpc_rc = rc;
 	if (rc == 0 && DAOS_FAIL_CHECK(DAOS_POOL_DESTROY_FAIL_CORPC))
 		rc = -DER_TIMEDOUT;
 	if (rc != 0)
@@ -123,9 +125,11 @@ fini_ranks:
 
 /** Destroy the pool on the specified ranks. */
 int
-ds_mgmt_tgt_pool_destroy_ranks(uuid_t pool_uuid, d_rank_list_t *filter_ranks)
+ds_mgmt_tgt_pool_destroy_ranks(uuid_t pool_uuid, d_rank_list_t *filter_ranks, int *rpc_rc)
 {
-	return pool_destroy_ranks(pool_uuid, filter_ranks, 0);
+	if (rpc_rc != NULL)
+		*rpc_rc = 0;
+	return pool_destroy_ranks(pool_uuid, filter_ranks, 0, rpc_rc);
 }
 
 static uint32_t
@@ -517,7 +521,7 @@ out_ranks:
 		rollback_timeout = max(dss_vos_create_timeout_by_size(scm_size),
 				       dss_vos_create_timeout_by_size(ds_rsvc_get_md_cap()));
 		rc_cleanup = pool_destroy_ranks(pool_uuid, dummy != NULL ? dummy : create_ranks,
-						rollback_timeout);
+						rollback_timeout, NULL);
 		if (rc_cleanup)
 			D_ERROR(DF_UUID": failed to clean up failed pool: "DF_RC"\n",
 				DP_UUID(pool_uuid), DP_RC(rc_cleanup));
@@ -550,7 +554,7 @@ ds_mgmt_destroy_pool(uuid_t pool_uuid, d_rank_list_t *ranks)
 		return -DER_INVAL;
 	}
 
-	rc = ds_mgmt_tgt_pool_destroy_ranks(pool_uuid, ranks);
+	rc = ds_mgmt_tgt_pool_destroy_ranks(pool_uuid, ranks, NULL);
 	if (rc != 0) {
 		D_ERROR("Destroying pool " DF_UUID " failed, " DF_RC "\n", DP_UUID(pool_uuid),
 			DP_RC(rc));
@@ -1050,7 +1054,7 @@ ds_mgmt_pool_self_heal_eval(uuid_t pool_uuid, d_rank_list_t *svc_ranks, uint64_t
  * Destroy the specified pool shard on the specified storage rank
  */
 int
-ds_mgmt_tgt_pool_shard_destroy(uuid_t pool_uuid, int shard_idx, d_rank_t rank)
+ds_mgmt_tgt_pool_shard_destroy(uuid_t pool_uuid, int shard_idx, d_rank_t rank, int *rpc_rc)
 {
 	crt_rpc_t				*req = NULL;
 	struct mgmt_tgt_shard_destroy_in	*tsdi;
@@ -1060,6 +1064,7 @@ ds_mgmt_tgt_pool_shard_destroy(uuid_t pool_uuid, int shard_idx, d_rank_t rank)
 	int					 rc;
 	uint8_t                                  mgmt_ver;
 
+	*rpc_rc = 0;
 	rc = ds_mgmt_rpc_protocol(&mgmt_ver);
 	if (rc)
 		goto out;
@@ -1081,6 +1086,7 @@ ds_mgmt_tgt_pool_shard_destroy(uuid_t pool_uuid, int shard_idx, d_rank_t rank)
 	tsdi->tsdi_shard_idx = shard_idx;
 
 	rc = dss_rpc_send(req);
+	*rpc_rc = rc;
 	if (rc != 0)
 		goto out;
 

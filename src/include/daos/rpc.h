@@ -78,7 +78,7 @@ enum daos_module_id {
 #define DAOS_SEC_VERSION      1
 #define DAOS_DTX_VERSION      5
 #define DAOS_PIPELINE_VERSION 1
-#define DAOS_CHK_VERSION      1
+#define DAOS_CHK_VERSION      2
 
 #define DAOS_MAX_PROTOCOLS    2
 struct daos_protocol_table {

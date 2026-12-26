@@ -103,7 +103,9 @@ func GetActionMsg(class chkpb.CheckInconsistClass, action chkpb.CheckInconsistAc
 		case chkpb.CheckInconsistAction_CIA_WAIT:
 			return "Wait for the lost engine to be back, or stop the check explicitly"
 		case chkpb.CheckInconsistAction_CIA_ABORT:
-			return "The check is stopped for the lost PS leader, restart it later"
+			return "The pool check stopped because an engine was lost; restart it later"
+		case chkpb.CheckInconsistAction_CIA_DISCARD:
+			return "Exclude the lost engine from this pool check before pool cleanup"
 		case chkpb.CheckInconsistAction_CIA_IGNORE:
 			return "The lost engine is back, or does not affect the check"
 		}

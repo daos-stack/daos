@@ -58,6 +58,10 @@ the map version; the new map is distributed with IV (`ds_pool_iv_map_update()`) 
 refresh (`ds_pool_child_map_refresh_async()`). Rebuild is scheduled from the pool service
 (`ds_rebuild_schedule()`).
 
+On checker rank rejoin, `src/chk/chk_engine.c::chk_engine_resend_map` redistributes the
+existing map from the pool service leader. `src/pool/srv_iv.c::pool_iv_pre_sync` restores
+the returning shard's pool group before subsequent IV operations.
+
 ## Threading
 
 - Pool service (leader and replicas), rdb and IV handlers run on the system xstream (xs 0).

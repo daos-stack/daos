@@ -268,6 +268,22 @@ struct chk_pm_orphan_args {
 	uint32_t             cpoa_status;
 };
 
+static int
+chk_engine_destroy_shard(struct chk_pool_rec *cpr, d_rank_t rank, int index)
+{
+	d_rank_list_t ranks = {.rl_nr = 1, .rl_ranks = &rank};
+	int           rpc_rc;
+	int           rc;
+
+	do {
+		if (index < 0)
+			rc = ds_mgmt_tgt_pool_destroy_ranks(cpr->cpr_uuid, &ranks, &rpc_rc);
+		else
+			rc = ds_mgmt_tgt_pool_shard_destroy(cpr->cpr_uuid, index, rank, &rpc_rc);
+	} while (chk_wait_lost(cpr, &ranks, NULL, rpc_rc));
+	return rc;
+}
+
 static void
 chk_engine_pm_orphan_ult(void *args)
 {
@@ -277,7 +293,6 @@ chk_engine_pm_orphan_ult(void *args)
 	struct chk_instance       *ins   = cpr->cpr_ins;
 	struct chk_property       *prop  = &ins->ci_prop;
 	struct chk_bookmark       *cbk   = &cpr->cpr_bk;
-	d_rank_list_t              ranks = {0};
 	struct chk_report_unit     cru   = {0};
 	char                      *strs[2];
 	d_iov_t                    iovs[2];
@@ -325,14 +340,7 @@ chk_engine_pm_orphan_ult(void *args)
 		if (prop->cp_flags & CHK__CHECK_FLAG__CF_DRYRUN) {
 			cbk->cb_statistics.cs_repaired++;
 		} else {
-			if (index < 0) {
-				ranks.rl_ranks = &rank;
-				ranks.rl_nr = 1;
-				result = ds_mgmt_tgt_pool_destroy_ranks(cpr->cpr_uuid, &ranks);
-			} else {
-				result = ds_mgmt_tgt_pool_shard_destroy(cpr->cpr_uuid, index, rank);
-			}
-
+			result = chk_engine_destroy_shard(cpr, rank, index);
 			if (result != 0)
 				cbk->cb_statistics.cs_failed++;
 			else
@@ -446,14 +454,7 @@ report:
 		if (prop->cp_flags & CHK__CHECK_FLAG__CF_DRYRUN) {
 			cbk->cb_statistics.cs_repaired++;
 		} else {
-			if (index < 0) {
-				ranks.rl_ranks = &rank;
-				ranks.rl_nr = 1;
-				result = ds_mgmt_tgt_pool_destroy_ranks(cpr->cpr_uuid, &ranks);
-			} else {
-				result = ds_mgmt_tgt_pool_shard_destroy(cpr->cpr_uuid, index, rank);
-			}
-
+			result = chk_engine_destroy_shard(cpr, rank, index);
 			if (result != 0)
 				cbk->cb_statistics.cs_failed++;
 			else
@@ -1198,6 +1199,14 @@ out:
 	return rc;
 }
 
+/* The rank does not take part in the check, or it is dead (not lost) during the check. */
+static inline bool
+chk_engine_rank_is_dead(struct chk_instance *ins, d_rank_t rank)
+{
+	return ins->ci_ranks != NULL && !chk_rank_in_list(ins->ci_ranks, rank) &&
+	       !chk_rank_is_lost(ins, rank);
+}
+
 static int
 chk_engine_find_dangling_pm(struct chk_pool_rec *cpr, struct pool_map *map)
 {
@@ -1306,6 +1315,42 @@ out:
 	return rc;
 }
 
+/*
+ * Some rank may be dead during handling the pool map (the PS leader may be blocked for the
+ * interaction with the admin). If the pool shard on such rank has been verified as part of
+ * the pool membership, then related pool map entries become dangling ones. Reset them, then
+ * they will be handled via chk_engine_find_dangling_pm().
+ *
+ * Return the count of such ranks.
+ */
+static int
+chk_engine_pm_dead_ranks(struct chk_pool_rec *cpr, struct pool_map *map)
+{
+	struct pool_domain    *doms = NULL;
+	struct pool_component *comp;
+	int                    rank_nr;
+	int                    cnt = 0;
+	int                    i;
+
+	rank_nr = pool_map_find_ranks(map, PO_COMP_ID_ALL, &doms);
+
+	for (i = 0; i < rank_nr; i++) {
+		comp = &doms[i].do_comp;
+		if (comp->co_status == PO_COMP_ST_DOWN || comp->co_status == PO_COMP_ST_DOWNOUT ||
+		    !chk_engine_rank_is_dead(cpr->cpr_ins, comp->co_rank))
+			continue;
+
+		D_WARN(DF_ENGINE " rank %u is dead during pool cleanup for " DF_UUIDF
+				 ", handle its pool map entries as dangling ones\n",
+		       DP_ENGINE(cpr->cpr_ins), comp->co_rank, DP_UUID(cpr->cpr_uuid));
+
+		comp->co_flags &= ~PO_COMPF_CHK_DONE;
+		cnt++;
+	}
+
+	return cnt;
+}
+
 static int
 chk_engine_bad_pool_label(struct chk_pool_rec *cpr, struct ds_pool_svc *svc)
 {
@@ -1374,12 +1419,12 @@ report:
 struct chk_cont_cleanup_args {
 	struct chk_pool_rec *ccca_pool;
 	struct chk_cont_rec *ccca_cont;
-	struct cont_svc     *ccca_svc;
+	struct ds_pool_svc  *ccca_svc;
 };
 
 static int
 chk_engine_cont_cleanup_one(struct chk_pool_rec *cpr, struct chk_cont_rec *ccr,
-			    struct cont_svc *svc, void (*func)(void *))
+			    struct ds_pool_svc *svc, void (*func)(void *))
 {
 	struct chk_engine_ult        *ult;
 	struct chk_cont_cleanup_args *args;
@@ -1467,6 +1512,20 @@ chk_engine_cont_list_remote_cb(struct chk_co_rpc_cb_args *cb_args)
 						    cb_args->cb_nr);
 }
 
+static int
+chk_engine_destroy_orphan(struct chk_cont_cleanup_args *args)
+{
+	struct ds_pool *pool = ds_pool_svc2pool(args->ccca_svc);
+	int             rpc_rc;
+	int             rc;
+
+	do {
+		rc = ds_cont_destroy_orphan(ds_pool_ps2cs(args->ccca_svc),
+					    args->ccca_cont->ccr_uuid, &rpc_rc);
+	} while (chk_wait_lost(args->ccca_pool, NULL, pool, rpc_rc));
+	return rc;
+}
+
 static void
 chk_engine_cont_orphan_ult(void *args)
 {
@@ -1474,7 +1533,6 @@ chk_engine_cont_orphan_ult(void *args)
 	struct chk_cont_cleanup_args *ccca = args;
 	struct chk_pool_rec          *cpr  = ccca->ccca_pool;
 	struct chk_cont_rec          *ccr  = ccca->ccca_cont;
-	struct cont_svc              *svc  = ccca->ccca_svc;
 	struct chk_instance          *ins  = cpr->cpr_ins;
 	struct chk_property          *prop = &ins->ci_prop;
 	struct chk_bookmark          *cbk  = &cpr->cpr_bk;
@@ -1516,7 +1574,7 @@ chk_engine_cont_orphan_ult(void *args)
 		if (prop->cp_flags & CHK__CHECK_FLAG__CF_DRYRUN) {
 			cbk->cb_statistics.cs_repaired++;
 		} else {
-			result = ds_cont_destroy_orphan(svc, ccr->ccr_uuid);
+			result = chk_engine_destroy_orphan(ccca);
 			if (result != 0)
 				cbk->cb_statistics.cs_failed++;
 			else
@@ -1620,7 +1678,7 @@ report:
 		if (prop->cp_flags & CHK__CHECK_FLAG__CF_DRYRUN) {
 			cbk->cb_statistics.cs_repaired++;
 		} else {
-			result = ds_cont_destroy_orphan(svc, ccr->ccr_uuid);
+			result = chk_engine_destroy_orphan(ccca);
 			if (result != 0)
 				cbk->cb_statistics.cs_failed++;
 			else
@@ -1746,7 +1804,7 @@ chk_engine_cont_set_label_ult(void *args)
 	struct chk_cont_cleanup_args *ccca     = args;
 	struct chk_pool_rec          *cpr      = ccca->ccca_pool;
 	struct chk_cont_rec          *ccr      = ccca->ccca_cont;
-	struct cont_svc              *svc      = ccca->ccca_svc;
+	struct cont_svc              *svc      = ds_pool_ps2cs(ccca->ccca_svc);
 	struct chk_instance          *ins      = cpr->cpr_ins;
 	struct chk_property          *prop     = &ins->ci_prop;
 	struct chk_bookmark          *cbk      = &cpr->cpr_bk;
@@ -2121,7 +2179,7 @@ chk_engine_cont_cleanup(struct chk_pool_rec *cpr, struct ds_pool_svc *ds_svc,
 			continue;
 		}
 
-		rc = chk_engine_cont_cleanup_one(cpr, ccr, svc, chk_engine_cont_orphan_ult);
+		rc = chk_engine_cont_cleanup_one(cpr, ccr, ds_svc, chk_engine_cont_orphan_ult);
 		if (rc != 0)
 			goto out;
 	}
@@ -2138,7 +2196,7 @@ chk_engine_cont_cleanup(struct chk_pool_rec *cpr, struct ds_pool_svc *ds_svc,
 			continue;
 
 		if (!ccr->ccr_label_checked) {
-			rc = chk_engine_cont_cleanup_one(cpr, ccr, svc,
+			rc = chk_engine_cont_cleanup_one(cpr, ccr, ds_svc,
 							 chk_engine_cont_set_label_ult);
 			if (rc != 0)
 				goto out;
@@ -2250,7 +2308,8 @@ chk_engine_prep_ranks(struct chk_pool_rec *cpr, struct pool_map *map)
 	crb.crb_list  = &cpr->cpr_rank_list;
 
 	for (i = 0, cnt = 0; i < ranks.rl_nr; i++) {
-		if (ins->ci_ranks != NULL && !d_rank_in_rank_list(ins->ci_ranks, ranks.rl_ranks[i]))
+		/* The lost rank is still part of the check, it is expected to be back. */
+		if (chk_engine_rank_is_dead(ins, ranks.rl_ranks[i]))
 			continue;
 
 		crb.crb_rank = ranks.rl_ranks[i];
@@ -2307,6 +2366,15 @@ chk_engine_pool_ult(void *args)
 	if (cbk->cb_phase > CHK__CHECK_SCAN_PHASE__CSP_POOL_CLEANUP)
 		goto cont;
 
+	if (cbk->cb_phase < CHK__CHECK_SCAN_PHASE__CSP_POOL_CLEANUP) {
+		cbk->cb_phase = CHK__CHECK_SCAN_PHASE__CSP_POOL_CLEANUP;
+		chk_engine_pool_notify(cpr);
+		cbk->cb_time.ct_left_time = CHK__CHECK_SCAN_PHASE__CSP_DONE - cbk->cb_phase;
+		rc                        = chk_bk_update_pool(cbk, uuid_str);
+		if (rc != 0 || cpr->cpr_stop)
+			goto out;
+	}
+
 	if (cpr->cpr_delay_label) {
 		rc = chk_engine_bad_pool_label(cpr, svc);
 		if (rc != 0 || cpr->cpr_stop)
@@ -2319,35 +2387,37 @@ chk_engine_pool_ult(void *args)
 		}
 	}
 
-	if (cbk->cb_phase < CHK__CHECK_SCAN_PHASE__CSP_POOL_CLEANUP) {
-		cbk->cb_phase = CHK__CHECK_SCAN_PHASE__CSP_POOL_CLEANUP;
-		chk_engine_pool_notify(cpr);
-		/* QUEST: How to estimate the left time? */
-		cbk->cb_time.ct_left_time = CHK__CHECK_SCAN_PHASE__CSP_DONE - cbk->cb_phase;
-		rc = chk_bk_update_pool(cbk, uuid_str);
-		if (rc != 0 || cpr->cpr_stop)
-			goto out;
-	}
-
 	rc = ds_pool_svc_load_map(svc, &map);
 	if (rc != 0 || cpr->cpr_stop)
 		goto out;
 
 	for (i = 0; i < cpr->cpr_shard_nr && !cpr->cpr_stop; i++) {
+		/*
+		 * The rank may be dead after the check leader collected its pool shard. Ignore
+		 * such shard, then related pool map entries will be handled as dangling ones.
+		 */
+		if (chk_engine_rank_is_dead(ins, cpr->cpr_mbs[i].cpm_rank))
+			continue;
+
 		rc = chk_engine_pool_mbs_one(cpr, map, &cpr->cpr_mbs[i]);
 		if (rc != 0 || cpr->cpr_skip || cpr->cpr_stop)
 			goto out;
 	}
 
-	/* Lookup for dangling entry in the pool map. */
-	rc = chk_engine_find_dangling_pm(cpr, map);
-	if (rc != 0 || cpr->cpr_skip || cpr->cpr_stop)
-		goto out;
+	do {
+		/* Lookup for dangling entry in the pool map. */
+		rc = chk_engine_find_dangling_pm(cpr, map);
+		if (rc != 0 || cpr->cpr_skip || cpr->cpr_stop)
+			goto out;
 
-	/* Wait for the ULTs that handle orphan, dangling and unknown pool map components. */
-	rc = chk_engine_wait_ults(cpr);
-	if (rc != 0)
-		goto nowait;
+		/*
+		 * Wait for the ULTs that handle orphan, dangling and unknown pool map components.
+		 * Some rank may be dead during that, then need to handle its pool map entries.
+		 */
+		rc = chk_engine_wait_ults(cpr);
+		if (rc != 0)
+			goto nowait;
+	} while (!cpr->cpr_skip && !cpr->cpr_stop && chk_engine_pm_dead_ranks(cpr, map) > 0);
 
 	if (cpr->cpr_map_refreshed) {
 		/*
@@ -2398,13 +2468,16 @@ cont:
 			goto out;
 	}
 
+	if (cpr->cpr_stop || !ins->ci_sched_running || ins->ci_sched_exiting)
+		goto out;
 	rc = chk_engine_cont_list_init(cpr->cpr_uuid, &aggregator);
 	if (rc != 0)
 		goto out;
 
 	/* Collect containers from pool shards. */
-	rc = chk_cont_list_remote(ds_pool_svc2pool(svc), cbk->cb_gen,
+	rc = chk_cont_list_remote(cpr, ds_pool_svc2pool(svc), cbk->cb_gen,
 				  chk_engine_cont_list_remote_cb, &aggregator);
+
 	if (rc != 0 || cpr->cpr_stop)
 		goto out;
 
@@ -2886,6 +2959,8 @@ chk_engine_start(uint64_t gen, uint32_t rank_nr, d_rank_t *ranks, uint32_t polic
 		ABT_thread_free(&ins->ci_sched);
 
 	chk_iv_ns_destroy(ins);
+	/* The lost ranks are per check instance. */
+	chk_lost_ranks_fini(ins);
 
 	uma.uma_id = UMEM_CLASS_VMEM;
 
@@ -3235,21 +3310,160 @@ log:
 	return rc;
 }
 
-int
-chk_engine_mark_rank_dead(uint64_t gen, d_rank_t rank, uint32_t version)
+/* The dead rank will not take part in the DTX resync and data verification for the pools. */
+static int
+chk_engine_pools_del_rank(struct chk_instance *ins, d_rank_t rank)
 {
-	struct chk_instance *ins  = chk_engine;
-	struct chk_property *prop = &ins->ci_prop;
-	struct chk_bookmark *cbk  = &ins->ci_bk;
-	int                  rc   = 0;
+	struct chk_pool_rec *cpr;
+	struct chk_rank_rec *crr;
+	int                  rc = 0;
+	int                  rc1;
+
+	d_list_for_each_entry(cpr, &ins->ci_pool_list, cpr_link) {
+		rc1 = chk_rank_del(cpr->cpr_rank_hdl, rank, &crr);
+		if (rc1 != 0) {
+			D_ERROR(DF_ENGINE
+				" on rank %u failed to remove dead rank %u for pool " DF_UUID
+				": " DF_RC "\n",
+				DP_ENGINE(ins), dss_self_rank(), rank, DP_UUID(cpr->cpr_uuid),
+				DP_RC(rc1));
+			if (rc == 0)
+				rc = rc1;
+			/* Go ahead to handle the other pools. */
+			continue;
+		}
+
+		if (crr == NULL)
+			continue;
+
+		D_ASSERT(cpr->cpr_act_rank_cnt > 0);
+		cpr->cpr_act_rank_cnt--;
+
+		if (crr->crr_dtx_resync_done) {
+			D_ASSERT(cpr->cpr_dtx_resync_cnt > 0);
+			cpr->cpr_dtx_resync_cnt--;
+		}
+		if (crr->crr_dtx_cleanup_done) {
+			D_ASSERT(cpr->cpr_dtx_cleanup_cnt > 0);
+			cpr->cpr_dtx_cleanup_cnt--;
+		}
+		if (crr->crr_data_verify_done) {
+			D_ASSERT(cpr->cpr_data_verify_cnt > 0);
+			cpr->cpr_data_verify_cnt--;
+		}
+
+		D_FREE(crr);
+	}
+
+	return rc;
+}
+
+static int
+chk_engine_resend_map(struct chk_pool_rec *cpr, d_rank_t rank)
+{
+	struct chk_lost_rank *clr;
+	struct ds_pool_svc   *svc;
+	struct ds_pool       *pool;
+	struct pool_domain   *dom;
+	struct pool_buf      *buf     = NULL;
+	uint32_t              version = 0;
+	uint32_t              i;
+	int                   rc;
+
+	/* Only the PS leader driving this check has the shard membership. */
+	if (cpr->cpr_mbs == NULL || cpr->cpr_stop || cpr->cpr_skip || cpr->cpr_done)
+		return 0;
+	for (i = 0; i < cpr->cpr_shard_nr; i++)
+		if (cpr->cpr_mbs[i].cpm_rank == rank)
+			break;
+	if (i == cpr->cpr_shard_nr)
+		return 0;
+
+	rc = ds_pool_svc_lookup_leader(cpr->cpr_uuid, &svc, NULL);
+	if (rc != 0)
+		return rc;
+
+	pool = ds_pool_svc2pool(svc);
+	ABT_rwlock_rdlock(pool->sp_lock);
+	if (pool->sp_map == NULL)
+		D_GOTO(unlock, rc = -DER_UNINIT);
+
+	dom = pool_map_find_dom_by_rank(pool->sp_map, rank);
+	if (dom == NULL || !(dom->do_comp.co_status & DC_POOL_GROUP_MAP_STATES))
+		goto unlock;
+
+	/* Map IV is collective. The last missing group member to return will resend it. */
+	d_list_for_each_entry(clr, &cpr->cpr_ins->ci_lost_ranks, clr_link) {
+		if (clr->clr_rank == rank)
+			continue;
+		dom = pool_map_find_dom_by_rank(pool->sp_map, clr->clr_rank);
+		if (dom != NULL && (dom->do_comp.co_status & DC_POOL_GROUP_MAP_STATES))
+			goto unlock;
+	}
+
+	version = pool_map_get_version(pool->sp_map);
+	rc      = pool_buf_extract(pool->sp_map, &buf);
+unlock:
+	ABT_rwlock_unlock(pool->sp_lock);
+	if (rc == 0 && buf != NULL) {
+		/* Map IV installs the rejoining shard's group before CaRT forwards the sync. */
+		rc = ds_pool_iv_map_update(pool, buf, version);
+		pool_buf_free(buf);
+	}
+	ds_pool_svc_put_leader(svc);
+	return rc;
+}
+
+static int
+chk_engine_resend_maps(struct chk_instance *ins, d_rank_t rank)
+{
+	struct chk_pool_rec *cpr;
+	struct chk_pool_rec *tmp;
+	int                  rc = 0;
+
+	/* The IV update can yield while other pools finish. */
+	d_list_for_each_entry(cpr, &ins->ci_pool_list, cpr_link)
+		chk_pool_get(cpr);
+
+	d_list_for_each_entry_safe(cpr, tmp, &ins->ci_pool_list, cpr_link) {
+		if (rc == 0) {
+			rc = chk_engine_resend_map(cpr, rank);
+			if (rc != 0)
+				DL_ERROR(rc, "Failed to resend pool " DF_UUIDF " map for rank %u",
+					 DP_UUID(cpr->cpr_uuid), rank);
+		}
+		chk_pool_put(cpr);
+	}
+
+	return rc;
+}
+
+int
+chk_engine_mark_rank(uint64_t gen, d_rank_t rank, uint32_t version, uint32_t event)
+{
+	struct chk_instance  *ins  = chk_engine;
+	struct chk_property  *prop = &ins->ci_prop;
+	struct chk_bookmark  *cbk  = &ins->ci_bk;
+	struct chk_lost_rank *clr;
+	int                   rc = 0;
+	int                   rc1;
+	bool                  on_leader;
 
 	CHK_IS_READY(ins);
 
 	if (cbk->cb_gen != gen)
 		D_GOTO(out, rc = -DER_NOTAPPLICABLE);
 
-	/* For check engine on the leader, reload rank list that has been refreshed by leader. */
-	if (chk_is_on_leader(cbk->cb_gen, prop->cp_leader, true)) {
+	if (event != CRE_DEAD && event != CRE_LOST && event != CRE_BACK)
+		D_GOTO(out, rc = -DER_INVAL);
+
+	on_leader = chk_is_on_leader(cbk->cb_gen, prop->cp_leader, true);
+
+	/*
+	 * For check engine on the leader, the check property is shared with the check leader, and
+	 * has been refreshed by the latter for the dead rank, reload it.
+	 */
+	if (on_leader && event == CRE_DEAD) {
 		d_rank_list_free(ins->ci_ranks);
 		ins->ci_ranks = NULL;
 	}
@@ -3259,91 +3473,84 @@ chk_engine_mark_rank_dead(uint64_t gen, d_rank_t rank, uint32_t version)
 		if (rc != 0)
 			goto out;
 
-		/* For check engine on the leader, it's done. */
-		if (chk_is_on_leader(cbk->cb_gen, prop->cp_leader, true)) {
-			ins->ci_ns_ver = version;
-			goto out;
-		}
+		if (unlikely(ins->ci_ranks == NULL))
+			D_GOTO(out, rc = -DER_NOTAPPLICABLE);
+
+		/* The lost ranks are in the stored ranks, but not available. */
+		d_list_for_each_entry(clr, &ins->ci_lost_ranks, clr_link)
+			chk_remove_rank_from_list(ins->ci_ranks, clr->clr_rank);
 	}
 
-	if (unlikely(ins->ci_ranks == NULL))
-		D_GOTO(out, rc = -DER_NOTAPPLICABLE);
+	switch (event) {
+	case CRE_DEAD:
+		/* For check engine on the leader, it's done. */
+		if (on_leader)
+			break;
 
-	if (!chk_remove_rank_from_list(ins->ci_ranks, rank))
-		D_GOTO(out, rc = -DER_NOTAPPLICABLE);
+		if (!chk_remove_rank_from_list(ins->ci_ranks, rank))
+			D_GOTO(out, rc = -DER_NOTAPPLICABLE);
 
-	prop->cp_rank_nr--;
-	rc = chk_prop_update(prop, ins->ci_ranks);
-	if (rc != 0)
-		ins->ci_skip_oog = 1;
-	else
-		rc = chk_iv_ns_update(ins, version);
+		rc = chk_prop_update_ranks(ins);
+		if (rc != 0)
+			ins->ci_skip_oog = 1;
+		break;
+	case CRE_LOST:
+		/*
+		 * Keep the rank in persistent membership and record its absence in DRAM.
+		 * If some check depends on it, then such check will be blocked until the rank is
+		 * back or the check is stopped. See chk_wait_lost().
+		 */
+		if (chk_rank_is_lost(ins, rank))
+			break;
+		if (!chk_rank_in_list(ins->ci_ranks, rank))
+			D_GOTO(out, rc = -DER_NOTAPPLICABLE);
 
-	/*
-	 * NOTE: If the rank dead before DAOS check start, then subsequent check start will
-	 *	 get failure, and then the control plane needs to decide whether or not to
-	 *	 exclude the dead rank from the system and re-run DAOS check.
-	 *
-	 *	 If the rank dead at (or before) CHK__CHECK_SCAN_PHASE__CSP_CONT_LIST, then
-	 *	 related PS leader(s) will know that when list the containers, and then mark
-	 *	 related pool(s) as 'failed'.
-	 *
-	 *	 If the rank dead after CHK__CHECK_SCAN_PHASE__CSP_CONT_LIST, then if such
-	 *	 rank is not involved in subsequent DAOS check, then no affect for current
-	 *	 check instance; otherwise, related pool(s) will be marked as 'failed' when
-	 *	 try ro access something on the dead rank.
-	 *
-	 *	 So here, it is not necessary to find out the affected pools and fail them
-	 *	 immediately when the death event is reported, instead, it will be handled
-	 *	 sometime later as the DAOS check going.
-	 */
+		rc = chk_lost_rank_add(ins, rank, NULL);
+		if (rc != 0)
+			goto out;
+
+		chk_remove_rank_from_list(ins->ci_ranks, rank);
+		break;
+	case CRE_BACK:
+		/* Restore pool groups before chk_wait_lost() can resume blocked RPCs. */
+		rc = chk_engine_resend_maps(ins, rank);
+		if (rc != 0)
+			goto out;
+
+		clr = chk_lost_rank_find(ins, rank);
+		rc  = chk_ranks_add(ins->ci_ranks, rank);
+		if (rc != 0)
+			goto out;
+
+		if (clr != NULL) {
+			d_list_del(&clr->clr_link);
+			D_FREE(clr);
+		}
+		break;
+	}
+
+	if (rc == 0) {
+		/* For check engine on the leader, the IV namespace is maintained by the leader. */
+		if (on_leader)
+			ins->ci_ns_ver = version;
+		else
+			rc = chk_iv_ns_update(ins, version);
+	}
+
+	/* Only a discarded rank is absent from the pool membership. */
+	if (event == CRE_DEAD) {
+		rc1 = chk_engine_pools_del_rank(ins, rank);
+		if (rc == 0)
+			rc = rc1;
+	}
 
 out:
-	if (rc != -DER_NOTAPPLICABLE) {
-		struct chk_pool_rec *cpr;
-		struct chk_rank_rec *crr;
-		int                  rc1;
-
-		d_list_for_each_entry(cpr, &ins->ci_pool_list, cpr_link) {
-			rc1 = chk_rank_del(cpr->cpr_rank_hdl, rank, &crr);
-			if (rc1 != 0) {
-				D_ERROR(DF_ENGINE " on rank %u failed to remove dead rank %u for "
-						  "pool " DF_UUID ": " DF_RC "\n",
-					DP_ENGINE(ins), dss_self_rank(), rank,
-					DP_UUID(cpr->cpr_uuid), DP_RC(rc1));
-				if (rc == 0)
-					rc = rc1;
-				/* Go ahead to handle the other pools. */
-				continue;
-			}
-
-			if (crr == NULL)
-				continue;
-
-			D_ASSERT(cpr->cpr_act_rank_cnt > 0);
-			cpr->cpr_act_rank_cnt--;
-
-			if (crr->crr_dtx_resync_done) {
-				D_ASSERT(cpr->cpr_dtx_resync_cnt > 0);
-				cpr->cpr_dtx_resync_cnt--;
-			}
-			if (crr->crr_dtx_cleanup_done) {
-				D_ASSERT(cpr->cpr_dtx_cleanup_cnt > 0);
-				cpr->cpr_dtx_cleanup_cnt--;
-			}
-			if (crr->crr_data_verify_done) {
-				D_ASSERT(cpr->cpr_data_verify_cnt > 0);
-				cpr->cpr_data_verify_cnt--;
-			}
-
-			D_FREE(crr);
-		}
-
+	if (rc != -DER_NOTAPPLICABLE)
 		D_CDEBUG(rc != 0, DLOG_ERR, DLOG_INFO,
-			 DF_ENGINE" on rank %u mark rank %u as dead with gen "
-			 DF_X64", version %u: "DF_RC"\n",
-			 DP_ENGINE(ins), dss_self_rank(), rank, gen, version, DP_RC(rc));
-	}
+			 DF_ENGINE " on rank %u mark rank %u as %s with gen " DF_X64
+				   ", version %u: " DF_RC "\n",
+			 DP_ENGINE(ins), dss_self_rank(), rank, chk_rank_event2str(event), gen,
+			 version, DP_RC(rc));
 
 	return rc;
 }
@@ -3837,6 +4044,49 @@ out:
 	return (rc == 0 || rc == -DER_NOTAPPLICABLE) ? 0 : rc;
 }
 
+/*
+ * The pool shards that were started (for check) before the engine exit need to be restarted when
+ * the engine rejoins the check instance. Otherwise, the PS leader that is in (or blocked at) some
+ * phase after the pool start cannot get the expected things from the pool shard on this engine.
+ */
+static int
+chk_engine_rejoin_pools(struct chk_instance *ins)
+{
+	struct chk_pool_rec *cpr;
+	struct chk_pool_rec *tmp;
+	int                  result = 0;
+	int                  rc;
+
+	/*
+	 * Hold reference on each to guarantee that the next 'tmp' will
+	 * not be unlinked from the list during starting current cpr.
+	 */
+	d_list_for_each_entry(cpr, &ins->ci_pool_list, cpr_link)
+		chk_pool_get(cpr);
+
+	d_list_for_each_entry_safe(cpr, tmp, &ins->ci_pool_list, cpr_link) {
+		if (!cpr->cpr_started && !cpr->cpr_stop &&
+		    cpr->cpr_bk.cb_phase >= CHK__CHECK_SCAN_PHASE__CSP_POOL_LIST &&
+		    cpr->cpr_bk.cb_phase < CHK__CHECK_SCAN_PHASE__CSP_DONE) {
+			rc = ds_pool_start(cpr->cpr_uuid, false, cpr->cpr_immutable);
+			if (rc == 0 && !cpr->cpr_stop)
+				cpr->cpr_started = 1;
+
+			if (rc != 0 && result == 0)
+				result = rc;
+			DL_CDEBUG(rc != 0, DLOG_WARN, DLOG_INFO, rc,
+				  DF_ENGINE " on rank %u restart pool " DF_UUIDF " at phase %u "
+					    "for rejoin",
+				  DP_ENGINE(ins), dss_self_rank(), DP_UUID(cpr->cpr_uuid),
+				  cpr->cpr_bk.cb_phase);
+		}
+
+		chk_pool_put(cpr);
+	}
+
+	return result;
+}
+
 void
 chk_engine_rejoin(void *args)
 {
@@ -3882,6 +4132,7 @@ chk_engine_rejoin(void *args)
 	ins->ci_starting = 1;
 	ins->ci_started = 0;
 	ins->ci_start_flags = 0;
+	chk_lost_ranks_fini(ins);
 
 	need_join = true;
 	uma.uma_id = UMEM_CLASS_VMEM;
@@ -3898,7 +4149,7 @@ chk_engine_rejoin(void *args)
 
 again:
 	/* Ask leader whether this engine can rejoin or not. */
-	rc = chk_rejoin_remote(prop->cp_leader, cbk->cb_gen, myrank, cbk->cb_iv_uuid, &flags,
+	rc = chk_rejoin_remote(prop->cp_leader, cbk->cb_gen, myrank, cbk->cb_iv_uuid, false, &flags,
 			       &ins->ci_ns_ver, &pool_nr, &pools, &ranks);
 	if (rc != 0) {
 		if ((rc == -DER_OOG || rc == -DER_GRPVER) && !ins->ci_pause) {
@@ -3917,6 +4168,12 @@ again:
 		D_GOTO(out_tree, rc = 1);
 	}
 
+	if (flags & CRF_WAIT_READY) {
+		rc = chk_ranks_add(ranks, myrank);
+		if (rc != 0)
+			goto out_tree;
+	}
+
 	d_rank_list_free(ins->ci_ranks);
 	ins->ci_ranks = ranks;
 	ranks         = NULL;
@@ -3932,6 +4189,30 @@ again:
 	rc = chk_engine_start_post(ins);
 	if (rc != 0)
 		goto out_stop;
+
+	rc = chk_engine_rejoin_pools(ins);
+	if (rc != 0)
+		goto out_stop;
+
+	if (flags & CRF_WAIT_READY) {
+		uint32_t version;
+
+		rc = chk_rejoin_remote(prop->cp_leader, cbk->cb_gen, myrank, cbk->cb_iv_uuid, true,
+				       NULL, &version, NULL, NULL, &ranks);
+		if (rc != 0)
+			goto out_stop;
+		flags &= ~CRF_WAIT_READY;
+
+		/* Other ranks may have joined or left while we reopened the pools. */
+		if (version > ins->ci_ns_ver) {
+			d_rank_list_free(ins->ci_ranks);
+			ins->ci_ranks = ranks;
+			ranks         = NULL;
+			rc            = chk_iv_ns_update(ins, version);
+			if (rc != 0)
+				goto out_stop;
+		}
+	}
 
 	ins->ci_sched_running = 1;
 
@@ -3958,6 +4239,11 @@ out_stop:
 			       DP_ENGINE(ins), DP_RC(rc1));
 	}
 out_notify:
+	/* Until acknowledged, the leader's IV group does not include this engine. */
+	if (flags & CRF_WAIT_READY) {
+		chk_iv_ns_destroy(ins);
+		goto out_tree;
+	}
 	iv.ci_gen = cbk->cb_gen;
 	iv.ci_phase = cbk->cb_phase;
 	iv.ci_ins_status = CHK__CHECK_INST_STATUS__CIS_FAILED;

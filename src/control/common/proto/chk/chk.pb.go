@@ -100,11 +100,10 @@ const (
 	// Default action: CIA_TRUST_LATEST. Try to keep the latest data. If all have the same epoch,
 	// then ask the admin (CIA_INTERACT) to decide which one will be trusted.
 	CheckInconsistClass_CIC_OBJ_DATA_INCONSIST CheckInconsistClass = 20
-	// Some engine (rank) is dead (lost) during the check after related pool cleanup, then the
-	// pool map cannot be adjusted for it any more. It is reported by the check leader.
-	// Action: CIA_WAIT if the lost engine is not the PS leader that drives the pool check, the
-	// check that depends on it may be blocked until it is back or the check is stopped.
-	// Otherwise CIA_ABORT, the check for the pool is stopped automatically.
+	// An engine was lost during the check. Default: CIA_WAIT for it to rejoin.
+	// CIA_ABORT stops affected pools. CIA_DISCARD removes the rank before pool cleanup.
+	// From pool cleanup phase, losing the PS leader always aborts the pool check;
+	// otherwise CIA_DISCARD falls back to CIA_WAIT.
 	CheckInconsistClass_CIC_ENGINE_LOST CheckInconsistClass = 21
 	// Unknown inconsistency.
 	// Default action: CIA_IGNORE.
