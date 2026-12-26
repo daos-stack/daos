@@ -201,6 +201,11 @@ func (r *poolRequest) canRetry(reqErr error, try uint) bool {
 	}
 
 	// Otherwise, apply a default retry test to all pool requests.
+	return poolRequestCanRetry(reqErr)
+}
+
+// poolRequestCanRetry is the default retry test of the pool requests.
+func poolRequestCanRetry(reqErr error) bool {
 	switch e := reqErr.(type) {
 	case daos.Status:
 		switch e {
@@ -1158,6 +1163,41 @@ func (resp *PoolRanksResp) HasSuccess() bool {
 	return false
 }
 
+// poolReintOutcomeUnknown tells whether an attempt of a reintegrate request which ended
+// with the error may have been performed by the pool service: the engine gave up waiting
+// for it, or the attempt timed out. Not an error which tells that the request did not run,
+// such as not finding the leader or a pool which is locked.
+func poolReintOutcomeUnknown(reqErr error) bool {
+	if reqErr == nil {
+		return false
+	}
+	if status, ok := errors.Cause(reqErr).(daos.Status); ok {
+		return status == daos.TimedOut
+	}
+	return isTimeout(reqErr)
+}
+
+// outcomeUnknown is to be called for a successful reintegrate response which follows an
+// attempt whose outcome is not known. If it says that no target of any rank was to be
+// changed and that no rebuild was scheduled, that may be because the earlier attempt
+// changed them and scheduled their rebuild: then neither is known, and they are reported
+// as unknown, as the engine does when it sends its own request again. Unknown is not a
+// proof that a rebuild was scheduled.
+func (resp *PoolRanksResp) outcomeUnknown() {
+	if len(resp.RankInfo) == 0 || resp.Rebuild == PoolReintRebuildScheduled {
+		return
+	}
+	for _, ri := range resp.RankInfo {
+		if ri.Mode != PoolReintModeSkipped {
+			return
+		}
+	}
+	for _, ri := range resp.RankInfo {
+		ri.Mode = PoolReintModeUnknown
+	}
+	resp.Rebuild = PoolReintRebuildUnknown
+}
+
 // RebuildTriggered reports whether the operation may have started a rebuild, which is
 // what a follow-up wait-for-rebuild needs to know: unlike HasSuccess, it is false when a
 // reintegration reports that it scheduled none (all the targets were up already, or the
@@ -1360,6 +1400,24 @@ func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanks
 		return mgmtpb.NewMgmtSvcClient(conn).PoolReintegrate(ctx, pbReq)
 	})
 
+	// The request is sent again after some errors. Remember whether an attempt ended
+	// without its outcome being known: the retry test is called with the error of each
+	// round, where the retry is decided, by the routine which runs the request.
+	outcomeUnknown := false
+	retryTestFn := req.retryTestFn
+	req.retryTestFn = func(reqErr error, try uint) bool {
+		if poolReintOutcomeUnknown(reqErr) {
+			outcomeUnknown = true
+		}
+		if retryTestFn != nil {
+			return retryTestFn(reqErr, try)
+		}
+		return poolRequestCanRetry(reqErr)
+	}
+	defer func() {
+		req.retryTestFn = retryTestFn
+	}()
+
 	rpcClient.Debugf("Reintegrate DAOS pool-ranks targets request: %s", pbUtil.Debug(pbReq))
 	pbResp := new(mgmtpb.PoolReintResp)
 	ur, err := rpcClient.InvokeUnaryRPC(ctx, req)
@@ -1411,6 +1469,9 @@ func PoolReintegrate(ctx context.Context, rpcClient UnaryInvoker, req *PoolRanks
 			})
 		}
 		resp.Rebuild = PoolReintRebuild(pbResp.Rebuild)
+		if outcomeUnknown {
+			resp.outcomeUnknown()
+		}
 	}
 
 	for _, rank := range req.Ranks {

@@ -802,6 +802,16 @@ func TestControl_PoolDrain(t *testing.T) {
 }
 
 func TestControl_PoolReintegrate(t *testing.T) {
+	wait, noWait := true, false
+	// What an engine replies when no target of the ranks is to be changed.
+	nothingDone := &mgmtpb.PoolReintResp{
+		RankInfo: []*mgmtpb.PoolReintRankInfo{
+			{Rank: 1, Mode: mgmtpb.PoolReintRankInfo_SKIPPED},
+			{Rank: 2, Mode: mgmtpb.PoolReintRankInfo_SKIPPED},
+		},
+		Rebuild: mgmtpb.PoolReintResp_NOT_SCHEDULED,
+	}
+
 	for name, tc := range map[string]struct {
 		mic            *MockInvokerConfig
 		req            *PoolRanksReq
@@ -809,6 +819,8 @@ func TestControl_PoolReintegrate(t *testing.T) {
 		expResp        *PoolRanksResp
 		expInvokeCount int
 		expLogMsg      string
+		// Whether a wait for the rebuild is to follow, if it is to be checked.
+		expTriggered *bool
 	}{
 		"local failure": {
 			req: &PoolRanksReq{
@@ -1038,6 +1050,138 @@ func TestControl_PoolReintegrate(t *testing.T) {
 				Rebuild: PoolReintRebuildNotScheduled,
 			},
 			expInvokeCount: 1,
+			expTriggered:   &noWait,
+		},
+		"timeout of an attempt, then nothing done: not known": {
+			req: &PoolRanksReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{1, 2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponseSet: []*UnaryResponse{
+					MockMSResponse("host1", daos.TimedOut, nil),
+					MockMSResponse("host1", nil, nothingDone),
+				},
+			},
+			expResp: &PoolRanksResp{
+				ID:      test.MockUUID(),
+				Results: []*PoolRankResult{{Rank: 1}, {Rank: 2}},
+				RankInfo: []*PoolReintRankInfo{
+					{Rank: 1, Mode: PoolReintModeUnknown},
+					{Rank: 2, Mode: PoolReintModeUnknown},
+				},
+				Rebuild: PoolReintRebuildUnknown,
+			},
+			expInvokeCount: 2,
+			expTriggered:   &wait,
+		},
+		"pool locked, then nothing done: as reported": {
+			req: &PoolRanksReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{1, 2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponseSet: []*UnaryResponse{
+					MockMSResponse("host1", &fault.Fault{Code: code.SystemPoolLocked},
+						nil),
+					MockMSResponse("host1", nil, nothingDone),
+				},
+			},
+			expResp: &PoolRanksResp{
+				ID:      test.MockUUID(),
+				Results: []*PoolRankResult{{Rank: 1}, {Rank: 2}},
+				RankInfo: []*PoolReintRankInfo{
+					{Rank: 1, Mode: PoolReintModeSkipped},
+					{Rank: 2, Mode: PoolReintModeSkipped},
+				},
+				Rebuild: PoolReintRebuildNotScheduled,
+			},
+			expInvokeCount: 2,
+			expTriggered:   &noWait,
+		},
+		"not the leader, then nothing done: as reported": {
+			req: &PoolRanksReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{1, 2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponseSet: []*UnaryResponse{
+					MockMSResponse("host1", &system.ErrNotLeader{
+						LeaderHint: "host1",
+						Replicas:   []string{"host1"},
+					}, nil),
+					MockMSResponse("host1", nil, nothingDone),
+				},
+			},
+			expResp: &PoolRanksResp{
+				ID:      test.MockUUID(),
+				Results: []*PoolRankResult{{Rank: 1}, {Rank: 2}},
+				RankInfo: []*PoolReintRankInfo{
+					{Rank: 1, Mode: PoolReintModeSkipped},
+					{Rank: 2, Mode: PoolReintModeSkipped},
+				},
+				Rebuild: PoolReintRebuildNotScheduled,
+			},
+			expInvokeCount: 2,
+			expTriggered:   &noWait,
+		},
+		"timeout of an attempt, then the work done: as reported": {
+			req: &PoolRanksReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{1, 2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponseSet: []*UnaryResponse{
+					MockMSResponse("host1", daos.TimedOut, nil),
+					MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{
+						RankInfo: []*mgmtpb.PoolReintRankInfo{
+							{Rank: 1, Mode: mgmtpb.PoolReintRankInfo_FULL},
+							{Rank: 2, Mode: mgmtpb.PoolReintRankInfo_SKIPPED},
+						},
+						Rebuild: mgmtpb.PoolReintResp_SCHEDULED,
+					}),
+				},
+			},
+			expResp: &PoolRanksResp{
+				ID:      test.MockUUID(),
+				Results: []*PoolRankResult{{Rank: 1}, {Rank: 2}},
+				RankInfo: []*PoolReintRankInfo{
+					{Rank: 1, Mode: PoolReintModeFull},
+					{Rank: 2, Mode: PoolReintModeSkipped},
+				},
+				Rebuild: PoolReintRebuildScheduled,
+			},
+			expInvokeCount: 2,
+			expTriggered:   &wait,
+		},
+		"timeout of an attempt, then one rank done without a rebuild: as reported": {
+			req: &PoolRanksReq{
+				ID:    test.MockUUID(),
+				Ranks: []ranklist.Rank{1, 2},
+			},
+			mic: &MockInvokerConfig{
+				UnaryResponseSet: []*UnaryResponse{
+					MockMSResponse("host1", daos.TimedOut, nil),
+					MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{
+						RankInfo: []*mgmtpb.PoolReintRankInfo{
+							{Rank: 1, Mode: mgmtpb.PoolReintRankInfo_NOT_APPLICABLE},
+							{Rank: 2, Mode: mgmtpb.PoolReintRankInfo_SKIPPED},
+						},
+						Rebuild: mgmtpb.PoolReintResp_NOT_SCHEDULED,
+					}),
+				},
+			},
+			expResp: &PoolRanksResp{
+				ID:      test.MockUUID(),
+				Results: []*PoolRankResult{{Rank: 1}, {Rank: 2}},
+				RankInfo: []*PoolReintRankInfo{
+					{Rank: 1, Mode: PoolReintModeNotApplicable},
+					{Rank: 2, Mode: PoolReintModeSkipped},
+				},
+				Rebuild: PoolReintRebuildNotScheduled,
+			},
+			expInvokeCount: 2,
+			expTriggered:   &noWait,
 		},
 		"still being prepared; multiple ranks; ranks not ready named": {
 			req: &PoolRanksReq{
@@ -1154,6 +1298,10 @@ func TestControl_PoolReintegrate(t *testing.T) {
 			if tc.expInvokeCount != 0 {
 				test.AssertEqual(t, tc.expInvokeCount, mi.GetInvokeCount(),
 					"unexpected number of requests")
+			}
+			if tc.expTriggered != nil {
+				test.AssertEqual(t, *tc.expTriggered, resp.RebuildTriggered(),
+					"unexpected wait for the rebuild")
 			}
 			if tc.expResp.Preparing {
 				// Never a success, whether or not a rank is named.
