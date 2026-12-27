@@ -1,4 +1,14 @@
 Effective user: root
+
+WARNING: Some parts of the VOS tree won't be checked because the environment excludes them from the scope.
+This mode is intended for testing only. Do not use it in production.
+Scope:
+- pools:	excluded
+- containers:	excluded
+- objects:	included
+- dkeys:	excluded
+- akeys:	excluded
+
 Log directory: {{LOG_DIR}}
 Start the engine... ok.
 Create pools directories... ok.

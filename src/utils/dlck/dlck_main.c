@@ -28,6 +28,20 @@
 	"the '" DAOS_DEFAULT_SYS_NAME "' group.\n"                                                 \
 	"Running it under any other account may cause the program to stop due to insufficient "    \
 	"privileges.\n\n"
+#if FAULT_INJECTION
+#define LIMITED_SCOPE_WARNING_FMT                                                                  \
+	"\nWARNING: Some parts of the VOS tree won't be checked because the environment excludes " \
+	"them from the scope.\n"                                                                   \
+	"This mode is intended for testing only. Do not use it in production.\n"                   \
+	"Scope:\n"                                                                                 \
+	"- pools:\t%s\n"                                                                           \
+	"- containers:\t%s\n"                                                                      \
+	"- objects:\t%s\n"                                                                         \
+	"- dkeys:\t%s\n"                                                                           \
+	"- akeys:\t%s\n\n"
+#define INCLUDED_STR "included"
+#define EXCLUDED_STR "excluded"
+#endif /** FAULT_INJECTION */
 
 static bool
 user_is_root(struct checker *ck)
@@ -123,6 +137,25 @@ check_user_privileges(struct checker *ck)
 	CK_PRINTF(ck, UNEXPECTED_USER_WARNING_MSG);
 }
 
+#if FAULT_INJECTION
+static void
+check_scope(struct dlck_control *ctrl)
+{
+	struct dlck_check_scope *scope = &ctrl->scope;
+	struct checker          *ck    = &ctrl->checker;
+	bool                     all_in_scope =
+	    scope->pools && scope->containers && scope->objects && scope->dkeys && scope->akeys;
+
+	if (!all_in_scope) {
+		CK_PRINTF(ck, LIMITED_SCOPE_WARNING_FMT, scope->pools ? INCLUDED_STR : EXCLUDED_STR,
+			  scope->containers ? INCLUDED_STR : EXCLUDED_STR,
+			  scope->objects ? INCLUDED_STR : EXCLUDED_STR,
+			  scope->dkeys ? INCLUDED_STR : EXCLUDED_STR,
+			  scope->akeys ? INCLUDED_STR : EXCLUDED_STR);
+	}
+}
+#endif /** FAULT_INJECTION */
+
 int
 main(int argc, char *argv[])
 {
@@ -161,6 +194,10 @@ main(int argc, char *argv[])
 	}
 
 	check_user_privileges(&ctrl.checker);
+
+#if FAULT_INJECTION
+	check_scope(&ctrl);
+#endif /** FAULT_INJECTION */
 
 	rc = dlck_cmd_check(&ctrl);
 	if (rc != DER_SUCCESS) {

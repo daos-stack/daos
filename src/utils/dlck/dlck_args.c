@@ -67,6 +67,7 @@ static struct argp argp = {empty_options, parser, NULL /** usage */, doc, childr
 static void
 dlck_env(struct dlck_control *ctrl)
 {
+#if FAULT_INJECTION
 	/** everything is enabled by default */
 	ctrl->scope.pools      = true;
 	ctrl->scope.containers = true;
@@ -79,6 +80,7 @@ dlck_env(struct dlck_control *ctrl)
 	d_getenv_bool("DLCK_CHECK_OBJECTS", &ctrl->scope.objects);
 	d_getenv_bool("DLCK_CHECK_DKEYS", &ctrl->scope.dkeys);
 	d_getenv_bool("DLCK_CHECK_AKEYS", &ctrl->scope.akeys);
+#endif /** FAULT_INJECTION */
 }
 
 void
