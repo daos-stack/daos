@@ -226,9 +226,11 @@ key_process(d_iov_t *key, d_iov_t *value, enum key_type ktype, struct bundle *bn
 		    /** Continue with calling the iterator to go down the VOS tree. */
 	    });
 	/** The check does not go beyond the AKEY level for now. */
-	if (rc == DER_SUCCESS && ktype == KT_DKEY) {
-		keys_process_sublevel[ktype](&rbund->rb_krec->kr_btr, bndl);
-	}
+	FI_IF_BLOCK(bndl->xa->ctrl->scope.akeys, {
+		if (rc == DER_SUCCESS && ktype == KT_DKEY) {
+			keys_process_sublevel[ktype](&rbund->rb_krec->kr_btr, bndl);
+		}
+	});
 
 	++bndl->key_idx[ktype];
 }
