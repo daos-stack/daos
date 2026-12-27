@@ -42,15 +42,15 @@
 	REPORT_RESULT(CK, DLCK_CHECK_RESULT_PREFIX_FMT("container"), TGT_ID, UUID, RC, WARN_NUM)
 
 /** Types of keys. */
-enum xkey_type {
-	XKEY_DKEY = 0,
-	XKEY_AKEY = 1,
-	XKEY_NUM  = 2,
+enum key_type {
+	KT_DKEY = 0,
+	KT_AKEY = 1,
+	KT_NUM  = 2,
 };
 
-const char xkey_str[XKEY_NUM][5] = {
-    [XKEY_DKEY] = "DKEY",
-    [XKEY_AKEY] = "AKEY",
+const char kt_str[KT_NUM][5] = {
+    [KT_DKEY] = "DKEY",
+    [KT_AKEY] = "AKEY",
 };
 
 struct bundle {
@@ -59,7 +59,7 @@ struct bundle {
 	daos_handle_t       poh;
 	/** indices for tracking the current position in the iteration */
 	uint64_t            obj_idx;
-	uint64_t            xkey_idx[XKEY_NUM];
+	uint64_t            key_idx[KT_NUM];
 };
 
 typedef void (*iterate_cb_t)(d_iov_t *key, d_iov_t *value, struct bundle *bndl);
@@ -120,12 +120,12 @@ exit_finish:
 #define CK_AKEY_TREE_STR "Akey tree"
 
 static int
-xkey_check(struct vos_krec_df *krec, enum xkey_type xkey, struct bundle *bndl)
+key_check(struct vos_krec_df *krec, enum key_type ktype, struct bundle *bndl)
 {
 	struct vos_pool *pool    = vos_hdl2pool(bndl->poh);
 	umem_off_t       rec_off = umem_ptr2off(&pool->vp_umm, krec);
 	struct checker  *ck      = bndl->ck;
-	enum xkey_type   record_type;
+	enum key_type    record_type;
 	int              rc;
 
 	CK_PRINTF(ck, "Record (off=%#lx)... ", rec_off);
@@ -147,17 +147,17 @@ xkey_check(struct vos_krec_df *krec, enum xkey_type xkey, struct bundle *bndl)
 
 	CK_PRINTF(ck, "Record type... ");
 	if ((krec->kr_bmap & KREC_BF_DKEY) != 0) {
-		record_type = XKEY_DKEY;
+		record_type = KT_DKEY;
 	} else {
-		record_type = XKEY_AKEY;
+		record_type = KT_AKEY;
 	}
-	if (xkey != record_type || (DAOS_FAIL_CHECK(DAOS_FAULT_XKEY_WRONG_RECORD_TYPE))) {
-		CK_APPENDFL_ERR(ck, "%s != %s (expected).", xkey_str[record_type], xkey_str[xkey]);
+	if (ktype != record_type || (DAOS_FAIL_CHECK(DAOS_FAULT_KEY_WRONG_RECORD_TYPE))) {
+		CK_APPENDFL_ERR(ck, "%s != %s (expected).", kt_str[record_type], kt_str[ktype]);
 		return -DER_DF_INVAL;
 	}
 	CK_APPENDL_OK(ck);
 
-	if (xkey == XKEY_DKEY) {
+	if (ktype == KT_DKEY) {
 		CK_PRINTF(ck, CK_AKEY_TREE_STR "...\n");
 		CK_INDENT(ck, rc = dbtree_check_inplace(&krec->kr_btr, &pool->vp_uma, NULL, ck));
 		CK_PRINTFL_RC(ck, rc, CK_AKEY_TREE_STR);
@@ -166,12 +166,12 @@ xkey_check(struct vos_krec_df *krec, enum xkey_type xkey, struct bundle *bndl)
 	return rc;
 }
 
-/** Proxy faults as expected while checking a specific type of XKEY. */
-const uint64_t xkey_exp_fail_locs[XKEY_NUM][8] = {
-    [XKEY_DKEY] = {DLCK_FAULT_DKEY_ILOG_MAGIC, DLCK_FAULT_DKEY_WRONG_RECORD_TYPE,
-		   DLCK_FAULT_AKEY_TREE_INV_CLASS, DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
-		   DLCK_FAULT_AKEY_TREE_FEATURES, 0},
-    [XKEY_AKEY] = {DLCK_FAULT_AKEY_ILOG_MAGIC, DLCK_FAULT_AKEY_WRONG_RECORD_TYPE, 0},
+/** Proxy faults as expected while checking a specific key type. */
+const uint64_t key_exp_fail_locs[KT_NUM][8] = {
+    [KT_DKEY] = {DLCK_FAULT_DKEY_ILOG_MAGIC, DLCK_FAULT_DKEY_WRONG_RECORD_TYPE,
+		 DLCK_FAULT_AKEY_TREE_INV_CLASS, DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
+		 DLCK_FAULT_AKEY_TREE_FEATURES, 0},
+    [KT_AKEY] = {DLCK_FAULT_AKEY_ILOG_MAGIC, DLCK_FAULT_AKEY_WRONG_RECORD_TYPE, 0},
 };
 
 typedef void (*level_process_func)(struct btr_root *tree, struct bundle *bndl);
@@ -179,27 +179,27 @@ typedef void (*level_process_func)(struct btr_root *tree, struct bundle *bndl);
 static void
 		   akeys_process(struct btr_root *tree, struct bundle *bndl);
 
-level_process_func xkeys_process_sublevel[XKEY_NUM] = {
+level_process_func keys_process_sublevel[KT_NUM] = {
     akeys_process,
     0,
 };
 
-#define DLCK_XKEY_FMT "Check %s" CK_IDX_FMT
+#define DLCK_KEY_FMT "Check %s" CK_IDX_FMT
 
 /**
- * Target thread (worker). Process a single XKEY.
+ * Target thread (worker). Process a single key.
  *
  * \param[in]	key	NULL pointer, not used.
- * \param[in]	value	Value of the XKEY.
- * \param[in]	xkey	Type of the XKEY.
+ * \param[in]	value	Value of the key.
+ * \param[in]	ktype	Type of the key.
  * \param[in]	bndl	Bundle of arguments.
  */
 static void
-xkey_process(d_iov_t *key, d_iov_t *value, enum xkey_type xkey, struct bundle *bndl)
+key_process(d_iov_t *key, d_iov_t *value, enum key_type ktype, struct bundle *bndl)
 {
 	bool                   fi_reenable;
 	bool                   in_scope =
-	    ((xkey == XKEY_DKEY) ? bndl->xa->ctrl->scope.dkeys : bndl->xa->ctrl->scope.akeys);
+	    ((ktype == KT_DKEY) ? bndl->xa->ctrl->scope.dkeys : bndl->xa->ctrl->scope.akeys);
 	struct checker        *ck = bndl->ck;
 	int                    rc = DER_SUCCESS;
 	struct vos_rec_bundle *rbund;
@@ -212,53 +212,53 @@ xkey_process(d_iov_t *key, d_iov_t *value, enum xkey_type xkey, struct bundle *b
 	FI_IF_BLOCK_OR_NOP(
 	    in_scope,
 	    {
-		    checker_fi_entry(xkey_exp_fail_locs[xkey], &fi_reenable);
-		    CK_PRINTF(ck, DLCK_XKEY_FMT "...\n", xkey_str[xkey], bndl->xkey_idx[xkey]);
-		    CK_INDENT(ck, rc = xkey_check(rbund->rb_krec, xkey, bndl));
-		    CK_PRINTFL_RC(ck, rc, DLCK_XKEY_FMT, xkey_str[xkey], bndl->xkey_idx[xkey]);
-		    /** xkey_check() is fully instrumented, so rc is already accounted for in the
+		    checker_fi_entry(key_exp_fail_locs[ktype], &fi_reenable);
+		    CK_PRINTF(ck, DLCK_KEY_FMT "...\n", kt_str[ktype], bndl->key_idx[ktype]);
+		    CK_INDENT(ck, rc = key_check(rbund->rb_krec, ktype, bndl));
+		    CK_PRINTFL_RC(ck, rc, DLCK_KEY_FMT, kt_str[ktype], bndl->key_idx[ktype]);
+		    /** key_check() is fully instrumented, so rc is already accounted for in the
 		     * checker's status. */
 		    dlck_status_set(&bndl->xa->status, &ck->ck_status);
 		    checker_fi_exit(fi_reenable);
 	    },
 	    {
-		    CK_PRINTF(bndl->ck, "Check %s: skipped.\n", xkey_str[xkey]);
+		    CK_PRINTF(bndl->ck, "Check %s: skipped.\n", kt_str[ktype]);
 		    /** Continue with calling the iterator to go down the VOS tree. */
 	    });
 	/** The check does not go beyond the AKEY level for now. */
-	if (rc == DER_SUCCESS && xkey == XKEY_DKEY) {
-		xkeys_process_sublevel[xkey](&rbund->rb_krec->kr_btr, bndl);
+	if (rc == DER_SUCCESS && ktype == KT_DKEY) {
+		keys_process_sublevel[ktype](&rbund->rb_krec->kr_btr, bndl);
 	}
 
-	++bndl->xkey_idx[xkey];
+	++bndl->key_idx[ktype];
 }
 
 static void
 akey_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 {
-	xkey_process(key, value, XKEY_AKEY, bndl);
+	key_process(key, value, KT_AKEY, bndl);
 }
 
 static void
 dkey_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 {
-	xkey_process(key, value, XKEY_DKEY, bndl);
+	key_process(key, value, KT_DKEY, bndl);
 }
 
-iterate_cb_t xkey_process_level[XKEY_NUM] = {
+iterate_cb_t key_process_level[KT_NUM] = {
     dkey_process,
     akey_process,
 };
 
 /**
- * Target thread (worker). Check XKEYs belonging to a single parent.
+ * Target thread (worker). Check keys belonging to a single parent.
  *
- * \param[in]	tree	Tree of the XKEY to check.
- * \param[in]	xkey	Type of the XKEY.
+ * \param[in]	tree	Tree of the key to check.
+ * \param[in]	ktype	Type of the key.
  * \param[in]	bndl	Bundle of arguments.
  */
 static void
-xkeys_process(struct btr_root *tree, enum xkey_type xkey, struct bundle *bndl)
+keys_process(struct btr_root *tree, enum key_type ktype, struct bundle *bndl)
 {
 	struct vos_pool      *pool = vos_hdl2pool(bndl->poh);
 	daos_handle_t         toh;
@@ -266,8 +266,8 @@ xkeys_process(struct btr_root *tree, enum xkey_type xkey, struct bundle *bndl)
 	d_iov_t               value;
 	int                   rc;
 
-	/** reset the XKEY index for the parent */
-	bndl->xkey_idx[xkey] = 0;
+	/** reset the key index for the parent */
+	bndl->key_idx[ktype] = 0;
 
 	rc = dbtree_open_inplace(tree, &pool->vp_uma, &toh);
 	if (rc != 0) {
@@ -279,7 +279,7 @@ xkeys_process(struct btr_root *tree, enum xkey_type xkey, struct bundle *bndl)
 
 	/** A NULL key IOV is required to prevent the fetch from reading the object for the key
 	 * before DLCK validates it. */
-	rc = iterate(toh, NULL, &value, xkey_process_level[xkey], bndl);
+	rc = iterate(toh, NULL, &value, key_process_level[ktype], bndl);
 
 	(void)dbtree_close(toh);
 
@@ -292,14 +292,14 @@ xkeys_process(struct btr_root *tree, enum xkey_type xkey, struct bundle *bndl)
 static void
 dkeys_process(struct btr_root *tree, struct bundle *bndl)
 {
-	xkeys_process(tree, XKEY_DKEY, bndl);
+	keys_process(tree, KT_DKEY, bndl);
 }
 
 /** Entry point for processing AKEYs. */
 static void
 akeys_process(struct btr_root *tree, struct bundle *bndl)
 {
-	xkeys_process(tree, XKEY_AKEY, bndl);
+	keys_process(tree, KT_AKEY, bndl);
 }
 
 #define CK_DKEY_TREE_STR "Dkey tree"
