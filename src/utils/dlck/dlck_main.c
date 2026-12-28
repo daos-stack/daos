@@ -30,9 +30,9 @@
 	"privileges.\n\n"
 #if FAULT_INJECTION
 #define LIMITED_SCOPE_WARNING_FMT                                                                  \
-	"\nWARNING: Some parts of the VOS tree won't be checked because the environment excludes " \
-	"them from the scope.\n"                                                                   \
-	"This mode is intended for testing only. Do not use it in production.\n"                   \
+	"\nWARNING: This mode is intended for DLCK testing only. Do not use it in production.\n"   \
+	"Some parts of the VOS tree won't be checked because the environment excludes them from "  \
+	"the scope.\n"                                                                             \
 	"Scope:\n"                                                                                 \
 	"- pools:\t%s\n"                                                                           \
 	"- containers:\t%s\n"                                                                      \
