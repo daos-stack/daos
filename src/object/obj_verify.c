@@ -522,10 +522,10 @@ dc_obj_verify_cmp(struct dc_obj_verify_args *dova_a,
 
 	if (cur_a->type != cur_b->type) {
 		D_WARN(DF_OID" (reps %u, inconsistent) "
-		       "shard %u has rec type %u, "
-		       "but shard %u has rec type %u.\n",
-		       DP_OID(oid), reps, shard_a, cur_a->type,
-		       shard_b, cur_b->type);
+		       "shard %u has dkey " DF_KEY " rec type %u, "
+		       "but shard %u has dkey " DF_KEY " rec type %u.\n",
+		       DP_OID(oid), reps, shard_a, DP_KEY(&cur_a->dkey), cur_a->type,
+		       shard_b, DP_KEY(&cur_b->dkey), cur_b->type);
 		return -DER_MISMATCH;
 	}
 
@@ -543,8 +543,13 @@ dc_obj_verify_cmp(struct dc_obj_verify_args *dova_a,
 	}
 
 	/* Punched dkey. */
-	if (cur_a->type == OBJ_ITER_DKEY_EPOCH || cur_a->type == OBJ_ITER_DKEY)
+	if (cur_a->type == OBJ_ITER_DKEY_EPOCH || cur_a->type == OBJ_ITER_DKEY) {
+		D_WARN(DF_OID" shard %u punched dkey " DF_KEY
+		       " matches shard %u dkey " DF_KEY " type=%u gen=%u\n",
+		       DP_OID(oid), shard_a, DP_KEY(&cur_a->dkey), shard_b,
+		       DP_KEY(&cur_b->dkey), cur_a->type, cur_a->gen);
 		return 0;
+	}
 
 	if (!daos_key_match(&cur_a->iod.iod_name, &cur_b->iod.iod_name)) {
 		D_WARN(DF_OID" (reps %u, inconsistent) shard %u has akey "
@@ -556,18 +561,28 @@ dc_obj_verify_cmp(struct dc_obj_verify_args *dova_a,
 	}
 
 	/* Punched akey. */
-	if (cur_a->type == OBJ_ITER_AKEY_EPOCH || cur_a->type == OBJ_ITER_AKEY)
+	if (cur_a->type == OBJ_ITER_AKEY_EPOCH || cur_a->type == OBJ_ITER_AKEY) {
+		D_WARN(DF_OID" shard %u punched akey " DF_KEY
+		       " dkey " DF_KEY " matches shard %u akey " DF_KEY
+		       " dkey " DF_KEY " type=%u gen=%u\n",
+		       DP_OID(oid), shard_a, DP_KEY(&cur_a->iod.iod_name),
+		       DP_KEY(&cur_a->dkey), shard_b,
+		       DP_KEY(&cur_b->iod.iod_name), DP_KEY(&cur_b->dkey),
+		       cur_a->type, cur_a->gen);
 		return 0;
+	}
 
 	if (cur_a->type == OBJ_ITER_RECX) {
 		if (cur_a->iod.iod_recxs->rx_idx !=
 		    cur_b->iod.iod_recxs->rx_idx) {
 			D_WARN(DF_OID" (reps %u, inconsistent) "
-			       "shard %u has EV rec start %lu, "
-			       "but shard %u has EV rec start %lu.\n",
+			       "shard %u dkey " DF_KEY " akey " DF_KEY " has EV rec start " DF_U64
+			       ", but shard %u dkey " DF_KEY " akey " DF_KEY " has EV rec start " DF_U64 ".\n",
 			       DP_OID(oid), reps,
-			       shard_a, cur_a->iod.iod_recxs->rx_idx,
-			       shard_b, cur_b->iod.iod_recxs->rx_idx);
+			       shard_a, DP_KEY(&cur_a->dkey), DP_KEY(&cur_a->iod.iod_name),
+			       cur_a->iod.iod_recxs->rx_idx,
+			       shard_b, DP_KEY(&cur_b->dkey), DP_KEY(&cur_b->iod.iod_name),
+			       cur_b->iod.iod_recxs->rx_idx);
 			return -DER_MISMATCH;
 		}
 

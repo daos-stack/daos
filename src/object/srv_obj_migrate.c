@@ -1972,6 +1972,10 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 
 	/* punch the object */
 	if (mrone->mo_obj_punch_eph) {
+		D_WARN(DF_RB ": apply object punch " DF_UOID " eph=" DF_X64
+		       " dkey=" DF_KEY " iod_num=%d version=" DF_U64 "\n",
+		       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), mrone->mo_obj_punch_eph,
+		       DP_KEY(&mrone->mo_dkey), mrone->mo_iod_num, mrone->mo_version);
 		rc = vos_obj_punch(cont->sc_hdl, mrone->mo_oid,
 				   mrone->mo_obj_punch_eph,
 				   tls->mpt_version, VOS_OF_REPLAY_PC,
@@ -1988,6 +1992,12 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 		D_GOTO(out, rc);
 
 	if (data_size == 0) {
+		D_WARN(DF_RB ": empty migration item " DF_UOID " dkey " DF_KEY
+		       " dkey_punch=" DF_X64 " obj_punch=" DF_X64
+		       " iod_num=%d data_size=" DF_U64 " version=" DF_U64 "\n",
+		       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+		       mrone->mo_dkey_punch_eph, mrone->mo_obj_punch_eph,
+		       mrone->mo_iod_num, data_size, mrone->mo_version);
 		D_DEBUG(DB_REBUILD, DF_RB ": empty mrone %p\n", DP_RB_MPT(tls), mrone);
 		D_GOTO(out, rc);
 	}
@@ -2762,6 +2772,14 @@ migrate_one_create(struct enum_unpack_arg *arg, struct dc_obj_enum_unpack_io *io
 	}
 	D_DEBUG(DB_REBUILD, DF_RB ": migrate dkey " DF_KEY " iod nr %d\n", DP_RB_MPT(tls),
 		DP_KEY(dkey), iod_eph_total);
+	if (dkey_punch_eph != 0 || obj_punch_eph != 0) {
+		D_WARN(DF_RB ": punch-only migration candidate " DF_UOID
+		       " dkey " DF_KEY " iod_nr=%d dkey_punch=" DF_X64
+		       " obj_punch=" DF_X64 " epoch=" DF_X64 " ver=%u shard=%u\n",
+		       DP_RB_MPT(tls), DP_UOID(oid), DP_KEY(dkey), iod_eph_total,
+		       dkey_punch_eph, obj_punch_eph, arg->epr.epr_hi, version,
+		       iter_arg->shard);
+	}
 	if (iod_eph_total == 0 && dkey_punch_eph == 0 && obj_punch_eph == 0) {
 		D_DEBUG(DB_REBUILD, DF_RB ": no need eph_total %d version %u fini %d\n",
 			DP_RB_MPT(tls), iod_eph_total, version, tls->mpt_fini);
@@ -3044,6 +3062,15 @@ migrate_enum_unpack_cb(struct dc_obj_enum_unpack_io *io, void *data)
 			rc = migrate_try_merge_recx(mo, obj, io);
 			if (rc < 0)
 				D_GOTO(put, rc);
+
+			if (rc == 0) {
+				D_WARN(DF_RB ": merged migration item " DF_UOID
+				       " dkey " DF_KEY " source_shard=%u target_shard=%u"
+				       " dkey_punch=" DF_X64 " obj_punch=" DF_X64 "\n",
+				       DP_RB_MPT(tls), DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey),
+				       shard, arg->arg->shard, io->ui_dkey_punch_eph,
+				       io->ui_obj_punch_eph);
+			}
 
 			if (rc == 0)
 				merged = true; /* merged all recxs already */

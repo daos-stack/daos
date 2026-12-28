@@ -644,7 +644,38 @@ rebuild_io_verify(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr)
 		if (i == 1)
 			continue;
 
+		struct daos_obj_layout *layout = NULL;
+
+		print_message("rebuild io verify obj index %d " DF_OID " epoch=" DF_X64 "\n",
+			      i, DP_OID(oids[i]), (uint64_t)DAOS_EPOCH_MAX);
+		rc = daos_obj_layout_get(arg->coh, oids[i], &layout);
+		if (rc == 0 && layout != NULL) {
+			uint32_t group;
+
+			print_message("rebuild io verify obj index %d " DF_OID
+				      " layout_ver=%u layout_nr=%u\n",
+				      i, DP_OID(oids[i]), layout->ol_ver, layout->ol_nr);
+			for (group = 0; group < layout->ol_nr; group++) {
+				struct daos_obj_shard *shard = layout->ol_shards[group];
+				uint32_t replica;
+
+				for (replica = 0; replica < shard->os_replica_nr; replica++) {
+					print_message("rebuild io verify obj index %d shard_group=%u"
+						      " rank=%u tgt=%u\n",
+						      i, group,
+						      shard->os_shard_loc[replica].sd_rank,
+						      shard->os_shard_loc[replica].sd_tgt_idx);
+				}
+			}
+			daos_obj_layout_free(layout);
+		} else {
+			print_message("rebuild io verify obj index %d " DF_OID
+				      " layout unavailable rc=" DF_RC "\n",
+				      i, DP_OID(oids[i]), DP_RC(rc));
+		}
 		rc = daos_obj_verify(arg->coh, oids[i], DAOS_EPOCH_MAX);
+		print_message("rebuild io verify obj index %d " DF_OID " rc=" DF_RC "\n",
+			      i, DP_OID(oids[i]), DP_RC(rc));
 		assert_rc_equal(rc, 0);
 	}
 }
