@@ -1,0 +1,51 @@
+VOS file allocation: ok.
+Check pool: skipped.
+Check container: skipped.
+Check oid: skipped.
+Check DKEY: skipped.
+Check AKEY[0]...
+- Record (off=0xb019a0)... ok.
+- ILOG... ok.
+- Record type... error: invalid bitmap 0x1: DER_SUCCESS(0): 'Success'
+Check AKEY[0]: ok.
+Check AKEY[1]...
+- Record (off=0xb01880)... ok.
+- ILOG... ok.
+- Record type... error: invalid bitmap 0x2: DER_SUCCESS(0): 'Success'
+Check AKEY[1]: ok.
+Check DKEY: skipped.
+Check AKEY[0]...
+- Record (off=0xb01760)... ok.
+- ILOG... ok.
+- Record type... error: invalid bitmap 0x2: DER_SUCCESS(0): 'Success'
+Check AKEY[0]: ok.
+Check DKEY: skipped.
+Check AKEY[0]...
+- Record (off=0xb01940)... ok.
+- ILOG... ok.
+- Record type... error: invalid bitmap 0x1: DER_SUCCESS(0): 'Success'
+Check AKEY[0]: ok.
+Check oid: skipped.
+Check DKEY: skipped.
+Check AKEY[0]...
+- Record (off=0xb01b20)... ok.
+- ILOG... ok.
+- Record type... error: invalid bitmap 0x1: DER_SUCCESS(0): 'Success'
+Check AKEY[0]: ok.
+Check DKEY: skipped.
+Check AKEY[0]...
+- Record (off=0xb01be0)... ok.
+- ILOG... ok.
+- Record type... error: invalid bitmap 0x1: DER_SUCCESS(0): 'Success'
+Check AKEY[0]: ok.
+Check DKEY: skipped.
+Check AKEY[0]...
+- Record (off=0xb015e0)... ok.
+- ILOG... ok.
+- Record type... error: invalid bitmap 0x2: DER_SUCCESS(0): 'Success'
+Check AKEY[0]: ok.
+Check AKEY[1]...
+- Record (off=0xb01640)... ok.
+- ILOG... ok.
+- Record type... error: invalid bitmap 0x1: DER_SUCCESS(0): 'Success'
+Check AKEY[1]: ok.

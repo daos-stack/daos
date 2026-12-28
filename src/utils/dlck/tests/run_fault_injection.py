@@ -316,8 +316,8 @@ class FaultInjectionTest:
         pool_faults = ["ENGINE", "POOL", "CONT_TREE", "GC_TREE"]
         cont_faults = ["CONT", "OBJ_TREE", "DAE", "DBD"]
         obj_faults = ["OBJ_ILOG", "DKEY_TREE"]
-        dkey_faults = ["DKEY_ILOG", "DKEY_WRONG_RECORD_TYPE", "AKEY_TREE"]
-        akey_faults = ["AKEY_ILOG", "AKEY_WRONG_RECORD_TYPE"]
+        dkey_faults = ["DKEY", "AKEY_TREE"]
+        akey_faults = ["AKEY"]
         env_check_pool_only = {
             "DLCK_CHECK_CONTAINERS": "0",
             "DLCK_CHECK_OBJECTS": "0",
