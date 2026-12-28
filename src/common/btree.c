@@ -170,7 +170,7 @@ struct btr_context {
 static int
 btr_class_init(umem_off_t root_off, struct btr_root *root, unsigned int tree_class,
 	       uint64_t *tree_feats, struct umem_attr *uma, daos_handle_t coh, void *priv,
-	       struct checker *ck, struct btr_instance *tins);
+	       struct checker *ck, unsigned int exp_tree_class, struct btr_instance *tins);
 static struct btr_record *btr_node_rec_at(struct btr_context *tcx,
 					  umem_off_t nd_off,
 					  unsigned int at);
@@ -346,8 +346,8 @@ btr_context_create(umem_off_t root_off, struct btr_root *root,
 		return -DER_NOMEM;
 
 	tcx->tc_ref = 1; /* for the caller */
-	rc          = btr_class_init(root_off, root, tree_class, &tree_feats, uma, coh, priv, NULL,
-				     &tcx->tc_tins);
+	rc = btr_class_init(root_off, root, tree_class, &tree_feats, uma, coh, priv, NULL, -1,
+			    &tcx->tc_tins);
 	if (rc != 0) {
 		D_ERROR("Failed to setup mem class %d: "DF_RC"\n", uma->uma_id,
 			DP_RC(rc));
@@ -4613,18 +4613,21 @@ btr_class_feats_init(unsigned int tree_class, uint64_t *tree_feats, struct btr_c
 
 #define TREE_CLASS_STR           "Tree class... "
 #define TREE_FEATURES_STR        "Tree features... "
-#define INVALID_CLASS_FMT        "Invalid class id: %d"
-#define UNREGISTERED_CLASS_FMT   "Unregistered class id %d"
+#define INVALID_CLASS_FMT        "Invalid class id: %u"
+#define UNEXPECTED_CLASS_FMT     "%u != %u (expected)"
+#define UNREGISTERED_CLASS_FMT   "Unregistered class id %u"
 #define UNSUPPORTED_FEATURES_FMT "Unsupported features " DF_X64 "/" DF_X64
 #define OK_STR                   "ok.\n"
 
 /**
  * Initialize a tree instance from a registered tree class.
+ *
+ * \p exp_tree_class is ignored unless \p ck is not NULL.
  */
 static int
 btr_class_init(umem_off_t root_off, struct btr_root *root, unsigned int tree_class,
 	       uint64_t *tree_feats, struct umem_attr *uma, daos_handle_t coh, void *priv,
-	       struct checker *ck, struct btr_instance *tins)
+	       struct checker *ck, unsigned int exp_tree_class, struct btr_instance *tins)
 {
 	struct btr_class *tc;
 	int               rc;
@@ -4657,7 +4660,13 @@ btr_class_init(umem_off_t root_off, struct btr_root *root, unsigned int tree_cla
 		D_DEBUG(DB_TRACE, INVALID_CLASS_FMT "\n", tree_class);
 		return -DER_INVAL;
 	}
-
+	if (IS_CHECKER(ck)) {
+		if (tree_class != exp_tree_class ||
+		    DAOS_FAIL_CHECK(DAOS_FAULT_BTREE_OPEN_UNEXP_CLASS)) {
+			CK_APPENDFL_ERR(ck, UNEXPECTED_CLASS_FMT, tree_class, exp_tree_class);
+			return -DER_INVAL;
+		}
+	}
 	tc = &btr_class_registered[tree_class];
 	if (tc->tc_ops == NULL || DAOS_FAIL_CHECK(DAOS_FAULT_BTREE_OPEN_UNREG_CLASS)) {
 		CK_APPENDFL_ERR(ck, UNREGISTERED_CLASS_FMT, tree_class);
@@ -4938,13 +4947,15 @@ btr_nodes_check(struct btr_context *tcx, struct checker *ck)
 /**
  * Check a btree.
  *
- * \param[in] root	Address of the tree root.
- * \param[in] uma	Memory class attributes.
- * \param[in] priv	Private data for the tree class.
- * \param[in] ck	Checker.
+ * \param[in] root		Address of the tree root.
+ * \param[in] uma		Memory class attributes.
+ * \param[in] priv		Private data for the tree class.
+ * \param[in] exp_tree_class	Expected tree class.
+ * \param[in] ck		Checker.
  */
 int
-dbtree_check_inplace(struct btr_root *root, struct umem_attr *uma, void *priv, struct checker *ck)
+dbtree_check_inplace(struct btr_root *root, struct umem_attr *uma, void *priv,
+		     unsigned int exp_tree_class, struct checker *ck)
 {
 	struct btr_context tcx        = {0};
 	uint64_t           tree_feats = -1;
@@ -4955,7 +4966,7 @@ dbtree_check_inplace(struct btr_root *root, struct umem_attr *uma, void *priv, s
 	D_ASSERT(ck != NULL);
 
 	rc = btr_class_init(UMOFF_NULL, root, -1, &tree_feats, uma, DAOS_HDL_INVAL, priv, ck,
-			    &tcx.tc_tins);
+			    exp_tree_class, &tcx.tc_tins);
 	if (rc != DER_SUCCESS) {
 		return rc;
 	}

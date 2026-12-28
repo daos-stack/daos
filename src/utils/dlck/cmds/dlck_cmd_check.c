@@ -142,7 +142,8 @@ dkey_check(struct vos_krec_df *krec, struct bundle *bndl)
 	CK_APPENDL_OK(ck);
 
 	CK_PRINTF(ck, CK_AKEY_TREE_STR "...\n");
-	CK_INDENT(ck, rc = dbtree_check_inplace(&krec->kr_btr, &pool->vp_uma, NULL, ck));
+	CK_INDENT(ck,
+		  rc = dbtree_check_inplace(&krec->kr_btr, &pool->vp_uma, NULL, VOS_BTR_AKEY, ck));
 	CK_PRINTFL_RC(ck, rc, CK_AKEY_TREE_STR);
 
 	return rc;
@@ -160,10 +161,13 @@ dkey_check(struct vos_krec_df *krec, struct bundle *bndl)
 static void
 dkey_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 {
-	const uint64_t exp_fail_locs[] = {
-	    DLCK_FAULT_DKEY_ILOG_MAGIC,     DLCK_FAULT_DKEY_WRONG_RECORD_TYPE,
-	    DLCK_FAULT_AKEY_TREE_INV_CLASS, DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
-	    DLCK_FAULT_AKEY_TREE_FEATURES,  0};
+	const uint64_t         exp_fail_locs[] = {DLCK_FAULT_DKEY_ILOG_MAGIC,
+						  DLCK_FAULT_DKEY_WRONG_RECORD_TYPE,
+						  DLCK_FAULT_AKEY_TREE_UNEXP_CLASS,
+						  DLCK_FAULT_AKEY_TREE_INV_CLASS,
+						  DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
+						  DLCK_FAULT_AKEY_TREE_FEATURES,
+						  0};
 	bool                   fi_reenable;
 	struct vos_rec_bundle *rbund;
 	struct checker        *ck = bndl->ck;
@@ -258,7 +262,8 @@ obj_check(struct vos_obj_df *obj, size_t iov_len, struct bundle *bndl)
 	}
 
 	CK_PRINTF(ck, CK_DKEY_TREE_STR "...\n");
-	CK_INDENT(ck, rc = dbtree_check_inplace(&obj->vo_tree, &pool->vp_uma, NULL, ck));
+	CK_INDENT(ck,
+		  rc = dbtree_check_inplace(&obj->vo_tree, &pool->vp_uma, NULL, VOS_BTR_DKEY, ck));
 	CK_PRINTFL_RC(ck, rc, CK_DKEY_TREE_STR);
 
 	return rc;
@@ -276,9 +281,10 @@ obj_check(struct vos_obj_df *obj, size_t iov_len, struct bundle *bndl)
 static void
 obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 {
-	const uint64_t exp_fail_locs[] = {DLCK_FAULT_OBJ_ILOG_MAGIC, DLCK_FAULT_DKEY_TREE_INV_CLASS,
-					  DLCK_FAULT_DKEY_TREE_UNREG_CLASS,
-					  DLCK_FAULT_DKEY_TREE_FEATURES, 0};
+	const uint64_t exp_fail_locs[] = {
+	    DLCK_FAULT_OBJ_ILOG_MAGIC,      DLCK_FAULT_DKEY_TREE_UNEXP_CLASS,
+	    DLCK_FAULT_DKEY_TREE_INV_CLASS, DLCK_FAULT_DKEY_TREE_UNREG_CLASS,
+	    DLCK_FAULT_DKEY_TREE_FEATURES,  0};
 	bool           fi_reenable;
 	struct vos_obj_df *obj;
 	struct checker *ck   = bndl->ck;
