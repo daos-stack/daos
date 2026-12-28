@@ -280,6 +280,10 @@ class TelemetryUtils():
         _gen_stats_metrics("engine_io_ops_migrate_active")
     ENGINE_IO_OPS_MIGRATE_LATENCY_METRICS = \
         _gen_stats_metrics("engine_io_ops_migrate_latency")
+    ENGINE_IO_OPS_MIGRATE_TERM_ACTIVE_METRICS = \
+        _gen_stats_metrics("engine_io_ops_migrate_term_active")
+    ENGINE_IO_OPS_MIGRATE_TERM_LATENCY_METRICS = \
+        _gen_stats_metrics("engine_io_ops_migrate_term_latency")
     ENGINE_IO_OPS_OBJ_COLL_PUNCH_ACTIVE_METRICS = \
         _gen_stats_metrics("engine_io_ops_obj_coll_punch_active")
     ENGINE_IO_OPS_OBJ_COLL_PUNCH_LATENCY_METRICS = \
@@ -353,6 +357,8 @@ class TelemetryUtils():
         ENGINE_IO_OPS_KEY2ANCHOR_LATENCY_METRICS +\
         ENGINE_IO_OPS_MIGRATE_ACTIVE_METRICS +\
         ENGINE_IO_OPS_MIGRATE_LATENCY_METRICS +\
+        ENGINE_IO_OPS_MIGRATE_TERM_ACTIVE_METRICS +\
+        ENGINE_IO_OPS_MIGRATE_TERM_LATENCY_METRICS +\
         ENGINE_IO_OPS_OBJ_COLL_PUNCH_ACTIVE_METRICS +\
         ENGINE_IO_OPS_OBJ_COLL_PUNCH_LATENCY_METRICS +\
         ENGINE_IO_OPS_OBJ_COLL_QUERY_ACTIVE_METRICS +\

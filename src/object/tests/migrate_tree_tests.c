@@ -97,6 +97,30 @@ mt_setup(void **state)
 	return 0;
 }
 
+/** dbtree_iterate_cb_t: the trees of the targets of a container, and of their objects. */
+static int
+mt_send_cont_destroy_cb(daos_handle_t ih, d_iov_t *key_iov, d_iov_t *val_iov, void *data)
+{
+	struct tree_cache_root *root = val_iov->iov_buf;
+
+	return obj_tree_destroy(root->tcr_root_hdl);
+}
+
+/*
+ * The tree of the objects to send has one level more than the other two: container, target,
+ * objects. obj_tree_destroy() destroys two.
+ */
+static void
+mt_send_destroy(daos_handle_t toh)
+{
+	int rc;
+
+	rc = dbtree_iterate(toh, DAOS_INTENT_PUNCH, false, mt_send_cont_destroy_cb, NULL);
+	assert_rc_equal(rc, 0);
+	rc = dbtree_destroy(toh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
 static int
 mt_teardown(void **state)
 {
@@ -105,7 +129,7 @@ mt_teardown(void **state)
 	daos_fail_loc_set(0);
 	obj_tree_destroy(ctx->mt_queue);
 	obj_tree_destroy(ctx->mt_slots);
-	obj_tree_destroy(ctx->mt_send);
+	mt_send_destroy(ctx->mt_send);
 	D_FREE(ctx);
 	return 0;
 }
