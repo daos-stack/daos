@@ -244,7 +244,7 @@ key_process(d_iov_t *key, d_iov_t *value, enum record_type ktype, struct bundle 
 {
 	bool                   fi_reenable;
 #if FAULT_INJECTION
-	bool                   in_scope =
+	bool in_scope =
 	    ((ktype == RT_DKEY) ? bndl->xa->ctrl->scope.dkeys : bndl->xa->ctrl->scope.akeys);
 #endif /** FAULT_INJECTION */
 	struct checker        *ck = bndl->ck;
