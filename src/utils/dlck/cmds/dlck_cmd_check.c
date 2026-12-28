@@ -405,9 +405,9 @@ static void
 obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 {
 	const uint64_t exp_fail_locs[] = {
-	    DLCK_FAULT_OBJ_ILOG_MAGIC,        DLCK_FAULT_DKEY_TREE_INV_CLASS,
-	    DLCK_FAULT_DKEY_TREE_UNEXP_CLASS, DLCK_FAULT_DKEY_TREE_UNREG_CLASS,
-	    DLCK_FAULT_DKEY_TREE_FEATURES,    0};
+	    DLCK_FAULT_OBJ_ILOG_MAGIC,      DLCK_FAULT_DKEY_TREE_UNEXP_CLASS,
+	    DLCK_FAULT_DKEY_TREE_INV_CLASS, DLCK_FAULT_DKEY_TREE_UNREG_CLASS,
+	    DLCK_FAULT_DKEY_TREE_FEATURES,  0};
 	bool           fi_reenable;
 	struct vos_obj_df *obj;
 	struct checker *ck   = bndl->ck;
