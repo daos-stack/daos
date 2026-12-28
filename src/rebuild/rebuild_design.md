@@ -14,6 +14,7 @@
 | v5 | Comprehensive review and revision: corrected pull-phase/generation semantics, expanded pool-map and terminology definitions (rank/engine, xstream/ULT, rebuild task), state-machine figure (added reclaim window, pre-figure state enumeration), generation management rewrite (PR #18358 same-leader retry bump, scan abort on `rt_global_done`), new data-structure sections (§5.6–§5.10), operational-variant state-transition expansion, reintegration modes (§3.3), epoch boundaries clarification (§2.1), btree lifecycle and progress-counter propagation (§10.5, §10.10), pool-map/query lifecycle integration (§9.5), admin-stop outcomes table, successor-scheduling retry-asymmetry documentation, target disambiguation note. 13 editing sequences, ~94 individual edits across 21 sections. |
 | v6 | Updates for DAOS v2.8.0 bug fixes: fail-reclaim broadcast expansion to include reintegrating engines for stopped-reint cleanup (PR #18713/DAOS-19352, new RGT fields `rgt_include_up`, `rgt_orig_rb_ver`); admin-stop latch guard — rejected stops no longer suppress auto-retry (PR #18750/DAOS-19381, `check_to_retry_orig_rebuild()` removed, stop propagation inlined); `pool_discard()` leader-side target validation against authoritative pool map (PR #18643/DAOS-19265). |
 | v6.1 | Reclaim after a successful rebuild discards up to each target's local HLC, with a VOS modification fence and a wait for older DTXs (PR #19782/DAOS-20206; §2.1, INV-8). Pool map completion and revert of a rebuild by its version (PR #19762/DAOS-20196): `ds_pool_tgt_finish_rebuild()`/`ds_pool_tgt_revert_rebuild()` replaced by `ds_pool_rebuild_finish()`/`ds_pool_rebuild_revert()` (target selection by rebuild map version, leader-term check, retries, admin-stop refusal and pause); RB-04 fixed; DOWN targets added to the retry after a revert; queue merge rule (`rebuild_queue.h`). |
+| v7 | Pool map state changes when a target in transition (reintegrating, draining, extending) is excluded, and detection of stale rebuilds (DAOS-19806): new §9.1.1 and §9.1.2; §7.5 and §14.5 reference them. |
 
 ---
 
@@ -734,7 +735,7 @@ The leader's `rebuild_leader_status_check` loop polls every `RBLD_CHECK_INTV` an
 
 1. Reads the pool map to pre-mark non-participating ranks as `scan_done=1, pull_done=1`.
 
-2. Checks for reason to abort (new pool map change invalidating this rebuild).
+2. Checks for reason to abort (new pool map change invalidating this rebuild), including a stale rebuild version, see §9.1.2.
 
 3. Calls `rebuild_leader_status_notify()` to push `riv_global_scan_done` and `riv_global_done` to all targets via `CRT_IV_SYNC_LAZY`.
 
@@ -945,6 +946,35 @@ If a target fails (detected by SWIM) while a rebuild is in-progress:
 **Pool map outcome:** For the *interrupted* rebuild, the pool map behavior depends on operation type:
 - **Exclude (original target failure):** No pool map revert. Targets remain DOWN. The retry at the new map version will rebuild data for both the original failed target(s) and the newly failed target.
 - **Drain/reint/extend:** Pool map is reverted (`ds_pool_rebuild_revert()`). This resets the in-progress drain/reint/extend targets (the DRAIN and UP targets covered by the rebuild version) to their pre-operation state. DOWN targets covered by the rebuild are added to the retry task. A new rebuild for the cascading failure is scheduled at the new map version.
+
+#### 9.1.1 Exclusion of a Target in Transition
+
+`co_fseq` is the remap order key of the placement: changing it changes the layout of every object with a shard remapped from that target. A target gets a new `co_fseq` on exclusion only if it holds authoritative data, i.e. it is a new failure. The rules are in one place, `pool_comp_fallback()`, shared by `MAP_EXCLUDE`, `MAP_REVERT_REBUILD` and the checker (`pool_map_comp_mark_lost()`), for targets and domains. A target in transition which is excluded is handled as follows:
+
+| Target when excluded | Result | `co_fseq` | Rationale |
+|---|---|---|---|
+| UP, reintegrating from DOWNOUT, including a creation-time DOWNOUT (`pool_comp_is_downout2up()`) | DOWNOUT | kept; `co_out_ver` = new map version | Placement still remaps it in the pre-reintegration layout, its data stays on the spares. The exclusion only aborts the reintegration, as `MAP_REVERT_REBUILD` does. Its rank goes back to DOWNOUT with it once all the targets of the rank are DOWNOUT, whether the exclusion is from SWIM or not. |
+| UP, reintegrating from DOWN (`PO_COMPF_DOWN2UP`) | DOWN | new | It was not remapped before it failed: a failure again. |
+| DRAIN | DOWN | new | A draining target is still an active, dual-written shard. Its failure is rebuilt from the other replicas, and goes through the pool RF check like any other failure. The drain is stale (§9.1.2): its Fail_reclaim deletes the data drained to the spares. |
+| UP, extending, or DOWN/DOWNOUT/UP after that, never UPIN (`pool_comp_is_unplaced()`) | DOWN | kept; `co_out_ver` = new map version | It has never been a member of any layout: placement keeps skipping it, and it is not a failure for the RF check. It may sit in front of targets of the same domain which did join the layouts, e.g. a single target of an extending rank is excluded, where it cannot be trimmed with the tail as NEW targets are: the selection within the domain steps over it (`tgt_is_stepped_over()`). |
+| NEW | unchanged | — | It has no data and is not used by placement. |
+
+`MAP_REVERT_REBUILD` follows the same rules. A DOWNOUT→UP target goes back to DOWNOUT, and an unplaced one to NEW, or to DOWN/DOWNOUT if it was excluded while being extended, with `co_fseq` kept. A DOWN→UP target goes back to DOWN with its `co_fseq` as well: no target which failed after it can have been rebuilt to DOWNOUT in between, as a rebuild older than the reintegration is stale (§9.1.2) and a newer one completes or reverts the reintegration with it, so the remap order is still valid, and the rebuild version of the retry still covers it (§7.7).
+
+#### 9.1.2 Stale Rebuild Detection
+
+A rebuild task computes the layouts with its pool map version, while the pool map changes in place. The task is *stale* (`pool_map_rebuild_stale_ver()`) if, after its version:
+
+- the status of one of its targets changed (`pool_map_tgts_changed_after()`), e.g. a reintegrating target was reverted to DOWNOUT by an exclusion and reintegrated again, or a draining target was excluded; or
+- the layouts changed in a way which no rebuild of its own covers (`pool_map_tgts_dropped_after()`): any target turned DOWNOUT or unplaced DOWN, so the shards the task migrated to it would be lost, or any target started draining, reintegrating or extending, so a spare the task is migrating to may be dropped from the write layout and miss updates while being readable again once the task completes. A placed DOWN target is not checked: its own rebuild covers such shards.
+
+It is checked at three points:
+
+1. **Start** (`rebuild_leader_start()`): the task starts with the version of the change instead of its own, otherwise it would be aborted or rejected again and again.
+2. **Leader polling loop** (`rebuild_leader_status_check()`): `rgt_abort = 1`, `rs_errno = -DER_STALE`. `-DER_STALE` is retryable: no pool map revert, `RB_OP_FAIL_RECLAIM` discards the migrated data, and the task is retried with the new version by point 1.
+3. **Completion** (`pool_svc_update_map_internal()`, in the transaction of `ds_pool_rebuild_finish()`, against the pool map of that transaction): rejected with `-DER_STALE`, which closes the window between the leader seeing the rebuild done and the completion. `rebuild_finish_wait()` does not retry it: the task fails as in point 2. The check only applies if the completion has a target left to complete. The completion is retried and must be idempotent, while a completion which was committed bumped `co_out_ver` of its own targets and would look stale: with no target left it is a no-op and succeeds.
+
+A reintegration (`MAP_REINT`) of a target is rejected with `-DER_BUSY` (`ds_rebuild_reint_check()`) while a running rebuild task of that target is stale for it. It can be retried once the stale task has been aborted.
 
 ### 9.2 Leader Failure During Rebuild
 
@@ -1572,6 +1602,8 @@ DFS operations (open, create, punch, stat) interact with rebuild at the object l
 Rebuild's identity is fundamentally defined by pool map versions. Any changes to pool map version semantics (e.g., version numbering, component state transitions) directly impact rebuild correctness.
 
 **Contract:** The pool map version used for a rebuild operation (`rgt_rebuild_ver`) must correspond exactly to the pool map that triggered the rebuild. The pool service must not create intermediate map versions without triggering a new rebuild evaluation.
+
+State transitions of a target in transition which is excluded, and the `co_fseq` rules behind them, are in §9.1.1. A status change which makes a running rebuild stale is detected by the rebuild itself, see §9.1.2.
 
 ---
 

@@ -2043,7 +2043,7 @@ update_dom_status(struct pool_domain *domain, uint32_t id, uint32_t status, uint
 			if (child->do_comp.co_status &
 			    (PO_COMP_ST_NEW | PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT)) {
 				if (child->do_comp.co_status == PO_COMP_ST_DOWN)
-					child->do_comp.co_flags = PO_COMPF_DOWN2UP;
+					child->do_comp.co_flags |= PO_COMPF_DOWN2UP;
 				D_DEBUG(DB_MD, "rank %u id %u status %u --> %u\n",
 					child->do_comp.co_rank, child->do_comp.co_id,
 					child->do_comp.co_status, status);
@@ -2398,6 +2398,255 @@ pool_map_node_status_match(struct pool_domain *dom, unsigned int status)
 	return true;
 }
 
+/**
+ * Status a component (target or domain) falls back to when it fails (\a failed: MAP_EXCLUDE,
+ * or lost for the checker), or when its rebuild is reverted (MAP_REVERT_REBUILD).
+ *
+ * co_fseq decides the remap order of the placement, so changing it moves existing shards.
+ * Only a component which holds data gets a new co_fseq (\a new_fseq), the others keep it.
+ *
+ *   status                             failed            reverted
+ *   UPIN                               DOWN, new fseq    -
+ *   DRAIN                              DOWN, new fseq    - (the caller sets UPIN)
+ *   UP, never placed (co_fseq < co_ver, see pool_comp_is_unplaced()):
+ *     extending                        DOWN              NEW
+ *     excluded, then reintegrated      DOWN              DOWN (DOWN2UP) or DOWNOUT (DOWN2OUT)
+ *   UP, reintegrating (co_fseq >= co_ver):
+ *     from DOWN (DOWN2UP)              DOWN, new fseq    DOWN
+ *     from DOWNOUT                     DOWNOUT           DOWNOUT
+ *   NEW, DOWN, DOWNOUT                 -                 -
+ *
+ * "new fseq": co_fseq is set to the current pool map version; otherwise it is kept.
+ * "-": nothing changes.
+ *
+ * - DRAIN: it still holds live data, so its failure needs a rebuild.
+ * - Never placed: it holds no data and is in no layout. Keeping co_fseq keeps it out.
+ * - From DOWN: its failure was never rebuilt. Failing again is a new failure, a revert only
+ *   takes it back.
+ * - From DOWNOUT (also a creation-time one): its data is already on the spares, so only the
+ *   reintegration is aborted.
+ *
+ * \return	the new status, or the current one if nothing changes.
+ */
+uint32_t
+pool_comp_fallback(struct pool_component *comp, bool failed, bool *new_fseq)
+{
+	bool tmp;
+
+	if (new_fseq == NULL)
+		new_fseq = &tmp;
+	*new_fseq = false;
+
+	switch (comp->co_status) {
+	case PO_COMP_ST_UPIN:
+	case PO_COMP_ST_DRAIN:
+		if (!failed)
+			return comp->co_status;
+		*new_fseq = true;
+		return PO_COMP_ST_DOWN;
+	case PO_COMP_ST_UP:
+		/* never placed: co_fseq is always kept */
+		if (pool_comp_is_unplaced(comp)) {
+			if (failed)
+				return PO_COMP_ST_DOWN;
+			/* reverted: back to what it was before it went UP */
+			if (comp->co_flags & PO_COMPF_DOWN2UP)
+				return PO_COMP_ST_DOWN;
+			if (comp->co_flags & PO_COMPF_DOWN2OUT)
+				return PO_COMP_ST_DOWNOUT;
+			return PO_COMP_ST_NEW;
+		}
+		/* reintegrating from DOWN */
+		if (comp->co_fseq > comp->co_ver && (comp->co_flags & PO_COMPF_DOWN2UP)) {
+			*new_fseq = failed;
+			return PO_COMP_ST_DOWN;
+		}
+		/* reintegrating from DOWNOUT */
+		return PO_COMP_ST_DOWNOUT;
+	default:
+		return comp->co_status;
+	}
+}
+
+/**
+ * Set \a status at pool map version \a ver, see pool_comp_fallback(). A new failure takes
+ * \a ver as its co_fseq. Otherwise \a ver goes to co_out_ver, which tells the rebuilds that
+ * they are stale, see pool_map_tgts_dropped_after().
+ */
+void
+pool_comp_set_fallback(struct pool_component *comp, uint32_t status, bool new_fseq, uint32_t ver)
+{
+	bool was_up = (comp->co_status == PO_COMP_ST_UP);
+
+	comp->co_status = status;
+	if (status == PO_COMP_ST_NEW) {
+		comp->co_in_ver = 0;
+		return;
+	}
+	if (new_fseq)
+		comp->co_fseq = ver;
+	/* it was UP: co_in_ver (the same field) is obsolete */
+	if (was_up || !new_fseq)
+		comp->co_out_ver = ver;
+}
+
+/*
+ * Pool map version of the last status change: co_fseq, or co_in_ver/co_out_ver (one field)
+ * if the change kept co_fseq.
+ */
+static uint32_t
+pool_comp_change_ver(struct pool_component *comp)
+{
+	return max(comp->co_fseq, comp->co_in_ver);
+}
+
+/**
+ * Check whether any of \a tgts changed status after pool map version \a ver, e.g. a
+ * reintegrating target was excluded. A rebuild task of \a tgts computed at \a ver is stale
+ * then. UPIN and NEW targets are ignored, the task does not rebuild them.
+ *
+ * \return	the latest such version, or 0 if there is none.
+ */
+uint32_t
+pool_map_tgts_changed_after(struct pool_map *map, struct pool_target_id_list *tgts, uint32_t ver)
+{
+	uint32_t changed_ver = 0;
+	int      i;
+
+	for (i = 0; tgts != NULL && i < tgts->pti_number; i++) {
+		struct pool_target *target = NULL;
+		uint32_t            tgt_ver;
+
+		if (pool_map_find_target(map, tgts->pti_ids[i].pti_id, &target) <= 0)
+			continue;
+
+		if (target->ta_comp.co_status & (PO_COMP_ST_UPIN | PO_COMP_ST_NEW))
+			continue;
+
+		tgt_ver = pool_comp_change_ver(&target->ta_comp);
+
+		if (tgt_ver > ver && tgt_ver > changed_ver)
+			changed_ver = tgt_ver;
+	}
+
+	return changed_ver;
+}
+
+/**
+ * Check whether any target left or joined the layouts after pool map version \a ver with no
+ * rebuild of its own. A rebuild computed at \a ver is stale then. Such a target is now:
+ *
+ * - DOWNOUT, or DOWN and never placed: it was excluded with its co_fseq kept, so no rebuild
+ *   follows, and the data a running rebuild moved to it would be lost.
+ * - DRAIN or UP: it changes where a shard being rebuilt is written.
+ *
+ * A placed DOWN target has its own rebuild, so it is not checked. A rebuild which completes
+ * also makes its targets DOWNOUT, but only a queued task sees that, and it just starts with
+ * the newer version.
+ *
+ * \return	the latest such version, or 0 if there is none.
+ */
+uint32_t
+pool_map_tgts_dropped_after(struct pool_map *map, uint32_t ver)
+{
+	struct pool_target *targets     = pool_map_targets(map);
+	unsigned int        nr          = pool_map_target_nr(map);
+	uint32_t            dropped_ver = 0;
+	unsigned int        i;
+
+	for (i = 0; targets != NULL && i < nr; i++) {
+		struct pool_component *comp = &targets[i].ta_comp;
+		uint32_t               comp_ver;
+
+		if (!(comp->co_status & (PO_COMP_ST_DOWNOUT | PO_COMP_ST_DRAIN | PO_COMP_ST_UP)) &&
+		    !(comp->co_status == PO_COMP_ST_DOWN && pool_comp_is_unplaced(comp)))
+			continue;
+
+		comp_ver = pool_comp_change_ver(comp);
+		if (comp_ver > ver && comp_ver > dropped_ver)
+			dropped_ver = comp_ver;
+	}
+
+	return dropped_ver;
+}
+
+/**
+ * Check whether a rebuild task of \a tgts computed at pool map version \a ver is stale, see
+ * pool_map_tgts_changed_after() and pool_map_tgts_dropped_after(). A stale task is aborted,
+ * or rejected on completion, and retried at the returned version.
+ *
+ * \return	the version to retry at, or 0 if the task is not stale.
+ */
+uint32_t
+pool_map_rebuild_stale_ver(struct pool_map *map, struct pool_target_id_list *tgts, uint32_t ver)
+{
+	uint32_t changed_ver = pool_map_tgts_changed_after(map, tgts, ver);
+	uint32_t dropped_ver = pool_map_tgts_dropped_after(map, ver);
+
+	return max(changed_ver, dropped_ver);
+}
+
+/*
+ * Mark a lost component as \a status at \a ver by the rules of pool_comp_fallback(): co_fseq
+ * is kept if it was never placed, or if it goes back to DOWNOUT from a reintegration.
+ */
+static void
+comp_mark_lost(struct pool_component *comp, uint32_t status, uint32_t ver)
+{
+	bool keep_fseq;
+
+	keep_fseq = pool_comp_is_unplaced(comp) ||
+		    (pool_comp_is_downout2up(comp) && status == PO_COMP_ST_DOWNOUT);
+	pool_comp_set_fallback(comp, status, !keep_fseq, ver);
+}
+
+/*
+ * Mark the ancestors of \a comp whose children are all DOWN/DOWNOUT as \a status, as
+ * MAP_EXCLUDE does. Return true if \a comp is under \a domain.
+ */
+static bool
+dom_mark_lost_ancestors(struct pool_domain *domain, struct pool_component *comp, uint32_t status,
+			uint32_t ver)
+{
+	int i;
+
+	if (&domain->do_comp == comp)
+		return true;
+
+	for (i = 0; domain->do_children != NULL && i < domain->do_child_nr; i++) {
+		struct pool_domain *child = &domain->do_children[i];
+
+		if (!dom_mark_lost_ancestors(child, comp, status, ver))
+			continue;
+
+		if (&child->do_comp != comp && child->do_comp.co_status != status &&
+		    child_status_check(child, PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT))
+			comp_mark_lost(&child->do_comp, status, ver);
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Mark a target or rank whose storage is lost as \a status (DOWN or DOWNOUT), and bump the
+ * pool map version. The domains above a rank follow once all their children are down.
+ */
+void
+pool_map_comp_mark_lost(struct pool_map *map, struct pool_component *comp, uint32_t status)
+{
+	uint32_t ver;
+
+	D_ASSERTF(status == PO_COMP_ST_DOWN || status == PO_COMP_ST_DOWNOUT, "%u\n", status);
+	if (comp->co_status == status)
+		return;
+
+	ver = pool_map_bump_version(map);
+	comp_mark_lost(comp, status, ver);
+	/* otherwise e.g. the node added with an extending rank would stay UP */
+	if (comp->co_type != PO_COMP_TP_TARGET && map->po_tree != NULL)
+		dom_mark_lost_ancestors(map->po_tree, comp, status, ver);
+}
+
 static void
 fseq_sort_op_swap(void *array, int a, int b)
 {
@@ -2554,7 +2803,9 @@ update_failed_cnt_helper(struct pool_domain *dom,
 
 	if (dom->do_children == NULL) {
 		for (i = 0; i < dom->do_target_nr; ++i) {
-			if (pool_target_is_down(&dom->do_targets[i]))
+			/* an unplaced target never held data, see pool_comp_is_unplaced() */
+			if (pool_target_is_down(&dom->do_targets[i]) &&
+			    !pool_comp_is_unplaced(&dom->do_targets[i].ta_comp))
 				num_failed++;
 		}
 	} else {
@@ -2719,7 +2970,9 @@ pmap_fail_stat_fini(struct pmap_fail_stat *stat)
 static bool
 pmap_comp_failed(struct pool_component *comp)
 {
-	return (comp->co_status == PO_COMP_ST_DOWN) || pool_comp_is_failed_downout(comp);
+	/* an unplaced target never held data, see pool_comp_is_unplaced() */
+	return (comp->co_status == PO_COMP_ST_DOWN && !pool_comp_is_unplaced(comp)) ||
+	       pool_comp_is_failed_downout(comp);
 }
 
 static bool

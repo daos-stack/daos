@@ -143,7 +143,7 @@ pool_dtx_leader_candidate_status(uint32_t status)
  * (normally 1), so co_fseq == co_ver is a unique baseline mark.
  *
  * Neither co_fseq nor co_ver is touched by MAP_REINT, MAP_EXTEND, MAP_ADD_IN, or
- * MAP_REVERT_REBUILD (baseline branch also restores co_in_ver = co_ver), so this
+ * MAP_REVERT_REBUILD, so this
  * invariant survives a baseline reint -> revert-failure round trip: a baseline that
  * failed to reintegrate is still classified as baseline.
  */
@@ -154,17 +154,30 @@ pool_comp_is_creation_downout(struct pool_component *comp)
 }
 
 /**
+ * True if the component was added by MAP_EXTEND and has never been UPIN, so it is in no layout
+ * and holds no data: NEW, UP (extending), or DOWN/DOWNOUT (excluded while extending).
+ * An UPIN component may still have co_fseq < co_ver, hence the status check.
+ */
+static inline bool
+pool_comp_is_unplaced(struct pool_component *comp)
+{
+	return comp->co_status != PO_COMP_ST_UPIN && comp->co_fseq < comp->co_ver;
+}
+
+/**
  * True if the component is a DOWNOUT that resulted from a real failure and rebuild.
  *
  * PO_COMPF_DOWN2OUT is set only by update_tgt_down_drain_to_downout(), which requires the
- * comp to have gone through UPIN -> DOWN, i.e. through MAP_EXCLUDE which bumps co_fseq
- * strictly above co_ver. So a DOWN2OUT comp always has co_fseq > co_ver and is by
- * construction not a creation-time DOWNOUT. DOWN2OUT alone suffices.
+ * comp to have gone through DOWN. A placed comp gets DOWN through MAP_EXCLUDE of UPIN, which
+ * bumps co_fseq strictly above co_ver, so it is not a creation-time DOWNOUT. An unplaced comp
+ * excluded while being extended keeps co_fseq < co_ver, it never held data, so it is not a
+ * failure.
  */
 static inline bool
 pool_comp_is_failed_downout(struct pool_component *comp)
 {
-	return comp->co_status == PO_COMP_ST_DOWNOUT && (comp->co_flags & PO_COMPF_DOWN2OUT);
+	return comp->co_status == PO_COMP_ST_DOWNOUT && (comp->co_flags & PO_COMPF_DOWN2OUT) &&
+	       !pool_comp_is_unplaced(comp);
 }
 
 /**
@@ -176,7 +189,18 @@ static inline bool
 pool_comp_is_drain_downout(struct pool_component *comp)
 {
 	return comp->co_status == PO_COMP_ST_DOWNOUT && !(comp->co_flags & PO_COMPF_DOWN2OUT) &&
-	       !pool_comp_is_creation_downout(comp);
+	       !pool_comp_is_creation_downout(comp) && !pool_comp_is_unplaced(comp);
+}
+
+/**
+ * True if the component is being reintegrated (UP) from DOWNOUT, including a creation-time
+ * DOWNOUT: not from DOWN (DOWN2UP), and not being extended.
+ */
+static inline bool
+pool_comp_is_downout2up(struct pool_component *comp)
+{
+	return comp->co_status == PO_COMP_ST_UP && !(comp->co_flags & PO_COMPF_DOWN2UP) &&
+	       comp->co_fseq >= comp->co_ver;
 }
 
 /** a leaf of pool map */
@@ -422,6 +446,18 @@ update_dom_status_by_tgt_id(struct pool_map *map, uint32_t tgt_id, uint32_t stat
 			    uint32_t version, bool *updated, bool for_revert);
 bool
 pool_map_node_status_match(struct pool_domain *dom, unsigned int status);
+uint32_t
+pool_map_tgts_changed_after(struct pool_map *map, struct pool_target_id_list *tgts, uint32_t ver);
+uint32_t
+pool_map_tgts_dropped_after(struct pool_map *map, uint32_t ver);
+uint32_t
+pool_map_rebuild_stale_ver(struct pool_map *map, struct pool_target_id_list *tgts, uint32_t ver);
+uint32_t
+pool_comp_fallback(struct pool_component *comp, bool failed, bool *new_fseq);
+void
+pool_comp_set_fallback(struct pool_component *comp, uint32_t status, bool new_fseq, uint32_t ver);
+void
+pool_map_comp_mark_lost(struct pool_map *map, struct pool_component *comp, uint32_t status);
 
 struct pool_domain *
 pool_map_find_dom_by_rank(struct pool_map *map, uint32_t rank);

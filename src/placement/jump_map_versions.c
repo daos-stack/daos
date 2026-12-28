@@ -24,7 +24,8 @@
  * an interior index would change the jump hash modulus and thus rewrite the layout of objects
  * that were already placed.
  *
- * NEW is never a member, so it is always skipped.
+ * NEW is never a member, so it is always skipped. Neither is a DOWN/DOWNOUT component that
+ * was excluded while being extended (co_fseq < co_ver, see pool_comp_is_unplaced()).
  *
  * UP must distinguish a not-yet-joined addition from a reintegration, using the
  * (co_fseq, co_ver) pair. Neither field is touched by MAP_REINT or MAP_EXTEND on the UP
@@ -50,6 +51,11 @@ comp_is_skipped(struct pool_component *comp, uint32_t allow_version, enum layout
 	if (comp->co_status == PO_COMP_ST_NEW)
 		return true;
 
+	/* excluded while extending: never in any layout, see pool_comp_is_unplaced() */
+	if ((comp->co_status == PO_COMP_ST_DOWN || comp->co_status == PO_COMP_ST_DOWNOUT) &&
+	    pool_comp_is_unplaced(comp))
+		return true;
+
 	if (comp->co_status == PO_COMP_ST_UP && comp->co_fseq < comp->co_ver) {
 		/* Join/addition happened after this layout's version -- not yet part of it. */
 		if (comp->co_in_ver > allow_version)
@@ -62,10 +68,57 @@ comp_is_skipped(struct pool_component *comp, uint32_t allow_version, enum layout
 	return false;
 }
 
-#define dom_is_skipped(dom, allow_ver, gen_mode)                                                   \
-	comp_is_skipped(&(dom)->do_comp, allow_ver, gen_mode)
 #define tgt_is_skipped(tgt, allow_ver, gen_mode)                                                   \
 	comp_is_skipped(&(tgt)->ta_comp, allow_ver, gen_mode)
+
+/*
+ * A DOWN/DOWNOUT domain is skipped only if all its targets are. An existing pool may have a
+ * DOWNOUT rank which looks never placed (initial co_fseq), while its targets were placed.
+ */
+static inline bool
+dom_is_skipped(struct pool_domain *dom, uint32_t allow_version, enum layout_gen_mode gen_mode)
+{
+	struct pool_component *comp = &dom->do_comp;
+	int                    i;
+
+	if (!comp_is_skipped(comp, allow_version, gen_mode))
+		return false;
+
+	if (comp->co_status != PO_COMP_ST_DOWN && comp->co_status != PO_COMP_ST_DOWNOUT)
+		return true;
+
+	for (i = 0; i < dom->do_target_nr; i++) {
+		if (!tgt_is_skipped(&dom->do_targets[i], allow_version, gen_mode))
+			return false;
+	}
+	return true;
+}
+
+/*
+ * Whether to step over \a tgt when picking a target within its domain.
+ *
+ * Skipped targets are trimmed from the tail of the domain, see dom_avail_children(). A target
+ * excluded while extending may sit in the middle, e.g. target 1 of an extending rank is
+ * excluded and the others join. It can not be trimmed, and must not be picked: it was never
+ * in any layout, and remapping it as a failure with its initial co_fseq breaks the remap order.
+ *
+ * Only such a target is stepped over. Doing so for any skipped target, e.g. a NEW one in the
+ * middle, would change the layouts of the existing pools. Layout version 0 is not changed.
+ */
+static inline bool
+tgt_is_stepped_over(struct pool_target *tgt, uint32_t allow_version, enum layout_gen_mode gen_mode)
+{
+	struct pool_component *comp = &tgt->ta_comp;
+	bool                   was_excluded;
+
+	/* DOWN/DOWNOUT, or UP again since: the flags are kept until it is UPIN */
+	was_excluded = comp->co_status == PO_COMP_ST_DOWN ||
+		       comp->co_status == PO_COMP_ST_DOWNOUT ||
+		       (comp->co_flags & (PO_COMPF_DOWN2UP | PO_COMPF_DOWN2OUT));
+
+	return pool_comp_is_unplaced(comp) && was_excluded &&
+	       comp_is_skipped(comp, allow_version, gen_mode);
+}
 
 /* TODO: shouldn't compute each time, it can be very slow for extension of large pool.
  * This should be optimized in the future.
@@ -275,7 +328,8 @@ __get_target_v1(struct pool_domain *root_pos, struct pool_domain *curr_pd,
 				/* Get target id to check if target used */
 				tgt_idx = tgt - root_pos->do_targets;
 				selected_tgt++;
-			} while (isset(tgts_used, tgt_idx));
+			} while (isset(tgts_used, tgt_idx) ||
+				 tgt_is_stepped_over(tgt, allow_version, gen_mode));
 			*target = tgt;
 
 			setbit(tgts_used, tgt_idx);
@@ -479,7 +533,8 @@ __get_target_v2(struct pool_domain *root_pos, struct pool_domain *curr_pd,
 				/* Get target id to check if target used */
 				tgt_idx = tgt - root_pos->do_targets;
 				selected_tgt++;
-			} while (isset(tgts_used, tgt_idx));
+			} while (isset(tgts_used, tgt_idx) ||
+				 tgt_is_stepped_over(tgt, allow_version, gen_mode));
 			*target = tgt;
 
 			setbit(tgts_used, tgt_idx);
@@ -681,6 +736,9 @@ dom_tgts_are_avaible(struct pool_domain *dom, uint32_t allow_version, enum layou
 		struct pool_target *tgt;
 
 		tgt = &dom->do_targets[i];
+		/* never picked, so it does not make the domain available */
+		if (tgt_is_stepped_over(tgt, allow_version, gen_mode))
+			continue;
 		if (!comp_need_remap(&tgt->ta_comp, allow_version, gen_mode, NULL))
 			return true;
 	}

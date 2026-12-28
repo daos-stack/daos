@@ -1089,7 +1089,7 @@ rgt_up_dom_included(struct rebuild_global_pool_tracker *rgt, struct pool_domain 
  * its own rebuild status by IV.
  */
 static void
-rebuild_leader_status_check(struct ds_pool *pool, uint32_t op,
+rebuild_leader_status_check(struct ds_pool *pool, uint32_t op, struct pool_target_id_list *tgts,
 			    struct rebuild_global_pool_tracker *rgt)
 {
 	uint64_t              check_cnt      = 0;
@@ -1123,6 +1123,28 @@ rebuild_leader_status_check(struct ds_pool *pool, uint32_t op,
 
 		check_cnt++;
 		ABT_rwlock_rdlock(pool->sp_lock);
+		/* Abort a stale rebuild, see pool_map_rebuild_stale_ver(): it is retried with the
+		 * new version.
+		 */
+		if (rgt->rgt_opc == RB_OP_REBUILD) {
+			uint32_t stale_ver;
+
+			stale_ver =
+			    pool_map_rebuild_stale_ver(pool->sp_map, tgts, rgt->rgt_rebuild_ver);
+			if (stale_ver != 0) {
+				/*
+				 * The retry follows the current status of the targets, e.g. it
+				 * rebuilds the exclusion of an extending target, not its extension.
+				 */
+				D_INFO(DF_RB ": abort stale rebuild, pool map changed at ver %u, "
+					     "retry with it\n",
+				       DP_RB_RGT(rgt), stale_ver);
+				ABT_rwlock_unlock(pool->sp_lock);
+				rgt->rgt_abort           = 1;
+				rgt->rgt_status.rs_errno = -DER_STALE;
+				goto done;
+			}
+		}
 		rc = map_ranks_init(pool->sp_map,
 				    PO_COMP_ST_UP | PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT |
 					PO_COMP_ST_NEW,
@@ -1831,6 +1853,23 @@ rebuild_leader_start(struct ds_pool *pool, struct rebuild_task *task,
 	}
 	leader_rank = dss_self_rank();
 
+	/* Start a stale task with the version which made it stale, see
+	 * pool_map_rebuild_stale_ver(), otherwise it would be aborted again and again.
+	 */
+	if (task->dst_rebuild_op == RB_OP_REBUILD) {
+		uint32_t changed_ver;
+
+		ABT_rwlock_rdlock(pool->sp_lock);
+		changed_ver =
+		    pool_map_rebuild_stale_ver(pool->sp_map, &task->dst_tgts, task->dst_map_ver);
+		ABT_rwlock_unlock(pool->sp_lock);
+		if (changed_ver != 0) {
+			D_INFO(DF_UUID ": bump rebuild ver %u -> %u, target changed after it\n",
+			       DP_UUID(pool->sp_uuid), task->dst_map_ver, changed_ver);
+			task->dst_map_ver = changed_ver;
+		}
+	}
+
 	/* If this happened due to leader switch, then do not need update generation.
 	 * If on the same PS leader, it retry the rebuild/reclaim on same version, should bump
 	 * the generation.
@@ -2034,8 +2073,10 @@ retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
  * neither reclaimed around nor discarded. It stays in rg_running_list, so no other task of the
  * pool runs, but gives back its rg_inflight slot while waiting so that other pools go on.
  *
- * \return	0 if the targets are completed; a negative error if the task was handed over,
- *		see rebuild_handed_over(): nothing must be scheduled for it then.
+ * \return	0 if the targets are completed; -DER_STALE if the rebuild is stale, see
+ *		pool_map_rebuild_stale_ver(): the caller fails it to clean up and retry; another
+ *		negative error if the task was handed over, see rebuild_handed_over(): nothing
+ *		must be scheduled for it then.
  */
 static int
 rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
@@ -2072,7 +2113,8 @@ rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
 			rc =
 			    ds_pool_rebuild_finish(pool->sp_uuid, rgt->rgt_leader_term,
 						   task->dst_map_ver, &task->dst_tgts, reclaim_ver);
-		if (rc == 0 || rebuild_err_handover(rc))
+		/* -DER_STALE: the rebuilt data is stale, to be cleaned up and retried */
+		if (rc == 0 || rc == -DER_STALE || rebuild_err_handover(rc))
 			break;
 
 		/* Keep reporting the retry while the next map update is in flight. */
@@ -2100,7 +2142,9 @@ rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
 	}
 
 	rgt->rgt_status.rs_flags &= ~DAOS_RSF_FINISH_RETRY;
-	if (rc != 0)
+	if (rc == -DER_STALE)
+		DL_INFO(rc, DF_RB " is stale, targets not completed", DP_RB_RGT(rgt));
+	else if (rc != 0)
 		DL_INFO(rc, DF_RB " is handed over, targets not completed", DP_RB_RGT(rgt));
 
 	return rc;
@@ -2434,7 +2478,7 @@ rebuild_task_ult(void *arg)
 
 	rc = 0;
 	/* Start leader tracking ULT to wait until rebuild finished */
-	rebuild_leader_status_check(pool, task->dst_rebuild_op, rgt);
+	rebuild_leader_status_check(pool, task->dst_rebuild_op, &task->dst_tgts, rgt);
 done:
 	D_ASSERT(rgt != NULL);
 	if (!is_rebuild_global_done(rgt)) {
@@ -2464,7 +2508,12 @@ done:
 		 */
 		if (task->dst_rebuild_op == RB_OP_REBUILD) {
 			rc = rebuild_finish_wait(pool, task, rgt, &obj_reclaim_ver);
-			if (rc != 0)
+			/* Stale: fail it, so that Fail_reclaim cleans up the rebuilt data and
+			 * it is retried.
+			 */
+			if (rc == -DER_STALE)
+				rgt->rgt_status.rs_errno = rc;
+			else if (rc != 0)
 				D_GOTO(out_pool, rc);
 		}
 		DL_INFO(rc, DF_RB " finish rebuild %d", DP_RB_RGT(rgt),
@@ -2534,6 +2583,58 @@ pool_is_rebuilding(uuid_t pool_uuid)
 			return true;
 	}
 	return false;
+}
+
+/*
+ * The version at which target \a id of running rebuild \a task changed status after the task
+ * version, i.e. the task is stale for it; 0 if it did not, or is not a target of the task.
+ */
+static uint32_t
+rebuild_task_tgt_changed_ver(struct rebuild_task *task, struct pool_map *map,
+			     struct pool_target_id *id)
+{
+	struct pool_target_id_list tgt = {.pti_number = 1, .pti_ids = id};
+	int                        i;
+
+	for (i = 0; i < task->dst_tgts.pti_number; i++) {
+		if (task->dst_tgts.pti_ids[i].pti_id == id->pti_id)
+			return pool_map_tgts_changed_after(map, &tgt, task->dst_map_ver);
+	}
+	return 0;
+}
+
+/**
+ * Check whether \a tgts can be reintegrated, called by the PS leader before it updates \a map.
+ * Rejected while a running rebuild task is stale for one of them: retry once that task is
+ * aborted. The PS and the rebuild tasks (rebuild_ults) run on the same xstream.
+ *
+ * \return	0 if it can be started, -DER_BUSY if not.
+ */
+int
+ds_rebuild_reint_check(uuid_t pool_uuid, struct pool_map *map, struct pool_target_id_list *tgts)
+{
+	struct rebuild_task *task;
+	uint32_t             ver;
+	int                  i;
+
+	d_list_for_each_entry(task, &rebuild_gst.rg_running_list, dst_list) {
+		if (uuid_compare(task->dst_pool_uuid, pool_uuid) != 0 ||
+		    task->dst_rebuild_op != RB_OP_REBUILD)
+			continue;
+
+		for (i = 0; i < tgts->pti_number; i++) {
+			ver = rebuild_task_tgt_changed_ver(task, map, &tgts->pti_ids[i]);
+			if (ver == 0)
+				continue;
+
+			D_INFO(DF_UUID ": reject reintegrating target %u, its rebuild ver %u is "
+				       "stale, changed at ver %u\n",
+			       DP_UUID(pool_uuid), tgts->pti_ids[i].pti_id, task->dst_map_ver, ver);
+			return -DER_BUSY;
+		}
+	}
+
+	return 0;
 }
 
 #define REBUILD_MAX_INFLIGHT	10
