@@ -80,10 +80,12 @@ bmap_to_record_type(uint8_t bmap, bool no_akey, enum record_type *rtype)
 			/** it is not an AKEY if an unexpected bit is set */
 			goto error;
 		}
-		/** check if either KREC_BF_EVT or KREC_BF_BTR is set but not both */
+		/** Either KREC_BF_EVT or KREC_BF_BTR is set but not both.
+		 * None of them can also be set in case the AKEY was created via punch.
+		 */
 		bool evt_set = (bmap & KREC_BF_EVT) != 0;
 		bool btr_set = (bmap & KREC_BF_BTR) != 0;
-		if (evt_set == btr_set) {
+		if (evt_set && btr_set) {
 			goto error;
 		}
 		*rtype = RT_AKEY;
