@@ -214,6 +214,31 @@ vos_tx_publish(struct dtx_handle *dth, bool publish)
 	return 0;
 }
 
+/*
+ * The modification fence, see vos_pool_mod_fence_set(): a DTX with a pool map version older
+ * than the fence must not start its local modification.
+ */
+static int
+vos_tx_fence_check(struct dtx_handle *dth)
+{
+	struct vos_pool *pool;
+	int              rc;
+
+	if (!dtx_is_valid_handle(dth) || dth->dth_local)
+		return 0;
+
+	pool = vos_hdl2cont(dth->dth_coh)->vc_pool;
+	if (likely(dth->dth_ver >= pool->vp_mod_fence_ver))
+		return 0;
+
+	rc = vos_dtx_fence_err(dth);
+	D_INFO("Reject DTX " DF_DTI " with pool map version %u vs fence %u, epoch " DF_X64
+	       ": " DF_RC "\n",
+	       DP_DTI(&dth->dth_xid), dth->dth_ver, pool->vp_mod_fence_ver, dth->dth_epoch,
+	       DP_RC(rc));
+	return rc;
+}
+
 int
 vos_tx_begin(struct dtx_handle *dth, struct umem_instance *umm, bool is_sysdb,
 	     struct vos_object *obj)
@@ -249,19 +274,9 @@ vos_tx_begin(struct dtx_handle *dth, struct umem_instance *umm, bool is_sysdb,
 	 * anything is modified: the timestamp cache and the max write epoch are not restored by
 	 * aborting the local TX.
 	 */
-	if (dtx_is_valid_handle(dth) && !dth->dth_local) {
-		struct vos_pool *pool = vos_hdl2cont(dth->dth_coh)->vc_pool;
-
-		if (unlikely(dth->dth_ver < pool->vp_mod_fence_ver)) {
-			rc = vos_dtx_fence_err(dth);
-			D_INFO("Reject DTX " DF_DTI
-			       " with pool map version %u vs fence %u, epoch " DF_X64 ": " DF_RC
-			       "\n",
-			       DP_DTI(&dth->dth_xid), dth->dth_ver, pool->vp_mod_fence_ver,
-			       dth->dth_epoch, DP_RC(rc));
-			return rc;
-		}
-	}
+	rc = vos_tx_fence_check(dth);
+	if (rc != 0)
+		return rc;
 
 	rc = umem_tx_begin(umm, vos_txd_get(is_sysdb));
 	if (rc == 0) {
@@ -272,6 +287,20 @@ vos_tx_begin(struct dtx_handle *dth, struct umem_instance *umm, bool is_sysdb,
 
 			return umem_tx_end(umm, -DER_AGAIN);
 		}
+
+		/* Test only: the fence is set while umem_tx_begin() yields. */
+		if (unlikely(DAOS_FAIL_CHECK(DAOS_VOS_TX_BEGIN_FENCE)) && dtx_is_valid_handle(dth))
+			vos_pool_mod_fence_set(vos_pool2hdl(vos_hdl2cont(dth->dth_coh)->vc_pool),
+					       daos_fail_value_get());
+
+		/*
+		 * The fence may have been set while umem_tx_begin() yielded, e.g. for the WAL
+		 * space. Who set it only waits for the DTXs whose local TX has started, and
+		 * this one has not: check the fence again, nothing is modified yet.
+		 */
+		rc = vos_tx_fence_check(dth);
+		if (rc != 0)
+			return umem_tx_end(umm, rc);
 
 		dth->dth_local_tx_started = 1;
 		vos_dth_set(dth, false);

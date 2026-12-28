@@ -2763,6 +2763,8 @@ vos_aggregate(daos_handle_t coh, daos_epoch_range_t *epr,
 retry:
 	rc = vos_iterate_obj(&ad->ad_iter_param, &ad->ad_anchors, vos_aggregate_pre_cb,
 			     vos_aggregate_post_cb, &ad->ad_agg_param, NULL);
+	if (rc == 0 && DAOS_FAIL_CHECK(DAOS_VOS_AGG_BUSY))
+		rc = -DER_BUSY;
 	if (rc == -DER_BUSY) {
 		/** Hit a conflict with obj_discard.   Rather than exiting, let's
 		 * yield and try again.
@@ -2774,7 +2776,14 @@ retry:
 		D_CDEBUG(blocks == 20, DLOG_WARN, DB_EPC,
 			 "VOS aggrregation hit conflict (nr=%d), retrying...\n", blocks);
 		close_merge_window(&ad->ad_agg_param.ap_window, rc);
-		vos_aggregate_yield(&ad->ad_agg_param);
+		/*
+		 * Whoever yields for this aggregation may ask it to give up, e.g. because
+		 * its target is prepared for a reintegration and waits for the round to be
+		 * over. Then it is not tried again: the round ends as one which failed, the
+		 * highest aggregated epoch is not moved.
+		 */
+		if (vos_aggregate_yield(&ad->ad_agg_param))
+			goto exit;
 		goto retry;
 	} else if (rc != 0 || ad->ad_agg_param.ap_nospc_err) {
 		close_merge_window(&ad->ad_agg_param.ap_window, rc);
