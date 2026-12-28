@@ -90,6 +90,45 @@ def build_dlck_checker_worker_ut(henv):
     henv.d_test_program('dlck_checker_worker_ut', srcs, LIBS=libs)
 
 
+def build_dlck_cmd_check_ut(henv, name):
+    """Build a DLCK check command unit test suite."""
+    henv.Append(OBJPREFIX=name + "_")
+    henv.Append(CPPPATH=[Dir('../../../').srcnode()])
+    henv.AppendUnique(LINKFLAGS=['-Wl,--wrap=d_asprintf2', '-Wl,--wrap=d_calloc',
+                                 '-Wl,--wrap=d_free', '-Wl,--wrap=dbtree_check_inplace',
+                                 '-Wl,--wrap=dbtree_close', '-Wl,--wrap=dbtree_open_inplace',
+                                 '-Wl,--wrap=dbtree_iter_fetch', '-Wl,--wrap=dbtree_iter_finish',
+                                 '-Wl,--wrap=dbtree_iter_next', '-Wl,--wrap=dbtree_iter_prepare',
+                                 '-Wl,--wrap=dbtree_iter_probe',
+                                 '-Wl,--wrap=dlck_checker_worker_fini',
+                                 '-Wl,--wrap=dlck_checker_worker_init',
+                                 '-Wl,--wrap=dlck_engine_exec_all', '-Wl,--wrap=dlck_engine_fini',
+                                 '-Wl,--wrap=dlck_engine_init', '-Wl,--wrap=dlck_engine_start',
+                                 '-Wl,--wrap=dlck_engine_stop',
+                                 '-Wl,--wrap=dlck_pool_file_preallocate',
+                                 '-Wl,--wrap=dlck_pool_list', '-Wl,--wrap=dlck_pool_mkdir_all',
+                                 '-Wl,--wrap=dlck_report_results',
+                                 '-Wl,--wrap=dlck_xstream_arg_alloc',
+                                 '-Wl,--wrap=dlck_xstream_arg_free', '-Wl,--wrap=ds_mgmt_file',
+                                 '-Wl,--wrap=ilog_root_is_valid', '-Wl,--wrap=mkdtemp',
+                                 '-Wl,--wrap=vos_cont_close', '-Wl,--wrap=vos_cont_open_ex',
+                                 '-Wl,--wrap=vos_pool_close', '-Wl,--wrap=vos_pool_open_metrics'])
+    henv.require('argobots', 'cmocka')
+
+    tested_source = name[:-3] + '.c'
+    sources = [name + '.c', 'ut_checker_mock.c', 'ut_dlck_cmd_check_mock.c',
+               'ut_mem_mock.c', 'ut_stdio_mock.c']
+    cmd_sources = [
+        'dlck_cmd_check.c',
+        'dlck_cmd_check_cont.c',
+        'dlck_cmd_check_dkey.c',
+        'dlck_cmd_check_obj.c',
+    ]
+    sources += ['../cmds/' + source for source in cmd_sources if source != tested_source]
+    henv.d_test_program(name, sources,
+                        LIBS=['gurt', 'daos_common_pmem', 'cmocka', 'uuid'])
+
+
 def build_dlck_engine_exec_all_ut(henv):
     """Build dlck_engine_exec_all_ut"""
     henv.Append(OBJPREFIX="dlck_engine_exec_all_ut_")
@@ -217,6 +256,9 @@ def scons():
     build_dlck_checker_macros_ut(env.Clone())
     build_dlck_checker_main_ut(env.Clone())
     build_dlck_checker_worker_ut(env.Clone())
+    for name in ['dlck_cmd_check_cont_ut', 'dlck_cmd_check_dkey_ut', 'dlck_cmd_check_obj_ut',
+                 'dlck_cmd_check_ut']:
+        build_dlck_cmd_check_ut(env.Clone(), name)
     build_dlck_engine_exec_all_ut(env.Clone())
     build_dlck_engine_macros_ut(env.Clone())
     build_dlck_engine_ut(env.Clone())
