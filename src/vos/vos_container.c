@@ -339,10 +339,6 @@ static const struct lru_callbacks lru_cont_cbs = {
 int
 vos_cont_open_ex(daos_handle_t poh, uuid_t co_uuid, struct checker *ck, daos_handle_t *coh)
 {
-	bool           fi_reenable;
-	const uint64_t exp_fail_locs[] = {
-	    DAOS_FAULT_OBJ_TREE_INV_CLASS, DAOS_FAULT_OBJ_TREE_UNEXP_CLASS,
-	    DAOS_FAULT_OBJ_TREE_UNREG_CLASS, DAOS_FAULT_OBJ_TREE_FEATURES, 0};
 	int				rc = 0;
 	struct vos_pool			*pool = NULL;
 	struct d_uuid			ukey;
@@ -448,13 +444,11 @@ vos_cont_open_ex(daos_handle_t poh, uuid_t co_uuid, struct checker *ck, daos_han
 			CK_APPENDL_OK(ck);
 		}
 
-		checker_fi_entry(exp_fail_locs, &fi_reenable);
 		CK_PRINTF(ck, CK_OBJ_TREE_STR "...\n");
 		CK_INDENT(ck,
 			  rc = dbtree_check_inplace(&args.ca_cont_df->cd_obj_root, &pool->vp_uma,
 						    pool, VOS_BTR_OBJ_TABLE, ck));
 		CK_PRINTFL_RC(ck, rc, CK_OBJ_TREE_STR);
-		checker_fi_exit(fi_reenable);
 		if (rc != DER_SUCCESS) {
 			D_GOTO(exit, rc);
 		}

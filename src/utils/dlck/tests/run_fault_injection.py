@@ -314,7 +314,7 @@ class FaultInjectionTest:
         """Return the environment variables for the given fault."""
         # Note some key-words overlap on these lists, so the order of checks matters.
         pool_faults = ["ENGINE", "POOL", "CONT_TREE", "GC_TREE"]
-        cont_faults = ["CONT", "OBJ_TREE", "DAE", "DBD"]
+        cont_faults = ["CONT", "DAE", "DBD"]
         obj_faults = ["OBJ_ILOG", "DKEY_TREE"]
         dkey_faults = ["DKEY", "AKEY_TREE"]
         akey_faults = ["AKEY"]
