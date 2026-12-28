@@ -340,9 +340,9 @@ int
 vos_cont_open_ex(daos_handle_t poh, uuid_t co_uuid, struct checker *ck, daos_handle_t *coh)
 {
 	bool                             fi_reenable;
-	const uint64_t                   exp_fail_locs[] = {DAOS_FAULT_OBJ_TREE_INV_CLASS,
-							    DAOS_FAULT_OBJ_TREE_UNREG_CLASS,
-							    DAOS_FAULT_OBJ_TREE_FEATURES, 0};
+	const uint64_t                   exp_fail_locs[] = {
+            DAOS_FAULT_OBJ_TREE_INV_CLASS, DAOS_FAULT_OBJ_TREE_UNEXP_CLASS,
+            DAOS_FAULT_OBJ_TREE_UNREG_CLASS, DAOS_FAULT_OBJ_TREE_FEATURES, 0};
 	int				rc = 0;
 	struct vos_pool			*pool = NULL;
 	struct d_uuid			ukey;
