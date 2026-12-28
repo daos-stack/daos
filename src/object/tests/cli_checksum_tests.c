@@ -1,6 +1,6 @@
 /*
  * (C) Copyright 2019-2022 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -18,6 +18,39 @@ struct cli_checksum_test_state {
 	struct daos_csummer *csummer;
 	struct test_data     td;
 };
+
+static void
+ec_fetch_mixed_errors(void **state)
+{
+	int errors[] = {-DER_NVME_IO, -DER_CSUM};
+	int first;
+	int shard;
+	int verify;
+
+	/* TSE completion order and shard list traversal order are independent. */
+	for (first = 0; first < 2; first++) {
+		for (shard = 0; shard < 2; shard++) {
+			for (verify = 0; verify < 2; verify++) {
+				tse_task_t           task = {.dt_result = errors[first]};
+				struct obj_auxi_args auxi = {
+				    .obj_task  = &task,
+				    .opc       = DAOS_OBJ_RPC_FETCH,
+				    .is_ec_obj = 1,
+				    .io_retry  = 1,
+				    .flags     = verify ? ORF_SERVER_VERIFY_CSUM : 0,
+				};
+
+				obj_record_retry_error(&auxi, errors[shard]);
+				obj_record_retry_error(&auxi, errors[1 - shard]);
+				assert_int_equal(obj_abort_verified_fetch(&auxi), verify);
+				assert_int_equal(auxi.io_retry, !verify);
+				assert_int_equal(task.dt_result,
+						 verify ? -DER_CSUM : errors[first]);
+				assert_int_equal(auxi.result, verify ? -DER_CSUM : errors[shard]);
+			}
+		}
+	}
+}
 
 static void
 timing_obj_csum_update(void **state)
@@ -138,9 +171,10 @@ cct_teardown(void **state)
 	{ #fn, fn, cct_setup, cct_teardown }
 
 static const struct CMUnitTest srv_csum_tests[] = {
-	TA(timing_obj_csum_update),
-	TA(timing_obj_csum_fetch),
-	TA(timiing_obj_csums_verify),
+    cmocka_unit_test(ec_fetch_mixed_errors),
+    TA(timing_obj_csum_update),
+    TA(timing_obj_csum_fetch),
+    TA(timiing_obj_csums_verify),
 };
 
 int

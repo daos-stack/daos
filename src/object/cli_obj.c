@@ -4216,8 +4216,7 @@ obj_shard_comp_cb(tse_task_t *task, struct shard_auxi_args *shard_auxi,
 		int rc;
 
 		D_DEBUG(DB_IO, "shard %d ret %d.\n", shard_auxi->shard, ret);
-		if (obj_auxi->result == 0)
-			obj_auxi->result = ret;
+		obj_record_retry_error(obj_auxi, ret);
 		/* If the failure needs to be retried from different redundancy shards,
 		 * then let's remember the failure targets to make sure these targets
 		 * will be skipped during retry, see obj_ec_valid_shard_get() and
@@ -5734,6 +5733,9 @@ obj_comp_cb(tse_task_t *task, void *data)
 		pm_stale = true;
 	}
 
+	if (obj_abort_verified_fetch(obj_auxi))
+		goto args_fini;
+
 	if (obj_retry_error(task->dt_result)) {
 		/* If the RPC sponsor specify shard/group, then means it wants
 		 * to fetch data from the specified target. If such shard isn't
@@ -5754,12 +5756,8 @@ obj_comp_cb(tse_task_t *task, void *data)
 
 		if (task->dt_result == -DER_CSUM || task->dt_result == -DER_TX_UNCERTAIN ||
 		    task->dt_result == -DER_NVME_IO) {
-			if (task->dt_result == -DER_CSUM &&
-			    (obj_auxi->flags & ORF_SERVER_VERIFY_CSUM)) {
-				/* Do not mask corruption by retrying another shard. */
-				obj_auxi->io_retry = 0;
-			} else if (!obj_auxi->spec_shard && !obj_auxi->spec_group &&
-				   !obj_auxi->no_retry && !obj_auxi->ec_wait_recov) {
+			if (!obj_auxi->spec_shard && !obj_auxi->spec_group && !obj_auxi->no_retry &&
+			    !obj_auxi->ec_wait_recov) {
 				/* Retry fetch on alternative shard */
 				if (obj_auxi->opc == DAOS_OBJ_RPC_FETCH) {
 					if (task->dt_result == -DER_CSUM)

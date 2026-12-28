@@ -883,6 +883,35 @@ obj_retry_error(int err)
 }
 
 static inline bool
+obj_verified_fetch_csum_error(struct obj_auxi_args *obj_auxi, int rc)
+{
+	return rc == -DER_CSUM && obj_auxi->opc == DAOS_OBJ_RPC_FETCH &&
+	       (obj_auxi->flags & ORF_SERVER_VERIFY_CSUM);
+}
+
+static inline void
+obj_record_retry_error(struct obj_auxi_args *obj_auxi, int rc)
+{
+	/* TSE may already have propagated another shard's error to the parent. */
+	if (obj_verified_fetch_csum_error(obj_auxi, rc))
+		obj_auxi->obj_task->dt_result = rc;
+	if (obj_auxi->result == 0)
+		obj_auxi->result = rc;
+}
+
+static inline bool
+obj_abort_verified_fetch(struct obj_auxi_args *obj_auxi)
+{
+	if (!obj_verified_fetch_csum_error(obj_auxi, obj_auxi->obj_task->dt_result))
+		return false;
+
+	/* Neither retry another shard nor start EC recovery. */
+	obj_auxi->io_retry = 0;
+	obj_auxi->result   = -DER_CSUM;
+	return true;
+}
+
+static inline bool
 obj_retriable_migrate(int err)
 {
 	return err == -DER_CSUM || err == -DER_NVME_IO;
