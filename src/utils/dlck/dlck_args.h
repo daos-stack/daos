@@ -147,7 +147,7 @@ struct dlck_control {
 #if FAULT_INJECTION
 
 /**
- * Conditional block when fault injection is disabled or no-op otherwise.
+ * Conditional block when fault injection is enabled or no-op otherwise.
  */
 #define FI_IF_NOP(CONDITION, BLOCK)                                                                \
 	do {                                                                                       \
