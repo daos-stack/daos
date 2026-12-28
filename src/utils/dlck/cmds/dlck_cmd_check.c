@@ -189,7 +189,7 @@ key_check(struct vos_krec_df *krec, enum record_type ktype, struct bundle *bndl)
 
 	CK_PRINTF(ck, "Record type... ");
 	rc = bmap_to_record_type(krec->kr_bmap, false, &record_type);
-	if (rc != DER_SUCCESS || (DAOS_FAIL_CHECK(DAOS_FAULT_KEY_INVALID_RECORD_TYPE))) {
+	if (rc != DER_SUCCESS || (DAOS_FAIL_CHECK(DAOS_FAULT_KEY_INV_RECORD_TYPE))) {
 		CK_APPENDFL_ERR(ck, "invalid bitmap %#" PRIx8 ": " DF_RC, krec->kr_bmap, DP_RC(rc));
 		return rc;
 	}
@@ -216,11 +216,11 @@ key_check(struct vos_krec_df *krec, enum record_type ktype, struct bundle *bndl)
 
 /** Proxy faults as expected while checking a specific key type. */
 const uint64_t key_exp_fail_locs[RT_KEYS_NUM][8] = {
-    [RT_DKEY] = {DLCK_FAULT_DKEY_ILOG_MAGIC, DLCK_FAULT_DKEY_INVALID_RECORD_TYPE,
+    [RT_DKEY] = {DLCK_FAULT_DKEY_ILOG_MAGIC, DLCK_FAULT_DKEY_INV_RECORD_TYPE,
 		 DLCK_FAULT_DKEY_WRONG_RECORD_TYPE, DLCK_FAULT_AKEY_TREE_INV_CLASS,
 		 DLCK_FAULT_AKEY_TREE_UNEXP_CLASS, DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
 		 DLCK_FAULT_AKEY_TREE_FEATURES, 0},
-    [RT_AKEY] = {DLCK_FAULT_AKEY_ILOG_MAGIC, DLCK_FAULT_AKEY_INVALID_RECORD_TYPE,
+    [RT_AKEY] = {DLCK_FAULT_AKEY_ILOG_MAGIC, DLCK_FAULT_AKEY_INV_RECORD_TYPE,
 		 DLCK_FAULT_AKEY_WRONG_RECORD_TYPE, 0},
 };
 
