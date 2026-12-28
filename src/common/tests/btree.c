@@ -1154,7 +1154,7 @@ test__dbtree_check_inplace(void **state)
 	assert_int_equal(rc, 0);
 
 	/** check */
-	rc = dbtree_check_inplace(ik_root, ik_uma, NULL, &ck);
+	rc = dbtree_check_inplace(ik_root, ik_uma, NULL, IK_TREE_CLASS, &ck);
 	assert_int_equal(rc, 0);
 }
 

@@ -450,8 +450,9 @@ vos_cont_open_ex(daos_handle_t poh, uuid_t co_uuid, struct checker *ck, daos_han
 
 		checker_fi_entry(exp_fail_locs, &fi_reenable);
 		CK_PRINTF(ck, CK_OBJ_TREE_STR "...\n");
-		CK_INDENT(ck, rc = dbtree_check_inplace(&args.ca_cont_df->cd_obj_root,
-							&pool->vp_uma, pool, ck));
+		CK_INDENT(ck,
+			  rc = dbtree_check_inplace(&args.ca_cont_df->cd_obj_root, &pool->vp_uma,
+						    pool, VOS_BTR_OBJ_TABLE, ck));
 		CK_PRINTFL_RC(ck, rc, CK_OBJ_TREE_STR);
 		checker_fi_exit(fi_reenable);
 		if (rc != DER_SUCCESS) {
