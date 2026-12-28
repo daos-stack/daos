@@ -110,6 +110,7 @@ dlck_args_files_num(struct dlck_args_files *files)
 	return num;
 }
 
+#if FAULT_INJECTION
 /**
  * @struct dlck_check_scope
  *
@@ -121,6 +122,7 @@ struct dlck_check_scope {
 	bool objects;
 	bool dkeys;
 };
+#endif /** FAULT_INJECTION */
 
 /**
  * @struct dlck_control
@@ -131,13 +133,50 @@ struct dlck_control {
 	/** in */
 	struct dlck_args_common common;
 	struct dlck_args_files  files;
+#if FAULT_INJECTION
 	struct dlck_check_scope scope;
+#endif /** FAULT_INJECTION */
 	struct dlck_args_engine engine;
 	/** checker */
 	struct checker          checker;
 	/** out */
 	char                   *log_dir;
 };
+
+/** fault injection helper macros */
+#if FAULT_INJECTION
+
+/**
+ * Conditional block when fault injection is disabled or no-op otherwise.
+ */
+#define FI_IF_NOP(CONDITION, BLOCK)                                                                \
+	do {                                                                                       \
+		if (CONDITION) {                                                                   \
+			BLOCK;                                                                     \
+		}                                                                                  \
+	} while (0)
+
+/**
+ * If-else block when fault injection is enabled or just a block otherwise.
+ */
+#define FI_IF_BLOCK_OR_NOP(CONDITION, IF_BLOCK, ELSE_BLOCK)                                        \
+	do {                                                                                       \
+		if (CONDITION) {                                                                   \
+			IF_BLOCK;                                                                  \
+		} else {                                                                           \
+			ELSE_BLOCK;                                                                \
+		}                                                                                  \
+	} while (0)
+
+/**
+ * Evaluate the effective checker based on the condition.
+ */
+#define EFF_CK(CONDITION, CK) ((CONDITION) ? (CK) : NULL)
+#else
+#define FI_IF_NOP(CONDITION, BLOCK)
+#define FI_IF_BLOCK_OR_NOP(CONDITION, IF_BLOCK, ELSE_BLOCK) IF_BLOCK
+#define EFF_CK(CONDITION, CK)                               (CK)
+#endif
 
 /** helper definitions */
 
