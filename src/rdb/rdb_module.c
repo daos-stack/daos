@@ -49,11 +49,7 @@ rdb_get_req_attr(crt_rpc_t *rpc, struct sched_req_attr *attr)
 {
 	attr->sra_type = SCHED_REQ_ANONYM;
 
-	/*
-	 * An idle system still sends AE requests: heartbeats, and entries of periodic
-	 * updates like the EC aggregation epoch. Inform the scheduler that they are
-	 * periodic, so that it can ignore them when trying to enter relaxing mode.
-	 */
+	/* Heartbeats and periodic EC epoch updates must not keep the xstream busy. */
 	if (opc_get(rpc->cr_opc) == RDB_APPENDENTRIES)
 		attr->sra_flags |= SCHED_REQ_FL_PERIODIC;
 

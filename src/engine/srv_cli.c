@@ -35,7 +35,7 @@ dsc_progress(void *arg)
 
 	while (!dss_xstream_exiting(dx)) {
 		tse_sched_progress(&dx->dx_sched_dsc);
-		/* Exit when idle; dsc_task_run() restarts it on this xstream. */
+		/* dsc_task_run() will start it again. */
 		if (tse_sched_check_complete(&dx->dx_sched_dsc)) {
 			dx->dx_dsc_started = false;
 			return;

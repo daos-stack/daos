@@ -2125,7 +2125,6 @@ cont_destroyer_ult(void *arg)
 			d_timeinc(&deadline, (task->csdt_next_attempt - now) * NSEC_PER_MSEC);
 			ABT_cond_timedwait(destroyer->csd_cond, destroyer->csd_mutex, &deadline);
 		} else {
-			/* Nothing to destroy, don't prevent the xstream from relaxing. */
 			sched_cond_wait(destroyer->csd_cond, destroyer->csd_mutex);
 		}
 	}
