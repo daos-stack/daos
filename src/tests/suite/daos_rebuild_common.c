@@ -275,29 +275,39 @@ rebuild_targets(test_arg_t **args, int args_cnt, d_rank_t *ranks,
 void
 rebuild_single_pool_rank(test_arg_t *arg, d_rank_t failed_rank, bool kill)
 {
+	arg->rebuild_verify_stage = "before rebuild";
 	rebuild_targets(&arg, 1, &failed_rank, NULL, 1, kill, RB_OP_TYPE_FAIL);
+	arg->rebuild_verify_stage = "after rebuild";
 }
 
 void
 reintegrate_single_pool_rank(test_arg_t *arg, d_rank_t failed_rank, bool restart)
 {
+	arg->rebuild_verify_stage = "before reintegration";
 	rebuild_targets(&arg, 1, &failed_rank, NULL, 1, restart, RB_OP_TYPE_REINT);
+	arg->rebuild_verify_stage = "after reintegration";
 }
 
 void
 rebuild_pools_ranks(test_arg_t **args, int args_cnt, d_rank_t *failed_ranks,
 		    int ranks_nr, bool kill)
 {
+	for (int i = 0; i < args_cnt; i++)
+		args[i]->rebuild_verify_stage = "before rebuild";
 	rebuild_targets(args, args_cnt, failed_ranks, NULL, ranks_nr,
 			kill, RB_OP_TYPE_FAIL);
+	for (int i = 0; i < args_cnt; i++)
+		args[i]->rebuild_verify_stage = "after rebuild";
 }
 
 void
 rebuild_single_pool_target(test_arg_t *arg, d_rank_t failed_rank,
 			   int failed_tgt, bool kill)
 {
+	arg->rebuild_verify_stage = "before rebuild";
 	rebuild_targets(&arg, 1, &failed_rank, &failed_tgt, 1, kill,
 			RB_OP_TYPE_FAIL);
+	arg->rebuild_verify_stage = "after rebuild";
 }
 
 void
@@ -427,16 +437,22 @@ void
 reintegrate_single_pool_target(test_arg_t *arg, d_rank_t failed_rank,
 			       int failed_tgt)
 {
+	arg->rebuild_verify_stage = "before reintegration";
 	rebuild_targets(&arg, 1, &failed_rank, &failed_tgt, 1, false,
 			RB_OP_TYPE_REINT);
+	arg->rebuild_verify_stage = "after reintegration";
 }
 
 void
 reintegrate_pools_ranks(test_arg_t **args, int args_cnt, d_rank_t *failed_ranks,
 			int ranks_nr, bool restart)
 {
+	for (int i = 0; i < args_cnt; i++)
+		args[i]->rebuild_verify_stage = "before reintegration";
 	rebuild_targets(args, args_cnt, failed_ranks, NULL, ranks_nr,
 			restart, RB_OP_TYPE_REINT);
+	for (int i = 0; i < args_cnt; i++)
+		args[i]->rebuild_verify_stage = "after reintegration";
 }
 
 
@@ -684,7 +700,11 @@ rebuild_io_verify_stage(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr,
 void
 rebuild_io_verify(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr)
 {
-	rebuild_io_verify_stage(arg, oids, oids_nr, "unspecified");
+	const char *stage = arg->rebuild_verify_stage;
+
+	if (stage == NULL)
+		stage = "unspecified";
+	rebuild_io_verify_stage(arg, oids, oids_nr, stage);
 }
 
 /* using some un-aligned size */
@@ -1079,6 +1099,11 @@ reintegrate_inflight_io(void *data)
 			      &req);
 	}
 	ioreq_fini(&req);
+
+	print_message("%s(): inflight dkeys completed oid=" DF_OID
+		      " dkey range d_inflight_[0-4] d_inflight_1M_[0-4]"
+		      " d_inflight_single_[small|large]_[0-4]\n",
+		      __FUNCTION__, DP_OID(oid));
 
 	/* Resume the rebuild */
 	if (interactive_rebuild) {

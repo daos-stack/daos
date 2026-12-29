@@ -166,6 +166,7 @@ typedef struct {
 	int			index;
 	daos_epoch_t		hce;
 	int			obj_class;
+	const char		*rebuild_verify_stage;
 
 	/* The callback is called before pool rebuild. like disconnect
 	 * pool etc.
