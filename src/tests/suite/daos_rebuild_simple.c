@@ -2248,8 +2248,8 @@ rsr_rebuild_status(test_arg_t *arg, struct daos_rebuild_status *st, uint32_t *ma
  * The rank which is only a source has nothing to pull: once the leader has recorded its pull
  * done, its engine is stopped and started again, without being excluded from the pool, and
  * the migration is released when that engine serves a read again. The engine which was
- * started again knows nothing of the rebuild and refuses its reads; the leader gives the
- * rebuild up and tries again.
+ * started again knows nothing of the rebuild and refuses its reads; it sends no status update
+ * of the rebuild any more, so after a while the leader gives the rebuild up and tries again.
  */
 static int
 rebuild_source_restart_cb(void *data)
@@ -2385,7 +2385,8 @@ out:
  * other ranks still fetch from it (DAOS-20273). The engine which was started again has no
  * tracker of the rebuild: it refuses the reads of the migration, and its EC aggregation is
  * not paused for the rebuild any more. The leader gives the rebuild up when the rank is
- * alive again, and the next try completes without error; the objects are read back.
+ * alive again and no status update of the rebuild comes from it (REBUILD_ALIVE_GRACE
+ * seconds), and the next try completes without error; the objects are read back.
  *
  * The objects: four with two replicas, and one EC 2+1 object which loses its first data shard
  * and has its parity on the source. Of the EC object 4096 bytes are written at the start of

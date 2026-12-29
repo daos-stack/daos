@@ -409,15 +409,15 @@ rq_rank_alive(void **state)
 	assert_int_equal(rebuild_alive_decide(false, false, false, 9, 5), RB_ALIVE_ABORT_WIP);
 	assert_int_equal(rebuild_alive_decide(false, false, false, 0, 0), RB_ALIVE_ABORT_WIP);
 
-	/* Pull done, other ranks still pull: a newer incarnation is another process. */
-	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 9), RB_ALIVE_ABORT_RESTARTED);
+	/* Pull done, other ranks still pull: a newer incarnation may be another process. */
+	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 9), RB_ALIVE_OBSERVE);
 	/* The same or an older one is the process which got the scan. */
 	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 5), RB_ALIVE_IGNORE);
 	assert_int_equal(rebuild_alive_decide(false, true, false, 9, 5), RB_ALIVE_IGNORE);
 	/* Not known on either side: it may be another process. */
-	assert_int_equal(rebuild_alive_decide(false, true, false, 0, 9), RB_ALIVE_ABORT_RESTARTED);
-	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 0), RB_ALIVE_ABORT_RESTARTED);
-	assert_int_equal(rebuild_alive_decide(false, true, false, 0, 0), RB_ALIVE_ABORT_RESTARTED);
+	assert_int_equal(rebuild_alive_decide(false, true, false, 0, 9), RB_ALIVE_OBSERVE);
+	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 0), RB_ALIVE_OBSERVE);
+	assert_int_equal(rebuild_alive_decide(false, true, false, 0, 0), RB_ALIVE_OBSERVE);
 
 	/* All the ranks reported pull done: nobody reads from the rank any more. */
 	assert_int_equal(rebuild_alive_decide(false, true, true, 5, 9), RB_ALIVE_IGNORE);
@@ -428,6 +428,111 @@ rq_rank_alive(void **state)
 	assert_int_equal(rebuild_alive_decide(true, true, false, 5, 9), RB_ALIVE_IGNORE);
 	assert_int_equal(rebuild_alive_decide(true, true, false, 0, 0), RB_ALIVE_IGNORE);
 	assert_int_equal(rebuild_alive_decide(true, true, true, 5, 9), RB_ALIVE_IGNORE);
+}
+
+/* What rebuild_leader_alive_observe() does with the ranks, for one check at \a now. */
+static int
+rq_observe(struct rebuild_server_status *st, int nr, bool all_pull_done, double now, int *err_rank)
+{
+	int aborts = 0;
+	int i;
+
+	for (i = 0; i < nr; i++) {
+		if (st[i].alive_check == 0)
+			continue;
+		switch (rebuild_alive_observe(*err_rank != -1, all_pull_done, st[i].alive_check,
+					      st[i].last_update, now)) {
+		case RB_OBSERVE_WAIT:
+			continue;
+		case RB_OBSERVE_ABORT:
+			*err_rank = st[i].rank;
+			aborts++;
+			break;
+		default:
+			break;
+		}
+		st[i].alive_check = 0;
+	}
+	return aborts;
+}
+
+/* A rank which was reported alive with a newer incarnation after its pull done. */
+static void
+rq_rank_alive_observe(void **state)
+{
+	const double                 grace = REBUILD_ALIVE_GRACE;
+	const double                 t     = 1000.0;
+	struct rebuild_server_status st[2];
+	int                          err;
+	double                       d;
+
+	/* Events with newer and newer incarnations, no update: given up 30 s after the first. */
+	memset(st, 0, sizeof(st));
+	err               = -1;
+	st[0].rank        = 3;
+	st[0].incarnation = 10;
+	st[0].last_update = t - 1;
+	for (d = 0; d < grace; d += 2) {
+		if (d == 0 || d == 20)
+			rebuild_alive_mark(&st[0], t + d, 11 + d);
+		assert_int_equal(rq_observe(st, 1, false, t + d, &err), 0);
+	}
+	assert_true(st[0].alive_check == t);
+	assert_int_equal(st[0].alive_incarnation, 31);
+	/* What a later event is compared with: one which is repeated is ignored. */
+	assert_int_equal(rebuild_alive_decide(false, true, false,
+					      max(st[0].incarnation, st[0].alive_incarnation), 31),
+			 RB_ALIVE_IGNORE);
+	assert_int_equal(rq_observe(st, 1, false, t + grace, &err), 1);
+	assert_int_equal(err, 3);
+	assert_true(st[0].alive_check == 0);
+
+	/* One late update of the engine which is gone: given up 30 s after it, not never. */
+	memset(st, 0, sizeof(st));
+	err        = -1;
+	st[0].rank = 3;
+	rebuild_alive_mark(&st[0], t, 11);
+	st[0].last_update = t + 3;
+	for (d = 4; d < grace + 3; d += 2)
+		assert_int_equal(rq_observe(st, 1, false, t + d, &err), 0);
+	assert_true(st[0].alive_check == t);
+	assert_int_equal(rq_observe(st, 1, false, t + grace + 3, &err), 1);
+
+	/* Updates which keep coming: never given up, and the rank stays observed. */
+	memset(st, 0, sizeof(st));
+	err = -1;
+	rebuild_alive_mark(&st[0], t, 11);
+	for (d = 2; d < 10 * grace; d += 2) {
+		st[0].last_update = t + d;
+		assert_int_equal(rq_observe(st, 1, false, t + d + 1, &err), 0);
+	}
+	assert_true(st[0].alive_check == t);
+	/*
+	 * Then another event, and the engine was really started again: 30 s after the last
+	 * update, which neither event moves.
+	 */
+	rebuild_alive_mark(&st[0], t + d + 5, 12);
+	assert_int_equal(rq_observe(st, 1, false, t + d - 2 + grace - 1, &err), 0);
+	assert_int_equal(rq_observe(st, 1, false, t + d - 2 + grace, &err), 1);
+
+	/* Two ranks which time out in the same check: the first error stays. */
+	memset(st, 0, sizeof(st));
+	err        = -1;
+	st[0].rank = 3;
+	st[1].rank = 5;
+	rebuild_alive_mark(&st[0], t, 11);
+	rebuild_alive_mark(&st[1], t + 1, 11);
+	assert_int_equal(rq_observe(st, 2, false, t + grace + 1, &err), 1);
+	assert_int_equal(err, 3);
+	assert_true(st[0].alive_check == 0 && st[1].alive_check == 0);
+
+	/* Nothing to observe any more: failed already, or all the ranks are pull done. */
+	assert_int_equal(rebuild_alive_observe(true, false, t, t - 5, t + grace), RB_OBSERVE_DROP);
+	assert_int_equal(rebuild_alive_observe(true, false, t, t + 1, t + 2), RB_OBSERVE_DROP);
+	assert_int_equal(rebuild_alive_observe(false, true, t, t - 5, t + grace), RB_OBSERVE_DROP);
+	assert_int_equal(rebuild_alive_observe(false, true, t, t - 5, t + 1), RB_OBSERVE_DROP);
+	assert_int_equal(rebuild_alive_observe(false, false, t, t - 5, t + grace - 0.5),
+			 RB_OBSERVE_WAIT);
 }
 
 static const struct CMUnitTest rq_tests[] = {
@@ -442,6 +547,7 @@ static const struct CMUnitTest rq_tests[] = {
     RQ_TEST("a cleanup which failed keeps its reclaim epoch", rq_after_cleanup),
     RQ_TEST("what a rebuild which failed is followed by", rq_after_rebuild),
     RQ_TEST("a rank of a rebuild in progress is alive", rq_rank_alive),
+    RQ_TEST("a rank which is alive is observed by its status updates", rq_rank_alive_observe),
 };
 
 int

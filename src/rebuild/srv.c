@@ -810,12 +810,19 @@ ds_rebuild_running_query(uuid_t pool_uuid, uint32_t opc, uint32_t *upper_ver,
  * and nothing pauses its EC aggregation for the rebuild. That it has reported its pull done
  * does not help the ranks which still pull from it. So the rebuild is given up and tried
  * again, with a new scan on participating engines when the same leader retries with a new
- * generation, unless
+ * generation.
+ *
+ * For a rank which has not reported pull done that is done here, as before. For a rank which
+ * has, nothing is done if
  * - all the ranks have reported pull done: nobody reads from \a rank for this rebuild any
  *   more; or
- * - \a rank has reported pull done and the event is not of a newer incarnation than the one
- *   it had when this rebuild began: it is the engine which got the scan (an event which is
- *   repeated, or which arrives late).
+ * - the event is not of a newer incarnation than the one \a rank had when this rebuild began:
+ *   it is the engine which got the scan (an event which is repeated, or which arrives late).
+ * Otherwise the rank is only marked: a newer incarnation does not prove that the engine was
+ * started again, a rank which refuted a suspicion gets one too. From then on the leader
+ * observes the status updates of the rank and gives the rebuild up if it gets none for
+ * REBUILD_ALIVE_GRACE seconds, see rebuild_leader_alive_observe().
+ *
  * \a incarnation is the one of the event, 0 if it is not known. A rebuild which is given up
  * or has failed already is left as it is: its first error and rank decide what follows.
  *
@@ -852,15 +859,26 @@ ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank, uint64_t incarna
 		 */
 		all_done = !failed && status->pull_done && is_rebuild_global_pull_done(rgt);
 		switch (rebuild_alive_decide(failed, status->pull_done, all_done,
-					     status->incarnation, incarnation)) {
+					     max(status->incarnation, status->alive_incarnation),
+					     incarnation)) {
 		case RB_ALIVE_ABORT_WIP:
 			D_INFO(DF_RB ": abort rebuild because rank %d WIP\n", DP_RB_RGT(rgt), rank);
 			break;
-		case RB_ALIVE_ABORT_RESTARTED:
-			D_INFO(DF_RB ": abort rebuild because rank %d was started again after "
-				     "its pull done, incarnation " DF_X64 " -> " DF_X64 "\n",
-			       DP_RB_RGT(rgt), rank, status->incarnation, incarnation);
-			break;
+		case RB_ALIVE_OBSERVE:
+			/*
+			 * Not given up at once: a newer incarnation is also what a rank gets
+			 * which refuted a suspicion. See rebuild_leader_alive_observe(). The
+			 * largest incarnation seen is what later events are compared with, so
+			 * an event which is repeated is ignored above, and a still newer one
+			 * does not start the wait again.
+			 */
+			D_INFO(DF_RB ": rank %d is alive after its pull done, incarnation " DF_X64
+				     " -> " DF_X64 ": its status updates are observed%s\n",
+			       DP_RB_RGT(rgt), rank, status->incarnation, incarnation,
+			       status->alive_check == 0 ? "" : " already");
+			rebuild_alive_mark(status, ABT_get_wtime(), incarnation);
+			rgt_put(rgt);
+			return;
 		default:
 			D_INFO(DF_RB ": rank %d is alive, nothing to do: abort %d, " DF_RC
 				     ", pull done %d, incarnation " DF_X64 " -> " DF_X64 "\n",
@@ -1140,6 +1158,57 @@ rgt_up_dom_included(struct rebuild_global_pool_tracker *rgt, struct pool_domain 
 }
 
 /*
+ * The ranks which were reported alive with a newer incarnation after their pull done, see
+ * ds_rebuild_restart_if_rank_wip(): if the leader got no status update of such a rank for
+ * REBUILD_ALIVE_GRACE seconds, the engine is taken as started again (it has no tracker and
+ * sends none) and the rebuild is given up, to be tried again. A rank stays observed until
+ * then, or until there is nothing to observe any more. See rebuild_alive_observe().
+ */
+static void
+rebuild_leader_alive_observe(struct rebuild_global_pool_tracker *rgt)
+{
+	struct rebuild_server_status *status;
+	double                        now      = ABT_get_wtime();
+	bool                          all_done = false;
+	bool                          checked  = false;
+	bool                          failed;
+	int                           i;
+
+	for (i = 0; i < rgt->rgt_servers_number; i++) {
+		status = &rgt->rgt_servers[i];
+		if (status->alive_check == 0)
+			continue;
+
+		/* Looked at for each rank: the first one which gives the rebuild up decides. */
+		failed = rgt->rgt_abort || rgt->rgt_status.rs_errno != 0;
+		if (!failed && !checked) {
+			all_done = is_rebuild_global_pull_done(rgt);
+			checked  = true;
+		}
+		switch (rebuild_alive_observe(failed, all_done, status->alive_check,
+					      status->last_update, now)) {
+		case RB_OBSERVE_WAIT:
+			continue;
+		case RB_OBSERVE_ABORT:
+			D_INFO(DF_RB ": abort rebuild because rank %d is suspected to have been "
+				     "started again after its pull done: no status update "
+				     "received for %.1f seconds, incarnation " DF_X64 " -> " DF_X64
+				     "\n",
+			       DP_RB_RGT(rgt), status->rank,
+			       now - max(status->alive_check, status->last_update),
+			       status->incarnation, status->alive_incarnation);
+			rgt->rgt_status.rs_errno     = -DER_STALE;
+			rgt->rgt_abort               = 1;
+			rgt->rgt_status.rs_fail_rank = status->rank;
+			break;
+		default:
+			break;
+		}
+		status->alive_check = 0;
+	}
+}
+
+/*
  * Check rebuild status on the leader. Every other target sends
  * its own rebuild status by IV.
  */
@@ -1252,6 +1321,9 @@ rebuild_leader_status_check(struct ds_pool *pool, uint32_t op,
 			rgt->rgt_status.rs_errno = -DER_STALE;
 			goto done;
 		}
+
+		/* A rank which may have been started again after its pull done. */
+		rebuild_leader_alive_observe(rgt);
 
 		/* leader send status to target engines if still running */
 		if (!rgt->rgt_abort && !is_rebuild_global_done(rgt) &&

@@ -104,6 +104,13 @@ struct rebuild_server_status {
 	d_rank_t	rank;
 	/** incarnation of the rank when this rebuild began, 0 if not known */
 	uint64_t        incarnation;
+	/**
+	 * The rank was reported alive with a newer incarnation after its pull done: when that
+	 * was first, and the newest such incarnation. From then on its status updates are
+	 * observed, see rebuild_alive_observe(). 0 if the rank is not observed.
+	 */
+	double          alive_check;
+	uint64_t        alive_incarnation;
 	double          last_update;
 	uint32_t	dtx_resync_version;
 	uint32_t	scan_done:1,
@@ -116,8 +123,11 @@ enum rebuild_alive_action {
 	RB_ALIVE_IGNORE,
 	/** give the rebuild up: the rank had not reported pull done */
 	RB_ALIVE_ABORT_WIP,
-	/** give the rebuild up: the rank was started again after it reported pull done */
-	RB_ALIVE_ABORT_RESTARTED,
+	/**
+	 * the rank reported pull done and may have been started again: its status updates
+	 * are observed from now on, the rebuild is given up if they stop
+	 */
+	RB_ALIVE_OBSERVE,
 };
 
 /**
@@ -145,7 +155,68 @@ rebuild_alive_decide(bool failed, bool pull_done, bool all_pull_done, uint64_t b
 	/* The engine which got the scan: an event which is repeated or late. */
 	if (began != 0 && alive != 0 && alive <= began)
 		return RB_ALIVE_IGNORE;
-	return RB_ALIVE_ABORT_RESTARTED;
+	return RB_ALIVE_OBSERVE;
+}
+
+/**
+ * A rank which has a tracker of the rebuild sends a status update every RBLD_CHECK_INTV until
+ * the rebuild is done globally, also after its pull done; an engine which was started again
+ * has no tracker and sends none. If the leader gets no status update of a rank which is
+ * observed for this many seconds, it takes the rank as started again. The leader only knows
+ * what it got: updates which were sent and are lost or late for that long give the rebuild
+ * up as well.
+ */
+#define REBUILD_ALIVE_GRACE 30.0
+
+/**
+ * A rank which reported pull done was reported alive with the newer incarnation
+ * \a incarnation, at \a now: observe it. A rank which is observed already stays so, only
+ * the incarnation which later events are compared with is raised: an event does not move
+ * the time from which the silence of the rank is counted, only a status update does.
+ */
+static inline void
+rebuild_alive_mark(struct rebuild_server_status *status, double now, uint64_t incarnation)
+{
+	if (status->alive_check == 0)
+		status->alive_check = now;
+	if (incarnation > status->alive_incarnation)
+		status->alive_incarnation = incarnation;
+}
+
+/** What the leader does with a rank which is observed, see RB_ALIVE_OBSERVE. */
+enum rebuild_alive_observe_action {
+	/** go on observing the rank */
+	RB_OBSERVE_WAIT,
+	/** nothing to observe any more: forget it */
+	RB_OBSERVE_DROP,
+	/** no status update for too long: take the engine as started again, give up */
+	RB_OBSERVE_ABORT,
+};
+
+/**
+ * Decide about a rank which is observed. It stays observed until the rebuild has failed or
+ * all the ranks are pull done: a status update does not end the observation, because the
+ * leader cannot tell whether an update was sent before or after the event (it knows when
+ * it got it), so the last update of an engine which is gone must not clear the rank. The
+ * silence is counted from the first event or from the last status update which was got,
+ * whichever is later. All the times are in seconds of the same clock.
+ *
+ * \param[in]	failed		the rebuild is given up or has an error already
+ * \param[in]	all_pull_done	all the ranks reported pull done
+ * \param[in]	marked		when the rank was first reported alive
+ * \param[in]	last_update	when the last status update of the rank was got
+ * \param[in]	now		the time now
+ */
+static inline enum rebuild_alive_observe_action
+rebuild_alive_observe(bool failed, bool all_pull_done, double marked, double last_update,
+		      double now)
+{
+	/* Decided otherwise meanwhile, or nobody reads from the rank any more. */
+	if (failed || all_pull_done)
+		return RB_OBSERVE_DROP;
+	if (now - max(marked, last_update) >= REBUILD_ALIVE_GRACE)
+		return RB_OBSERVE_ABORT;
+	return RB_OBSERVE_WAIT;
 }
 
 /* Track the rebuild status globally */
