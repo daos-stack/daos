@@ -206,22 +206,25 @@ class TemplateMatcher:
     LOG_DIR_RE = "/tmp/dlck_check_[A-Za-z0-9]{6}"
     STORAGE_RE = r"/[\w./-]+/daos[\w.-]*(?=/|$)"
     _UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-    # Match check blocks ending in "ok" by kind and optional index for abridged logs.
+    # Match check blocks ending in "ok" by kind and optional index for abridged logs e.g.
+    # Check pool[2]...
+    # Pool details
+    # Check pool[2]: ok.
     _CHECK_BLOCK_RE = re.compile(
         r"(?P<first_line>^Check (?P<kind>pool|container|object|dkey)"
-        r"(?P<index>\[\d+\]|)(\.\.\.)\n)"
-        r"(.*\n)*?"
-        r"(?P<last_line>^Check (?P=kind)(?P=index): ok\.(\n|$))", re.MULTILINE)
+        r"(?P<index>\[\d+\]|)\.\.\.\n)"
+        r"((?!^Check ).*\n)*?"
+        r"(?P<last_line>^Check (?P=kind)(?P=index): ok\.\n)", re.MULTILINE)
 
     @classmethod
     def filter_checks(cls, text, excluded):
         """Abridge successful checks of excluded kinds to a single line.
 
-        Leave other checks and blocks containing errors unchanged.
+        Leave other checks and blocks containing errors or warnings unchanged.
         """
         def filter_block(match):
             if match.group("kind") in excluded and not re.search(
-                    r"(?:^|\s)error:", match.group(), re.IGNORECASE | re.MULTILINE):
+                    r"(error|warning):", match.group(), re.MULTILINE):
                 return match.group("last_line").replace(": ok.", "... ok.", 1)
             return match.group()
 
@@ -350,15 +353,19 @@ class FaultInjectionTest:
         return set()
 
     @staticmethod
-    def _collect_logs(log_dir, dest, excluded):
+    def _collect_logs(log_dir, dest):
         """Copy dlck's log directory to dest and remove the original."""
         subprocess.run(["sudo", "cp", "-r", log_dir, str(dest)], check=True)
         subprocess.run(["sudo", "chown", "-R", f"{os.getuid()}:{os.getgid()}",
                         str(dest)], check=True)
         subprocess.run(["sudo", "rm", "-rf", log_dir], check=True)
+
+    @staticmethod
+    def _abridge_logs(dest, excluded_checks):
+        """Abridge successful checks of excluded kinds in the collected logs."""
         for log in dest.iterdir():
             if log.is_file():
-                log.write_text(TemplateMatcher.filter_checks(log.read_text(), excluded))
+                log.write_text(TemplateMatcher.filter_checks(log.read_text(), excluded_checks))
 
     def _skip_code(self, name):
         """Return the ReturnCode for a fault that must be skipped, or None to run it."""
@@ -402,7 +409,8 @@ class FaultInjectionTest:
         log_dir = re.search(rf"^Log directory: ({TemplateMatcher.LOG_DIR_RE})$",
                             output, re.MULTILINE)
         if log_dir:
-            self._collect_logs(log_dir.group(1), logs_dir, self._excluded_checks(name))
+            self._collect_logs(log_dir.group(1), logs_dir)
+            self._abridge_logs(logs_dir, self._excluded_checks(name))
 
         # print summary of the fault execution
         print(f"fault: {name}, dlck exit code: {rc}, results: {result_dir}")
