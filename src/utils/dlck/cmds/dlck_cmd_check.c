@@ -273,15 +273,18 @@ key_process(d_iov_t *key, d_iov_t *value, enum record_type ktype, struct bundle 
 		    /** Continue with calling the iterator to go down the VOS tree. */
 	    });
 	/** The check does not go beyond the AKEY level for now. */
-	FI_IF_ELSE__BLOCK(bndl->xa->ctrl->scope.akeys, {
-		if (rc == DER_SUCCESS && ktype == RT_DKEY) {
-			if (!(rbund->rb_krec->kr_bmap & KREC_BF_NO_AKEY)) {
-				akeys_process(rbund->rb_krec, bndl);
-			} else {
-				/** Handle value if stored directly in DKEY here. */
-			}
-		}
-	}, {});
+	FI_IF_ELSE__BLOCK(bndl->xa->ctrl->scope.akeys,
+			  {
+				  if (rc == DER_SUCCESS && ktype == RT_DKEY) {
+					  if (!(rbund->rb_krec->kr_bmap & KREC_BF_NO_AKEY)) {
+						  akeys_process(rbund->rb_krec, bndl);
+					  } else {
+						  /** Handle value if stored directly in DKEY here.
+						   */
+					  }
+				  }
+			  },
+			  {});
 
 	++bndl->key_idx[ktype];
 }
