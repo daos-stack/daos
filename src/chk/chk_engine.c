@@ -736,6 +736,8 @@ interact:
 			option_nr = 2;
 
 			if (break_rf) {
+				/* A runtime policy change cannot confirm an RF-breaking repair. */
+				cru.cru_require_decision = true;
 				/* Do not suggest the change that will break the pool RF. */
 				options[0] = CHK__CHECK_INCONSIST_ACTION__CIA_IGNORE;
 				options[1] = CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_TARGET;
