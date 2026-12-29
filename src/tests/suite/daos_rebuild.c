@@ -473,10 +473,10 @@ rebuild_iv_tgt_fail(void **state)
 				     DAOS_FAIL_ONCE, 0, NULL);
 	par_barrier(PAR_COMM_WORLD);
 	rebuild_single_pool_rank(arg, ranks_to_kill[0], false);
-	rebuild_io_verify(arg, oids, OBJ_NR);
+	rebuild_io_verify_stage(arg, oids, OBJ_NR, "after rebuild");
 
 	reintegrate_single_pool_rank(arg, ranks_to_kill[0], false);
-	rebuild_io_verify(arg, oids, OBJ_NR);
+	rebuild_io_verify_stage(arg, oids, OBJ_NR, "after reintegration");
 }
 
 static void
@@ -1182,10 +1182,10 @@ rebuild_map_refresh_hint(void **state)
 	assert_true(refreshed);
 
 	test_rebuild_wait(&arg, 1);
-	rebuild_io_verify(arg, oids, OBJ_NR);
+	rebuild_io_verify_stage(arg, oids, OBJ_NR, "after rebuild");
 
 	reintegrate_single_pool_rank(arg, exclude_rank, false);
-	rebuild_io_verify(arg, oids, OBJ_NR);
+	rebuild_io_verify_stage(arg, oids, OBJ_NR, "after reintegration");
 }
 
 static void

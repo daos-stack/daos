@@ -475,6 +475,8 @@ run_daos_sub_tests_only(char *test_name, const struct CMUnitTest *tests,
 void rebuild_io(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr);
 void rebuild_io_validate(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr);
 void rebuild_io_verify(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr);
+void rebuild_io_verify_stage(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr,
+			    const char *stage);
 void dfs_ec_rebuild_io(void **state, int *shards, int shards_nr);
 
 void rebuild_single_pool_target(test_arg_t *arg, d_rank_t failed_rank,

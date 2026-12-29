@@ -736,14 +736,22 @@ rebuild_objects(void **state)
 	rebuild_single_pool_target(arg, ranks_to_kill[0], tgt, false);
 
 	for (i = 0; i < OBJ_NR; i++) {
+		print_message("rebuild_objects verify after rebuild index %d " DF_OID " epoch=" DF_X64 "\n",
+			      i, DP_OID(oids[i]), (uint64_t)DAOS_EPOCH_MAX);
 		rc = daos_obj_verify(arg->coh, oids[i], DAOS_EPOCH_MAX);
+		print_message("rebuild_objects verify after rebuild index %d " DF_OID " rc=" DF_RC "\n",
+			      i, DP_OID(oids[i]), DP_RC(rc));
 		if (rc != 0)
 			assert_rc_equal(rc, -DER_NOSYS);
 	}
 
 	reintegrate_with_inflight_io(arg, NULL, ranks_to_kill[0], tgt);
 	for (i = 0; i < OBJ_NR; i++) {
+		print_message("rebuild_objects verify after reintegration index %d " DF_OID " epoch=" DF_X64 "\n",
+			      i, DP_OID(oids[i]), (uint64_t)DAOS_EPOCH_MAX);
 		rc = daos_obj_verify(arg->coh, oids[i], DAOS_EPOCH_MAX);
+		print_message("rebuild_objects verify after reintegration index %d " DF_OID " rc=" DF_RC "\n",
+			      i, DP_OID(oids[i]), DP_RC(rc));
 		if (rc != 0)
 			assert_rc_equal(rc, -DER_NOSYS);
 	}

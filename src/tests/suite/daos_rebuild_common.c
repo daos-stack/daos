@@ -633,12 +633,13 @@ rebuild_io_validate(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr)
 }
 
 void
-rebuild_io_verify(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr)
+rebuild_io_verify_stage(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr,
+			const char *stage)
 {
 	int	rc;
 	int	i;
 
-	print_message("rebuild io verify obj %d\n", oids_nr);
+	print_message("rebuild io verify stage=%s obj %d\n", stage, oids_nr);
 	for (i = 0; i < oids_nr; i++) {
 		/* XXX: skip punch object. */
 		if (i == 1)
@@ -678,6 +679,12 @@ rebuild_io_verify(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr)
 			      i, DP_OID(oids[i]), DP_RC(rc));
 		assert_rc_equal(rc, 0);
 	}
+}
+
+void
+rebuild_io_verify(test_arg_t *arg, daos_obj_id_t *oids, int oids_nr)
+{
+	rebuild_io_verify_stage(arg, oids, oids_nr, "unspecified");
 }
 
 /* using some un-aligned size */

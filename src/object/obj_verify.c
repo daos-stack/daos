@@ -589,22 +589,27 @@ dc_obj_verify_cmp(struct dc_obj_verify_args *dova_a,
 		if (cur_a->iod.iod_recxs->rx_nr !=
 		    cur_b->iod.iod_recxs->rx_nr) {
 			D_WARN(DF_OID" (reps %u, inconsistent) "
-			       "shard %u " DF_KEY "/" DF_KEY" has EV rec len %lu, "
-			       "but shard %u " DF_KEY "/" DF_KEY " has EV rec len %lu.\n",
+			       "shard %u " DF_KEY "/" DF_KEY" has EV rec len " DF_U64
+			       ", but shard %u " DF_KEY "/" DF_KEY " has EV rec len " DF_U64 ".\n",
 			       DP_OID(oid), reps, shard_a, DP_KEY(&cur_a->dkey),
-			       DP_KEY(&cur_a->iod.iod_name), cur_a->iod.iod_recxs->rx_nr,
+			       DP_KEY(&cur_a->iod.iod_name), (uint64_t)cur_a->iod.iod_recxs->rx_nr,
 			       shard_b, DP_KEY(&cur_b->dkey), DP_KEY(&cur_b->iod.iod_name),
-			       cur_b->iod.iod_recxs->rx_nr);
+			       (uint64_t)cur_b->iod.iod_recxs->rx_nr);
 			return -DER_MISMATCH;
 		}
 	}
 
 	if (cur_a->iod.iod_size != cur_b->iod.iod_size) {
 		D_WARN(DF_OID" (reps %u, inconsistent) "
-		       "type %u, shard %u has rec size %lu, "
-		       "but shard %u has rec size %lu.\n",
-		       DP_OID(oid), reps, cur_a->type, shard_a,
-		       cur_a->iod.iod_size, shard_b, cur_b->iod.iod_size);
+		       "type %u, dkey " DF_KEY " akey " DF_KEY
+		       " shard %u has rec size " DF_U64
+		       " but shard %u dkey " DF_KEY " akey " DF_KEY
+		       " has rec size " DF_U64 ".\n",
+		       DP_OID(oid), reps, cur_a->type,
+		       DP_KEY(&cur_a->dkey), DP_KEY(&cur_a->iod.iod_name), shard_a,
+		       (uint64_t)cur_a->iod.iod_size, shard_b,
+		       DP_KEY(&cur_b->dkey), DP_KEY(&cur_b->iod.iod_name),
+		       (uint64_t)cur_b->iod.iod_size);
 		return -DER_MISMATCH;
 	}
 
@@ -625,23 +630,58 @@ dc_obj_verify_cmp(struct dc_obj_verify_args *dova_a,
 	D_ASSERT(dova_a->fetch_iov.iov_buf == dova_a->fetch_buf);
 	D_ASSERT(dova_b->fetch_iov.iov_buf == dova_b->fetch_buf);
 
-	if (dova_a->fetch_iov.iov_len != dova_b->fetch_iov.iov_len) {
-		D_WARN(DF_OID" (reps %u, inconsistent) "
-		       "type %u, fetched %ld bytes from shard %u, "
-		       "but fetched %ld bytes from shard %u.\n",
-		       DP_OID(oid), reps, cur_a->type,
-		       dova_a->fetch_iov.iov_len, shard_a,
-		       dova_b->fetch_iov.iov_len, shard_b);
-		return -DER_MISMATCH;
+	{
+		uint64_t diff_offset = 0;
+		uint8_t byte_a = 0;
+		uint8_t byte_b = 0;
+		uint8_t *buf_a = dova_a->fetch_iov.iov_buf;
+		uint8_t *buf_b = dova_b->fetch_iov.iov_buf;
+		daos_size_t len = dova_a->fetch_iov.iov_len;
+
+		if (dova_b->fetch_iov.iov_len < len)
+			len = dova_b->fetch_iov.iov_len;
+		for (diff_offset = 0; diff_offset < len; diff_offset++) {
+			if (buf_a[diff_offset] != buf_b[diff_offset]) {
+				byte_a = buf_a[diff_offset];
+				byte_b = buf_b[diff_offset];
+				break;
+			}
+		}
+
+		if (dova_a->fetch_iov.iov_len != dova_b->fetch_iov.iov_len) {
+			D_WARN(DF_OID" (reps %u, inconsistent) "
+		       "dkey " DF_KEY " akey " DF_KEY " type %u, "
+		       "fetched " DF_U64 " bytes from shard %u, but fetched " DF_U64
+		       " bytes from shard %u; first diff offset=" DF_U64
+		       " shard bytes 0x%02x/0x%02x.\n",
+		       DP_OID(oid), reps, DP_KEY(&cur_a->dkey),
+		       DP_KEY(&cur_a->iod.iod_name), cur_a->type,
+		       (uint64_t)dova_a->fetch_iov.iov_len, shard_a,
+		       (uint64_t)dova_b->fetch_iov.iov_len, shard_b,
+		       diff_offset, byte_a, byte_b);
+			return -DER_MISMATCH;
+		}
 	}
 
 	if (memcmp(dova_a->fetch_iov.iov_buf, dova_b->fetch_iov.iov_buf,
 		   dova_a->fetch_iov.iov_len) != 0) {
+		uint64_t diff_offset = 0;
+		uint8_t *buf_a = dova_a->fetch_iov.iov_buf;
+		uint8_t *buf_b = dova_b->fetch_iov.iov_buf;
+		daos_size_t len = dova_a->fetch_iov.iov_len;
+
+		for (diff_offset = 0; diff_offset < len; diff_offset++) {
+			if (buf_a[diff_offset] != buf_b[diff_offset])
+				break;
+		}
 		D_WARN(DF_OID" (reps %u, inconsistent) "
-		       "type %u, shard %u and shard %u have "
-		       "different data, size %lu.\n",
-		       DP_OID(oid), reps, cur_a->type, shard_a, shard_b,
-		       dova_a->fetch_iov.iov_len);
+		       "dkey " DF_KEY " akey " DF_KEY " type %u, "
+		       "shard %u and shard %u have different data, size " DF_U64
+		       "; first diff offset=" DF_U64 " shard bytes 0x%02x/0x%02x.\n",
+		       DP_OID(oid), reps, DP_KEY(&cur_a->dkey),
+		       DP_KEY(&cur_a->iod.iod_name), cur_a->type, shard_a, shard_b,
+		       (uint64_t)dova_a->fetch_iov.iov_len, diff_offset,
+		       buf_a[diff_offset], buf_b[diff_offset]);
 		return -DER_MISMATCH;
 	}
 
