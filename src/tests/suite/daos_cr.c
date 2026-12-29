@@ -2927,6 +2927,7 @@ cr_fail_sync_engine(void **state)
 static void
 cr_engine_death(void **state)
 {
+#if 0
 	test_arg_t			*arg = *state;
 	struct test_pool		 pool = { 0 };
 	struct daos_check_info		 dci = { 0 };
@@ -2937,7 +2938,13 @@ cr_engine_death(void **state)
 	int				 rank = -1;
 	int				 rc;
 	int				 i;
+#endif
 
+	/* Replaced by CR33 */
+	print_message("Skip obsolete test\n");
+	skip();
+
+#if 0
 	FAULT_INJECTION_REQUIRED();
 
 	print_message("CR20: check engine death during check\n");
@@ -3013,6 +3020,7 @@ cr_engine_death(void **state)
 
 cleanup:
 	cr_cleanup(arg, &pool, 1);
+#endif
 }
 
 /*
@@ -4229,6 +4237,339 @@ again:
 	cr_cleanup(arg, pools, 2);
 }
 
+static int
+cr_count_reports(struct daos_check_info *dci, uuid_t uuid, uint32_t cla, uint32_t action)
+{
+	struct daos_check_report_info *dcri;
+	int                            cnt = 0;
+	int                            i;
+
+	for (i = 0; i < dci->dci_report_nr; i++) {
+		dcri = &dci->dci_reports[i];
+		if (uuid_compare(dcri->dcri_uuid, uuid) == 0 && dcri->dcri_class == cla &&
+		    dcri->dcri_act == action)
+			cnt++;
+	}
+
+	return cnt;
+}
+
+static int
+cr_reports_wait(uuid_t uuid, struct daos_check_info *dci, uint32_t cla, uint32_t action, int nr)
+{
+	time_t deadline = time(NULL) + CR_WAIT_SECS;
+	int    pool_nr  = uuid_is_null(uuid) ? 0 : 1;
+	int    cnt      = 0;
+	int    rc;
+
+	print_message("CR: waiting %d reports with class %u, action %u for pool " DF_UUID "\n", nr,
+		      cla, action, DP_UUID(uuid));
+
+	do {
+		sleep(2);
+		cr_dci_fini(dci);
+
+		rc = ctl_check_query(dmg_config_file, pool_nr, pool_nr != 0 ? (uuid_t *)uuid : NULL,
+				     dci);
+		if (rc != 0) {
+			print_message("CR: check query failed (" DF_RC "), retrying\n", DP_RC(rc));
+			continue;
+		}
+
+		cnt = cr_count_reports(dci, uuid, cla, action);
+		if (cnt >= nr || (!cr_ins_status_init(dci->dci_status) &&
+				  !cr_ins_status_running(dci->dci_status)))
+			break;
+	} while (time(NULL) < deadline);
+
+	return rc != 0 ? rc : cnt;
+}
+
+/* Reconnect the pool (former connection may have been evicted by checker) and query it. */
+static int
+cr_pool_query_disabled(test_arg_t *arg, struct test_pool *pool, uint32_t *ndisabled)
+{
+	daos_pool_info_t info = {0};
+	int              rc;
+
+	if (daos_handle_is_valid(pool->poh)) {
+		daos_pool_disconnect(pool->poh, NULL);
+		pool->poh = DAOS_HDL_INVAL;
+	}
+
+	print_message("CR: connecting pool " DF_UUID "\n", DP_UUID(pool->pool_uuid));
+	rc = daos_pool_connect(pool->pool_str, arg->group, DAOS_PC_RW, &pool->poh, NULL, NULL);
+	if (rc != 0) {
+		print_message("CR: pool " DF_UUID " connect failed: " DF_RC "\n",
+			      DP_UUID(pool->pool_uuid), DP_RC(rc));
+		return rc;
+	}
+
+	rc = daos_pool_query(pool->poh, NULL, &info, NULL, NULL);
+	if (rc != 0) {
+		print_message("CR: pool " DF_UUID " query failed: " DF_RC "\n",
+			      DP_UUID(pool->pool_uuid), DP_RC(rc));
+		return rc;
+	}
+
+	print_message("CR: pool " DF_UUID " has %u disabled targets\n", DP_UUID(pool->pool_uuid),
+		      info.pi_ndisabled);
+	*ndisabled = info.pi_ndisabled;
+
+	return 0;
+}
+
+/*
+ * Some rank is dead before the pool cleanup: after the check leader collected the pool shards but
+ * before the PS leader verifies the pool membership. Then the dead rank is removed from the check,
+ * and the pool map entries for it (its targets and the rank itself) become dangling ones.
+ */
+static void
+cr_dangling_pm(void **state, const char *policies, bool break_rf, uint32_t decision)
+{
+	test_arg_t                    *arg  = *state;
+	struct test_pool               pool = {0};
+	struct daos_check_info         dci  = {0};
+	struct daos_check_report_info *dcri;
+	uint32_t                       cla = TCC_POOL_BAD_LABEL;
+	uint32_t                       action;
+	uint32_t                       ndisabled = 0;
+	uint64_t                      *seqs      = NULL;
+	char                          *label     = NULL;
+	int                            rank      = -1;
+	int                            tgt_nr;
+	int                            exp_nr;
+	int                            cnt;
+	int                            rc;
+	int                            i;
+
+	FAULT_INJECTION_REQUIRED();
+
+	rc = cr_pool_create_with_svc(state, &pool, true, cla);
+	assert_rc_equal(rc, 0);
+
+	rc = cr_system_stop(false);
+	assert_rc_equal(rc, 0);
+
+	rc = cr_mode_switch(true);
+	assert_rc_equal(rc, 0);
+
+	rc = cr_check_start(TCSF_RESET, 0, NULL, policies);
+	assert_rc_equal(rc, 0);
+
+	cr_pool_wait(1, &pool.pool_uuid, &dci);
+
+	rc = cr_ins_verify(&dci, TCIS_RUNNING);
+	assert_rc_equal(rc, 0);
+
+	action = TCA_INTERACT;
+	rc     = cr_pool_verify(&dci, pool.pool_uuid, TCPS_PENDING, 1, &cla, &action, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = cr_rank_exclude(arg, &dci, &pool, &rank, true);
+	if (rc > 0)
+		goto cleanup;
+
+	assert_rc_equal(rc, 0);
+
+	assert_true(arg->srv_nnodes > 0 && arg->srv_ntgts >= arg->srv_nnodes);
+	tgt_nr = arg->srv_ntgts / arg->srv_nnodes;
+	/* All the targets on the dead rank, and the rank itself. */
+	exp_nr = tgt_nr + 1;
+
+	if (break_rf) {
+		rc = cr_debug_set_params(arg, DAOS_CHK_ZERO_POOL_RF | DAOS_FAIL_ALWAYS);
+		assert_rc_equal(rc, 0);
+	}
+
+	/* Repair the pool label, then the check leader will go ahead without the dead rank. */
+	dcri   = cr_locate_dcri(&dci, NULL, pool.pool_uuid);
+	action = TCA_TRUST_MS;
+	rc     = -DER_MISC;
+
+	for (i = 0; i < dcri->dcri_option_nr; i++) {
+		if (dcri->dcri_options[i] == action) {
+			rc = cr_check_repair(dcri->dcri_seq, dcri->dcri_options[i]);
+			break;
+		}
+	}
+	assert_rc_equal(rc, 0);
+
+	cla = TCC_ENGINE_HAS_NO_STORAGE;
+
+	if (break_rf) {
+		/*
+		 * Neither the default action nor the policy can break the pool RF silently: need
+		 * interaction for each dangling target. The dangling rank entry depends on the
+		 * results of its targets, it is handled after them without RF related interaction.
+		 */
+		cnt = cr_reports_wait(pool.pool_uuid, &dci, cla, TCA_INTERACT, tgt_nr);
+		D_ASSERTF(cnt == tgt_nr, "Unexpected interaction count for dangling PM: %d vs %d\n",
+			  cnt, tgt_nr);
+
+		rc = cr_ins_verify(&dci, TCIS_RUNNING);
+		assert_rc_equal(rc, 0);
+
+		cnt = cr_count_reports(&dci, pool.pool_uuid, cla, TCA_TRUST_TARGET);
+		D_ASSERTF(cnt == 0, "%d dangling PM entries are repaired without interaction\n",
+			  cnt);
+
+		D_ALLOC_ARRAY(seqs, tgt_nr);
+		assert_non_null(seqs);
+
+		for (i = 0, cnt = 0; i < dci.dci_report_nr; i++) {
+			dcri = &dci.dci_reports[i];
+			if (uuid_compare(dcri->dcri_uuid, pool.pool_uuid) != 0 ||
+			    dcri->dcri_class != cla || dcri->dcri_act != TCA_INTERACT)
+				continue;
+
+			/* Keeping the dangling entry is the suggested (the 1st) option. */
+			D_ASSERTF(
+			    dcri->dcri_option_nr == 2 && dcri->dcri_options[0] == TCA_IGNORE &&
+				dcri->dcri_options[1] == TCA_TRUST_TARGET,
+			    "Unexpected options for dangling PM: nr %d, %d/%d\n",
+			    dcri->dcri_option_nr, dcri->dcri_options[0], dcri->dcri_options[1]);
+			seqs[cnt++] = dcri->dcri_seq;
+		}
+
+		for (i = 0; i < cnt; i++) {
+			rc = cr_check_repair(seqs[i], decision);
+			assert_rc_equal(rc, 0);
+		}
+
+		D_FREE(seqs);
+		action = decision;
+	} else {
+		/* It is safe to mark the dangling entries as DOWN, no interaction. */
+		action = TCA_TRUST_TARGET;
+	}
+
+	cr_ins_wait(1, &pool.pool_uuid, &dci);
+
+	rc = cr_ins_verify(&dci, TCIS_COMPLETED);
+	assert_rc_equal(rc, 0);
+
+	D_ASSERTF(dci.dci_pool_nr == 1 && cr_pool_status_checked(dci.dci_pools[0].dcpi_status),
+		  "Unexpected pool status: nr %d, %s\n", dci.dci_pool_nr,
+		  dci.dci_pool_nr > 0 ? dci.dci_pools[0].dcpi_status : "(null)");
+
+	/* The dangling rank entry follows its targets: either all are disabled, or all are kept. */
+	cnt = cr_count_reports(&dci, pool.pool_uuid, cla, action);
+	D_ASSERTF(cnt == exp_nr, "Unexpected dangling PM reports with action %u: %d vs %d\n",
+		  action, cnt, exp_nr);
+
+	cnt = cr_count_reports(&dci, pool.pool_uuid, cla, TCA_INTERACT);
+	D_ASSERTF(cnt == 0, "Still %d dangling PM entries wait for interaction\n", cnt);
+
+	if (break_rf)
+		cr_debug_set_params(arg, 0);
+
+	/* Reint the rank for subsequent test. */
+	rc = cr_rank_reint(rank, false);
+	assert_rc_equal(rc, 0);
+
+	rc = cr_mode_switch(false);
+	assert_rc_equal(rc, 0);
+
+	rc = cr_system_start();
+	assert_rc_equal(rc, 0);
+
+	rc = cr_pool_query_disabled(arg, &pool, &ndisabled);
+	assert_rc_equal(rc, 0);
+
+	if (action == TCA_IGNORE)
+		D_ASSERTF(ndisabled == 0, "Pool map is changed (%u disabled) against decision\n",
+			  ndisabled);
+	else
+		D_ASSERTF(ndisabled >= tgt_nr, "Dangling PM entries are not repaired: %u vs %d\n",
+			  ndisabled, tgt_nr);
+
+	rc = ctl_pool_get_prop(dmg_config_file, pool.label, pool.pool_uuid, "label", &label);
+	assert_rc_equal(rc, 0);
+	assert_string_equal(label, pool.label);
+	D_FREE(label);
+
+	cr_dci_fini(&dci);
+
+cleanup:
+	cr_cleanup(arg, &pool, 1);
+}
+
+/*
+ * 1. Create pool.
+ * 2. Fault injection to generate inconsistent pool label.
+ * 3. Start checker with option
+ *    "-p POOL_BAD_LABEL:CIA_INTERACT,ENGINE_HAS_NO_STORAGE:CIA_DEFAULT".
+ * 4. Query checker, it should show the interaction.
+ * 5. Stop some rank in the system, it is before pool cleanup, then the rank will be removed from
+ *    the check and its pool shard will not be offered to the PS leader.
+ * 6. Check repair with trust MS to repair the pool label.
+ * 7. Query checker, instance should be completed. The pool map entries for the dead rank should
+ *    have been marked as DOWN without interaction since that does not break the pool RF.
+ * 8. Switch to normal mode to verify the pool map.
+ * 9. Cleanup.
+ */
+static void
+cr_dangling_pm_in_rf(void **state)
+{
+	print_message("CR33: dangling pool map entries for dead rank, within pool RF\n");
+
+	cr_dangling_pm(state, "POOL_BAD_LABEL:CIA_INTERACT,ENGINE_HAS_NO_STORAGE:CIA_DEFAULT",
+		       false, TCA_TRUST_TARGET);
+}
+
+/*
+ * 1. Create pool.
+ * 2. Fault injection to generate inconsistent pool label.
+ * 3. Start checker with option
+ *    "-p POOL_BAD_LABEL:CIA_INTERACT,ENGINE_HAS_NO_STORAGE:CIA_DEFAULT".
+ * 4. Query checker, it should show the interaction.
+ * 5. Stop some rank in the system, it is before pool cleanup, then the rank will be removed from
+ *    the check and its pool shard will not be offered to the PS leader.
+ * 6. Set fail_loc to make single lost rank to break the pool RF.
+ * 7. Check repair with trust MS to repair the pool label.
+ * 8. Query checker, it should show the interactions for the dead rank's targets instead of
+ *    marking them as DOWN silently, keeping these entries is the suggested option.
+ * 9. Check repair with ignore for all these interactions.
+ * 10. Query checker, instance should be completed, the dangling rank entry is kept as its targets.
+ * 11. Switch to normal mode to verify the pool map that should not be changed.
+ * 12. Cleanup.
+ */
+static void
+cr_dangling_pm_break_rf_keep(void **state)
+{
+	print_message("CR34: dangling pool map entries for dead rank, break pool RF, keep\n");
+
+	cr_dangling_pm(state, "POOL_BAD_LABEL:CIA_INTERACT,ENGINE_HAS_NO_STORAGE:CIA_DEFAULT", true,
+		       TCA_IGNORE);
+}
+
+/*
+ * 1. Create pool.
+ * 2. Fault injection to generate inconsistent pool label.
+ * 3. Start checker with option
+ *    "-p POOL_BAD_LABEL:CIA_INTERACT,ENGINE_HAS_NO_STORAGE:CIA_TRUST_TARGET".
+ * 4. Query checker, it should show the interaction.
+ * 5. Stop some rank in the system, it is before pool cleanup, then the rank will be removed from
+ *    the check and its pool shard will not be offered to the PS leader.
+ * 6. Set fail_loc to make single lost rank to break the pool RF.
+ * 7. Check repair with trust MS to repair the pool label.
+ * 8. Query checker, it should show the interactions for the dead rank's targets even if the
+ *    policy for such inconsistency is CIA_TRUST_TARGET.
+ * 9. Check repair with trust target for all these interactions.
+ * 10. Query checker, instance should be completed.
+ * 11. Switch to normal mode to verify the pool map, related targets should have been disabled.
+ * 12. Cleanup.
+ */
+static void
+cr_dangling_pm_break_rf_down(void **state)
+{
+	print_message("CR35: dangling pool map entries for dead rank, break pool RF, repair\n");
+
+	cr_dangling_pm(state, "POOL_BAD_LABEL:CIA_INTERACT,ENGINE_HAS_NO_STORAGE:CIA_TRUST_TARGET",
+		       true, TCA_TRUST_TARGET);
+}
+
 /* clang-format off */
 static const struct CMUnitTest cr_tests[] = {
 	{ "CR1: start checker for specified pools",
@@ -4295,6 +4636,12 @@ static const struct CMUnitTest cr_tests[] = {
 	  cr_engine_report_fail, async_disable, test_case_teardown},
 	{ "CR32: scan multiple containers in parallel",
 	  cr_scan_cont_parallel, async_disable, test_case_teardown},
+	{ "CR33: dangling pool map entries for dead rank, within pool RF",
+	  cr_dangling_pm_in_rf, async_disable, test_case_teardown},
+	{ "CR34: dangling pool map entries for dead rank, break pool RF, keep",
+	  cr_dangling_pm_break_rf_keep, async_disable, test_case_teardown},
+	{ "CR35: dangling pool map entries for dead rank, break pool RF, repair",
+	  cr_dangling_pm_break_rf_down, async_disable, test_case_teardown},
 };
 /* clang-format on */
 
