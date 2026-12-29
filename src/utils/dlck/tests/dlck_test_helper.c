@@ -244,6 +244,19 @@ update_one(struct xstream_state *xst, daos_iod_type_t iod_type, bool is_leader, 
 }
 
 static void
+special_cases(struct xstream_state *xst)
+{
+	daos_unit_oid_t punch_oid = {0};
+	daos_epoch_t    epoch     = 1;
+	int             rc;
+
+	/** An OID which exists only as a result of the punch operation. */
+	punch_oid.id_pub = xst->paths->oids[xst->args_workload->oids_num].id_pub;
+	rc               = vos_obj_punch(xst->coh, punch_oid, epoch, 0, 0, NULL, 0, NULL, NULL);
+	assert(rc == 0);
+}
+
+static void
 cont_process(struct xstream_state *xst, uuid_t co_uuid)
 {
 	daos_iod_type_t iod_types[] = {DAOS_IOD_SINGLE, DAOS_IOD_ARRAY};
@@ -262,6 +275,8 @@ cont_process(struct xstream_state *xst, uuid_t co_uuid)
 
 		update_one(xst, iod_type, is_leader, commit, keep_act);
 	}
+
+	special_cases(xst);
 
 	cont_teardown(xst);
 }

@@ -61,6 +61,12 @@ Check container:
 - Active DTX blob list: ok.
 Check container: ok.
 Check object[0]...
+- Record (off=0xac0640)... ok.
+- Oid: 511817567.400144679.0.0
+- ILOG... ok.
+- Dkey tree does not exist (tr_class=0).
+Check object[0]: ok.
+Check object[1]...
 - Record (off=0xac0540)... ok.
 - Oid: 1185667690.2136093645.0.0
 - ILOG... ok.
@@ -69,7 +75,7 @@ Check object[0]...
 -- Tree features... ok.
 -- Node (off=0xb01760)... ok.
 - Dkey tree: ok.
-Check object[0]: ok.
+Check object[1]: ok.
 Check DKEY[0]...
 - Record (off=0xb01580)... ok.
 - ILOG... ok.
@@ -104,7 +110,7 @@ Check AKEY[1]...
 - ILOG... ok.
 - Record type... ok.
 Check AKEY[1]: ok.
-Check object[1]...
+Check object[2]...
 - Record (off=0xac05c0)... ok.
 - Oid: 471378945.1581695481.0.0
 - ILOG... ok.
@@ -113,7 +119,7 @@ Check object[1]...
 -- Tree features... ok.
 -- Node (off=0xb019a0)... ok.
 - Dkey tree: ok.
-Check object[1]: ok.
+Check object[2]: ok.
 Check DKEY[0]...
 - Record (off=0xb01640)... ok.
 - ILOG... ok.

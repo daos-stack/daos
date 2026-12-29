@@ -2,6 +2,7 @@ VOS file allocation: ok.
 Check pool: skipped.
 Check container: skipped.
 Check oid: skipped.
+Check oid: skipped.
 Check DKEY: skipped.
 Check AKEY[0]...
 - Record (off=0xb015e0)... ok.

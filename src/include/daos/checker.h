@@ -384,7 +384,13 @@ checker_fi_entry(const uint64_t *exp_fail_locs, bool *re_enable)
 static inline void
 checker_fi_exit(bool re_enable)
 {
+	struct d_fault_attr_t blank = {0};
+
 	if (re_enable) {
+		/** Zero out fault attributes for both groups just in case the fault set in \p
+		 * checker_fi_entry was not consumed. */
+		d_fault_attr_set(DAOS_FAIL_UNIT_TEST_GROUP, blank);
+		d_fault_attr_set(DAOS_FAIL_SYS_TEST_GROUP, blank);
 		d_fault_inject_enable();
 	}
 }

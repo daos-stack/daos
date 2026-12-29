@@ -2,6 +2,7 @@ VOS file allocation: ok.
 Check pool: skipped.
 Check container: skipped.
 Check oid: skipped.
+Check oid: skipped.
 Check DKEY[0]...
 - Record (off=0xb01580)... ok.
 - ILOG... error: invalid magic (0x36).

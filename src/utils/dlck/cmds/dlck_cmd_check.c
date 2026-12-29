@@ -166,6 +166,14 @@ exit_finish:
 	return rc;
 }
 
+#define DBTREE_DOES_NOT_EXIST_FMT " does not exist (tr_class=%" PRIu32 ").\n"
+
+static bool
+dbtree_exists(struct btr_root *root)
+{
+	return (root->tr_class != 0);
+}
+
 #define CK_AKEY_TREE_STR "Akey tree"
 
 static int
@@ -387,10 +395,16 @@ obj_check(struct vos_obj_df *obj, size_t iov_len, struct bundle *bndl)
 		return rc;
 	}
 
-	CK_PRINTF(ck, CK_DKEY_TREE_STR "...\n");
-	CK_INDENT(ck,
-		  rc = dbtree_check_inplace(&obj->vo_tree, &pool->vp_uma, NULL, VOS_BTR_DKEY, ck));
-	CK_PRINTFL_RC(ck, rc, CK_DKEY_TREE_STR);
+	/** TODO: The result of the existance check ought the get cross-referenced against the ILOG.
+	 */
+	if (dbtree_exists(&obj->vo_tree)) {
+		CK_PRINTF(ck, CK_DKEY_TREE_STR "...\n");
+		CK_INDENT(ck, rc = dbtree_check_inplace(&obj->vo_tree, &pool->vp_uma, NULL,
+							VOS_BTR_DKEY, ck));
+		CK_PRINTFL_RC(ck, rc, CK_DKEY_TREE_STR);
+	} else {
+		CK_PRINTF(ck, CK_DKEY_TREE_STR DBTREE_DOES_NOT_EXIST_FMT, obj->vo_tree.tr_class);
+	}
 
 	return rc;
 }
@@ -434,7 +448,7 @@ obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 		    CK_PRINTF(bndl->ck, "Check oid: skipped.\n");
 		    /** Continue with calling the iterator to go down the VOS tree. */
 	    });
-	if (rc == DER_SUCCESS) {
+	if (rc == DER_SUCCESS && dbtree_exists(&obj->vo_tree)) {
 		dkeys_process(&obj->vo_tree, bndl);
 	}
 
