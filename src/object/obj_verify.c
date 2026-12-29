@@ -534,11 +534,12 @@ dc_obj_verify_cmp(struct dc_obj_verify_args *dova_a,
 		return 0;
 
 	if (!daos_key_match(&cur_a->dkey, &cur_b->dkey)) {
-		D_WARN(DF_OID" (reps %u, inconsistent) "
-			"shard %u has dkey "DF_KEY", but shard %u has dkey "DF_KEY".\n",
+		D_WARN(DF_OID" (reps %u, dkey inconsistent) "
+			"shard %u dkey "DF_KEY" gen=%u type=%u, "
+			"but shard %u dkey "DF_KEY" gen=%u type=%u.\n",
 			DP_OID(oid), reps,
-			shard_a, DP_KEY(&cur_a->dkey),
-			shard_b, DP_KEY(&cur_b->dkey));
+			shard_a, DP_KEY(&cur_a->dkey), cur_a->gen, cur_a->type,
+			shard_b, DP_KEY(&cur_b->dkey), cur_b->gen, cur_b->type);
 		return -DER_MISMATCH;
 	}
 

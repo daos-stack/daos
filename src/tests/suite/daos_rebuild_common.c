@@ -1030,7 +1030,8 @@ reintegrate_inflight_io(void *data)
 	bool             interactive_rebuild = arg->interactive_rebuild && !arg->no_rebuild;
 	int		i;
 
-	print_message("%s(): begin\n", __FUNCTION__);
+	print_message("%s(): begin oid=" DF_OID " rank=%u\n",
+		      __FUNCTION__, DP_OID(oid), ranks_to_kill[0]);
 	ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
 	for (i = 0; i < 5; i++) {
 		char	key[64];
@@ -1039,10 +1040,15 @@ reintegrate_inflight_io(void *data)
 
 		req.iod_type = DAOS_IOD_SINGLE;
 		sprintf(key, "d_inflight_%d", i);
+		print_message("%s(): update oid=" DF_OID " dkey=%s akey=a_key iod=single size=" DF_U64 "\n",
+			      __FUNCTION__, DP_OID(oid), key, (uint64_t)(strlen("data") + 1));
 		insert_single(key, "a_key", 0, "data", strlen("data") + 1,
 			      DAOS_TX_NONE, &req);
 
 		sprintf(key, "d_inflight_1M_%d", i);
+		print_message("%s(): update oid=" DF_OID " dkey=%s akey=a_key_1M iod=array offset=0 len=%lu size=%lu\n",
+			      __FUNCTION__, DP_OID(oid), key, (unsigned long)DATA_SIZE,
+			      (unsigned long)DATA_SIZE);
 		recx.rx_idx = 0;
 		recx.rx_nr = DATA_SIZE;
 		memset(buf, 'a' + i, DATA_SIZE);
@@ -1061,10 +1067,14 @@ reintegrate_inflight_io(void *data)
 		req.iod_type = DAOS_IOD_SINGLE;
 		memset(single_data, 'a' + i, LARGE_SINGLE_VALUE_SIZE);
 		sprintf(key, "d_inflight_single_small_%d", i);
+		print_message("%s(): update oid=" DF_OID " dkey=%s akey=a_key iod=single size=%u\n",
+			      __FUNCTION__, DP_OID(oid), key, SMALL_SINGLE_VALUE_SIZE);
 		insert_single(key, "a_key", 0, single_data,
 			      SMALL_SINGLE_VALUE_SIZE, DAOS_TX_NONE, &req);
 
 		sprintf(key, "d_inflight_single_large_%d",  i);
+		print_message("%s(): update oid=" DF_OID " dkey=%s akey=a_key iod=single size=%u\n",
+			      __FUNCTION__, DP_OID(oid), key, LARGE_SINGLE_VALUE_SIZE);
 		insert_single(key, "a_key", 0, single_data, LARGE_SINGLE_VALUE_SIZE, DAOS_TX_NONE,
 			      &req);
 	}
@@ -1077,6 +1087,8 @@ reintegrate_inflight_io(void *data)
 		rebuild_resume_wait_to_start(arg);
 	}
 
+	print_message("%s(): complete oid=" DF_OID " reintegration callback updates finished\n",
+		      __FUNCTION__, DP_OID(oid));
 	print_message("%s() sleep 12 seconds to wait for the stable epoch update and return.\n",
 		      __FUNCTION__);
 	sleep(12);

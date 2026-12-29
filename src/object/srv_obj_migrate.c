@@ -1846,10 +1846,17 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 				   tls->mpt_version, VOS_OF_REPLAY_PC,
 				   &mrone->mo_dkey, 0, NULL, NULL);
 		if (rc) {
-			DL_ERROR(rc, DF_RB ": " DF_UOID " punch dkey failed", DP_RB_MPT(tls),
-				 DP_UOID(mrone->mo_oid));
+			DL_ERROR(rc, DF_RB ": " DF_UOID " punch dkey failed dkey " DF_KEY
+				 " eph=" DF_X64 " target_shard=%u", DP_RB_MPT(tls),
+				 DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+				 mrone->mo_dkey_punch_eph, mrone->mo_oid.id_shard);
 			return rc;
 		}
+		D_WARN(DF_RB ": punch dkey applied " DF_UOID " dkey " DF_KEY
+		       " eph=" DF_X64 " target_shard=%u version=" DF_U64 "\n",
+		       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+		       mrone->mo_dkey_punch_eph, mrone->mo_oid.id_shard,
+		       mrone->mo_version);
 	}
 
 	for (i = 0; i < mrone->mo_iod_num; i++) {
@@ -2326,7 +2333,21 @@ migrate_one_ult(void *arg)
 	if (rc)
 		D_GOTO(out, rc);
 
+	D_WARN(DF_RB ": reintegration migration item " DF_UOID " dkey " DF_KEY
+	       " data_size=" DF_U64 " dkey_punch=" DF_X64 " obj_punch=" DF_X64
+	       " iod_num=%d target_shard=%u epoch=" DF_X64 " min_epoch=" DF_X64
+	       " version=" DF_U64 "\n",
+	       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+	       (uint64_t)data_size, mrone->mo_dkey_punch_eph, mrone->mo_obj_punch_eph,
+	       mrone->mo_iod_num, mrone->mo_oid.id_shard, mrone->mo_epoch,
+	       mrone->mo_min_epoch, mrone->mo_version);
 	rc = migrate_dkey(tls, mrone, data_size);
+	D_WARN(DF_RB ": reintegration migration item result " DF_UOID " dkey " DF_KEY
+	       " rc=" DF_RC " target_shard=%u epoch=" DF_X64 " min_epoch=" DF_X64
+	       " version=" DF_U64 "\n",
+	       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+	       DP_RC(rc), mrone->mo_oid.id_shard, mrone->mo_epoch,
+	       mrone->mo_min_epoch, mrone->mo_version);
 
 	migrate_res_release(tls, &mrone->mo_data_rsh);
 
@@ -2773,6 +2794,13 @@ migrate_one_create(struct enum_unpack_arg *arg, struct dc_obj_enum_unpack_io *io
 	D_DEBUG(DB_REBUILD, DF_RB ": migrate dkey " DF_KEY " iod nr %d\n", DP_RB_MPT(tls),
 		DP_KEY(dkey), iod_eph_total);
 	if (dkey_punch_eph != 0 || obj_punch_eph != 0) {
+		D_WARN(DF_RB ": punch-only enum payload " DF_UOID
+		       " dkey " DF_KEY " dkey_hash=" DF_X64
+		       " source_shard=%u target_shard=%u iod_nr=%d"
+		       " dkey_punch=" DF_X64 " obj_punch=" DF_X64 "\n",
+		       DP_RB_MPT(tls), DP_UOID(oid), DP_KEY(dkey), io->ui_dkey_hash,
+		       iter_arg->shard, oid.id_shard, iod_eph_total,
+		       dkey_punch_eph, obj_punch_eph);
 		D_WARN(DF_RB ": punch-only migration candidate " DF_UOID
 		       " dkey " DF_KEY " iod_nr=%d dkey_punch=" DF_X64
 		       " obj_punch=" DF_X64 " epoch=" DF_X64 " ver=%u shard=%u\n",
