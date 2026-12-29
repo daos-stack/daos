@@ -186,4 +186,51 @@ ec_agg_range_end(const struct ec_agg_range *ar, uint32_t map_ver, daos_epoch_t m
 	return EC_AGG_RANGE_DONE;
 }
 
+/**
+ * Whether the answer \a rc of a peer parity target to an update or a removal of the EC
+ * aggregation is a refusal: the peer did nothing of the request, and will not for the same
+ * request sent again now. Its aggregation does not run (it is not UPIN, or is being prepared
+ * for a reintegration), or the sender is excluded (-DER_OP_CANCELED); or the request is above
+ * the global stable epoch of the container on the peer (-DER_AGAIN).
+ */
+static inline bool
+ec_agg_peer_refused(int rc)
+{
+	return rc == -DER_OP_CANCELED || rc == -DER_AGAIN;
+}
+
+/**
+ * Take the answer \a rc of one peer into what the sender knows of the peers of a stripe:
+ * \a peer_updated is the number which did the request (the caller counted this one already
+ * if \a rc is 0), \a peer_rc the error to report.
+ *
+ * A peer which refuses ends the stripe for this round, whatever the peers before it did:
+ * nothing is completed locally, the round ends with the refusal and its epoch does not move.
+ * Any other error is as it was: without DTX there is no rollback, so once one peer did the
+ * request the others are still asked and the stripe counts as done.
+ *
+ * \return	true if no other peer is to be asked.
+ */
+static inline bool
+ec_agg_peer_answer(int rc, int *peer_updated, int *peer_rc)
+{
+	if (*peer_rc == 0)
+		*peer_rc = rc;
+	if (ec_agg_peer_refused(rc)) {
+		*peer_rc      = rc;
+		*peer_updated = 0;
+		return true;
+	}
+	return *peer_updated == 0 && *peer_rc != 0;
+}
+
+/** What the sender does with the stripe once its peers were asked; \a rc of the last step. */
+static inline int
+ec_agg_peers_result(int rc, int peer_updated, int peer_rc)
+{
+	if (peer_updated > 0)
+		return 0;
+	return peer_rc != 0 ? peer_rc : rc;
+}
+
 #endif /* __SRV_EC_AGG_RANGE_H__ */

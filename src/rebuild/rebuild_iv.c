@@ -120,8 +120,12 @@ rebuild_iv_ent_update(struct ds_iv_entry *entry, struct ds_iv_key *key,
 	if (rank != entry->ns->iv_master_rank)
 		return -DER_IVCB_FORWARD;
 
-	if (src_iv->riv_sync)
+	if (src_iv->riv_sync) {
+		/* What the leader distributes is never an application. */
+		if (src_iv->riv_complete & RIV_APPLY)
+			return -DER_STALE;
 		return 0;
+	}
 
 	dst_iv->riv_master_rank = src_iv->riv_master_rank;
 	uuid_copy(dst_iv->riv_pool_uuid, src_iv->riv_pool_uuid);
@@ -134,7 +138,26 @@ rebuild_iv_ent_update(struct ds_iv_entry *entry, struct ds_iv_key *key,
 			       " on rank %d, possibly stale IV after PS leader switch\n",
 		       DP_UUID(src_iv->riv_pool_uuid), src_iv->riv_ver, src_iv->riv_rebuild_gen,
 		       src_iv->riv_rank, src_iv->riv_leader_term, rank);
+		/*
+		 * A strict execution is run by the leader which sent its scan, or by none:
+		 * this one is told so, and stops.
+		 */
+		if (src_iv->riv_complete & (RIV_STRICT | RIV_APPLY))
+			return -DER_STALE;
 		D_GOTO(out, rc);
+	}
+	if ((src_iv->riv_complete & (RIV_STRICT | RIV_APPLY)) &&
+	    rgt->rgt_leader_term != src_iv->riv_leader_term) {
+		rgt_put(rgt);
+		return -DER_STALE;
+	}
+	if (rgt->rgt_leader_term == src_iv->riv_leader_term) {
+		/* Who may report for this execution, before anything of the report is used. */
+		rc = rebuild_leader_admit(rgt, src_iv);
+		if (rc != 0) {
+			rgt_put(rgt);
+			return rc > 0 ? 0 : rc;
+		}
 	}
 
 	if (rgt->rgt_leader_term == src_iv->riv_leader_term) {

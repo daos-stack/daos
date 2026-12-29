@@ -3480,6 +3480,18 @@ pool_prop_known_ult(void *arg)
 	return ds_pool_iv_prop_refresh(arg);
 }
 
+/*
+ * The pool service cannot answer now, and it is asked again later: it is stepping up or
+ * down or not known yet (-DER_NOTLEADER), the pool is being stopped on this engine
+ * (-DER_SHUTDOWN), or the answer which was asked for is not there yet (-DER_AGAIN). Not
+ * worth a warning.
+ */
+static inline bool
+pool_asked_too_early(int rc)
+{
+	return rc == -DER_NOTLEADER || rc == -DER_SHUTDOWN || rc == -DER_AGAIN;
+}
+
 /**
  * ds_pool_incr_state() for a caller which acts on the answer, on any xstream: an engine
  * which does not know asks once for the properties of the pool, see
@@ -3498,7 +3510,7 @@ ds_pool_incr_state_ask(struct ds_pool *pool)
 	else
 		rc = dss_ult_execute(pool_prop_known_ult, pool, NULL, NULL, DSS_XS_SYS, 0,
 				     DSS_DEEP_STACK_SZ);
-	DL_CDEBUG(rc != 0, DLOG_WARN, DLOG_INFO, rc,
+	DL_CDEBUG(rc != 0 && !pool_asked_too_early(rc), DLOG_WARN, DLOG_INFO, rc,
 		  DF_UUID ": the properties of the pool were asked for: state %d",
 		  DP_UUID(pool->sp_uuid), ds_pool_incr_state(pool));
 	return ds_pool_incr_state(pool);
@@ -3545,7 +3557,7 @@ ds_pool_child_agg_confirm(struct ds_pool_child *child)
 				     DSS_DEEP_STACK_SZ);
 		if (rc == 0 && ds_pool_incr_state(pool) == DS_POOL_INCR_UNKNOWN)
 			rc = -DER_AGAIN;
-		DL_CDEBUG(rc != 0, DLOG_WARN, DLOG_INFO, rc,
+		DL_CDEBUG(rc != 0 && !pool_asked_too_early(rc), DLOG_WARN, DLOG_INFO, rc,
 			  DF_UUID ": target %d: the properties of the pool for the aggregation",
 			  DP_UUID(pool->sp_uuid), dss_get_module_info()->dmi_tgt_id);
 	}
@@ -3557,7 +3569,7 @@ ds_pool_child_agg_confirm(struct ds_pool_child *child)
 			rc = -DER_AGAIN;
 		if (rc == 0)
 			child->spc_open_unconfirmed = false;
-		DL_CDEBUG(rc != 0, DLOG_WARN, DLOG_INFO, rc,
+		DL_CDEBUG(rc != 0 && !pool_asked_too_early(rc), DLOG_WARN, DLOG_INFO, rc,
 			  DF_UUID ": target %d: the pool map for the aggregation of a pool child "
 				  "which was started again, version %u",
 			  DP_UUID(pool->sp_uuid), dss_get_module_info()->dmi_tgt_id,

@@ -17,6 +17,9 @@ def scons():
                                   'vos', 'bio', 'ssl', 'abt'])
 
     unit_env.d_test_program(['srv_ec_agg_tests.c'], LIBS=['cmocka'])
+    unit_env.d_test_program(['migrate_slot_tests.c'], LIBS=['cmocka'])
+    unit_env.d_test_program(['migrate_tree_tests.c', '../srv_obj_tree.c'],
+                            LIBS=['daos_common', 'gurt', 'cmocka', 'uuid'])
 
     unit_env.d_test_program(['cli_checksum_tests.c',
                              '../cli_csum.c',

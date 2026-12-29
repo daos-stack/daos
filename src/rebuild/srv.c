@@ -27,6 +27,9 @@
 #include "rebuild_queue.h"
 
 #define RBLD_CHECK_INTV	 2000	/* milliseconds interval to check*/
+/* the same while the tracker of a strict execution applies for it, and how long it does */
+#define RBLD_APPLY_INTV    200
+#define RBLD_APPLY_TIMEOUT 600    /* seconds */
 #define RBLD_LOG_INTV     300    /* seconds interval to print logs */
 #define RBLD_LOG_INTV_CNT (RBLD_LOG_INTV * 1000 / RBLD_CHECK_INTV)
 struct rebuild_global	rebuild_gst;
@@ -524,7 +527,15 @@ int
 rebuild_global_status_update(struct rebuild_global_pool_tracker *rgt,
 			     struct rebuild_iv *iv)
 {
+	struct rebuild_server_status *srv = rebuild_server_get_status(rgt, iv->riv_rank);
+
 	rebuild_leader_set_update_time(rgt, iv->riv_rank);
+	/* Kept from every report: a later one which says nothing does not clear it. */
+	if (srv != NULL && (iv->riv_complete & RIV_CPL_VALID)) {
+		srv->incomplete |= (uint32_t)iv->riv_complete & DS_RB_INC_ALL;
+		if (iv->riv_pull_done)
+			srv->cpl_final = 1;
+	}
 
 	D_DEBUG(DB_REBUILD, DF_RB ": iv rank %d scan_done %d pull_done %d resync dtx %u\n",
 		DP_RB_RGT(rgt), iv->riv_rank, iv->riv_scan_done, iv->riv_pull_done,
@@ -563,6 +574,89 @@ rebuild_global_status_update(struct rebuild_global_pool_tracker *rgt,
 	/* test only: update_and_warn_for_slow_engines(rgt); */
 
 	return 0;
+}
+
+/* What an application of a rank is answered now, see rebuild_admit(). */
+static enum rebuild_gate
+rebuild_gate(struct rebuild_global_pool_tracker *rgt)
+{
+	if (rgt->rgt_abort || rgt->rgt_leader_cancel || rgt->rgt_reverting ||
+	    rgt->rgt_status.rs_errno != 0 || rgt->rgt_finish != RB_FINISH_NONE ||
+	    rebuild_gst.rg_abort)
+		return REBUILD_GATE_CLOSED;
+	return rgt->rgt_open ? REBUILD_GATE_OPEN : REBUILD_GATE_PENDING;
+}
+
+/**
+ * Decide on a report or an application which a rank sent for the execution of \a rgt, found
+ * by pool, version and generation; the term was compared. Called on the system xstream by
+ * the IV update, it does not yield: what it reads, decides and records is one step.
+ *
+ * \return	0 the report is to be counted; 1 it is answered with success and not counted
+ *		(an application which is granted); -DER_AGAIN or -DER_STALE as the answer.
+ */
+int
+rebuild_leader_admit(struct rebuild_global_pool_tracker *rgt, struct rebuild_iv *iv)
+{
+	struct rebuild_server_status *srv;
+	struct rebuild_admit_in       in = {0};
+
+	/* The report of an execution which is not strict, as it always was: nothing to look up. */
+	if (!rgt->rgt_strict && !(iv->riv_complete & (RIV_STRICT | RIV_APPLY)))
+		return 0;
+
+	srv              = rebuild_server_get_status(rgt, iv->riv_rank);
+	in.ai_rgt_strict = rgt->rgt_strict;
+	in.ai_msg_strict = (iv->riv_complete & RIV_STRICT) != 0;
+	in.ai_apply      = (iv->riv_complete & RIV_APPLY) != 0;
+	in.ai_stop_only  = rgt->rgt_stop_only;
+	in.ai_has_entry  = srv != NULL;
+	in.ai_gate       = rebuild_gate(rgt);
+	in.ai_rgt_op     = rgt->rgt_opc;
+	in.ai_msg_op     = (uint32_t)iv->riv_op;
+	in.ai_instance   = iv->riv_instance;
+	in.ai_status     = iv->riv_status;
+	if (srv != NULL) {
+		in.ai_scan_sent  = srv->scan_sent;
+		in.ai_rank_final = srv->pull_done;
+		in.ai_granted    = srv->granted;
+	}
+	/* Only what a first application of a strict execution is decided by. */
+	if (in.ai_rgt_strict && in.ai_msg_strict && in.ai_apply && srv != NULL && srv->granted == 0)
+		in.ai_global_scan_done = is_rebuild_global_scan_done(rgt);
+
+	switch (rebuild_admit(&in)) {
+	case REBUILD_ADMIT_PASS:
+	case REBUILD_ADMIT_REPORT:
+		return 0;
+	case REBUILD_ADMIT_GRANT:
+		if (srv->granted == 0)
+			D_INFO(DF_RB ": rank %u is granted, instance " DF_X64 "\n", DP_RB_RGT(rgt),
+			       iv->riv_rank, iv->riv_instance);
+		srv->granted = iv->riv_instance;
+		return 1;
+	case REBUILD_ADMIT_AGAIN:
+		return -DER_AGAIN;
+	case REBUILD_ADMIT_FAIL:
+		/* The gate is not closed here: nothing was decided on this execution yet. */
+		rgt->rgt_status.rs_errno     = iv->riv_status != 0 ? iv->riv_status : -DER_STALE;
+		rgt->rgt_status.rs_fail_rank = iv->riv_rank;
+		rgt->rgt_abort               = 1;
+		DL_ERROR(rgt->rgt_status.rs_errno,
+			 DF_RB ": rank %u, instance " DF_X64 " (granted " DF_X64 "): the execution "
+			       "fails",
+			 DP_RB_RGT(rgt), iv->riv_rank, iv->riv_instance, in.ai_granted);
+		return -DER_STALE;
+	case REBUILD_ADMIT_STALE:
+	default:
+		D_INFO(DF_RB ": rank %u %s refused: strict %d/%d op %u/%u instance " DF_X64
+			     " granted " DF_X64 " entry %d sent %d final %d gate %d\n",
+		       DP_RB_RGT(rgt), iv->riv_rank, in.ai_apply ? "application" : "report",
+		       in.ai_rgt_strict, in.ai_msg_strict, in.ai_rgt_op, in.ai_msg_op,
+		       in.ai_instance, in.ai_granted, in.ai_has_entry, in.ai_scan_sent,
+		       in.ai_rank_final, in.ai_gate);
+		return -DER_STALE;
+	}
 }
 
 static struct daos_rebuild_status *
@@ -604,6 +698,20 @@ rebuild_status_completed_update(const uuid_t pool_uuid,
 	memcpy(&rsc->rsc_status, rs, sizeof(*rs));
 	d_list_add(&rsc->rsc_list, &rebuild_gst.rg_completed_list);
 	return 0;
+}
+
+/*
+ * The cleanup of the rebuild of pool map version \a parent_ver is not going to run: if the
+ * status of the pool is still the one of that rebuild, done without an error and waiting
+ * for its cleanup, it is completed. A status of another rebuild is left alone.
+ */
+static void
+rebuild_status_cleanup_gone(const uuid_t pool_uuid, uint32_t parent_ver)
+{
+	struct daos_rebuild_status *rs = rebuild_status_completed_lookup(pool_uuid);
+
+	if (rs != NULL && rebuild_status_waits_cleanup(rs, parent_ver))
+		rs->rs_state = DRS_COMPLETED;
 }
 
 /* for interactive rebuild, partially update  completed status (errno/state) */
@@ -670,6 +778,11 @@ dss_rebuild_check_one(void *data)
 	struct rebuild_tgt_query_info	*status = arg->status;
 	struct rebuild_tgt_pool_tracker *rpt    = arg->rpt;
 
+	if (rpt->rt_tgts[dss_get_module_info()->dmi_tgt_id]) {
+		ABT_mutex_lock(status->lock);
+		status->tgt_nr++;
+		ABT_mutex_unlock(status->lock);
+	}
 	if (!is_rebuild_scanning_tgt(rpt))
 		return 0;
 
@@ -707,10 +820,21 @@ rebuild_tgt_query(struct rebuild_tgt_pool_tracker *rpt,
 	struct rebuild_pool_tls		*tls;
 	struct rebuild_tgt_query_arg	arg;
 	bool                             global_scan_done;
+	bool                             enqueuing;
 	int				rc;
 
 	/* Get rt_global_scan_done before querying dms.dm_migrating status */
 	global_scan_done = rpt->rt_global_scan_done;
+
+	/*
+	 * Once every rank is done with its scan nothing is sent anymore: a request which
+	 * arrives from now on is not let in. What was let in before queues what it brought
+	 * before the migration is asked below, or is still counted after it; without yielding
+	 * between closing and counting, on the xstream on which requests are let in.
+	 */
+	if (global_scan_done && rpt->rt_strict)
+		rpt->rt_admit_closed = true;
+	enqueuing = atomic_load(&rpt->rt_enqueuing) > 0;
 
 	arg.rpt = rpt;
 	arg.status = status;
@@ -736,16 +860,33 @@ rebuild_tgt_query(struct rebuild_tgt_pool_tracker *rpt,
 		D_GOTO(out, rc);
 	}
 
+	/*
+	 * After the scans were asked: only a scan hands an object to another target of the
+	 * rank, so none is handed over anymore once no scan runs and none is pending.
+	 */
+	if (atomic_load(&rpt->rt_local_pending) > 0)
+		status->scanning = 1;
+	if (status->status == 0)
+		status->status = atomic_load(&rpt->rt_local_status);
+
 	status->obj_count += dms.dm_obj_count;
 	status->rec_count = dms.dm_rec_count;
 	status->size = dms.dm_total_size;
-	if (!global_scan_done || status->scanning || dms.dm_migrating)
+	if (!global_scan_done || status->scanning || dms.dm_migrating || enqueuing)
 		status->rebuilding = true;
 	else
 		status->rebuilding = false;
 
 	if (status->status == 0 && dms.dm_status)
 		status->status = dms.dm_status;
+	/*
+	 * A target which is DOWN or DOWNOUT is not asked: what it did for this execution it
+	 * took part in, and what it left out, is not reported anymore. Another target which
+	 * answers instead does not make up for it.
+	 */
+	if (status->tgt_nr < rpt->rt_tgts_nr)
+		rpt_incomplete(rpt, DS_RB_INC_TGT_GONE);
+	status->incomplete = atomic_load(&rpt->rt_incomplete);
 
 	ABT_mutex_unlock(rpt->rt_lock);
 
@@ -756,6 +897,45 @@ rebuild_tgt_query(struct rebuild_tgt_pool_tracker *rpt,
 		status->obj_count, status->tobe_obj_count, status->rec_count, status->size);
 out:
 	return rc;
+}
+
+/**
+ * This execution is not known to be complete on this rank, for \a why (enum
+ * ds_rebuild_incomplete). On any xstream; it is not an error and does not fail anything.
+ */
+void
+rpt_incomplete(struct rebuild_tgt_pool_tracker *rpt, uint32_t why)
+{
+	uint32_t before;
+
+	D_ASSERT(why != 0 && (why & ~DS_RB_INC_ALL) == 0);
+	before = atomic_fetch_or(&rpt->rt_incomplete, why);
+	/* Once for each reason: the place which sets it logs the object. */
+	if ((before & why) != why)
+		D_WARN(DF_RB ": not known to be complete on this rank: %#x, was %#x\n",
+		       DP_RB_RPT(rpt), why, before);
+}
+
+/**
+ * The same for who has no tracker: the execution of pool map version \a ver and generation
+ * \a gen of the pool. If this rank has no tracker of it, or one which is ending, nothing
+ * holds the fact; it is logged, and whoever collects the last reports must not take such a
+ * rank for one which reported that it is complete.
+ */
+void
+ds_rebuild_incomplete(uuid_t pool_uuid, uint32_t ver, uint32_t gen, uint32_t why)
+{
+	struct rebuild_tgt_pool_tracker *rpt;
+
+	rpt = rpt_lookup(pool_uuid, -1, ver, gen);
+	if (rpt == NULL) {
+		D_WARN(DF_UUID ": rebuild of version %u generation %u is not known to be complete "
+			       "on this rank: %#x, and it has no tracker here\n",
+		       DP_UUID(pool_uuid), ver, gen, why);
+		return;
+	}
+	rpt_incomplete(rpt, why);
+	rpt_put(rpt);
 }
 
 static void
@@ -801,12 +981,108 @@ ds_rebuild_running_query(uuid_t pool_uuid, uint32_t opc, uint32_t *upper_ver,
 	ds_rebuild_running_query_adv(pool_uuid, opc, upper_ver, stable_eph, generation, NULL, NULL);
 }
 
+/**
+ * A migration request of rebuild version \a ver, generation \a gen and leader term \a term
+ * (0: one of an execution which is not strict, or of an engine which does not know them)
+ * asks to be let in on this engine. It is, if
+ * the scan of that very execution was received here and the execution goes on: its tracker
+ * is taken a reference of (\a execp), which the caller gives back with
+ * ds_rebuild_exec_put() once it has queued what the request brought, so that the execution
+ * is not gone in between. A request for the local targets is checked the same way.
+ *
+ * In a pool whose reintegration is not incremental only the version is looked at, as
+ * before: there a new pool service leader takes over the tracker of the one before, under
+ * its own generation and term, and the ranks learn of it one after the other.
+ *
+ * To be called on the system xstream.
+ *
+ * A request without a term is not let in a pool whose reintegration is incremental, and
+ * not yet in one whose mode this engine does not know.
+ *
+ * \return	0, or -DER_SHUTDOWN if the request is not of an execution which goes on here.
+ */
+int
+ds_rebuild_exec_hold(struct ds_pool *pool, uint32_t ver, uint32_t gen, uint64_t term, void **execp)
+{
+	struct rebuild_tgt_pool_tracker *rpt;
+	bool                             relaxed = false;
+
+	*execp = NULL;
+	if (term == 0 && ds_pool_incr_state(pool) != DS_POOL_INCR_NO) {
+		int rc =
+		    ds_pool_incr_state(pool) == DS_POOL_INCR_YES ? -DER_NOTSUPPORTED : -DER_AGAIN;
+
+		DL_ERROR(rc,
+			 DF_UUID ": a migration request of version %u, generation %u without "
+				 "a leader term",
+			 DP_UUID(pool->sp_uuid), ver, gen);
+		return rc;
+	}
+	d_list_for_each_entry(rpt, &rebuild_gst.rg_tgt_tracker_list, rt_list) {
+		if (uuid_compare(rpt->rt_pool_uuid, pool->sp_uuid) != 0 || rpt->rt_finishing ||
+		    rpt->rt_global_done || rpt->rt_abort || rpt->rt_rebuild_ver != ver)
+			continue;
+		/*
+		 * An execution which is not strict: a later leader takes its tracker over
+		 * under its own generation and term, and the ranks learn of it one after
+		 * the other, so only the version is looked at, as before. Not for a request
+		 * with a term, which is of a strict execution only.
+		 */
+		switch (rebuild_exec_match(rpt->rt_strict, rpt->rt_ready, rpt->rt_confirmed,
+					   rpt->rt_rebuild_gen, rpt->rt_leader_term, gen, term)) {
+		case REBUILD_EXEC_RELAXED:
+			relaxed = true;
+			break;
+		case REBUILD_EXEC_ADMIT:
+			/*
+			 * The reference may be waited for, see rpt_get(): what was looked at
+			 * above is looked at again once it is held, and the request is
+			 * counted without yielding after that.
+			 */
+			rpt_get(rpt);
+			if (rpt->rt_admit_closed || rpt->rt_finishing || rpt->rt_global_done ||
+			    rpt->rt_abort || !rpt->rt_ready || !rpt->rt_confirmed) {
+				D_INFO(DF_RBF ": a migration request is not let in anymore: "
+					      "closed %d, finishing %d, done %d, abort %d\n",
+				       DP_RBF_RPT(rpt), rpt->rt_admit_closed, rpt->rt_finishing,
+				       rpt->rt_global_done, rpt->rt_abort);
+				rpt_put(rpt);
+				return -DER_SHUTDOWN;
+			}
+			atomic_fetch_add(&rpt->rt_enqueuing, 1);
+			*execp = rpt;
+			return 0;
+		case REBUILD_EXEC_RETRY:
+			return -DER_AGAIN;
+		default:
+			break;
+		}
+	}
+	if (relaxed)
+		return 0;
+	D_INFO(DF_UUID ": a migration request of version %u, generation %u, leader term " DF_U64
+		       " is not of a rebuild which goes on here\n",
+	       DP_UUID(pool->sp_uuid), ver, gen, term);
+	return -DER_SHUTDOWN;
+}
+
+void
+ds_rebuild_exec_put(void *exec)
+{
+	struct rebuild_tgt_pool_tracker *rpt = exec;
+
+	if (rpt != NULL) {
+		atomic_fetch_sub(&rpt->rt_enqueuing, 1);
+		rpt_put(rpt);
+	}
+}
+
 /*
  * Restart rebuild if \a rank's rebuild not finished.
  * Only used for massive failure recovery case, see pool_restart_rebuild_if_rank_wip().
  */
 void
-ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank)
+ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank, bool up, uint64_t incarnation)
 {
 	struct rebuild_global_pool_tracker	*rgt;
 	int					 i;
@@ -822,6 +1098,26 @@ ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank)
 
 	for (i = 0; i < rgt->rgt_servers_number; i++) {
 		if (rgt->rgt_servers[i].rank == rank) {
+			/*
+			 * A rank which is being reintegrated (\a up): only in a strict
+			 * execution, and only if its scan was sent to it. The engine which
+			 * came back has no tracker of it and will not apply for it again, see
+			 * rebuild_admit(): nothing would end the execution.
+			 */
+			if (up && (!rgt->rgt_strict || !rgt->rgt_servers[i].scan_sent)) {
+				rgt_put(rgt);
+				return;
+			}
+			/* The event of the engine which got the scan, which came late. */
+			if (up &&
+			    !rebuild_alive_is_new(rgt->rgt_servers[i].incarnation, incarnation)) {
+				D_INFO(DF_RB ": rank %u is alive, incarnation " DF_U64 ": the scan "
+					     "was sent to incarnation " DF_U64 "\n",
+				       DP_RB_RGT(rgt), rank, incarnation,
+				       rgt->rgt_servers[i].incarnation);
+				rgt_put(rgt);
+				return;
+			}
 			if (!rgt->rgt_servers[i].pull_done) {
 				rgt->rgt_status.rs_errno = -DER_STALE;
 				rgt->rgt_abort = 1;
@@ -1060,9 +1356,10 @@ ds_rebuild_admin_stop(struct ds_pool *pool, uint32_t force)
 
 	/* Only remember the admin-stop (to suppress retry of the original op:Rebuild) when the
 	 * stop was actually honored. A rejected stop (rc != 0, e.g. -DER_NO_PERM because another
-	 * rebuild is queued) must NOT latch rgt_stop_admin. */
-	if (rgt->rgt_finish == RB_FINISH_NONE && !rgt->rgt_reverting &&
-	    (rgt->rgt_abort || (rgt->rgt_opc == RB_OP_FAIL_RECLAIM && rc == 0)))
+	 * rebuild is queued) must NOT latch rgt_stop_admin, also if the task is aborted already
+	 * by a failure. */
+	if (rebuild_stop_latched(rc, rgt->rgt_finish != RB_FINISH_NONE, rgt->rgt_reverting,
+				 rgt->rgt_abort, rgt->rgt_opc == RB_OP_FAIL_RECLAIM))
 		rgt->rgt_stop_admin = 1;
 	rgt_put(rgt);
 	return rc;
@@ -1182,9 +1479,15 @@ rebuild_leader_status_check(struct ds_pool *pool, uint32_t op,
 
 		/* Abort orphaned rgt if the node is no longer the leader.
 		 * After PS leader switch, this rgt becomes orphaned and should be aborted.
+		 *
+		 * In a pool whose reintegration is incremental no leader takes over the
+		 * tracker of the one before, whatever the operation: it is an execution of
+		 * its own term. If it stayed, and this engine led the pool again, its task
+		 * would keep the new one from running, and from telling the ranks to stop.
 		 */
 		if (rgt->rgt_leader_term < pool->sp_iv_ns->iv_master_term &&
-		    (rgt->rgt_opc == RB_OP_FAIL_RECLAIM || rgt->rgt_opc == RB_OP_RECLAIM)) {
+		    (rgt->rgt_opc == RB_OP_FAIL_RECLAIM || rgt->rgt_opc == RB_OP_RECLAIM ||
+		     rgt->rgt_strict)) {
 			D_INFO(DF_RB " op %s: stale term " DF_U64 " < " DF_U64
 				     ", abort orphaned rgt\n",
 			       DP_RB_RGT(rgt), RB_OP_STR(rgt->rgt_opc), rgt->rgt_leader_term,
@@ -1368,6 +1671,41 @@ rebuild_global_pool_tracker_lookup(const uuid_t pool_uuid, unsigned int ver, uns
 	return found;
 }
 
+/* Whether the targets really need to be rebuilt, by the pool map of now: 1 or 0. */
+static int
+rebuild_needed(struct ds_pool *pool, uint32_t rebuild_ver, struct pool_target_id_list *tgts,
+	       daos_rebuild_opc_t rebuild_op)
+{
+	int i;
+
+	if (rebuild_op == RB_OP_UPGRADE || rebuild_op == RB_OP_RECLAIM ||
+	    rebuild_op == RB_OP_FAIL_RECLAIM)
+		return 1;
+
+	D_ASSERT(tgts != NULL && tgts->pti_number > 0);
+	/* check the status of the target and decide the rebuild operation, i.e. does
+	 * it need rebuild/reintegrate or only changing the target status
+	 */
+	for (i = 0; i < tgts->pti_number; i++) {
+		struct pool_target *target;
+		int                 ret;
+
+		ret = pool_map_find_target(pool->sp_map, tgts->pti_ids[i].pti_id, &target);
+		if (ret <= 0)
+			continue;
+
+		D_ASSERT(target != NULL);
+		if ((target->ta_comp.co_status == PO_COMP_ST_UP) &&
+		    target->ta_comp.co_in_ver <= rebuild_ver)
+			return 1;
+
+		if ((target->ta_comp.co_status & (PO_COMP_ST_DOWN | PO_COMP_ST_DRAIN)) &&
+		    target->ta_comp.co_fseq <= rebuild_ver)
+			return 1;
+	}
+	return 0;
+}
+
 /* To notify all targets to prepare the rebuild and check if the targets
  * really need to be rebuilt.
  * 1: needs to be rebuilt.
@@ -1381,44 +1719,12 @@ rebuild_prepare(struct ds_pool *pool, uint32_t rebuild_ver,
 		daos_rebuild_opc_t rebuild_op,
 		struct rebuild_global_pool_tracker **rgt)
 {
-	int	rc = 0;
+	int rc;
 
 	D_DEBUG(DB_REBUILD, DF_RB " create rebuild iv\n", DP_UUID(pool->sp_uuid), rebuild_ver,
 		rebuild_gen, RB_OP_STR(rebuild_op));
 
-	if (rebuild_op == RB_OP_UPGRADE || rebuild_op == RB_OP_RECLAIM ||
-	    rebuild_op == RB_OP_FAIL_RECLAIM) {
-		rc = 1;
-	} else {
-		int i;
-
-		D_ASSERT(tgts != NULL && tgts->pti_number > 0);
-		/* check the status of the target and decide the rebuild operation, i.e. does
-		 * it need rebuild/reintegrate or only changing the target status
-		 */
-		for (i = 0; i < tgts->pti_number; i++) {
-			struct pool_target *target;
-			int ret;
-
-			ret = pool_map_find_target(pool->sp_map, tgts->pti_ids[i].pti_id,
-						   &target);
-			if (ret <= 0)
-				continue;
-
-			D_ASSERT(target != NULL);
-			if ((target->ta_comp.co_status == PO_COMP_ST_UP) &&
-			     target->ta_comp.co_in_ver <= rebuild_ver) {
-				rc = 1;
-				break;
-			}
-
-			if ((target->ta_comp.co_status & (PO_COMP_ST_DOWN | PO_COMP_ST_DRAIN)) &&
-			     target->ta_comp.co_fseq <= rebuild_ver) {
-				rc = 1;
-				break;
-			}
-		}
-	}
+	rc = rebuild_needed(pool, rebuild_ver, tgts, rebuild_op);
 
 	/* Create global rgt on leader to track the rebuild status */
 	if (rc == 1) {
@@ -1450,7 +1756,9 @@ rebuild_scan_broadcast(struct ds_pool *pool, struct rebuild_global_pool_tracker 
 	struct rebuild_scan_out	*rso;
 	d_rank_list_t		*excluded = NULL;
 	crt_rpc_t		*rpc;
+	struct swim_member_state state;
 	int			rc;
+	int                      i;
 	uint8_t                  rebuild_ver;
 
 	rc = rebuild_rpc_protocol(&rebuild_ver);
@@ -1464,8 +1772,7 @@ rebuild_scan_broadcast(struct ds_pool *pool, struct rebuild_global_pool_tracker 
 	D_DEBUG(DB_REBUILD, DF_RB "\n", DP_RB_RGT(rgt));
 	if (rebuild_op == RB_OP_REBUILD || rebuild_op == RB_OP_RECLAIM ||
 	    rebuild_op == RB_OP_FAIL_RECLAIM) {
-		d_rank_list_t	up_ranks = { 0 };
-		int		i;
+		d_rank_list_t   up_ranks = {0};
 		int		nr = 0;
 
 		ABT_rwlock_rdlock(pool->sp_lock);
@@ -1508,8 +1815,42 @@ rebuild_scan_broadcast(struct ds_pool *pool, struct rebuild_global_pool_tracker 
 		map_ranks_fini(&up_ranks);
 	}
 
+	/*
+	 * Who is sent the scan, as the broadcast below leaves out: recorded before, so that a
+	 * rank which is excluded in between counts as one which was sent it.
+	 */
+	ABT_rwlock_rdlock(pool->sp_lock);
+	for (i = 0; i < rgt->rgt_servers_number; i++) {
+		struct rebuild_server_status *srv = &rgt->rgt_servers[i];
+		struct pool_domain           *dom;
+
+		dom = pool_map_find_dom_by_rank(pool->sp_map, srv->rank);
+		if (dom == NULL || (dom->do_comp.co_status &
+				    (PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT | PO_COMP_ST_NEW)))
+			continue;
+		if (excluded != NULL && d_rank_in_rank_list(excluded, srv->rank))
+			continue;
+		srv->scan_sent = 1;
+		/*
+		 * Which engine of a rank which is reintegrated gets the scan of a strict
+		 * execution, see rebuild_alive_is_new(). The members are those of the primary
+		 * group, the group of the pool has no state of them; 0 if it is not known.
+		 */
+		srv->incarnation = 0;
+		if (!rgt->rgt_strict || !(dom->do_comp.co_status & PO_COMP_ST_UP))
+			continue;
+		rc = crt_rank_state_get(crt_group_lookup(NULL), srv->rank, &state);
+		if (rc == 0)
+			srv->incarnation = state.sms_incarnation;
+		DL_CDEBUG(rc != 0, DLOG_WARN, DLOG_INFO, rc,
+			  DF_RB ": the scan is sent to rank %u, incarnation " DF_U64,
+			  DP_RB_RGT(rgt), srv->rank, srv->incarnation);
+	}
+	ABT_rwlock_unlock(pool->sp_lock);
+
 	rc = ds_pool_bcast_create(dss_get_module_info()->dmi_ctx, pool, DAOS_REBUILD_MODULE,
-				  REBUILD_OBJECTS_SCAN, rebuild_ver, &rpc, NULL, excluded, NULL);
+				  rgt->rgt_stop_only ? REBUILD_OBJECTS_STOP : REBUILD_OBJECTS_SCAN,
+				  rebuild_ver, &rpc, NULL, excluded, NULL);
 	if (rc != 0) {
 		DL_ERROR(rc, DF_RB " failed to create scan broadcast request", DP_RB_RGT(rgt));
 		D_GOTO(out, rc);
@@ -1521,14 +1862,35 @@ rebuild_scan_broadcast(struct ds_pool *pool, struct rebuild_global_pool_tracker 
 	rsi->rsi_leader_term = rgt->rgt_leader_term;
 	rsi->rsi_rebuild_ver = rgt->rgt_rebuild_ver;
 	rsi->rsi_rebuild_gen = rgt->rgt_rebuild_gen;
+	if (DAOS_FAIL_CHECK(DAOS_REBUILD_SCAN_TERM)) {
+		if (daos_fail_value_get() == 3)
+			rsi->rsi_rebuild_gen--;
+		else
+			rsi->rsi_leader_term =
+			    daos_fail_value_get() == 2 ? 0 : rsi->rsi_leader_term - 1;
+	}
 	if (rebuild_op == RB_OP_RECLAIM || rebuild_op == RB_OP_FAIL_RECLAIM)
 		D_ASSERT(rgt->rgt_reclaim_epoch != 0);
 
 	rsi->rsi_reclaim_epoch = rgt->rgt_reclaim_epoch;
 	rsi->rsi_layout_ver = layout_version;
 	rsi->rsi_tgts_num = tgts_failed->pti_number;
-	rsi->rsi_rebuild_op = rebuild_op;
+	rsi->rsi_rebuild_op    = rebuild_op;
+	if (rgt->rgt_strict)
+		rsi->rsi_flags |= REBUILD_SCAN_STRICT;
 	crt_group_rank(pool->sp_group,  &rsi->rsi_master_rank);
+
+	/*
+	 * The tracker could be found since it was created, and what was done since may have
+	 * yielded: a stop or a hand-over which was accepted meanwhile is honored before the
+	 * first request leaves, and the task is one which sent nothing.
+	 */
+	if (rgt->rgt_abort || rgt->rgt_leader_cancel || pool->sp_stopping || rebuild_gst.rg_abort) {
+		rc = -DER_OP_CANCELED;
+		DL_INFO(rc, DF_RB " is stopped before its scan is sent", DP_RB_RGT(rgt));
+		crt_req_decref(rpc);
+		D_GOTO(out, rc);
+	}
 
 	rc = dss_rpc_send(rpc);
 	rso = crt_reply_get(rpc);
@@ -1568,6 +1930,7 @@ rpt_destroy(struct rebuild_tgt_pool_tracker *rpt)
 
 	if (rpt->rt_svc_list)
 		d_rank_list_free(rpt->rt_svc_list);
+	D_FREE(rpt->rt_tgts);
 
 	if (rpt->rt_lock)
 		ABT_mutex_free(&rpt->rt_lock);
@@ -1727,7 +2090,7 @@ rebuild_task_get_min_version(struct pool_map *map, struct pool_target_id_list *t
 static int
 rebuild_try_merge_tgts(struct ds_pool *pool, uint32_t map_ver, daos_rebuild_opc_t rebuild_op,
 		       daos_epoch_t reclaim_eph, struct pool_target_id_list *tgts,
-		       uint64_t delay_sec)
+		       uint64_t delay_sec, struct rebuild_task **mergedp)
 {
 	struct rebuild_task *prev;
 	struct rebuild_task *next;
@@ -1746,7 +2109,9 @@ rebuild_try_merge_tgts(struct ds_pool *pool, uint32_t map_ver, daos_rebuild_opc_
 	 */
 	rebuild_queue_pos(&rebuild_gst.rg_queue_list, pool->sp_uuid, map_ver, rebuild_op, &prev,
 			  &next);
-	merge_task = rebuild_queue_merge_target(prev, next, rebuild_op);
+	/* Not into an entry of a leader term before: it is not of this queue, see dst_sched_gen. */
+	merge_task =
+	    rebuild_queue_merge_target_gen(prev, next, rebuild_op, pool->sp_rebuild_sched_gen);
 
 	/* Did not find a suitable target. The task will be added to the @rg_queue_list. */
 	if (merge_task == NULL)
@@ -1787,6 +2152,8 @@ rebuild_try_merge_tgts(struct ds_pool *pool, uint32_t map_ver, daos_rebuild_opc_
 	/* Print out the current queue to the debug log */
 	rebuild_debug_print_queue();
 
+	if (mergedp != NULL)
+		*mergedp = merge_task;
 	return 1;
 }
 
@@ -1806,6 +2173,67 @@ rebuild_transient_err(int error)
 	return error == -DER_NOTLEADER || error == -DER_BUSY;
 }
 
+/*
+ * Whether the rebuild of \a task reintegrates a target, by the pool map of now: any target of
+ * the pool, in the list of the task or not, which rebuild_tgt_reint() tells.
+ */
+static bool
+rebuild_task_reint(struct ds_pool *pool, struct rebuild_task *task)
+{
+	struct pool_target *tgts  = NULL;
+	bool                reint = false;
+	int                 nr;
+	int                 i;
+
+	ABT_rwlock_rdlock(pool->sp_lock);
+	nr = pool_map_find_target(pool->sp_map, PO_COMP_ID_ALL, &tgts);
+	for (i = 0; i < nr && !reint; i++) {
+		struct pool_component *comp = &tgts[i].ta_comp;
+
+		reint = rebuild_tgt_reint(comp->co_status == PO_COMP_ST_UP, comp->co_in_ver,
+					  comp->co_fseq, comp->co_ver, task->dst_map_ver);
+	}
+	ABT_rwlock_unlock(pool->sp_lock);
+	return reint;
+}
+
+/*
+ * The scan of a strict execution was sent without an error: ranks may be granted it, see
+ * rebuild_gate(). With \a kept, targets which are reintegrated kept their data and get one
+ * range of epochs, up to the stable epoch of the execution: what a snapshot at or before that
+ * epoch needs is not rebuilt for it. None was there when the reintegration was prepared; here
+ * it is asked again, under the lock which a snapshot is created under, and that every snapshot
+ * from now on is later than the epoch. A snapshot, a clock which is not past the epoch, or no
+ * answer (the leader of the pool service changed): the execution is not opened and fails. Its
+ * scan was sent, so the reintegration is given up and the next one is in full.
+ */
+static void
+rebuild_leader_open(struct ds_pool *pool, struct rebuild_global_pool_tracker *rgt, bool kept)
+{
+	bool any = false;
+	int  rc  = 0;
+
+	if (kept) {
+		/* May yield: what closes the gate meanwhile is looked at afterwards. */
+		rc = ds_cont_svc_snap_any(pool->sp_uuid, rgt->rgt_stable_epoch, &any);
+		if (DAOS_FAIL_CHECK(DAOS_REBUILD_OPEN_SNAP))
+			any = true;
+		if (rc == 0 && any)
+			rc = -DER_STALE;
+	}
+	if (rc != 0) {
+		DL_ERROR(rc,
+			 DF_RB ": not opened: targets kept their data and a snapshot may need "
+			       "what is before " DF_X64,
+			 DP_RB_RGT(rgt), rgt->rgt_stable_epoch);
+		if (rgt->rgt_status.rs_errno == 0)
+			rgt->rgt_status.rs_errno = rc;
+		rgt->rgt_abort = 1;
+		return;
+	}
+	rgt->rgt_open = 1;
+}
+
 /**
  * Initiate the rebuild process, i.e. sending rebuild requests to every target
  * to find out the impacted objects.
@@ -1814,13 +2242,14 @@ rebuild_transient_err(int error)
  * < 0: failed.
  */
 static int
-rebuild_leader_start(struct ds_pool *pool, struct rebuild_task *task,
+rebuild_leader_start(struct ds_pool *pool, struct rebuild_task *task, bool stop_only, bool kept,
 		     struct rebuild_global_pool_tracker **p_rgt)
 {
 	uint64_t        leader_term, rebuild_leader_term;
 	uint32_t        leader_rank, rebuild_leader_rank;
 	uint32_t	version;
 	uint32_t        generation;
+	bool            strict;
 	int		rc;
 
 	rc = ds_pool_svc_term_get(pool->sp_uuid, &leader_term);
@@ -1831,17 +2260,73 @@ rebuild_leader_start(struct ds_pool *pool, struct rebuild_task *task,
 	}
 	leader_rank = dss_self_rank();
 
-	/* If this happened due to leader switch, then do not need update generation.
-	 * If on the same PS leader, it retry the rebuild/reclaim on same version, should bump
-	 * the generation.
+	/*
+	 * Whether the execution is a strict one is fixed here, for the whole execution, before
+	 * a generation is taken, and is told to the ranks with the scan: the leader knows the
+	 * mode of the pool. If it does not yet, nothing is sent.
+	 *
+	 * In a pool whose reintegration is incremental no tracker of a rank is taken over, see
+	 * rebuild_tgt_scan_handler(): each time something is sent it is an execution of its
+	 * own, with a generation which no other one has, see rebuild_strict_gen_next(). The
+	 * bits of the term are not what makes it unique across terms: a rank refuses whatever
+	 * is of a term before the highest one it knows.
 	 */
-	ds_rebuild_running_query_adv(pool->sp_uuid, -1, &version, NULL, &generation,
-				     &rebuild_leader_rank, &rebuild_leader_term);
-	if (task->dst_rebuild_op == RB_OP_RECLAIM || task->dst_rebuild_op == RB_OP_FAIL_RECLAIM ||
-	    (version < task->dst_map_ver) ||
-	    (version == task->dst_map_ver && leader_rank == rebuild_leader_rank &&
-	     leader_term == rebuild_leader_term))
-		generation = ++pool->sp_rebuild_gen;
+	if (ds_pool_incr_state(pool) == DS_POOL_INCR_UNKNOWN)
+		return -DER_AGAIN;
+	strict = ds_pool_incr_state(pool) == DS_POOL_INCR_YES;
+	if (strict) {
+		rc =
+		    rebuild_strict_gen_next(&pool->sp_rebuild_strict_gen, leader_term, &generation);
+		if (rc != 0) {
+			DL_ERROR(rc,
+				 DF_UUID
+				 ": no rebuild generation is left for this pool on "
+				 "this engine: nothing is sent until the pool service leader "
+				 "changes or the engine is started again",
+				 DP_UUID(pool->sp_uuid));
+			return rc;
+		}
+	} else {
+		/* If this happened due to leader switch, then do not need update generation.
+		 * If on the same PS leader, it retry the rebuild/reclaim on same version, should
+		 * bump the generation.
+		 */
+		ds_rebuild_running_query_adv(pool->sp_uuid, -1, &version, NULL, &generation,
+					     &rebuild_leader_rank, &rebuild_leader_term);
+		if (rebuild_op_is_reclaim(task->dst_rebuild_op) || version < task->dst_map_ver ||
+		    (version == task->dst_map_ver && leader_rank == rebuild_leader_rank &&
+		     leader_term == rebuild_leader_term))
+			generation = ++pool->sp_rebuild_gen;
+	}
+
+	/*
+	 * The chain of the task was recorded by the pool service, see rebuild_task_ult(), or
+	 * is the one of the task this cleanup is for. What the pool service did for it may
+	 * have yielded: whether the task is still to be sent is looked at here, and from here
+	 * to the scan nothing yields. The tracker is created only now: nothing could find it,
+	 * to stop it or to wait for it, while it was not to be sent yet.
+	 */
+	if (pool->sp_stopping || rebuild_gst.rg_abort)
+		return -DER_SHUTDOWN;
+	/*
+	 * An upgrade of a leader term before, see rebuild_task_ult(): this engine was elected
+	 * again while the term and the chain of the task were asked for. It is canceled as a
+	 * task which has nothing to send is: no tracker, no upgrade status, nothing queued.
+	 */
+	if (rebuild_queue_upgrade_stale(task, pool->sp_rebuild_sched_gen)) {
+		D_INFO(DF_UUID ": %s of version %u is of schedule generation " DF_U64 ", this "
+			       "engine became the pool service leader again since (" DF_U64
+			       "): not sent\n",
+		       DP_UUID(task->dst_pool_uuid), RB_OP_STR(task->dst_rebuild_op),
+		       task->dst_map_ver, task->dst_sched_gen, pool->sp_rebuild_sched_gen);
+		return 0;
+	}
+	if (task->dst_chain.pc_seq != 0 && task->dst_chain.pc_term != leader_term)
+		return -DER_NOTLEADER;
+	/* It was not to be sent when its chain would have been recorded, and is now. */
+	if (!rebuild_op_is_reclaim(task->dst_rebuild_op) && !task->dst_chain_begun &&
+	    rebuild_needed(pool, task->dst_map_ver, &task->dst_tgts, task->dst_rebuild_op))
+		return -DER_AGAIN;
 
 	rc = rebuild_prepare(pool, task->dst_map_ver, generation,
 			     leader_term, task->dst_reclaim_eph, &task->dst_tgts,
@@ -1850,6 +2335,8 @@ rebuild_leader_start(struct ds_pool *pool, struct rebuild_task *task,
 		return rc;
 
 	D_ASSERT(*p_rgt != NULL);
+	(*p_rgt)->rgt_stop_only            = stop_only;
+	(*p_rgt)->rgt_strict               = strict;
 	(*p_rgt)->rgt_num_op_rb            = task->dst_num_op_rb;
 	(*p_rgt)->rgt_num_op_freclaim      = task->dst_num_op_freclaim;
 	(*p_rgt)->rgt_num_op_rb_fail       = task->dst_num_op_rb_fail;
@@ -1864,12 +2351,38 @@ rebuild_leader_start(struct ds_pool *pool, struct rebuild_task *task,
 		(*p_rgt)->rgt_include_up  = true;
 		(*p_rgt)->rgt_orig_rb_ver = task->dst_retry_map_ver;
 	}
+	/*
+	 * A pool whose reintegration mode is incremental and which is not enabled for the
+	 * incremental reintegration is not reintegrated, see pool_update_handler(): the
+	 * migration would keep what the targets have, and nothing removes from them what was
+	 * deleted while they were excluded. A rebuild which would complete such a target,
+	 * of its task or not (it was accepted before that was refused, or the mode was
+	 * changed since), sends nothing. It fails as a scan which cannot be sent does: the
+	 * targets which the rebuild covers are reverted.
+	 */
+	if (!strict && task->dst_rebuild_op == RB_OP_REBUILD && pool->sp_incr_reint &&
+	    rebuild_task_reint(pool, task)) {
+		rc = -DER_NOTSUPPORTED;
+		DL_ERROR(rc,
+			 DF_RB ": the pool is not enabled for the incremental reintegration and "
+			       "its reintegration mode is incremental: not reintegrated",
+			 DP_RB_RGT(*p_rgt));
+		return rc;
+	}
+
 	rc = rebuild_scan_broadcast(pool, *p_rgt, &task->dst_tgts, task->dst_new_layout_version,
 				    task->dst_rebuild_op);
-	if (rc)
+	if (rc) {
 		DL_ERROR(rc, DF_RB ": object scan failed", DP_RB_RGT(*p_rgt));
-	else
+	} else {
+		/*
+		 * Only now may a rank be granted this execution, see rebuild_gate(): a scan
+		 * which was sent with an error opens nothing, though rgt_init_scan is set.
+		 */
+		if ((*p_rgt)->rgt_strict && !(*p_rgt)->rgt_stop_only)
+			rebuild_leader_open(pool, *p_rgt, kept);
 		rc = 1;
+	}
 
 	return rc;
 }
@@ -1899,6 +2412,194 @@ rebuild_handed_over(struct ds_pool *pool, struct rebuild_global_pool_tracker *rg
 	return rgt->rgt_leader_cancel || pool->sp_stopping || rebuild_gst.rg_abort;
 }
 
+/*
+ * Whether the migration of a rebuild which is done without an error is not known to be
+ * complete: a rank which was to report said that it left something out, e.g. a record whose
+ * checksum is wrong, or its last report does not say, e.g. a rank of another version, or
+ * one which was excluded meanwhile. Only asked in a pool whose reintegration is incremental.
+ */
+static bool
+rebuild_incomplete(struct ds_pool *pool, struct rebuild_global_pool_tracker *rgt)
+{
+	bool incomplete = false;
+	int  i;
+
+	if (!rgt->rgt_strict)
+		return false;
+	for (i = 0; i < rgt->rgt_servers_number; i++) {
+		struct rebuild_server_status *srv = &rgt->rgt_servers[i];
+
+		bool                          unknown;
+
+		/*
+		 * A rank which was not sent the scan, see rebuild_scan_broadcast(): it took
+		 * no work, and nothing is expected of it. One which was sent it is expected
+		 * to report, whatever became of it since.
+		 */
+		unknown = !srv->cpl_final && srv->scan_sent;
+		if (DAOS_FAIL_CHECK(DAOS_REBUILD_INCOMPLETE) &&
+		    (daos_fail_value_get() & 0xffff) == srv->rank)
+			unknown = true;
+		if (!unknown && srv->incomplete == 0)
+			continue;
+		D_WARN(DF_RB ": rank %u: %s (%#x)\n", DP_RB_RGT(rgt), srv->rank,
+		       unknown ? "no last report of what the migration left out"
+			       : "the migration is not complete",
+		       srv->incomplete);
+		incomplete = true;
+	}
+	return incomplete;
+}
+
+/*
+ * Whether a rebuild which did not complete gives up the reintegration of its targets which
+ * kept their data. The grant of a task is not a record of its own yet: a task counts as
+ * granted once its scan was sent, and which of its targets were written to is not known, so
+ * a task which was granted is given up, its targets are reverted and owe a full preparation.
+ * One whose scan was never sent wrote nothing.
+ */
+static bool
+rebuild_reint_given_up(struct rebuild_task *task, struct rebuild_global_pool_tracker *rgt)
+{
+	if (!rgt->rgt_reint_incr || task->dst_rebuild_op != RB_OP_REBUILD)
+		return false;
+
+	return rgt->rgt_init_scan;
+}
+
+/* What became of giving up a reintegration, see rebuild_reint_give_up(). */
+enum rebuild_give_up {
+	/* closed and reverted, by transactions which are known to be committed */
+	RB_GIVE_UP_CONFIRMED,
+	/* the task was handed over, see rebuild_handed_over(): nothing is known of it here */
+	RB_GIVE_UP_HANDED_OVER,
+};
+
+/* Interval (milliseconds) at which giving up a reintegration is tried again: min and max. */
+#define REBUILD_GIVE_UP_RETRY_INTV     1000
+#define REBUILD_GIVE_UP_RETRY_INTV_MAX 30000
+
+/**
+ * Close the rounds of the targets of \a task which kept their data, before the ranks are told
+ * to stop working for it: from then on whoever leads the pool neither dispatches nor completes
+ * them. Tried again until it is confirmed.
+ *
+ * \return	0 if closed, an error if the task was handed over, see rebuild_handed_over().
+ */
+static int
+rebuild_reint_close(struct rebuild_task *task, struct ds_pool *pool,
+		    struct rebuild_global_pool_tracker *rgt)
+{
+	uint64_t intv = REBUILD_GIVE_UP_RETRY_INTV;
+	uint64_t slept;
+	int      fails = 0;
+	int      rc;
+
+	while (1) {
+		if (rebuild_handed_over(pool, rgt))
+			return -DER_NOTLEADER;
+		rc = ds_pool_reint_batch_close(task->dst_pool_uuid, rgt->rgt_leader_term,
+					       task->dst_map_ver);
+		if (rc == 0 || rebuild_err_handover(rc))
+			return rc;
+
+		fails++;
+		if (fails == 1 || fails % 10 == 0)
+			DL_ERROR(rc,
+				 DF_RB " the reintegration is given up, its targets are not "
+				       "closed, retry %d: the ranks are not told until then",
+				 DP_RB_RGT(rgt), fails);
+		if (!task->dst_slot_released) {
+			task->dst_slot_released = true;
+			rebuild_gst.rg_inflight--;
+		}
+
+		for (slept = 0; slept < intv && !rebuild_handed_over(pool, rgt);
+		     slept += REBUILD_GIVE_UP_RETRY_INTV)
+			dss_sleep(REBUILD_GIVE_UP_RETRY_INTV);
+		intv = min(intv * 2, (uint64_t)REBUILD_GIVE_UP_RETRY_INTV_MAX);
+	}
+}
+
+/**
+ * Give up the reintegration of the targets of \a task which kept their data: close their
+ * rounds durably, so that whoever leads the pool next neither dispatches nor completes them,
+ * then revert them, which voids their windows and records that they owe a full preparation.
+ *
+ * Neither step is skipped, and nothing is assumed of a step which failed or whose result is
+ * not known: both read the pool map and the record of the pool service in their transaction
+ * and are tried again, from the close, until both are confirmed or the task is handed over.
+ * Meanwhile the task stays as it is: its targets stay UP and closed, it keeps its list and
+ * its bounds, no cleanup and no retry is scheduled, and no other task of the pool runs. It
+ * gives back its rg_inflight slot so that other pools go on.
+ */
+static enum rebuild_give_up
+rebuild_reint_give_up(struct rebuild_task *task, struct ds_pool *pool,
+		      struct rebuild_global_pool_tracker *rgt,
+		      struct pool_target_id_list *retry_tgts, uint32_t *down_ver)
+{
+	uint64_t intv = REBUILD_GIVE_UP_RETRY_INTV;
+	uint64_t slept;
+	int      fails = 0;
+	/* by a transaction of this call which is known to be committed */
+	bool     closed = false;
+	bool     step_close;
+	int      rc;
+
+	/* An admin stop is refused from here on, see retry_rebuild_task(). */
+	rgt->rgt_reverting = 1;
+	while (1) {
+		step_close = true;
+		if (rebuild_handed_over(pool, rgt)) {
+			rc = -DER_NOTLEADER;
+			break;
+		}
+		rc = ds_pool_reint_batch_close(task->dst_pool_uuid, rgt->rgt_leader_term,
+					       task->dst_map_ver);
+		if (rc == 0) {
+			closed     = true;
+			step_close = false;
+			if (rebuild_handed_over(pool, rgt))
+				rc = -DER_NOTLEADER;
+			else if (DAOS_FAIL_CHECK(DAOS_REBUILD_REVERT_FAIL))
+				rc = -DER_NOMEM;
+			else
+				rc = ds_pool_rebuild_revert(task->dst_pool_uuid,
+							    rgt->rgt_leader_term, task->dst_map_ver,
+							    &task->dst_tgts, retry_tgts, down_ver);
+		}
+		if (rc == 0 || rebuild_err_handover(rc))
+			break;
+
+		fails++;
+		if (fails == 1 || fails % 10 == 0)
+			DL_ERROR(rc,
+				 DF_RB " the reintegration is given up, its targets are not "
+				       "%s, retry %d: no cleanup and no retry until then",
+				 DP_RB_RGT(rgt), step_close ? "closed" : "reverted", fails);
+		if (!task->dst_slot_released) {
+			task->dst_slot_released = true;
+			rebuild_gst.rg_inflight--;
+		}
+
+		for (slept = 0; slept < intv && !rebuild_handed_over(pool, rgt);
+		     slept += REBUILD_GIVE_UP_RETRY_INTV)
+			dss_sleep(REBUILD_GIVE_UP_RETRY_INTV);
+		intv = min(intv * 2, (uint64_t)REBUILD_GIVE_UP_RETRY_INTV_MAX);
+	}
+
+	if (rc != 0) {
+		/* Only what this call knows: whoever leads next reads the map and the record. */
+		DL_INFO(rc,
+			DF_RB " is handed over in term " DF_U64 ", rebuild version %u: close %s "
+			      "here; revert unconfirmed",
+			DP_RB_RGT(rgt), rgt->rgt_leader_term, task->dst_map_ver,
+			closed ? "confirmed" : "not confirmed");
+		return RB_GIVE_UP_HANDED_OVER;
+	}
+	return RB_GIVE_UP_CONFIRMED;
+}
+
 /**
  * Decide how a failed task is retried (\a opc), reverting the pool map if it is not retried
  * as it is.
@@ -1915,11 +2616,13 @@ retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
 	int                        rc;
 	int                        i;
 	int                        error = rgt->rgt_status.rs_errno;
+	/* The targets which kept their data may have been written to: no retry on them. */
+	bool                       give_up = rebuild_reint_given_up(task, rgt);
 
 	/* Only called if task failed. Whether to log is also based on do_map_revert argument */
 
 	/* Do not retry if the administrator manually stopped the rebuild */
-	if (rgt->rgt_stop_admin) {
+	if (rgt->rgt_stop_admin && !give_up) {
 		*opc = RB_OP_NONE;
 		return false;
 	}
@@ -1927,7 +2630,7 @@ retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
 	/* retry with network error, since the pool map will be changed accordingly, so
 	 * rebuild job can be fixed by the new pool map anyway.
 	 */
-	if (rebuild_retryable_err(error)) {
+	if (rebuild_retryable_err(error) && !give_up) {
 		DL_CDEBUG(error, DLOG_ERR, DLOG_INFO, error, DF_UUID " opc %u/%u retry",
 			  DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op, task->dst_map_ver);
 		*opc = task->dst_rebuild_op;
@@ -1951,8 +2654,20 @@ retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
 		return false;
 	}
 
-	DL_CDEBUG(error, DLOG_ERR, DLOG_INFO, error, DF_UUID " opc %u/%u, revert pool map",
-		  DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op, task->dst_map_ver);
+	DL_CDEBUG(error, DLOG_ERR, DLOG_INFO, error, DF_UUID " opc %u/%u, revert pool map%s",
+		  DP_UUID(task->dst_pool_uuid), task->dst_rebuild_op, task->dst_map_ver,
+		  give_up ? ": an incremental reintegration which may have written is given up"
+			  : "");
+
+	/*
+	 * Closed, then reverted: without both nothing is cleaned up and nothing is retried.
+	 */
+	if (give_up) {
+		if (rebuild_reint_give_up(task, pool, rgt, &retry_tgts, &down_ver) ==
+		    RB_GIVE_UP_HANDED_OVER)
+			return true;
+		goto reverted;
+	}
 
 	/* Revert the DRAIN and UP targets covered by the rebuild version, in the task list or
 	 * not. An admin stop is refused from here on: one arriving between two tries would be
@@ -1984,6 +2699,7 @@ retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
 	if (rc < 0)
 		D_ERROR(DF_UUID " revert pool map status: %d\n", DP_UUID(task->dst_pool_uuid), rc);
 
+reverted:
 	/* The revert returned the targets for the retry: the task list plus the DOWN targets
 	 * covered by the rebuild version. Those still need a rebuild, and the retry only starts
 	 * for targets of its list, see rebuild_prepare(). Not all are in the list: e.g. a
@@ -2034,8 +2750,10 @@ retry_rebuild_task(struct rebuild_task *task, struct ds_pool *pool,
  * neither reclaimed around nor discarded. It stays in rg_running_list, so no other task of the
  * pool runs, but gives back its rg_inflight slot while waiting so that other pools go on.
  *
- * \return	0 if the targets are completed; a negative error if the task was handed over,
- *		see rebuild_handed_over(): nothing must be scheduled for it then.
+ * \return	0 if the targets are completed; -DER_OP_CANCELED if the pool service refuses to
+ *		complete them because their reintegration was given up: the task failed. Any
+ *		other negative error if the task was handed over, see rebuild_handed_over():
+ *		nothing must be scheduled for it then.
  */
 static int
 rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
@@ -2065,6 +2783,18 @@ rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
 			continue;
 		}
 
+		/*
+		 * A strict execution is completed only if it was open, and with this it is
+		 * closed for the ranks: one step, nothing yields in between. Once it is taken
+		 * the completion may be tried again as often as it needs.
+		 */
+		if (rgt->rgt_strict && rgt->rgt_finish == RB_FINISH_NONE &&
+		    rebuild_gate(rgt) != REBUILD_GATE_OPEN) {
+			rc = -DER_OP_CANCELED;
+			DL_ERROR(rc, DF_RB ": not completed, it was never open for its ranks",
+				 DP_RB_RGT(rgt));
+			break;
+		}
 		rgt->rgt_finish = RB_FINISH_ACTIVE;
 		if (DAOS_FAIL_CHECK(DAOS_REBUILD_FINISH_FAIL))
 			rc = -DER_NOMEM;
@@ -2072,7 +2802,8 @@ rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
 			rc =
 			    ds_pool_rebuild_finish(pool->sp_uuid, rgt->rgt_leader_term,
 						   task->dst_map_ver, &task->dst_tgts, reclaim_ver);
-		if (rc == 0 || rebuild_err_handover(rc))
+		/* -DER_OP_CANCELED: a round of the targets is closed, it is not to be retried. */
+		if (rc == 0 || rc == -DER_OP_CANCELED || rebuild_err_handover(rc))
 			break;
 
 		/* Keep reporting the retry while the next map update is in flight. */
@@ -2100,19 +2831,30 @@ rebuild_finish_wait(struct ds_pool *pool, struct rebuild_task *task,
 	}
 
 	rgt->rgt_status.rs_flags &= ~DAOS_RSF_FINISH_RETRY;
-	if (rc != 0)
+	if (rc == -DER_OP_CANCELED)
+		DL_ERROR(rc, DF_RB " the reintegration was given up, targets not completed",
+			 DP_RB_RGT(rgt));
+	else if (rc != 0)
 		DL_INFO(rc, DF_RB " is handed over, targets not completed", DP_RB_RGT(rgt));
 
 	return rc;
 }
 
 static int
+rebuild_schedule_from(struct rebuild_task *from, struct rebuild_task **queuedp,
+		      struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim_eph,
+		      uint32_t layout_version, struct pool_target_id_list *tgts,
+		      daos_rebuild_opc_t rebuild_op, daos_rebuild_opc_t retry_rebuild_op,
+		      uint32_t retry_map_ver, bool stop_admin, void *cur_taskp, uint64_t delay_sec);
+
+static int
 rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 			       struct rebuild_global_pool_tracker *rgt, uint32_t obj_reclaim_ver,
 			       int ret)
 {
-	uint64_t     delay_sec = 5; /* reschedule next op at now + 5 seconds time */
-	daos_epoch_t next_eph;
+	struct rebuild_task *queued    = NULL;
+	uint64_t             delay_sec = 5; /* reschedule next op at now + 5 seconds time */
+	daos_epoch_t         next_eph;
 	int          rc  = 0;
 	int          rc1 = 0;
 
@@ -2126,10 +2868,10 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 			return 0;
 		}
 
-		rc = ds_rebuild_schedule(
-		    pool, task->dst_map_ver, task->dst_reclaim_eph, task->dst_new_layout_version,
-		    &task->dst_tgts, task->dst_rebuild_op, task->dst_retry_rebuild_op,
-		    task->dst_retry_map_ver, task->dst_stop_admin,
+		rc = rebuild_schedule_from(
+		    task, &queued, pool, task->dst_map_ver, task->dst_reclaim_eph,
+		    task->dst_new_layout_version, &task->dst_tgts, task->dst_rebuild_op,
+		    task->dst_retry_rebuild_op, task->dst_retry_map_ver, task->dst_stop_admin,
 		    rebuild_op_is_reclaim(task->dst_rebuild_op) ? task : NULL /* cur_taskp */,
 		    delay_sec);
 		DL_CDEBUG(rc, DLOG_ERR, DLOG_INFO, rc, DF_UUID ": reschedule not-started %u(%s)",
@@ -2159,7 +2901,8 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 
 		/* If current job failed */
 		if ((rgt->rgt_opc == RB_OP_REBUILD) && (rgt->rgt_status.rs_errno != 0) &&
-		    !rebuild_retryable_err(rgt->rgt_status.rs_errno))
+		    (!rebuild_retryable_err(rgt->rgt_status.rs_errno) ||
+		     rebuild_reint_given_up(task, rgt)))
 			rgt->rgt_status.rs_state = DRS_COMPLETED;
 		else
 			rgt->rgt_status.rs_state = DRS_IN_PROGRESS;
@@ -2172,11 +2915,11 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 			/* carry a stop latched during this Fail_reclaim across its retry so a
 			 * later successful pass still parks the original rebuild (delay=-1)
 			 */
-			rc = ds_rebuild_schedule(
-			    pool, task->dst_map_ver, next_eph, task->dst_new_layout_version,
-			    &task->dst_tgts, task->dst_rebuild_op, task->dst_retry_rebuild_op,
-			    task->dst_retry_map_ver, task->dst_stop_admin || rgt->rgt_stop_admin,
-			    task, delay_sec);
+			rc = rebuild_schedule_from(
+			    task, NULL, pool, task->dst_map_ver, next_eph,
+			    task->dst_new_layout_version, &task->dst_tgts, task->dst_rebuild_op,
+			    task->dst_retry_rebuild_op, task->dst_retry_map_ver,
+			    task->dst_stop_admin || rgt->rgt_stop_admin, task, delay_sec);
 			DL_CDEBUG(rc, DLOG_ERR, DLOG_INFO, rc,
 				  DF_RB ": errno " DF_RC ", schedule retry %u(%s)", DP_RB_RGT(rgt),
 				  DP_RC(rgt->rgt_status.rs_errno), task->dst_rebuild_op,
@@ -2196,9 +2939,19 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 			 * (reclaim - 1 see obj_reclaim()), but keep the in-flight I/O data.
 			 */
 			if (rgt->rgt_stop_admin) {
-				rc = ds_rebuild_schedule(
-				    pool, task->dst_reclaim_ver - 1 /* map_ver */, next_eph,
-				    task->dst_new_layout_version, &task->dst_tgts,
+				/*
+				 * A stop of an incremental reintegration which may have
+				 * written gives it up as a failure does: its targets are
+				 * reverted before the cleanup, they are not kept UP for a
+				 * later start.
+				 */
+				if (rebuild_reint_given_up(task, rgt) &&
+				    retry_rebuild_task(task, pool, rgt, &retry_opc))
+					return 0;
+
+				rc = rebuild_schedule_from(
+				    task, NULL, pool, task->dst_reclaim_ver - 1 /* map_ver */,
+				    next_eph, task->dst_new_layout_version, &task->dst_tgts,
 				    RB_OP_FAIL_RECLAIM, task->dst_rebuild_op /* retry_rebuild_op */,
 				    task->dst_map_ver /* retry_map_ver */, rgt->rgt_stop_admin,
 				    task, delay_sec);
@@ -2214,8 +2967,8 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 			if (retry_rebuild_task(task, pool, rgt, &retry_opc))
 				return 0;
 
-			rc = ds_rebuild_schedule(
-			    pool, task->dst_reclaim_ver - 1 /* map_ver */, next_eph,
+			rc = rebuild_schedule_from(
+			    task, NULL, pool, task->dst_reclaim_ver - 1 /* map_ver */, next_eph,
 			    task->dst_new_layout_version, &task->dst_tgts, RB_OP_FAIL_RECLAIM,
 			    retry_opc /* retry_rebuild_op */, task->dst_map_ver /* retry_map_ver */,
 			    rgt->rgt_stop_admin, task, delay_sec);
@@ -2235,30 +2988,59 @@ rebuild_task_complete_schedule(struct rebuild_task *task, struct ds_pool *pool,
 		if (retry_opc == RB_OP_NONE)
 			D_GOTO(complete, rc);
 
-		rc = ds_rebuild_schedule(
-		    pool, task->dst_map_ver, next_eph, task->dst_new_layout_version,
+		rc = rebuild_schedule_from(
+		    task, NULL, pool, task->dst_map_ver, next_eph, task->dst_new_layout_version,
 		    &task->dst_tgts, retry_opc /* rebuild_op*/, 0 /* retry_rebuild_op */,
 		    0 /* retry_map_ver */, false /* stop_admin */, task, delay_sec);
 		DL_CDEBUG(rc, DLOG_ERR, DLOG_INFO, rc,
 			  DF_RB ": errno " DF_RC ", schedule retry of original %u(%s)",
 			  DP_RB_RGT(rgt), DP_RC(rgt->rgt_status.rs_errno), retry_opc,
 			  RB_OP_STR(retry_opc));
-	} else if (task->dst_rebuild_op == RB_OP_REBUILD || task->dst_rebuild_op == RB_OP_UPGRADE) {
+	} else if ((task->dst_rebuild_op == RB_OP_REBUILD ||
+		    task->dst_rebuild_op == RB_OP_UPGRADE) &&
+		   !DAOS_FAIL_CHECK(DAOS_REBUILD_NO_CLEANUP) &&
+		   !(DAOS_FAIL_CHECK(DAOS_REBUILD_TASK_HOLD) && (daos_fail_value_get() & 4))) {
 		/* Schedule reclaim for successful op:Rebuild
 		 * (exclude/drain/reintegrate/extend/upgrade). */
-		rgt->rgt_status.rs_state = DRS_IN_PROGRESS;
-
 		obj_reclaim_ver = obj_reclaim_ver > 0 ? obj_reclaim_ver : task->dst_map_ver;
-		rc              = ds_rebuild_schedule(
-                    pool, obj_reclaim_ver, rgt->rgt_reclaim_epoch, task->dst_new_layout_version,
-                    &task->dst_tgts, RB_OP_RECLAIM, RB_OP_NONE /* retry_rebuild_op */,
-                    0 /* retry_map_ver */, false /* stop_admin */, task, delay_sec);
+		rc              = rebuild_schedule_from(task, &queued, pool, obj_reclaim_ver,
+							rgt->rgt_reclaim_epoch, task->dst_new_layout_version,
+							&task->dst_tgts, RB_OP_RECLAIM,
+							RB_OP_NONE /* retry_rebuild_op */, 0 /* retry_map_ver */,
+							false /* stop_admin */, task, delay_sec);
 		DL_CDEBUG(rc, DLOG_ERR, DLOG_INFO, rc, DF_RB ": errno " DF_RC ", schedule %u(%s)",
 			  DP_RB_RGT(rgt), DP_RC(rgt->rgt_status.rs_errno), RB_OP_RECLAIM,
 			  RB_OP_STR(RB_OP_RECLAIM));
+		/*
+		 * "Done, its cleanup follows" once the cleanup is queued. None is for a task
+		 * of a schedule generation before, see rebuild_queue_sched_from(): nothing
+		 * would ever end that state, it is "completed". A cleanup which could not be
+		 * queued because of an error is not that: see rebuild_done_state().
+		 */
+		rgt->rgt_status.rs_state = rebuild_done_state(queued != NULL, rc);
 	}
 
 complete:
+	/*
+	 * The cleanup of a chain is done, here, without an error, a stop or a hand-over: the
+	 * chain is over, and what it left is what a rebuild and its cleanup leave. A chain
+	 * which the administrator stopped is not: the stop is on the task of its failure
+	 * cleanup, whose tracker is a new one. In every other case the marker of the chain
+	 * stays, and the pool service puts the whole pool in debt for it before it trusts a
+	 * target again, see ds_pool_rebuild_chain_begin().
+	 */
+	if (rebuild_op_is_reclaim(task->dst_rebuild_op) && task->dst_chain.pc_seq != 0 &&
+	    is_rebuild_global_done(rgt) && rgt->rgt_status.rs_errno == 0 && !rgt->rgt_abort &&
+	    !task->dst_stop_admin && !rgt->rgt_stop_admin && !rebuild_handed_over(pool, rgt)) {
+		int rc2;
+
+		rc2 = ds_pool_rebuild_chain_end(task->dst_pool_uuid, rgt->rgt_leader_term,
+						&task->dst_chain);
+		if (rc2 != 0)
+			DL_WARN(rc2, DF_RB ": the rebuild chain is done, its marker is not removed",
+				DP_RB_RGT(rgt));
+	}
+
 	/* Update the rebuild complete status for pool query */
 	if (task->dst_rebuild_op != RB_OP_FAIL_RECLAIM) {
 		/* update pool query rebuild status: original job is done.
@@ -2288,8 +3070,8 @@ complete:
 		 * following rebuild task, to avoid losing the task->dst_tgts.
 		 */
 		if (task->dst_retry_rebuild_op == RB_OP_REBUILD) {
-			rc = ds_rebuild_schedule(
-			    pool, task->dst_retry_map_ver, rgt->rgt_reclaim_epoch,
+			rc = rebuild_schedule_from(
+			    task, NULL, pool, task->dst_retry_map_ver, rgt->rgt_reclaim_epoch,
 			    task->dst_new_layout_version, &task->dst_tgts,
 			    task->dst_retry_rebuild_op, RB_OP_NONE /* retry_rebuild_op */,
 			    0 /* retry_map_ver */, false /* stop_admin */, task,
@@ -2303,11 +3085,11 @@ complete:
 	} else if ((task->dst_rebuild_op == RB_OP_FAIL_RECLAIM) &&
 		   (task->dst_retry_rebuild_op != RB_OP_NONE)) {
 		/* Fail_reclaim done (and a stop command wasn't received during) - retry rebuild. */
-		rc1 = ds_rebuild_schedule(pool, task->dst_retry_map_ver, rgt->rgt_reclaim_epoch,
-					  task->dst_new_layout_version, &task->dst_tgts,
-					  task->dst_retry_rebuild_op,
-					  RB_OP_NONE /* retry_rebuild_op */, 0 /* retry_map_ver */,
-					  false /* stop_admin */, task, delay_sec);
+		rc1 = rebuild_schedule_from(
+		    task, NULL, pool, task->dst_retry_map_ver, rgt->rgt_reclaim_epoch,
+		    task->dst_new_layout_version, &task->dst_tgts, task->dst_retry_rebuild_op,
+		    RB_OP_NONE /* retry_rebuild_op */, 0 /* retry_map_ver */,
+		    false /* stop_admin */, task, delay_sec);
 		DL_CDEBUG(rc1, DLOG_ERR, DLOG_INFO, rc,
 			  DF_RB ": errno " DF_RC ", schedule retry %u(%s)", DP_RB_RGT(rgt),
 			  DP_RC(rgt->rgt_status.rs_errno), task->dst_retry_rebuild_op,
@@ -2317,6 +3099,69 @@ complete:
 	if ((rc1 != 0) && (rc == 0))
 		rc = rc1;
 	return rc;
+}
+
+/*
+ * Nothing of \a task was sent to a rank: its chain, if it began one, is over. If that
+ * cannot be recorded the marker stays, and the pool is put in debt for it later.
+ */
+static void
+rebuild_chain_unsent(struct rebuild_task *task, uint64_t term)
+{
+	int rc;
+
+	if (rebuild_op_is_reclaim(task->dst_rebuild_op) || task->dst_chain.pc_seq == 0)
+		return;
+	rc = ds_pool_rebuild_chain_end(task->dst_pool_uuid, term, &task->dst_chain);
+	if (rc != 0)
+		DL_WARN(rc, DF_UUID ": %s of version %u was not sent, its marker is not removed",
+			DP_UUID(task->dst_pool_uuid), RB_OP_STR(task->dst_rebuild_op),
+			task->dst_map_ver);
+	memset(&task->dst_chain, 0, sizeof(task->dst_chain));
+}
+
+/*
+ * Before a cleanup is sent: the marker of the pool service is still the chain it belongs
+ * to. If another chain was recorded since, or the pool was put in debt for this one, the
+ * cleanup does not run: what it was for is a debt already. The rebuild which a failure
+ * cleanup was to be followed by is still scheduled; it is a chain of its own.
+ *
+ * \return	0 if it is to be sent, 1 if not, an error if it is not known.
+ */
+static int
+rebuild_cleanup_check(struct rebuild_task *task, struct ds_pool *pool)
+{
+	uint64_t term;
+	bool     current;
+	int      rc;
+
+	if (!rebuild_op_is_reclaim(task->dst_rebuild_op) || task->dst_chain.pc_seq == 0)
+		return 0;
+	rc = ds_pool_svc_term_get(task->dst_pool_uuid, &term);
+	if (rc == 0)
+		rc = ds_pool_rebuild_chain_current(task->dst_pool_uuid, term, &task->dst_chain,
+						   &current);
+	if (rc != 0 || current)
+		return rc;
+
+	D_INFO(DF_UUID ": %s of version %u is not sent: the rebuild chain " DF_U64 "/" DF_U64
+		       " is not the one which is recorded\n",
+	       DP_UUID(task->dst_pool_uuid), RB_OP_STR(task->dst_rebuild_op), task->dst_map_ver,
+	       task->dst_chain.pc_term, task->dst_chain.pc_seq);
+	/* The rebuild it was the cleanup of said "done, its cleanup follows". */
+	if (task->dst_rebuild_op == RB_OP_RECLAIM)
+		rebuild_status_cleanup_gone(task->dst_pool_uuid, task->dst_parent_ver);
+	if (task->dst_rebuild_op == RB_OP_FAIL_RECLAIM &&
+	    task->dst_retry_rebuild_op != RB_OP_NONE) {
+		rc = rebuild_schedule_from(task, NULL, pool, task->dst_retry_map_ver,
+					   task->dst_reclaim_eph, task->dst_new_layout_version,
+					   &task->dst_tgts, task->dst_retry_rebuild_op, RB_OP_NONE,
+					   0 /* retry_map_ver */, false /* stop_admin */, task,
+					   task->dst_stop_admin ? -1 : 5 /* delay_sec */);
+		if (rc != 0)
+			return rc;
+	}
+	return 1;
 }
 
 static void
@@ -2329,7 +3174,16 @@ rebuild_task_ult(void *arg)
 	d_rank_t				myrank;
 	uint64_t                                 cur_ts          = 0;
 	uint32_t                                 obj_reclaim_ver = 0;
+	struct ds_pool_reint_batch               batch           = {0};
+	uint64_t                                 term            = 0;
+	bool                                     give_up         = false;
+	int                                      sched_rc;
 	int					rc;
+
+	/* For the tests: a task which runs and has not recorded anything yet. */
+	while (DAOS_FAIL_CHECK(DAOS_REBUILD_TASK_HOLD) &&
+	       (!(daos_fail_value_get() & 2) || rebuild_op_is_reclaim(task->dst_rebuild_op)))
+		dss_sleep(500);
 
 	cur_ts = daos_gettime_coarse();
 	/* rebuild_ults() prevents dequeuing the task until schedule time is reached. */
@@ -2373,6 +3227,20 @@ rebuild_task_ult(void *arg)
 		dss_sleep(1000);
 	}
 
+	/*
+	 * An upgrade which left the queue in a leader term before, and waited until this
+	 * engine led again: it is not of this term, which made its own from the upgrade
+	 * status of the pool. Nothing is sent, and no upgrade status is stored for it.
+	 */
+	if (rebuild_queue_upgrade_stale(task, pool->sp_rebuild_sched_gen)) {
+		D_INFO(DF_UUID ": %s of version %u is of schedule generation " DF_U64 ", this "
+			       "engine became the pool service leader again since (" DF_U64
+			       "): not sent\n",
+		       DP_UUID(task->dst_pool_uuid), RB_OP_STR(task->dst_rebuild_op),
+		       task->dst_map_ver, task->dst_sched_gen, pool->sp_rebuild_sched_gen);
+		D_GOTO(out_pool, rc = 0);
+	}
+
 	rc = crt_group_rank(pool->sp_group, &myrank);
 	D_ASSERT(rc == 0);
 	rc = rebuild_notify_ras_start(&task->dst_pool_uuid, task->dst_map_ver,
@@ -2381,12 +3249,80 @@ rebuild_task_ult(void *arg)
 		D_ERROR(DF_UUID": failed to send RAS event\n",
 			DP_UUID(task->dst_pool_uuid));
 
-	rc = rebuild_leader_start(pool, task, &rgt);
+	/*
+	 * A batch of targets which kept their data is dispatched once, by the leader term
+	 * which committed its reintegration, and only if nothing of an earlier reintegration
+	 * is in it. In any other case nothing vouches for what the targets got meanwhile: the
+	 * reintegration is given up. The right to dispatch is taken before anything is sent.
+	 *
+	 * Before that, and before the task has a tracker which a stop or an abort could find,
+	 * the pool service records the chain of the task. If it finds the chain before not
+	 * ended cleanly it puts the whole pool in debt: a batch which was prepared before
+	 * that kept data which is not trusted anymore, and is given up as well. Not for a
+	 * task which has nothing to send, e.g. because its targets were excluded again: it
+	 * is no chain, and must not put the pool in debt for the one before.
+	 */
+	if (rebuild_op_is_reclaim(task->dst_rebuild_op)) {
+		rc = rebuild_cleanup_check(task, pool);
+		if (rc > 0)
+			D_GOTO(output, rc = 0);
+		if (rc != 0)
+			D_GOTO(try_reschedule, rc);
+	} else if (rebuild_needed(pool, task->dst_map_ver, &task->dst_tgts, task->dst_rebuild_op)) {
+		bool distrusted = false;
+
+		rc = ds_pool_svc_term_get(task->dst_pool_uuid, &term);
+		if (rc == 0)
+			rc = ds_pool_rebuild_chain_begin(task->dst_pool_uuid, term,
+							 task->dst_rebuild_op, task->dst_map_ver,
+							 &task->dst_chain, &distrusted);
+		if (rc == 0)
+			task->dst_chain_begun = true;
+		if (rc == 0 && task->dst_rebuild_op == RB_OP_REBUILD)
+			rc = ds_pool_reint_batch_claim(task->dst_pool_uuid, term, task->dst_map_ver,
+						       &batch);
+		if (rc == 0 && batch.rb_incr &&
+		    (!batch.rb_fresh || batch.rb_closed || distrusted)) {
+			D_INFO(DF_UUID ": ver %u: the incremental reintegration is not started by "
+				       "this leader%s%s: it is given up\n",
+			       DP_UUID(task->dst_pool_uuid), task->dst_map_ver,
+			       batch.rb_closed ? ", and is closed" : "",
+			       distrusted ? ", the pool was put in debt" : "");
+			give_up = true;
+			rc =
+			    ds_pool_reint_batch_close(task->dst_pool_uuid, term, task->dst_map_ver);
+		}
+		if (rc != 0) {
+			/* Not dispatched: looked at again when the task is tried again. */
+			DL_ERROR(rc,
+				 DF_UUID ": the rebuild chain is not recorded, or the batch "
+					 "being reintegrated is not looked at: nothing is sent",
+				 DP_UUID(task->dst_pool_uuid));
+			rebuild_chain_unsent(task, term);
+			D_GOTO(try_reschedule, rc);
+		}
+	}
+
+	rc = rebuild_leader_start(pool, task, give_up, batch.rb_incr && !give_up, &rgt);
+	if (rgt == NULL || !rgt->rgt_init_scan)
+		rebuild_chain_unsent(task, term);
 	if (rc == 0) {
 		D_PRINT("%s [canceled] (pool "DF_UUID" ver=%u/%u)\n",
 			RB_OP_STR(task->dst_rebuild_op), DP_UUID(task->dst_pool_uuid),
 			task->dst_map_ver, task->dst_reclaim_ver);
 		D_GOTO(output, rc);
+	}
+
+	/* Whatever becomes of the scan: once a rank may have got it, there is no retry. */
+	if (rgt != NULL && batch.rb_incr) {
+		rgt->rgt_reint_incr = 1;
+		/* The term the batch was claimed for is not the one which sends it. */
+		if (rgt->rgt_leader_term != term && !give_up) {
+			D_INFO(DF_RB ": the batch was claimed in term " DF_U64 ": the incremental "
+				     "reintegration is given up\n",
+			       DP_RB_RGT(rgt), term);
+			give_up = true;
+		}
 	}
 
 	if (rgt)
@@ -2432,11 +3368,60 @@ rebuild_task_ult(void *arg)
 		}
 	}
 
+	if (give_up) {
+		/*
+		 * What was sent was only the notice to stop, for the ranks which still work
+		 * for the leader before: nothing was started for this one.
+		 */
+		rgt->rgt_abort           = 1;
+		rgt->rgt_status.rs_errno = -DER_STALE;
+		D_GOTO(done, rc = -DER_STALE);
+	}
+
 	rc = 0;
 	/* Start leader tracking ULT to wait until rebuild finished */
 	rebuild_leader_status_check(pool, task->dst_rebuild_op, rgt);
 done:
 	D_ASSERT(rgt != NULL);
+	/*
+	 * Done without an error, and not known to be complete: the chain of the rebuild does
+	 * not end cleanly, whatever its cleanup does, so the whole pool is in debt; a
+	 * reintegration which kept the data of its targets is not completed, it goes the way
+	 * of one which failed, and is reverted. Other targets are completed as they always
+	 * were.
+	 */
+	if (task->dst_rebuild_op == RB_OP_REBUILD && is_rebuild_global_done(rgt) &&
+	    rgt->rgt_status.rs_errno == 0 && rebuild_incomplete(pool, rgt)) {
+		int rc2;
+
+		/*
+		 * From here on the chain of this task vouches for nothing: it does not count
+		 * as alive anymore, see ds_rebuild_chain_alive(), so whoever would trust a
+		 * target finds a chain which nothing ends. Its marker is consumed, and the
+		 * debt recorded, at once and together. If that fails the marker stays, and
+		 * the rebuild is not completed either: it goes the way of one which failed,
+		 * and the pool is put in debt for the marker when the next chain begins.
+		 */
+		task->dst_incomplete = true;
+		if (DAOS_FAIL_CHECK(DAOS_REBUILD_INCOMPLETE) && (daos_fail_value_get() & 0x10000))
+			rc2 = -DER_NOSPACE;
+		else
+			rc2 = ds_pool_rebuild_chain_debt(task->dst_pool_uuid, rgt->rgt_leader_term,
+							 &task->dst_chain);
+		if (rc2 != 0) {
+			DL_ERROR(rc2,
+				 DF_RB ": the debt of the pool is not recorded, the rebuild "
+				       "is not completed",
+				 DP_RB_RGT(rgt));
+			rgt->rgt_abort           = 1;
+			rgt->rgt_status.rs_errno = rc2;
+			rc                       = rc2;
+		} else if (rgt->rgt_reint_incr) {
+			rgt->rgt_abort           = 1;
+			rgt->rgt_status.rs_errno = -DER_STALE;
+			rc                       = -DER_STALE;
+		}
+	}
 	if (!is_rebuild_global_done(rgt)) {
 		D_DEBUG(DB_REBUILD, DF_RB " rebuild is not done: " DF_RC "\n", DP_RB_RGT(rgt),
 			DP_RC(rgt->rgt_status.rs_errno));
@@ -2464,6 +3449,18 @@ done:
 		 */
 		if (task->dst_rebuild_op == RB_OP_REBUILD) {
 			rc = rebuild_finish_wait(pool, task, rgt, &obj_reclaim_ver);
+			if (rc == -DER_OP_CANCELED) {
+				/*
+				 * The migration is done, but for a reintegration which was
+				 * given up meanwhile: it is not completed, it goes the way
+				 * of one which failed, and is reverted.
+				 */
+				rgt->rgt_reint_incr      = 1;
+				rgt->rgt_abort           = 1;
+				rgt->rgt_status.rs_errno = -DER_STALE;
+				rc                       = -DER_STALE;
+				goto iv_stop;
+			}
 			if (rc != 0)
 				D_GOTO(out_pool, rc);
 		}
@@ -2486,6 +3483,22 @@ iv_stop:
 			D_GOTO(try_reschedule, rc);
 		}
 
+		/*
+		 * A reintegration which is going to be given up is closed first: a rank
+		 * which stops is no reason for anybody to dispatch or complete it again.
+		 */
+		if ((rgt->rgt_status.rs_errno != 0 || !is_rebuild_global_done(rgt)) &&
+		    rebuild_reint_given_up(task, rgt)) {
+			/*
+			 * The give-up is decided: no stop of the administrator is accepted
+			 * from here on, however long the close takes. One which was
+			 * accepted before stays.
+			 */
+			rgt->rgt_reverting = 1;
+			if (rebuild_reint_close(task, pool, rgt) != 0)
+				D_GOTO(try_reschedule, rc);
+		}
+
 		rebuild_leader_status_notify(rgt, pool, task->dst_rebuild_op, myrank);
 
 		local_rpt = rpt_lookup(pool->sp_uuid, task->dst_rebuild_op, rgt->rgt_rebuild_ver,
@@ -2498,7 +3511,12 @@ iv_stop:
 	}
 
 try_reschedule:
-	rebuild_task_complete_schedule(task, pool, rgt, obj_reclaim_ver, rc);
+	sched_rc = rebuild_task_complete_schedule(task, pool, rgt, obj_reclaim_ver, rc);
+	if (sched_rc != 0)
+		DL_ERROR(sched_rc,
+			 DF_UUID ": %s of version %u: completion or follow-up scheduling failed",
+			 DP_UUID(task->dst_pool_uuid), RB_OP_STR(task->dst_rebuild_op),
+			 task->dst_map_ver);
 output:
 	rc = rebuild_notify_ras_end(&task->dst_pool_uuid, task->dst_map_ver,
 				    RB_OP_STR(task->dst_rebuild_op),
@@ -2536,7 +3554,110 @@ pool_is_rebuilding(uuid_t pool_uuid)
 	return false;
 }
 
+/**
+ * Whether a rebuild task of the pool, of any operation, is queued or running on this pool
+ * service leader. To be called on the system xstream.
+ */
+bool
+ds_rebuild_pool_busy(uuid_t pool_uuid)
+{
+	struct rebuild_task *task;
+
+	d_list_for_each_entry(task, &rebuild_gst.rg_queue_list, dst_list) {
+		if (uuid_compare(task->dst_pool_uuid, pool_uuid) == 0)
+			return true;
+	}
+
+	return pool_is_rebuilding(pool_uuid);
+}
+
+/**
+ * Whether work of a rebuild of the pool is going on or is going to start by itself on this
+ * pool service leader: a task runs, or one is queued which is not parked. A parked task
+ * waits for the administrator, or for a request to be merged with. To be called on the
+ * system xstream.
+ */
+bool
+ds_rebuild_pool_working(uuid_t pool_uuid)
+{
+	struct rebuild_task *task;
+
+	d_list_for_each_entry(task, &rebuild_gst.rg_queue_list, dst_list) {
+		if (uuid_compare(task->dst_pool_uuid, pool_uuid) == 0 &&
+		    task->dst_schedule_time != REBUILD_SCHED_PARKED)
+			return true;
+	}
+
+	return pool_is_rebuilding(pool_uuid);
+}
+
+/**
+ * Whether the rebuild chain \a term / \a seq of the pool still has, on this leader, who
+ * ends it: the task which runs is of it, or a cleanup of it is queued. A task which runs and
+ * has not recorded its chain, or is of another one, says nothing about it; and one which was
+ * decided to be not known to be complete does not end its chain anymore. To be called on
+ * the system xstream.
+ */
+bool
+ds_rebuild_chain_alive(uuid_t pool_uuid, uint64_t term, uint64_t seq)
+{
+	struct rebuild_task *task;
+
+	d_list_for_each_entry(task, &rebuild_gst.rg_running_list, dst_list) {
+		if (uuid_compare(task->dst_pool_uuid, pool_uuid) == 0 && !task->dst_incomplete &&
+		    task->dst_chain.pc_term == term && task->dst_chain.pc_seq == seq)
+			return true;
+	}
+	d_list_for_each_entry(task, &rebuild_gst.rg_queue_list, dst_list) {
+		if (uuid_compare(task->dst_pool_uuid, pool_uuid) == 0 && !task->dst_incomplete &&
+		    rebuild_op_is_reclaim(task->dst_rebuild_op) &&
+		    task->dst_chain.pc_term == term && task->dst_chain.pc_seq == seq)
+			return true;
+	}
+	return false;
+}
+
+/**
+ * Whether the rebuild task of the pool which runs waits for the administrator to start the
+ * rebuild again. To be called on the system xstream.
+ */
+bool
+ds_rebuild_pool_paused(uuid_t pool_uuid)
+{
+	struct rebuild_global_pool_tracker *rgt;
+	bool                                paused;
+
+	rgt = rebuild_global_pool_tracker_lookup(pool_uuid, -1 /* ver */, -1 /* gen */);
+	if (rgt == NULL)
+		return false;
+	paused = rgt->rgt_finish == RB_FINISH_PAUSED;
+	rgt_put(rgt);
+	return paused;
+}
+
+/**
+ * Whether work of a rebuild of the pool which was sent to the ranks is not over: a task
+ * runs, or a cleanup of one which ran is queued. A rebuild which is queued, or waits for
+ * the administrator after a stop, was not sent: it is recorded as a chain of its own when
+ * it is. To be called on the system xstream.
+ */
+bool
+ds_rebuild_pool_dispatched(uuid_t pool_uuid)
+{
+	struct rebuild_task *task;
+
+	d_list_for_each_entry(task, &rebuild_gst.rg_queue_list, dst_list) {
+		if (uuid_compare(task->dst_pool_uuid, pool_uuid) == 0 &&
+		    (task->dst_rebuild_op == RB_OP_RECLAIM ||
+		     task->dst_rebuild_op == RB_OP_FAIL_RECLAIM))
+			return true;
+	}
+
+	return pool_is_rebuilding(pool_uuid);
+}
+
 #define REBUILD_MAX_INFLIGHT	10
+
 static void
 rebuild_ults(void *arg)
 {
@@ -2679,27 +3800,37 @@ rgt_leader_abort(struct rebuild_global_pool_tracker *rgt)
 void
 rebuild_leader_abort(const uuid_t pool_uuid, unsigned int ver, unsigned int gen, uint64_t term)
 {
-	struct rebuild_global_pool_tracker	*rgt;
-	struct rebuild_global_pool_tracker	*rgt_tmp;
+	struct rebuild_global_pool_tracker      *rgt;
 	struct rebuild_task			*task;
 	struct rebuild_task			*task_tmp;
 
-	/* Remove the rebuild tasks from queue list */
+	/*
+	 * Remove the rebuild tasks from queue list. Not for the trackers of one leader
+	 * term: a task which is queued has no term, it is of the leader this engine is now,
+	 * and a notice about an execution of a term before it, which may arrive late, is no
+	 * reason to drop it.
+	 */
 	d_list_for_each_entry_safe(task, task_tmp, &rebuild_gst.rg_queue_list,
 				   dst_list) {
-		if (uuid_compare(task->dst_pool_uuid, pool_uuid) == 0 &&
+		if (term == (uint64_t)(-1) && uuid_compare(task->dst_pool_uuid, pool_uuid) == 0 &&
 		    (ver == (unsigned int)(-1) || task->dst_map_ver == ver))
 			rebuild_task_destroy(task);
 	}
 
-	/* Only stream 0 will access the list */
-	d_list_for_each_entry_safe(rgt, rgt_tmp, &rebuild_gst.rg_global_tracker_list,
-				   rgt_list) {
+	/*
+	 * Only stream 0 will access the list. rgt_leader_abort() takes the tracker off the
+	 * list and waits for its task: whatever was next may be gone by then, so the list is
+	 * walked from its head again.
+	 */
+again:
+	d_list_for_each_entry(rgt, &rebuild_gst.rg_global_tracker_list, rgt_list) {
 		if (uuid_compare(rgt->rgt_pool_uuid, pool_uuid) == 0 &&
 		    (ver == (unsigned int)(-1) || rgt->rgt_rebuild_ver == ver) &&
 		    (gen == (unsigned int)(-1) || rgt->rgt_rebuild_gen == gen) &&
-		    (term == (uint64_t)(-1) || rgt->rgt_leader_term == term))
+		    (term == (uint64_t)(-1) || rgt->rgt_leader_term == term)) {
 			rgt_leader_abort(rgt);
+			goto again;
+		}
 	}
 }
 
@@ -2763,14 +3894,51 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim
 		    daos_rebuild_opc_t rebuild_op, daos_rebuild_opc_t retry_rebuild_op,
 		    uint32_t retry_map_ver, bool stop_admin, void *cur_taskp, uint64_t delay_sec)
 {
+	return rebuild_schedule_from(NULL, NULL, pool, map_ver, reclaim_eph, layout_version, tgts,
+				     rebuild_op, retry_rebuild_op, retry_map_ver, stop_admin,
+				     cur_taskp, delay_sec);
+}
+
+/*
+ * ds_rebuild_schedule() for what follows a task which ran: \a from is that task, NULL for a
+ * request which is not the consequence of one. \a queuedp, if not NULL, gets the entry of the
+ * queue which the request became or was merged into; NULL if nothing was queued.
+ *
+ * An entry of the queue belongs to the schedule generation of its pool on this engine, which
+ * begins each time the engine becomes the pool service leader, see ds_rebuild_leader_begin().
+ * What follows a task of a generation before is not queued: the leader this engine is now
+ * made its tasks from the pool map, and a task which returns late must not be merged into
+ * them, park them, or be tried again in front of them. It is as if another engine had become
+ * the leader.
+ */
+static int
+rebuild_schedule_from(struct rebuild_task *from, struct rebuild_task **queuedp,
+		      struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim_eph,
+		      uint32_t layout_version, struct pool_target_id_list *tgts,
+		      daos_rebuild_opc_t rebuild_op, daos_rebuild_opc_t retry_rebuild_op,
+		      uint32_t retry_map_ver, bool stop_admin, void *cur_taskp, uint64_t delay_sec)
+{
 	struct rebuild_task     *cur_task = cur_taskp;
 	struct rebuild_task     *new_task;
 	d_list_t		*inserted_pos;
+	enum rebuild_sched_from  sched;
 	int			rc = 0;
 	uint64_t		cur_ts = 0;
 
 	D_ASSERT(dss_get_module_info()->dmi_xs_id == 0);
 	D_ASSERT(rebuild_op != RB_OP_NONE);
+	if (queuedp != NULL)
+		*queuedp = NULL;
+	sched = rebuild_queue_sched_from(from, pool->sp_rebuild_sched_gen, rebuild_op, map_ver);
+	if (sched == RB_SCHED_STALE) {
+		D_INFO(DF_UUID ": %s of version %u is not scheduled after %s of version %u, which "
+			       "is of schedule generation " DF_U64 ": this engine became the "
+			       "pool service leader again since (" DF_U64 ")\n",
+		       DP_UUID(pool->sp_uuid), RB_OP_STR(rebuild_op), map_ver,
+		       RB_OP_STR(from->dst_rebuild_op), from->dst_map_ver, from->dst_sched_gen,
+		       pool->sp_rebuild_sched_gen);
+		return 0;
+	}
 	if (rebuild_op_is_reclaim(rebuild_op) && reclaim_eph == 0) {
 		/* It would discard nothing, and the scan of it cannot be sent. */
 		D_ERROR(DF_UUID ": no reclaim epoch for %s of version %u\n", DP_UUID(pool->sp_uuid),
@@ -2793,8 +3961,8 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim
 	if (tgts != NULL && tgts->pti_number > 0 &&
 	    rebuild_op != RB_OP_RECLAIM && rebuild_op != RB_OP_FAIL_RECLAIM) {
 		/* Check if the pool already in the queue list */
-		rc =
-		    rebuild_try_merge_tgts(pool, map_ver, rebuild_op, reclaim_eph, tgts, delay_sec);
+		rc = rebuild_try_merge_tgts(pool, map_ver, rebuild_op, reclaim_eph, tgts, delay_sec,
+					    queuedp);
 		if (rc)
 			return rc == 1 ? 0 : rc;
 	}
@@ -2811,6 +3979,14 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim
 		new_task->dst_schedule_time = cur_ts + delay_sec;
 	}
 
+	/*
+	 * The retry of a cleanup which the leader term before left stays of that generation,
+	 * see rebuild_queue_sched_from(); nothing else does. Whether it is still to be sent
+	 * is looked at when it runs, as for the task it is the retry of:
+	 * rebuild_cleanup_check().
+	 */
+	new_task->dst_sched_gen =
+	    sched == RB_SCHED_RETRY ? from->dst_sched_gen : pool->sp_rebuild_sched_gen;
 	new_task->dst_map_ver = map_ver;
 	new_task->dst_reclaim_ver = map_ver;
 	new_task->dst_rebuild_op = rebuild_op;
@@ -2840,6 +4016,16 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim
 	new_task->dst_num_op_upgrade       = cur_task ? cur_task->dst_num_op_upgrade : 0;
 	new_task->dst_num_op_rb_fail       = cur_task ? cur_task->dst_num_op_rb_fail : 0;
 	new_task->dst_num_op_freclaim_fail = cur_task ? cur_task->dst_num_op_freclaim_fail : 0;
+	/* A cleanup is of the chain of the task it is scheduled for; nothing else is. */
+	if (cur_task != NULL && rebuild_op_is_reclaim(rebuild_op)) {
+		/* Not of one which is not known to be complete: nothing ends that chain. */
+		if (!cur_task->dst_incomplete)
+			new_task->dst_chain = cur_task->dst_chain;
+		new_task->dst_incomplete = cur_task->dst_incomplete;
+		new_task->dst_parent_ver = rebuild_op_is_reclaim(cur_task->dst_rebuild_op)
+					       ? cur_task->dst_parent_ver
+					       : cur_task->dst_map_ver;
+	}
 
 	switch (rebuild_op) {
 	case RB_OP_REBUILD:
@@ -2925,7 +4111,34 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver, daos_epoch_t reclaim
 free:
 	if (rc)
 		rebuild_task_destroy(new_task);
+	else if (queuedp != NULL)
+		*queuedp = new_task;
 	return rc;
+}
+
+/**
+ * This engine became the pool service leader of \a pool: a schedule generation of the pool
+ * begins, before anything is queued for the new term. To be called on the system xstream.
+ *
+ * Nothing drops the queue when a leader steps down, so entries of the term before may still
+ * be there when the same engine leads again. Those which the pool map makes again, the
+ * rebuilds, are taken off the queue, parked or not, and put on \a dropped:
+ * ds_rebuild_regenerate_task() makes them by the rules of this leader (self healing, delay),
+ * and ds_rebuild_leader_requeue(), which the caller must call with \a dropped, queues what
+ * it did not make. An upgrade is taken off as well: the leader makes the upgrade of the
+ * pool again from its upgrade status, ds_pool_upgrade_if_needed(), and one upgrade of a
+ * layout version is run. A cleanup which is queued is not made again by anything: it stays
+ * and is run, and tried again if it has to be, but whatever else it leads to is of its
+ * generation and is not queued, see rebuild_schedule_from().
+ */
+void
+ds_rebuild_leader_begin(struct ds_pool *pool, d_list_t *dropped)
+{
+	D_ASSERT(dss_get_module_info()->dmi_xs_id == 0);
+	D_INIT_LIST_HEAD(dropped);
+	pool->sp_rebuild_sched_gen++;
+	rebuild_queue_drop_old(&rebuild_gst.rg_queue_list, pool->sp_uuid,
+			       pool->sp_rebuild_sched_gen, dropped);
 }
 
 static int
@@ -2993,6 +4206,57 @@ regenerate_task_of_type(struct ds_pool *pool, pool_comp_state_t match_states, ui
 	rc = regenerate_task_internal(pool, tgts, tgts_cnt, delay);
 	D_FREE(tgts);
 
+	return rc;
+}
+
+/**
+ * The end of what ds_rebuild_leader_begin() began: the entries on \a dropped are freed. With
+ * \a requeue, after ds_rebuild_regenerate_task(): a target of such an entry which no queued
+ * rebuild of the pool has, because the regeneration does not make it under the rules of the
+ * automatic rebuild, e.g. a drain which the administrator asked for while the self healing
+ * does not rebuild, and which still waits for its rebuild in the pool map, gets a task of
+ * this generation, made from the map as the regeneration makes one. What was asked for is
+ * kept, and only that: an entry which was parked stays stopped. The retry operation and the
+ * chain of the entry which was dropped are not kept. An upgrade which was dropped is freed:
+ * an upgrade of a leader term before is never run or queued again by a later one.
+ */
+int
+ds_rebuild_leader_requeue(struct ds_pool *pool, d_list_t *dropped, bool requeue)
+{
+	struct rebuild_task *task;
+	struct rebuild_task *tmp;
+	int                  rc = 0;
+	int                  i;
+
+	D_ASSERT(dss_get_module_info()->dmi_xs_id == 0);
+	d_list_for_each_entry_safe(task, tmp, dropped, dst_list) {
+		/*
+		 * Only what was to run: an entry which was parked, by a stop of the
+		 * administrator or by a delay without end, is not started by a change of the
+		 * leader. Nothing is queued for it: a start of the administrator makes its task
+		 * from the pool map.
+		 */
+		bool parked = task->dst_schedule_time == REBUILD_SCHED_PARKED;
+
+		for (i = 0; requeue && !parked && rc == 0 && i < task->dst_tgts.pti_number; i++) {
+			uint32_t            id  = task->dst_tgts.pti_ids[i].pti_id;
+			struct pool_target *tgt = NULL;
+
+			if (rebuild_queue_has_tgt(&rebuild_gst.rg_queue_list, pool->sp_uuid, id))
+				continue;
+			if (pool_map_find_target(pool->sp_map, id, &tgt) != 1 ||
+			    !(tgt->ta_comp.co_status &
+			      (PO_COMP_ST_DOWN | PO_COMP_ST_DRAIN | PO_COMP_ST_UP)))
+				continue;
+			D_INFO(DF_UUID
+			       ": target %u of %s of version %u, queued by a leader term "
+			       "before, is not made again from the pool map: queued again\n",
+			       DP_UUID(pool->sp_uuid), id, RB_OP_STR(task->dst_rebuild_op),
+			       task->dst_map_ver);
+			rc = regenerate_task_internal(pool, tgt, 1, 0);
+		}
+		rebuild_task_destroy(task);
+	}
 	return rc;
 }
 
@@ -3161,6 +4425,18 @@ rebuild_tgt_fini(struct rebuild_tgt_pool_tracker *rpt)
 		ABT_cond_wait(rpt->rt_fini_cond, rpt->rt_lock);
 	ABT_mutex_unlock(rpt->rt_lock);
 
+	/*
+	 * For INC_REINT26: the test makes a migration of this rank drop an item in the middle
+	 * of a fetch, until after its rebuild. The execution which did must know that it is
+	 * not complete.
+	 */
+	if (rpt->rt_rebuild_op == RB_OP_REBUILD && (daos_fail_value_get() >> 8) == 3 &&
+	    DAOS_FAIL_CHECK(DAOS_REBUILD_WR_EPOCH))
+		D_ASSERTF(atomic_load(&rpt->rt_incomplete) & DS_RB_INC_DATA_LOSS,
+			  DF_RB ": an item was dropped and the execution is taken for complete: "
+				"%#x\n",
+			  DP_RB_RPT(rpt), atomic_load(&rpt->rt_incomplete));
+
 	/* destroy the rebuild pool tls on XS 0 */
 	pool_tls = rebuild_pool_tls_lookup(rpt->rt_pool_uuid, rpt->rt_rebuild_ver,
 					   rpt->rt_rebuild_gen);
@@ -3186,6 +4462,8 @@ rebuild_tgt_status_check_ult(void *arg)
 	uint32_t                         reported_dtx_resyc_ver = 0;
 	uint64_t                         check_cnt              = 0;
 	uint64_t                         log_cnt_intv           = 1;
+	uint64_t                         apply_start            = daos_gettime_coarse();
+	bool                             new_instance           = false;
 
 	D_ASSERT(rpt != NULL);
 	sched_req_attr_init(&attr, SCHED_REQ_MIGRATE, &rpt->rt_pool_uuid);
@@ -3198,6 +4476,7 @@ rebuild_tgt_status_check_ult(void *arg)
 	while (1) {
 		struct rebuild_iv		iv;
 		struct rebuild_tgt_query_info	status;
+		bool                            applying;
 		int				rc;
 
 		memset(&status, 0, sizeof(status));
@@ -3242,6 +4521,8 @@ rebuild_tgt_status_check_ult(void *arg)
 					   rpt->rt_reported_size;
 		}
 		iv.riv_status = status.status;
+		iv.riv_complete =
+		    RIV_CPL_VALID | status.incomplete | (rpt->rt_strict ? RIV_STRICT : 0);
 		if (status.scanning == 0 || rpt->rt_abort ||
 		    status.status != 0) {
 			iv.riv_scan_done = 1;
@@ -3252,6 +4533,37 @@ rebuild_tgt_status_check_ult(void *arg)
 		if ((rpt->rt_global_scan_done && !status.rebuilding) ||
 		     rpt->rt_abort)
 			iv.riv_pull_done = 1;
+
+		if (rpt->rt_strict && rpt->rt_confirmed && !new_instance &&
+		    DAOS_FAIL_CHECK(DAOS_REBUILD_NEW_INSTANCE)) {
+			D_INFO(DF_RBF ": takes another instance\n", DP_RBF_RPT(rpt));
+			new_instance      = true;
+			rpt->rt_confirmed = false;
+			rpt->rt_instance  = d_hlc_get();
+		}
+		/*
+		 * The tracker of a strict execution which its leader did not grant yet only
+		 * applies for it, see rebuild_admit(): nothing of what it did, an error which
+		 * it met. One which cannot do its part says so, that the leader does not wait
+		 * for it.
+		 */
+		iv.riv_instance = rpt->rt_instance;
+		iv.riv_op       = rpt->rt_rebuild_op;
+		applying        = rpt->rt_strict && !rpt->rt_confirmed;
+		if (applying) {
+			iv.riv_toberb_obj_count = 0;
+			iv.riv_obj_count        = 0;
+			iv.riv_rec_count        = 0;
+			iv.riv_size             = 0;
+			iv.riv_scan_done        = 0;
+			iv.riv_pull_done        = 0;
+			iv.riv_complete         = RIV_STRICT | RIV_APPLY;
+			if (iv.riv_status == 0 && rpt->rt_abort)
+				iv.riv_status = -DER_SHUTDOWN;
+			if (iv.riv_status == 0 &&
+			    daos_gettime_coarse() - apply_start > RBLD_APPLY_TIMEOUT)
+				iv.riv_status = -DER_TIMEDOUT;
+		}
 
 		/* Once the rebuild is globally done, the target
 		 * does not need update the status, just finish
@@ -3270,8 +4582,9 @@ rebuild_tgt_status_check_ult(void *arg)
 			 * all local targets, so the global DTX resync version computed by the
 			 * leader also works as the global EC aggregation pause barrier.
 			 */
-			iv.riv_dtx_resyc_version =
-			    rpt->rt_ec_paused ? rpt->rt_pool->sp_dtx_resync_version : 0;
+			iv.riv_dtx_resyc_version = rpt->rt_ec_paused && !applying
+						       ? rpt->rt_pool->sp_dtx_resync_version
+						       : 0;
 			/* Cart does not support failure recovery yet, let's
 			 * send the status to root for now. FIXME
 			 */
@@ -3281,7 +4594,28 @@ rebuild_tgt_status_check_ult(void *arg)
 				rc = rebuild_iv_update(ns, &iv,
 						       CRT_IV_SHORTCUT_TO_ROOT,
 						       CRT_IV_SYNC_NONE, false);
-			if (rc == 0) {
+			if (rc == 0 && applying) {
+				/*
+				 * The leader granted this tracker the execution. The call
+				 * yielded: one which was told to stop meanwhile, or which
+				 * the execution went on without, does not start.
+				 */
+				if (rpt->rt_abort || rpt->rt_finishing || rpt->rt_global_done ||
+				    rpt->rt_global_scan_done || iv.riv_status != 0 ||
+				    (daos_fail_value_get() == 1 &&
+				     DAOS_FAIL_CHECK(DAOS_REBUILD_UNCONFIRMED))) {
+					D_INFO(DF_RBF ": granted, not used: abort %d finishing %d "
+						      "global done %d/%d status %d\n",
+					       DP_RBF_RPT(rpt), rpt->rt_abort, rpt->rt_finishing,
+					       rpt->rt_global_scan_done, rpt->rt_global_done,
+					       iv.riv_status);
+				} else {
+					D_INFO(DF_RBF ": the pool service leader granted this "
+						      "execution, instance " DF_X64 "\n",
+					       DP_RBF_RPT(rpt), rpt->rt_instance);
+					rpt->rt_confirmed = true;
+				}
+			} else if (rc == 0) {
 				if (rpt->rt_re_report) {
 					rpt->rt_reported_toberb_objs =
 						iv.riv_toberb_obj_count;
@@ -3300,7 +4634,9 @@ rebuild_tgt_status_check_ult(void *arg)
 					reported_dtx_resyc_ver = iv.riv_dtx_resyc_version;
 				}
 			} else {
-				DL_WARN(rc, DF_RB " rebuild iv update failed", DP_RB_RPT(rpt));
+				if (!applying || rc != -DER_AGAIN)
+					DL_WARN(rc, DF_RB " rebuild iv update failed",
+						DP_RB_RPT(rpt));
 				/* Already finished rebuild, cannot find rebuild status on leader
 				 * (see crt_iv_hdlr_xx()). Abort the rebuild
 				 */
@@ -3315,6 +4651,31 @@ rebuild_tgt_status_check_ult(void *arg)
 					D_DEBUG(DB_REBUILD, "abort rebuild " DF_RB "\n",
 						DP_RB_RPT(rpt));
 					rpt->rt_abort = 1;
+				}
+				/*
+				 * The pool service leader does not run this execution: it is
+				 * over there, or it never was of this leader. One which has
+				 * nothing left to do ends as it would when told that the
+				 * rebuild is done; one which is at work stops.
+				 */
+				if (applying && rc != -DER_STALE && iv.riv_status != 0 &&
+				    !rpt->rt_abort) {
+					DL_ERROR(iv.riv_status,
+						 DF_RBF ": not granted, and the leader could not "
+							"be told why it stops",
+						 DP_RBF_RPT(rpt));
+					rpt->rt_abort = 1;
+				}
+				if (rc == -DER_STALE && rpt->rt_strict && !rpt->rt_abort) {
+					bool idle = status.scanning == 0 && !status.rebuilding;
+
+					D_INFO(DF_RBF ": not an execution of the pool service "
+						      "leader, it %s\n",
+					       DP_RBF_RPT(rpt), idle ? "ends" : "stops");
+					if (idle)
+						rpt->rt_global_done = 1;
+					else
+						rpt->rt_abort = 1;
 				}
 			}
 		}
@@ -3334,7 +4695,7 @@ rebuild_tgt_status_check_ult(void *arg)
 		if (rpt->rt_global_done || rpt->rt_abort)
 			break;
 
-		sched_req_sleep(rpt->rt_ult, RBLD_CHECK_INTV);
+		sched_req_sleep(rpt->rt_ult, applying ? RBLD_APPLY_INTV : RBLD_CHECK_INTV);
 		if (rpt_should_abort(rpt, rpt->rt_pool->sp_iv_ns, &iv) != RPT_ABORT_NONE)
 			break;
 	}
@@ -3376,6 +4737,8 @@ rebuild_prepare_one(void *data)
 		D_GOTO(put, rc = -DER_NOMEM);
 
 	D_ASSERT(dss_get_module_info()->dmi_xs_id != 0);
+	/* Each target its own byte: no lock. */
+	rpt->rt_tgts[dss_get_module_info()->dmi_tgt_id] = true;
 
 	D_DEBUG(DB_REBUILD, DF_RB " open local container " DF_UUID " stable eph " DF_X64 "\n",
 		DP_RB_RPT(rpt), DP_UUID(rpt->rt_coh_uuid), rpt->rt_stable_epoch);
@@ -3401,6 +4764,9 @@ rpt_create(struct ds_pool *pool, uint32_t master_rank, uint32_t pm_ver,
 		return -DER_NOMEM;
 
 	D_INIT_LIST_HEAD(&rpt->rt_list);
+	D_ALLOC_ARRAY(rpt->rt_tgts, dss_tgt_nr);
+	if (rpt->rt_tgts == NULL)
+		D_GOTO(free, rc = -DER_NOMEM);
 	rc = ABT_mutex_create(&rpt->rt_lock);
 	if (rc != ABT_SUCCESS)
 		D_GOTO(free, rc = dss_abterr2der(rc));
@@ -3431,6 +4797,7 @@ rpt_create(struct ds_pool *pool, uint32_t master_rank, uint32_t pm_ver,
 	rpt->rt_reclaim_epoch = reclaim_epoch;
 	crt_group_rank(pool->sp_group, &rank);
 	rpt->rt_rank = rank;
+	rpt->rt_instance    = d_hlc_get();
 	rpt->rt_leader_rank = master_rank;
 
 	rpt->rt_refcount = 1;
@@ -3522,14 +4889,38 @@ rebuild_tgt_fetch_prop(struct ds_pool *pool, struct rebuild_tgt_pool_tracker *rp
 /* rebuild prepare on each target, which will be called after
  * each target get the scan rpc from the master.
  */
+/*
+ * Take back what rebuild_tgt_prepare() created for a tracker which is not started: its state
+ * on this xstream and on the xstreams of the targets, wherever it was created. The tracker
+ * itself is the caller's. On the system xstream.
+ */
+void
+rebuild_tgt_prepare_undo(struct rebuild_tgt_pool_tracker *rpt)
+{
+	struct rebuild_pool_tls *pool_tls;
+	int                      rc;
+
+	pool_tls =
+	    rebuild_pool_tls_lookup(rpt->rt_pool_uuid, rpt->rt_rebuild_ver, rpt->rt_rebuild_gen);
+	if (pool_tls != NULL)
+		rebuild_pool_tls_destroy(pool_tls);
+	rc = dss_task_collective(rebuild_fini_one, rpt, 0);
+	if (rc != 0)
+		DL_ERROR(rc,
+			 DF_RB ": the state of a rebuild which is not started is left on a "
+			       "target",
+			 DP_RB_RPT(rpt));
+}
+
 int
-rebuild_tgt_prepare(struct ds_pool *pool, struct rebuild_scan_in *rsi,
+rebuild_tgt_prepare(struct ds_pool *pool, struct rebuild_scan_in *rsi, bool strict,
 		    struct rebuild_tgt_pool_tracker **p_rpt)
 {
 	struct rebuild_tgt_pool_tracker	*rpt = NULL;
 	struct rebuild_pool_tls		*pool_tls;
 	daos_prop_t			prop = { 0 };
 	struct daos_prop_entry		*entry;
+	int                              i;
 	uuid_t                           cont_uuid;
 	int				rc;
 
@@ -3565,6 +4956,8 @@ rebuild_tgt_prepare(struct ds_pool *pool, struct rebuild_scan_in *rsi,
 		D_GOTO(out, rc);
 
 	rpt->rt_rebuild_op = rsi->rsi_rebuild_op;
+	/* Before it can be found: a request never sees a strict tracker as one which is not. */
+	rpt->rt_strict = strict;
 
 	/* Let's add the rpt to the tracker list before IV fetch, which might yield,
 	 * to make sure the new coming request can find the rpt in the list.
@@ -3599,9 +4992,11 @@ rebuild_tgt_prepare(struct ds_pool *pool, struct rebuild_scan_in *rsi,
 				     PO_COMP_ST_NEW | PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT,
 				     rebuild_prepare_one, rpt, 0);
 	if (rc) {
-		rebuild_pool_tls_destroy(pool_tls);
+		rebuild_tgt_prepare_undo(rpt);
 		D_GOTO(out, rc);
 	}
+	for (i = 0; i < dss_tgt_nr; i++)
+		rpt->rt_tgts_nr += rpt->rt_tgts[i];
 
 	*p_rpt = rpt;
 out:
@@ -3694,7 +5089,8 @@ rebuild_cleanup(void)
 static int
 rebuild_get_req_attr(crt_rpc_t *rpc, struct sched_req_attr *attr)
 {
-	if (opc_get(rpc->cr_opc) == REBUILD_OBJECTS_SCAN) {
+	if (opc_get(rpc->cr_opc) == REBUILD_OBJECTS_SCAN ||
+	    opc_get(rpc->cr_opc) == REBUILD_OBJECTS_STOP) {
 		struct rebuild_scan_in *rsi = crt_req_get(rpc);
 
 		sched_req_attr_init(attr, SCHED_REQ_MIGRATE, &rsi->rsi_pool_uuid);

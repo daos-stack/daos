@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2016-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -240,7 +240,8 @@ obj_get_req_attr(crt_rpc_t *rpc, struct sched_req_attr *attr)
 		sched_req_attr_init(attr, type, &orw->orw_pool_uuid);
 		break;
 	}
-	case DAOS_OBJ_RPC_MIGRATE: {
+	case DAOS_OBJ_RPC_MIGRATE:
+	case DAOS_OBJ_RPC_MIGRATE_TERM: {
 		struct obj_migrate_in *omi = crt_req_get(rpc);
 
 		attr->sra_enqueue_id = omi->om_comm_in.req_in_enqueue_id;
@@ -388,7 +389,8 @@ obj_set_req(crt_rpc_t *rpc, struct sched_req_attr *attr)
 		orwo_v10->orw_ret = -DER_OVERLOAD_RETRY;
 		break;
 	}
-	case DAOS_OBJ_RPC_MIGRATE: {
+	case DAOS_OBJ_RPC_MIGRATE:
+	case DAOS_OBJ_RPC_MIGRATE_TERM: {
 		struct obj_migrate_out *om = crt_reply_get(rpc);
 
 		om->om_comm_out.req_out_enqueue_id = attr->sra_enqueue_id;

@@ -2329,6 +2329,14 @@ obj_ioc_fini(struct obj_io_context *ioc, int err)
 	if (ioc->ioc_coc != NULL) {
 		if (ioc->ioc_update_ec_ts && err == 0)
 			ds_cont_ec_timestamp_update(ioc->ioc_coc);
+		/* The request is over: a preparation of the target does not wait for it. */
+		if (ioc->ioc_prep_reg) {
+			struct ds_pool_child *poc = ioc->ioc_coc->sc_pool;
+
+			ds_pool_mod_reg_exit(&poc->spc_prep_reqs, ioc->ioc_prep_cookie,
+					     poc->spc_prep_fence_ver);
+			ioc->ioc_prep_reg = 0;
+		}
 		ds_cont_child_put(ioc->ioc_coc);
 		ioc->ioc_coc = NULL;
 	}
@@ -2433,11 +2441,43 @@ obj_ioc_begin_lite(uint32_t rpc_map_ver, uuid_t pool_uuid,
 			D_GOTO(out, rc = -DER_TX_RESTART);
 
 		D_GOTO(out, rc = -DER_STALE);
+	} else if (unlikely(rpc_map_ver < poc->spc_prep_fence_ver)) {
+		/*
+		 * The target is, or was, prepared for a reintegration: in pool map version
+		 * spc_prep_fence_ver it is not UPIN. A request of an older pool map was sent
+		 * before the target was excluded, or by who does not know that it is. This
+		 * engine may not know either, its pool map can be as old as the request: the
+		 * check above does not catch that. Neither a write nor a read is served, the
+		 * containers may be discarded meanwhile.
+		 *
+		 * This refuses a request on entry. One which is past this point when the
+		 * fence is raised (a read which yields in VOS, in its bulk transfer or in a
+		 * retry; a modification without DTX, as the peer updates of EC aggregation)
+		 * is registered below, and the preparation waits for it before it changes
+		 * anything on the target.
+		 */
+		D_DEBUG(DB_IO, "stale version req %d, target fenced at %d\n", rpc_map_ver,
+			poc->spc_prep_fence_ver);
+
+		if (opc_get(rpc->cr_opc) == DAOS_OBJ_RPC_CPD)
+			D_GOTO(out, rc = -DER_TX_RESTART);
+
+		D_GOTO(out, rc = -DER_STALE);
 	} else if (DAOS_FAIL_CHECK(DAOS_DTX_STALE_PM)) {
 		D_GOTO(out, rc = -DER_STALE);
 	}
 
 out:
+	/*
+	 * It passed the check of the fence, and nothing yielded since: it is at work on the
+	 * target until its I/O context ends, see obj_ioc_fini().
+	 */
+	if (rc == 0) {
+		ioc->ioc_prep_cookie =
+		    ds_pool_mod_reg_enter(&poc->spc_prep_reqs, poc->spc_prep_fence_ver);
+		ioc->ioc_prep_reg = 1;
+	}
+
 	dss_rpc_cntr_enter(DSS_RC_OBJ);
 	/** increment active request counter and start the chrono */
 	tls = obj_tls_get();
@@ -2618,12 +2658,15 @@ failed:
  * sender's target has been excluded: an excluded but still alive target may
  * run EC aggregation with stale data and must not update the real shards.
  * \a src_tgt is the sender's target index + 1, or 0 if the sender did not
- * tell (then reject only if the whole rank is excluded).
+ * tell (then reject only if the whole rank is excluded). \a epoch is the highest epoch
+ * the request writes or removes at.
  */
 static int
-obj_ec_agg_src_check(crt_rpc_t *rpc, struct ds_cont_child *cont, uint32_t src_tgt)
+obj_ec_agg_src_check(crt_rpc_t *rpc, struct ds_cont_child *cont, uint32_t src_tgt,
+		     daos_epoch_t epoch)
 {
-	d_rank_t src_rank;
+	daos_epoch_t stable;
+	d_rank_t     src_rank;
 	int      tgt_idx = src_tgt == 0 ? -1 : (int)src_tgt - 1;
 	int      rc;
 
@@ -2636,6 +2679,41 @@ obj_ec_agg_src_check(crt_rpc_t *rpc, struct ds_cont_child *cont, uint32_t src_tg
 			DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), src_rank, tgt_idx);
 		/* not -DER_STALE: the sender would retry forever, it is excluded for good */
 		return -DER_OP_CANCELED;
+	}
+
+	/*
+	 * And the target which receives: what the aggregation of another target asks it to
+	 * write or to remove is aggregation on this target, and does not run where the
+	 * aggregation of this target does not, see ds_pool_child_agg_allowed().
+	 */
+	if (!ds_pool_child_agg_allowed(cont->sc_pool)) {
+		D_INFO(DF_CONT ": EC aggregation request from rank %u tgt %d refused: this "
+			       "target is not UPIN\n",
+		       DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), src_rank, tgt_idx);
+		/* Not an error to send again as it is: the sender leaves the stripe for now. */
+		return -DER_OP_CANCELED;
+	}
+
+	/*
+	 * Nor above the global stable epoch of the container on this target, in a pool whose
+	 * reintegration is incremental, as the aggregation of this target: the sender is
+	 * bound by its own, which may be ahead. Nothing of the request is done then, also
+	 * not with a lower epoch: its parity is of the view of the sender. The sender leaves
+	 * the stripe, whatever its other peers did, and comes back to it.
+	 */
+	if (ds_pool_child_incr(cont->sc_pool)) {
+		stable = vos_cont_get_global_stable_epoch(cont->sc_hdl);
+		if (DAOS_FAIL_CHECK(DAOS_OBJ_EC_AGG_PEER_STABLE))
+			stable =
+			    daos_fail_value_get() == 0 ? 0 : stable - min(stable, d_sec2hlc(60));
+		if (epoch > stable) {
+			D_INFO(DF_CONT ": EC aggregation request from rank %u tgt %d refused: "
+				       "epoch " DF_X64 " is above the global stable epoch " DF_X64
+				       " of this target\n",
+			       DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), src_rank, tgt_idx, epoch,
+			       stable);
+			return -DER_AGAIN;
+		}
 	}
 
 	return 0;
@@ -2673,7 +2751,7 @@ ds_obj_ec_rep_handler(crt_rpc_t *rpc)
 	}
 
 	D_ASSERT(ioc.ioc_coc != NULL);
-	rc = obj_ec_agg_src_check(rpc, ioc.ioc_coc, oer->er_src_tgt);
+	rc = obj_ec_agg_src_check(rpc, ioc.ioc_coc, oer->er_src_tgt, oer->er_epoch_range.epr_hi);
 	if (rc)
 		goto out;
 	ioc.ioc_coc->sc_ec_agg_updates++;
@@ -2766,7 +2844,7 @@ ds_obj_ec_agg_handler(crt_rpc_t *rpc)
 	}
 
 	D_ASSERT(ioc.ioc_coc != NULL);
-	rc = obj_ec_agg_src_check(rpc, ioc.ioc_coc, oea->ea_src_tgt);
+	rc = obj_ec_agg_src_check(rpc, ioc.ioc_coc, oea->ea_src_tgt, oea->ea_epoch_range.epr_hi);
 	if (rc)
 		goto out;
 	ioc.ioc_coc->sc_ec_agg_updates++;

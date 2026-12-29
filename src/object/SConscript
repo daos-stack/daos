@@ -34,7 +34,7 @@ def scons():
     srv = senv.d_library('obj',
                          common_tgts + ['srv_obj.c', 'srv_coll.c', 'srv_mod.c',
                                         'srv_obj_remote.c', 'srv_ec.c',
-                                        'srv_obj_migrate.c', 'srv_enum.c',
+                                        'srv_obj_migrate.c', 'srv_obj_tree.c', 'srv_enum.c',
                                         'srv_cli.c', 'srv_ec_aggregate.c',
                                         'srv_csum.c', 'srv_io_map.c'],
                          install_off="../..")

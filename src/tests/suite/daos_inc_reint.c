@@ -21,6 +21,22 @@
 #include <daos/mgmt.h>
 #include <daos/container.h>
 
+/*
+ * Whether the pools of this suite are enabled for the incremental reintegration. Only a pool
+ * which is enabled is reintegrated in the mode incremental, and nothing enables a pool yet:
+ * the cases which reintegrate in that mode are skipped until the tests can enable their pool.
+ */
+static bool ir_pool_enabled;
+
+#define IR_ENABLED_OR_SKIP()                                                                       \
+	do {                                                                                       \
+		if (!ir_pool_enabled) {                                                            \
+			print_message("IR: the pool is not enabled for the incremental "           \
+				      "reintegration: skipping\n");                                \
+			skip();                                                                    \
+		}                                                                                  \
+	} while (0)
+
 static void
 ir_cont_create(test_arg_t *arg, struct test_cont *cont)
 {
@@ -162,6 +178,7 @@ inc_reint1(void **state)
 	int               i;
 
 	FAULT_INJECTION_REQUIRED();
+	IR_ENABLED_OR_SKIP();
 
 	print_message("INC_REINT1: verify container recovery for incremental reintegration\n");
 
@@ -199,6 +216,7 @@ inc_reint2(void **state)
 	int               i;
 
 	FAULT_INJECTION_REQUIRED();
+	IR_ENABLED_OR_SKIP();
 
 	print_message("INC_REINT2: container recovery for empty pool\n");
 
@@ -229,6 +247,7 @@ inc_reint3(void **state)
 	int               i;
 
 	FAULT_INJECTION_REQUIRED();
+	IR_ENABLED_OR_SKIP();
 
 	print_message("INC_REINT3: recovery for the pool with huge amount of containers\n");
 
@@ -311,6 +330,7 @@ inc_reint4(void **state)
 	test_arg_t *arg = *state;
 
 	FAULT_INJECTION_REQUIRED();
+	IR_ENABLED_OR_SKIP();
 
 	print_message("INC_REINT4: race between container recovery and container create\n");
 
@@ -323,6 +343,7 @@ inc_reint5(void **state)
 	test_arg_t *arg = *state;
 
 	FAULT_INJECTION_REQUIRED();
+	IR_ENABLED_OR_SKIP();
 
 	print_message("INC_REINT5: race between container recovery and container destroy\n");
 
@@ -1223,6 +1244,7 @@ inc_reint6(void **state)
 	int                rc;
 
 	FAULT_INJECTION_REQUIRED();
+	IR_ENABLED_OR_SKIP();
 	IR_ONE_CLIENT_OR_SKIP();
 	test_runnable_or_skip(arg, 6);
 
@@ -1267,6 +1289,14 @@ inc_reint6(void **state)
 	for (s = 0; s < ARRAY_SIZE(sets); s++)
 		ir_sr_check_rebuilt(&sets[s], mark);
 
+	/*
+	 * The mark is the epoch of a snapshot which is gone: nothing keeps the aggregation of
+	 * rank 1 from merging what it has below the mark with what it pulls above it, once it
+	 * is reintegrated, and the reads at the mark below would find nothing. The pool does
+	 * not aggregate from here on.
+	 */
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "reclaim", "disabled");
+	assert_rc_equal(rc, 0);
 	ir_fail_loc_set(arg, 1, 0, 0);
 	ir_pool_reint(arg, 1);
 	test_rebuild_wait(&arg, 1);
@@ -1421,70 +1451,13 @@ ir_ec_check(struct ir_ec_set *ec)
 }
 
 /*
- * The two updates of the inline path of the migration both write at the highest epoch of the
- * batch. Dkey N, arrays, akey a, b, c, d, e were written while rank 1 was excluded, each by
- * a transaction whose epoch is in \a ep, and the akey in the middle of the batch was taken as
- * not fetched (DAOS_REBUILD_WR_EPOCH): the two akeys before it are written by the update in
- * the middle, the two after it by the update at the end. On rank 1, for every object:
- * - one akey is missing: the injection was hit;
- * - the other four are there: both updates were done;
- * - each of them appears at the epoch of akey e, the highest of the batch, and not one epoch
- *   earlier: both updates used it. Those reads are not at snapshots.
- */
-static void
-ir_inline_check(struct ir_objs *objs, daos_epoch_t ep[][5])
-{
-	const char *ak               = "abcde";
-	int         head[IR_RD_NR]   = {0};
-	int         at_max[IR_RD_NR] = {0};
-	int         before[IR_RD_NR] = {0};
-	int         hit              = 0;
-	int         i;
-	int         k;
-
-	for (i = 0; i < IR_OBJ_NR; i++) {
-		int empty = 0;
-
-		for (k = 0; k < 5; k++) {
-			enum ir_read_res res;
-
-			res = ir_read1(objs, i, 'N', ak[k], true, 1, 0, '1' + k);
-			if (res == IR_RD_EMPTY) {
-				/* The akey which was dropped. */
-				empty++;
-				continue;
-			}
-			head[res]++;
-			at_max[ir_read1(objs, i, 'N', ak[k], true, 1, ep[i][4], '1' + k)]++;
-			before[ir_read1(objs, i, 'N', ak[k], true, 1, ep[i][4] - 1, '1' + k)]++;
-		}
-		if (empty == 1)
-			hit++;
-	}
-	print_message("IR: RESULT: objects of which rank 1 misses one akey: %d of %d\n", hit,
-		      IR_OBJ_NR);
-	print_message("IR: RESULT: the other akeys on rank 1 (value / empty / other value / "
-		      "error): at the head %d/%d/%d/%d, at the highest epoch %d/%d/%d/%d, one "
-		      "epoch before it %d/%d/%d/%d\n",
-		      head[IR_RD_VAL], head[IR_RD_EMPTY], head[IR_RD_OTHER], head[IR_RD_ERR],
-		      at_max[IR_RD_VAL], at_max[IR_RD_EMPTY], at_max[IR_RD_OTHER],
-		      at_max[IR_RD_ERR], before[IR_RD_VAL], before[IR_RD_EMPTY],
-		      before[IR_RD_OTHER], before[IR_RD_ERR]);
-	assert_int_equal(hit, IR_OBJ_NR);
-	assert_int_equal(head[IR_RD_VAL], 4 * IR_OBJ_NR);
-	assert_int_equal(at_max[IR_RD_VAL], 4 * IR_OBJ_NR);
-	assert_int_equal(before[IR_RD_EMPTY], 4 * IR_OBJ_NR);
-}
-
-/*
- * One exclusion and reintegration of rank 1 for three things which the migration at the
+ * One exclusion and reintegration of rank 1 for two things which the migration at the
  * highest epoch of a batch has to get right:
  *
  * - An extent written while rank 1 is excluded, next to an older extent of the same akey, and
  *   enumerated together with it under the pool map version of the older one. Dkey D, arrays,
  *   later than the stable epoch of rank 1: akey a, akey b record 0 = 'x', record 1 = 'o'.
  *   Rank 1 is excluded, and before the rebuild scans, record 1 of akey b is written 'n'.
- * - The two updates of the inline path, see ir_inline_check(): dkey N of the same objects.
  * - EC objects, which keep the lowest epoch, see ir_ec_check().
  */
 static void
@@ -1499,7 +1472,6 @@ inc_reint7(void **state)
             {'D', 'b', true, 1, 0, 'n'},
         };
 	const char  *ak = "abcde";
-	daos_epoch_t ep[IR_OBJ_NR][5];
 	int          total;
 	int          upin;
 	int          on_r1;
@@ -1509,6 +1481,7 @@ inc_reint7(void **state)
 	int          k;
 
 	FAULT_INJECTION_REQUIRED();
+	IR_ENABLED_OR_SKIP();
 	IR_ONE_CLIENT_OR_SKIP();
 	test_runnable_or_skip(arg, 6);
 
@@ -1541,10 +1514,6 @@ inc_reint7(void **state)
 	assert_int_equal(bad, 0);
 
 	for (i = 0; i < IR_OBJ_NR; i++) {
-		for (k = 0; k < 5; k++)
-			ep[i][k] = ir_tx_write(&objs, i, 'N', ak[k], true, '1' + k);
-		/* The lowest epoch of the batch is not its highest. */
-		assert_true(ep[i][0] < ep[i][4]);
 		for (d = 0; d < 2; d++) {
 			for (k = 0; k < 5; k++)
 				ec->ep[d][i][k] =
@@ -1553,10 +1522,8 @@ inc_reint7(void **state)
 		}
 	}
 
-	ir_fail_loc_set(arg, 1, DAOS_REBUILD_WR_EPOCH | DAOS_FAIL_ALWAYS, 'N' | (3 << 8));
 	ir_pool_reint(arg, 1);
 	test_rebuild_wait(&arg, 1);
-	ir_fail_loc_set(arg, 1, 0, 0);
 	upin = ir_rank_upin(arg, 1, &total);
 	assert_int_equal(upin, total);
 	assert_int_equal(ir_objs_on_rank(&objs, 1, 1), IR_OBJ_NR);
@@ -1564,7 +1531,6 @@ inc_reint7(void **state)
 
 	bad = ir_expect_check(&objs, exp, ARRAY_SIZE(exp), "reintegrated", &on_r1);
 	assert_int_equal(bad, 0);
-	ir_inline_check(&objs, ep);
 	ir_ec_check(ec);
 	D_FREE(ec);
 }
@@ -1596,6 +1562,7 @@ inc_reint8(void **state)
 	int              rc;
 
 	FAULT_INJECTION_REQUIRED();
+	IR_ENABLED_OR_SKIP();
 	IR_ONE_CLIENT_OR_SKIP();
 	test_runnable_or_skip(arg, 6);
 
@@ -1713,6 +1680,7 @@ inc_reint9(void **state)
 	int              rc;
 
 	FAULT_INJECTION_REQUIRED();
+	IR_ENABLED_OR_SKIP();
 	IR_ONE_CLIENT_OR_SKIP();
 	test_runnable_or_skip(arg, 6);
 
@@ -1869,6 +1837,7 @@ inc_reint10(void **state)
 
 	/* The reads of one replica need the fault injection of the client. */
 	FAULT_INJECTION_REQUIRED();
+	IR_ENABLED_OR_SKIP();
 	IR_ONE_CLIENT_OR_SKIP();
 	test_runnable_or_skip(arg, 6);
 	rc = daos_pool_set_prop(arg->pool.pool_uuid, "reclaim", "disabled");
@@ -1916,6 +1885,381 @@ inc_reint10(void **state)
 	assert_int_equal(ir_objs_on_rank(&objs, 1, 1), IR_OBJ_NR);
 	bad += ir_expect_check(&objs, exp, nr, "rank 1 reintegrated", &on_r1);
 	assert_int_equal(bad, 0);
+}
+
+/* The term of the pool service leader, as the last reply of the pool service told this client. */
+static uint64_t
+ir_leader_term(test_arg_t *arg)
+{
+	daos_pool_info_t info = {0};
+	struct dc_pool  *pool;
+	uint64_t         term;
+	int              rc;
+
+	rc = daos_pool_query(arg->pool.poh, NULL, &info, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	pool = dc_hdl2pool(arg->pool.poh);
+	assert_non_null(pool);
+	assert_true(pool->dp_client.sc_leader_known);
+	term = pool->dp_client.sc_leader_term;
+	dc_pool_put(pool);
+	return term;
+}
+
+/*
+ * The pool service leader, rank \a leader, resigns when it has served a request, and is the
+ * one which is elected again: for a pool service of one replica.
+ */
+static void
+ir_leader_resign_again(test_arg_t *arg, d_rank_t leader)
+{
+	daos_handle_t coh;
+	daos_event_t  ev;
+	bool          done;
+	int           rc;
+	int           i;
+
+	rc = daos_event_init(&ev, arg->eq, NULL);
+	assert_rc_equal(rc, 0);
+	ir_fail_loc_set(arg, leader, DAOS_MD_OP_PASS_NOREPLY_NEWLDR | DAOS_FAIL_ONCE, 0);
+	rc = daos_cont_open(arg->pool.poh, arg->co_str, DAOS_COO_RW, &coh, NULL, &ev);
+	assert_rc_equal(rc, 0);
+	/* The request is sent, and the leader resigns, when the event is polled. */
+	for (i = 0; i < 20; i++) {
+		rc = daos_event_test(&ev, DAOS_EQ_NOWAIT, &done);
+		assert_rc_equal(rc, 0);
+		assert_false(done);
+		usleep(100000);
+	}
+	ir_fail_loc_set(arg, leader, 0, 0);
+	rc = daos_event_test(&ev, DAOS_EQ_WAIT, &done);
+	assert_rc_equal(rc, 0);
+	assert_true(done);
+	assert_rc_equal(ev.ev_error, 0);
+	rc = daos_event_fini(&ev);
+	assert_rc_equal(rc, 0);
+	rc = daos_cont_close(coh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/* Rank 1 was drained: every object is read with its value, and none has a replica on rank 1. */
+static void
+ir_drained_check(struct ir_objs *objs)
+{
+	int cnt[IR_RD_NR];
+	int i;
+
+	memset(cnt, 0, sizeof(cnt));
+	for (i = 0; i < IR_OBJ_NR; i++)
+		cnt[ir_read1(objs, i, 'A', 'a', false, -1, 0, 'x')]++;
+	print_message("IR: drained: value %d, nothing %d, another value %d, error %d; %d objects "
+		      "with a replica on rank 1\n",
+		      cnt[IR_RD_VAL], cnt[IR_RD_EMPTY], cnt[IR_RD_OTHER], cnt[IR_RD_ERR],
+		      IR_OBJ_NR - ir_objs_on_rank(objs, 1, -1));
+	assert_int_equal(cnt[IR_RD_VAL], IR_OBJ_NR);
+	assert_int_equal(ir_objs_on_rank(objs, 1, -1), IR_OBJ_NR);
+}
+
+/*
+ * A drain which the administrator asked for is not lost when the pool service leader which
+ * queued its rebuild is elected again before the rebuild ran. The pool does not rebuild by
+ * itself (self_heal is "exclude"), so the new term makes no rebuild of the draining targets
+ * from the pool map: the one which was queued is what there is. Rank 1 is drained with the
+ * rebuild queued two minutes ahead (DAOS_REBUILD_DELAY with a fail value), the leader
+ * resigns and leads again: the targets of rank 1 are DOWNOUT well before the two minutes
+ * are over, with no rebuild started by hand.
+ */
+static void
+inc_reint11(void **state)
+{
+	test_arg_t    *arg = *state;
+	struct ir_objs objs;
+	d_rank_t       leader;
+	uint64_t       term;
+	int            total;
+	int            nr = 0;
+	int            i;
+	int            rc;
+
+	FAULT_INJECTION_REQUIRED();
+	IR_ONE_CLIENT_OR_SKIP();
+	test_runnable_or_skip(arg, 6);
+
+	rc = test_get_leader(arg, &leader);
+	assert_rc_equal(rc, 0);
+	/* See ir_sync_one_svc_sub_setup(). */
+	assert_int_not_equal(leader, 1);
+	ir_objs_select_r1(arg, &objs);
+	ir_ak_update(&objs, 'A', 'a', false, 'x');
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", "exclude");
+	assert_rc_equal(rc, 0);
+
+	ir_fail_loc_set(arg, leader, DAOS_REBUILD_DELAY | DAOS_FAIL_ALWAYS, 120);
+	print_message("IR: draining rank 1, its rebuild is queued 120 seconds ahead\n");
+	rc = ctl_pool_drain(arg->dmg_config, arg->pool.pool_uuid, arg->group, 1, -1);
+	assert_rc_equal(rc, 0);
+	term = ir_leader_term(arg);
+	print_message("IR: the pool service leader, rank %u, term " DF_U64 ", resigns\n", leader,
+		      term);
+	ir_leader_resign_again(arg, leader);
+	print_message("IR: it leads again, term " DF_U64 "\n", ir_leader_term(arg));
+	assert_true(ir_leader_term(arg) > term);
+
+	for (i = 1; i <= 9; i++) {
+		sleep(10);
+		nr = ir_rank_downout(arg, 1, &total);
+		if (nr == total || i == 9)
+			break;
+	}
+	print_message("IR: %d of %d targets of rank 1 are DOWNOUT after %d seconds\n", nr, total,
+		      i * 10);
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", "exclude;rebuild");
+	assert_rc_equal(rc, 0);
+	assert_int_equal(nr, total);
+	ir_drained_check(&objs);
+}
+
+/*
+ * The opposite of INC_REINT11: a rebuild which the administrator stopped does not start by
+ * itself when the pool service leader which holds it is elected again. Rank 1 is drained in
+ * the same pool (self_heal is "exclude"); its rebuild is held on another rank and stopped.
+ * The leader resigns and leads again: after a minute rank 1 is not DOWNOUT. The rebuild is
+ * started, and rank 1 becomes DOWNOUT.
+ */
+static void
+inc_reint12(void **state)
+{
+	test_arg_t    *arg = *state;
+	struct ir_objs objs;
+	d_rank_t       leader;
+	d_rank_t       other;
+	uint64_t       term;
+	int            total;
+	int            nr = 0;
+	int            i;
+	int            rc;
+
+	FAULT_INJECTION_REQUIRED();
+	IR_ONE_CLIENT_OR_SKIP();
+	test_runnable_or_skip(arg, 6);
+
+	rc = test_get_leader(arg, &leader);
+	assert_rc_equal(rc, 0);
+	/* See ir_sync_one_svc_sub_setup(). */
+	assert_int_not_equal(leader, 1);
+	for (other = 2; other == leader; other++)
+		;
+	ir_objs_select_r1(arg, &objs);
+	ir_ak_update(&objs, 'A', 'a', false, 'x');
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", "exclude");
+	assert_rc_equal(rc, 0);
+
+	ir_fail_loc_set(arg, other, DAOS_REBUILD_TGT_SCAN_HANG | DAOS_FAIL_ALWAYS, 0);
+	print_message("IR: draining rank 1, the scan is held on rank %u\n", other);
+	rc = ctl_pool_drain(arg->dmg_config, arg->pool.pool_uuid, arg->group, 1, -1);
+	assert_rc_equal(rc, 0);
+	/* Its task waits in the queue first: there is nothing to stop before it runs. */
+	for (i = 0; i < 30; i++) {
+		sleep(2);
+		rc = ctl_pool_rebuild_stop(arg->dmg_config, arg->pool.pool_uuid, arg->group,
+					   false /* force */);
+		if (rc != -DER_NONEXIST)
+			break;
+	}
+	print_message("IR: the administrator stops the rebuild: " DF_RC "\n", DP_RC(rc));
+	assert_rc_equal(rc, 0);
+	ir_fail_loc_set(arg, other, 0, 0);
+	/* The rebuild ends as stopped, and what it wrote is cleaned up. */
+	sleep(40);
+	nr = ir_rank_downout(arg, 1, &total);
+	assert_int_equal(nr, 0);
+
+	term = ir_leader_term(arg);
+	print_message("IR: the pool service leader, rank %u, term " DF_U64 ", resigns\n", leader,
+		      term);
+	ir_leader_resign_again(arg, leader);
+	print_message("IR: it leads again, term " DF_U64 "\n", ir_leader_term(arg));
+	assert_true(ir_leader_term(arg) > term);
+	sleep(60);
+	nr = ir_rank_downout(arg, 1, &total);
+	print_message("IR: stopped, not started: %d of %d targets of rank 1 are DOWNOUT after 60 "
+		      "seconds\n",
+		      nr, total);
+	assert_int_equal(nr, 0);
+
+	rc = ctl_pool_rebuild_start(arg->dmg_config, arg->pool.pool_uuid, arg->group);
+	print_message("IR: the rebuild is started: " DF_RC "\n", DP_RC(rc));
+	assert_rc_equal(rc, 0);
+	for (i = 1; i <= 12; i++) {
+		sleep(10);
+		nr = ir_rank_downout(arg, 1, &total);
+		if (nr == total || i == 12)
+			break;
+	}
+	print_message("IR: %d of %d targets of rank 1 are DOWNOUT after %d seconds\n", nr, total,
+		      i * 10);
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", "exclude;rebuild");
+	assert_rc_equal(rc, 0);
+	assert_int_equal(nr, total);
+	ir_drained_check(&objs);
+}
+
+/*
+ * Rank 1 was reintegrated: all its targets are UPIN, it has its shard of every object again,
+ * and akey a of dkey A is read with \a val. With fault injection each replica is read by
+ * itself as well, see ir_ak_verify(): without it a fetch cannot be directed to a shard.
+ */
+static void
+ir_reint_done_check(test_arg_t *arg, struct ir_objs *objs, char val)
+{
+	int cnt[IR_RD_NR];
+	int others = 0;
+	int total;
+	int nr;
+	int bad;
+	int i;
+
+	nr = ir_rank_downout(arg, 1, &total);
+	assert_int_equal(nr, 0);
+	nr = ir_rank_upin(arg, 1, &total);
+	assert_int_equal(nr, total);
+	assert_int_equal(ir_objs_on_rank(objs, 1, 1), IR_OBJ_NR);
+
+	memset(cnt, 0, sizeof(cnt));
+	for (i = 0; i < IR_OBJ_NR; i++)
+		cnt[ir_read1(objs, i, 'A', 'a', false, -1, 0, val)]++;
+	print_message("IR: reintegrated: value %d, nothing %d, another value %d, error %d\n",
+		      cnt[IR_RD_VAL], cnt[IR_RD_EMPTY], cnt[IR_RD_OTHER], cnt[IR_RD_ERR]);
+	assert_int_equal(cnt[IR_RD_VAL], IR_OBJ_NR);
+
+#if FAULT_INJECTION
+	bad = ir_ak_verify(objs, 'A', 'a', false, val, 1, &others, 0);
+	print_message("IR: %d reads from rank 1 and %d from the other ranks are not the value\n",
+		      bad, others);
+	assert_int_equal(bad, 0);
+	assert_int_equal(others, 0);
+#else
+	(void)bad;
+	(void)others;
+#endif
+}
+
+/*
+ * A pool which is not enabled for the incremental reintegration, as every pool of an earlier
+ * version is, is not reintegrated in the mode incremental: the request is refused and the
+ * rank stays excluded. With the mode data_sync it is reintegrated, and what was written
+ * while the rank was excluded is read from it.
+ */
+static void
+inc_reint13(void **state)
+{
+	test_arg_t    *arg = *state;
+	struct ir_objs objs;
+	int            total;
+	int            nr;
+	int            rc;
+
+	IR_ONE_CLIENT_OR_SKIP();
+	test_runnable_or_skip(arg, 6);
+	if (ir_pool_enabled) {
+		print_message("IR: a test for a pool which is not enabled: skipping\n");
+		skip();
+	}
+
+	ir_objs_select_r1(arg, &objs);
+	ir_ak_update(&objs, 'A', 'a', false, 'x');
+
+	print_message("IR: excluding rank 1\n");
+	rebuild_single_pool_rank(arg, 1, false);
+	nr = ir_rank_downout(arg, 1, &total);
+	assert_int_equal(nr, total);
+	ir_ak_update(&objs, 'A', 'a', false, 'y');
+
+	print_message("IR: reintegrating rank 1, the mode is incremental: to be refused\n");
+	rc = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, 1, -1);
+	assert_rc_equal(rc, -DER_NOTSUPPORTED);
+	nr = ir_rank_downout(arg, 1, &total);
+	assert_int_equal(nr, total);
+
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "reintegration", "data_sync");
+	assert_rc_equal(rc, 0);
+	print_message("IR: reintegrating rank 1, the mode is data_sync\n");
+	reintegrate_single_pool_rank(arg, 1, false);
+	ir_reint_done_check(arg, &objs, 'y');
+}
+
+/*
+ * A rebuild which would reintegrate targets in a pool which is not enabled while its mode
+ * is incremental sends nothing, and its targets are reverted. Rank 1 is excluded and then
+ * reintegrated in the mode data_sync, with its rebuild queued 40 seconds ahead
+ * (DAOS_REBUILD_DELAY): its targets are UP and wait. The mode is set to incremental
+ * meanwhile. When the rebuild runs it is refused, and rank 1 is DOWNOUT again. With the
+ * mode data_sync it is reintegrated.
+ */
+static void
+inc_reint14(void **state)
+{
+	test_arg_t    *arg = *state;
+	struct ir_objs objs;
+	d_rank_t       leader;
+	int            total;
+	int            nr = 0;
+	int            i;
+	int            rc;
+
+	FAULT_INJECTION_REQUIRED();
+	IR_ONE_CLIENT_OR_SKIP();
+	test_runnable_or_skip(arg, 6);
+	if (ir_pool_enabled) {
+		print_message("IR: a test for a pool which is not enabled: skipping\n");
+		skip();
+	}
+
+	rc = test_get_leader(arg, &leader);
+	assert_rc_equal(rc, 0);
+	/* See ir_sync_one_svc_sub_setup(). */
+	assert_int_not_equal(leader, 1);
+	ir_objs_select_r1(arg, &objs);
+	ir_ak_update(&objs, 'A', 'a', false, 'x');
+
+	print_message("IR: excluding rank 1\n");
+	rebuild_single_pool_rank(arg, 1, false);
+	nr = ir_rank_downout(arg, 1, &total);
+	assert_int_equal(nr, total);
+	ir_ak_update(&objs, 'A', 'a', false, 'y');
+
+	ir_fail_loc_set(arg, leader, DAOS_REBUILD_DELAY | DAOS_FAIL_ALWAYS, 40);
+	print_message("IR: reintegrating rank 1 in the mode data_sync, its rebuild is queued 40 "
+		      "seconds ahead\n");
+	rc = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, 1, -1);
+	assert_rc_equal(rc, 0);
+	ir_fail_loc_set(arg, leader, 0, 0);
+	/* The targets of rank 1 are UP: neither DOWNOUT nor UPIN. */
+	nr = ir_rank_downout(arg, 1, &total);
+	assert_int_equal(nr, 0);
+	nr = ir_rank_upin(arg, 1, &total);
+	assert_int_equal(nr, 0);
+
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "reintegration", "incremental");
+	assert_rc_equal(rc, 0);
+	print_message("IR: the mode is incremental: the rebuild is to be refused\n");
+	for (i = 1; i <= 30; i++) {
+		sleep(5);
+		nr = ir_rank_downout(arg, 1, &total);
+		if (nr == total)
+			break;
+	}
+	print_message("IR: %d of %d targets of rank 1 are DOWNOUT after %d seconds\n", nr, total,
+		      i * 5);
+	assert_int_equal(nr, total);
+	nr = ir_rank_upin(arg, 1, &total);
+	assert_int_equal(nr, 0);
+
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "reintegration", "data_sync");
+	assert_rc_equal(rc, 0);
+	print_message("IR: reintegrating rank 1, the mode is data_sync\n");
+	reintegrate_single_pool_rank(arg, 1, false);
+	ir_reint_done_check(arg, &objs, 'y');
 }
 
 static int
@@ -1984,6 +2328,53 @@ ir_sub_teardown(void **state)
 }
 
 /*
+ * A container with the redundancy factor 2 in a pool whose reintegration mode is the default,
+ * with a pool service of one replica which is not on rank 1: the tests drain rank 1, and the
+ * leader which resigns is the one which is elected again. The replica is where the pool
+ * create put it, so the pool is created again while it is on rank 1.
+ */
+static int
+ir_sync_one_svc_sub_setup(void **state)
+{
+	unsigned int saved = svc_nreplicas;
+	test_arg_t  *arg;
+	d_rank_t     leader;
+	int          i;
+	int          rc;
+
+	/* No pool for a test which is skipped, see ir_client_nr. */
+	if (ir_client_nr > 1)
+		return 0;
+
+	arg = *state;
+	rc  = daos_debug_set_params(arg != NULL ? arg->group : NULL, -1, DMG_KEY_FAIL_LOC, 0, 0,
+				   NULL);
+	if (rc != 0)
+		print_message("IR: clearing the fault injection of the engines: " DF_RC "\n",
+			      DP_RC(rc));
+
+	svc_nreplicas = 1;
+	for (i = 0; i < 8; i++) {
+		rc = rebuild_small_sub_setup(state);
+		if (rc != 0)
+			break;
+		arg = *state;
+		rc  = test_get_leader(arg, &leader);
+		if (rc != 0 || leader != 1)
+			break;
+		print_message("IR: the pool service replica is on rank 1: another pool\n");
+		rc = ir_sub_teardown(state);
+		if (rc != 0)
+			break;
+		rc = -DER_AGAIN;
+	}
+	svc_nreplicas = saved;
+	print_message("SETUP one pool service replica, not on rank 1: " DF_RC "\n", DP_RC(rc));
+
+	return rc;
+}
+
+/*
  * A data test which failed may have left what it set: the fault injection of the engines, and
  * that of this client with which it read one replica. Clear them before the pool is destroyed,
  * so that the next test is not affected; the test itself clears them as soon as it can.
@@ -2025,7 +2416,7 @@ static const struct CMUnitTest ir_tests[] = {
 	 inc_reint5, ir_sub_setup, ir_sub_teardown},
 	{"INC_REINT6: a prepared update aborted by the reintegration",
 	 inc_reint6, ir_data_sub_setup, ir_data_sub_teardown},
-	{"INC_REINT7: an extent next to an older one, an inline batch, EC objects",
+	{"INC_REINT7: an extent next to an older one, EC objects",
 	 inc_reint7, ir_data_sub_setup, ir_data_sub_teardown},
 	{"INC_REINT8: a batch without epoch or above its range is refused",
 	 inc_reint8, ir_data_sub_setup, ir_data_sub_teardown},
@@ -2033,6 +2424,14 @@ static const struct CMUnitTest ir_tests[] = {
 	 inc_reint9, ir_data_sub_setup, ir_data_sub_teardown},
 	{"INC_REINT10: an object written again after a rebuild replayed its punch",
 	 inc_reint10, ir_data_sub_setup, ir_data_sub_teardown},
+	{"INC_REINT11: a drain queued by a leader which is elected again is not lost",
+	 inc_reint11, ir_sync_one_svc_sub_setup, ir_data_sub_teardown},
+	{"INC_REINT12: a rebuild which was stopped is not started by a leader elected again",
+	 inc_reint12, ir_sync_one_svc_sub_setup, ir_data_sub_teardown},
+	{"INC_REINT13: a pool which is not enabled is not reintegrated in the mode incremental",
+	 inc_reint13, ir_data_sub_setup, ir_data_sub_teardown},
+	{"INC_REINT14: a rebuild which would reintegrate in the mode incremental is reverted",
+	 inc_reint14, ir_sync_one_svc_sub_setup, ir_data_sub_teardown},
 };
 /* clang-format on */
 

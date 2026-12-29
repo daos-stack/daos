@@ -1291,6 +1291,11 @@
    "src": "object"
   },
   {
+   "dst": "rpc:DAOS_OBJ_RPC_MIGRATE_TERM",
+   "kind": "handles_rpc",
+   "src": "object"
+  },
+  {
    "dst": "rpc:DAOS_OBJ_RPC_PUNCH",
    "kind": "handles_rpc",
    "src": "object"
@@ -1362,7 +1367,7 @@
    "dst": "engine",
    "kind": "includes",
    "src": "object",
-   "weight": 8
+   "weight": 9
   },
   {
    "dst": "pool",
@@ -1967,6 +1972,11 @@
   },
   {
    "dst": "rpc:REBUILD_OBJECTS_SCAN",
+   "kind": "handles_rpc",
+   "src": "rebuild"
+  },
+  {
+   "dst": "rpc:REBUILD_OBJECTS_STOP",
    "kind": "handles_rpc",
    "src": "rebuild"
   },
@@ -3228,6 +3238,15 @@
   },
   {
    "direction": "client->server",
+   "handler": "ds_obj_migrate_handler",
+   "handler_files": [
+    "src/object/srv_obj_migrate.c"
+   ],
+   "id": "rpc:DAOS_OBJ_RPC_MIGRATE_TERM",
+   "kind": "rpc"
+  },
+  {
+   "direction": "client->server",
    "handler": "ds_obj_punch_handler",
    "handler_files": [
     "src/object/srv_obj.c"
@@ -3944,6 +3963,15 @@
     "src/rebuild/scan.c"
    ],
    "id": "rpc:REBUILD_OBJECTS_SCAN",
+   "kind": "rpc"
+  },
+  {
+   "direction": "server->server",
+   "handler": "rebuild_tgt_scan_handler",
+   "handler_files": [
+    "src/rebuild/scan.c"
+   ],
+   "id": "rpc:REBUILD_OBJECTS_STOP",
    "kind": "rpc"
   },
   {

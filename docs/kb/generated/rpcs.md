@@ -120,6 +120,7 @@ Defined in `src/object/obj_rpc.h`
 | `DAOS_OBJ_RPC_KEY2ANCHOR` | client->server | `ds_obj_key2anchor_handler` | `src/object/srv_obj.c` |  |
 | `DAOS_OBJ_RPC_COLL_PUNCH` | client->server | `ds_obj_coll_punch_handler` | `src/object/srv_obj.c` |  |
 | `DAOS_OBJ_RPC_COLL_QUERY` | client->server | `ds_obj_coll_query_handler` | `src/object/srv_obj.c` |  |
+| `DAOS_OBJ_RPC_MIGRATE_TERM` | client->server | `ds_obj_migrate_handler` | `src/object/srv_obj_migrate.c` |  |
 
 ## pipeline
 
@@ -196,6 +197,7 @@ Defined in `src/rebuild/rpc.h`
 | Opcode | Direction | Handler | Handler file | Collective |
 |---|---|---|---|---|
 | `REBUILD_OBJECTS_SCAN` | server->server | `rebuild_tgt_scan_handler` | `src/rebuild/scan.c` | yes |
+| `REBUILD_OBJECTS_STOP` | server->server | `rebuild_tgt_scan_handler` | `src/rebuild/scan.c` | yes |
 
 ## rsvc
 

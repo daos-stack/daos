@@ -1569,18 +1569,22 @@ next:
 			dss_sleep(daos_rpc_rand_delay(max_delay) << 10);
 			goto retry;
 		}
-		peer_rc = peer_rc ?: rc;
-		if (peer_updated == 0 && peer_rc != 0)
+		/*
+		 * A peer which refuses, see ec_agg_peer_refused(): the stripe is not done,
+		 * whoever else took it, and is left for a later round.
+		 */
+		if (ec_agg_peer_answer(rc, &peer_updated, &peer_rc))
 			break; /* otherwise continue because no DTX no rollback */
 	}
 out:
 	if (obj)
 		obj_decref(obj);
 	/* NB: before switching to DTX, any successful parity write is deemed as success
-	 * of all parity shards.
+	 * of all parity shards, unless a peer refused the request: then none counts, see
+	 * ec_agg_peer_answer().
 	 * NB: it's OK if the only remote parity peer failed.
 	 */
-	rc = peer_updated > 0 ? 0 : (peer_rc ?: rc);
+	rc = ec_agg_peers_result(rc, peer_updated, peer_rc);
 	ABT_eventual_set(stripe_ud->asu_eventual, (void *)&rc, sizeof(rc));
 }
 
@@ -1818,8 +1822,11 @@ retry:
 			dss_sleep(daos_rpc_rand_delay(max_delay) << 10);
 			goto retry;
 		}
-		peer_rc = peer_rc ?: rc;
-		if (peer_updated == 0 && peer_rc != 0)
+		/*
+		 * A peer which refuses, see ec_agg_peer_refused(): the stripe is not done,
+		 * whoever else took it, and is left for a later round.
+		 */
+		if (ec_agg_peer_answer(rc, &peer_updated, &peer_rc))
 			break; /* otherwise continue because no DTX no rollback */
 	}
 out:
@@ -1829,9 +1836,10 @@ out:
 		obj_decref(obj);
 	entry->ae_sgl.sg_nr = AGG_IOV_CNT;
 	/* NB: before switching to DTX, any successful parity write is deemed as success
-	 * of all parity shards.
+	 * of all parity shards, unless a peer refused the request: then none counts, see
+	 * ec_agg_peer_answer().
 	 */
-	rc = peer_updated > 0 ? 0 : (peer_rc ?: rc);
+	rc = ec_agg_peers_result(rc, peer_updated, peer_rc);
 	ABT_eventual_set(stripe_ud->asu_eventual, (void *)&rc, sizeof(rc));
 }
 
@@ -2229,8 +2237,8 @@ out:
 			/* offload of ds_obj_update to push remote parity */
 			rc = agg_peer_update(entry, write_parity);
 			if (rc)
-				DL_ERROR(rc, "agg_peer_update failed, write_parity %d",
-					 write_parity);
+				DL_CDEBUG(ec_agg_peer_refused(rc), DLOG_INFO, DLOG_ERR, rc,
+					  "agg_peer_update failed, write_parity %d", write_parity);
 		}
 
 		if (rc == 0) {
@@ -2990,6 +2998,8 @@ cont_ec_aggregate_cb(struct ds_cont_child *cont, daos_epoch_range_t *epr,
 	daos_unit_oid_t		 oid = { 0 };
 	struct ec_agg_range      *range = &ec_agg_param->ap_range;
 	daos_epoch_t              report;
+	daos_epoch_t              eph_before = 0;
+	bool                      injected   = false;
 	int			 blocks = 0;
 	int			 rc = 0;
 
@@ -3053,6 +3063,7 @@ cont_ec_aggregate_cb(struct ds_cont_child *cont, daos_epoch_range_t *epr,
 	iter_param.ip_filter_arg	= ec_agg_param;
 
 	agg_reset_entry(&ec_agg_param->ap_agg_entry, NULL, NULL);
+	eph_before = cont->sc_ec_agg_eph;
 
 retry:
 	epoch.oe_value = epr->epr_hi;
@@ -3086,6 +3097,11 @@ retry:
 	agg_clear_extents(&ec_agg_param->ap_agg_entry);
 	agg_reset_entry(&ec_agg_param->ap_agg_entry, NULL, NULL);
 
+	/* For the tests: the round conflicts each time, until it is asked to give up. */
+	if (rc == 0 && DAOS_FAIL_CHECK(DAOS_OBJ_EC_AGG_BUSY)) {
+		rc       = -DER_BUSY;
+		injected = true;
+	}
 	if (rc == -DER_BUSY && !ds_pool_is_rebuilding(cont->sc_pool->spc_pool)) {
 		/** Hit an object conflict VOS aggregation or discard.   Rather than exiting, let's
 		 * yield and try again.
@@ -3097,11 +3113,26 @@ retry:
 		D_CDEBUG(blocks == 20, DLOG_WARN, DB_EPC,
 			 "EC agg hit conflict with VOS agg or discard (nr=%d), retrying...\n",
 			 blocks);
-		ec_aggregate_yield(ec_agg_param);
-		goto retry;
+		/*
+		 * Asked to give up while it yields: not tried again. The round ends with
+		 * -DER_BUSY, and neither the aggregation epoch nor the boundary which is
+		 * reported moves (see below: only for rc == 0).
+		 */
+		if (!ec_aggregate_yield(ec_agg_param))
+			goto retry;
 	}
 
 update_hae:
+	if (injected && rc == -DER_BUSY) {
+		D_ASSERTF(cont->sc_ec_agg_eph == eph_before,
+			  DF_CONT ": the EC aggregation epoch moved from " DF_X64 " to " DF_X64
+				  " in a round which ends with -DER_BUSY\n",
+			  DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), eph_before,
+			  cont->sc_ec_agg_eph);
+		D_INFO(DF_CONT ": an EC aggregation round which conflicts gives up after %d "
+			       "tries, its epoch stays " DF_X64 "\n",
+		       DP_CONT(cont->sc_pool_uuid, cont->sc_uuid), blocks, eph_before);
+	}
 	/* clear the flag before next turn's cont_aggregate_runnable(), to save conflict
 	 * window with rebuild (see obj_inflight_io_check()).
 	 */

@@ -1131,6 +1131,112 @@ enum {
  * replied is given up with -DER_IO, nothing is committed.
  */
 #define DAOS_POOL_PREP_CONT_FULL           (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x117)
+/**
+ * A target which gets an EC aggregation request takes its global stable epoch to be zero
+ * (value 0) or a minute lower than it is (another value).
+ */
+#define DAOS_OBJ_EC_AGG_PEER_STABLE        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x118)
+/** an EC aggregation round which iterated without an error is taken to have conflicted */
+#define DAOS_OBJ_EC_AGG_BUSY               (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x119)
+#define DAOS_OBJ_SLOT_LOOKUP_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x11a)
+/** The slot of an object in a migration: its insert, the delete from the queue, its lookup */
+#define DAOS_OBJ_SLOT_INSERT_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x11b)
+#define DAOS_OBJ_SLOT_DELETE_FAIL          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x11c)
+/**
+ * Fail the migration of a dkey of one byte, whose value is the fail value, with -DER_STALE.
+ * It fails three seconds later, so that the other dkeys of the object are migrated.
+ */
+#define DAOS_REBUILD_DKEY_FAIL             (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x11d)
+/** The migration of an object waits before it replays the punch of the object */
+#define DAOS_REBUILD_PUNCH_REPLAY_HANG     (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x11e)
+/**
+ * An engine answers as one which does not know the opcode: the notice to stop a rebuild
+ * (value 1), or a migration request with a leader term (2). Value 3: the notice to stop fails
+ * with another error (-DER_HG).
+ */
+#define DAOS_REBUILD_OPC_UNREG             (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x11f)
+/**
+ * Fail the migration of an object of a container with snapshots with -DER_STALE, after its
+ * snapshots are migrated and before what is newer than its last snapshot is. It fails three
+ * seconds later, so that what was pulled of the snapshots is written.
+ */
+#define DAOS_REBUILD_OBJ_HEAD_FAIL         (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x120)
+/**
+ * A migration request of a strict execution is sent with the leader term of another
+ * execution (value 0), without a term (1), or as one of an execution which is not strict (2).
+ */
+#define DAOS_REBUILD_MIGRATE_TERM          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x121)
+/**
+ * The migration of a replicated object enumerates it from the shard which is the fail value, in
+ * place of the leader of its group.
+ */
+#define DAOS_REBUILD_ENUM_SHARD            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x122)
+/**
+ * A migration request which was let in waits before it queues what it brought, while the
+ * fail value is 1. With DAOS_FAIL_ONCE: the first request only.
+ */
+#define DAOS_REBUILD_ENQ_HOLD              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x123)
+/**
+ * Hold the migration of a dkey of one byte, whose value is the fail value, until the migration
+ * is aborted or this is cleared. The other dkeys of the object are migrated.
+ */
+#define DAOS_REBUILD_DKEY_HANG             (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x124)
+/** Fail the creation of the migration state of a pool on a target with -DER_STALE */
+#define DAOS_MIGRATE_TLS_CREATE_FAIL       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x125)
+/**
+ * An engine forgets, once, what it was told of the properties of a pool, when a scan which
+ * is not strict arrives: as an engine whose pool was just started, or which missed them.
+ */
+#define DAOS_POOL_PROP_FORGET              (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x126)
+/**
+ * On the pool service leader: the last report of the rank of the low 16 bits of the fail
+ * value is not known; with bit 0x10000 the transaction which records the debt fails.
+ */
+#define DAOS_REBUILD_INCOMPLETE            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x127)
+/**
+ * An object which a scan hands to another target of its rank waits before it is given to the
+ * migration, while the fail value is 0. Then, by the value: 1 it goes on, 2 it fails, 3 it
+ * is dropped as if the migration was being shut down.
+ */
+#define DAOS_REBUILD_LOCAL_HOLD            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x128)
+/**
+ * On a rank: the tracker of a strict execution which was granted takes another instance,
+ * once, and applies again, as a second tracker of the execution would.
+ */
+#define DAOS_REBUILD_NEW_INSTANCE          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x129)
+/** the cleanup of a rebuild which completed is not scheduled */
+#define DAOS_REBUILD_NO_CLEANUP            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x12a)
+/**
+ * On the pool service leader: a rebuild whose targets kept their data finds a snapshot when
+ * it is about to be opened for its ranks.
+ */
+#define DAOS_REBUILD_OPEN_SNAP             (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x12b)
+/** an engine which prepared a strict scan takes a leader of a later term to have been heard of */
+#define DAOS_REBUILD_PREP_STALE            (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x12c)
+/**
+ * The scan of a cleanup which starts while this is set waits on its target, before it looks
+ * at anything: while it is set, and then while DAOS_REBUILD_DKEY_HANG is set with bit 0x100
+ * in its fail value. A cleanup which starts then is not held.
+ */
+#define DAOS_REBUILD_RECLAIM_HOLD          (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x12d)
+/**
+ * A scan is sent with the leader term before the one of its leader (value 1), with the term
+ * 0 (2), or with the generation before its own (3).
+ */
+#define DAOS_REBUILD_SCAN_TERM             (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x12e)
+/**
+ * A rebuild task waits before it does anything, while the fail_loc is set. Bits of the
+ *value: 1 the evaluation of a reintegration does not look for rebuild tasks either, 2 only
+ * the cleanup tasks wait, 4 the cleanup of a rebuild which completes is not scheduled (as
+ * DAOS_REBUILD_NO_CLEANUP).
+ */
+#define DAOS_REBUILD_TASK_HOLD             (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x12f)
+/**
+ * A strict execution is created as on an engine whose pool was just started: not confirmed
+ * by the pool service leader. With the fail value 1 the answers of the leader to its reports
+ * do not confirm it either, while that is set.
+ */
+#define DAOS_REBUILD_UNCONFIRMED           (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x130)
 
 /** DLCK fault injection */
 #define DLCK_DECOMMISSIONED_00             (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x100)

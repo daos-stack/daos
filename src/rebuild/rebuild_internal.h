@@ -74,6 +74,52 @@ struct rebuild_tgt_pool_tracker {
 	uint64_t		rt_reported_size;
 	/* global stable epoch to use for rebuilding the data */
 	uint64_t		rt_stable_epoch;
+	/*
+	 * enum ds_rebuild_incomplete: why this execution is not known to be complete on this
+	 * rank. Set by any xstream, never cleared; gone with the tracker.
+	 */
+	ATOMIC uint32_t          rt_incomplete;
+	/*
+	 * Objects which the scan of a target hands to another target of this rank, see
+	 * rebuild_object_local(), and which the migration did not take over yet: the scan of
+	 * the rank is not done before. And the first error of one of them.
+	 */
+	ATOMIC uint32_t          rt_local_pending;
+	ATOMIC int32_t           rt_local_status;
+	/*
+	 * REBUILD_SCAN_STRICT of the scan which created the tracker: set before the tracker
+	 * can be found, never changed. And whether it was prepared to the end: a request of
+	 * a strict execution is not let in before, see ds_rebuild_exec_hold().
+	 */
+	bool                     rt_strict;
+	bool                     rt_ready;
+	/*
+	 * Of a strict execution: the pool service leader granted this very tracker its
+	 * execution, by its answer to an application, see rebuild_admit(). Before, no
+	 * migration request is let in, nothing is scanned and nothing is reported.
+	 */
+	bool                     rt_confirmed;
+	/*
+	 * What tells this tracker from another one of the same execution on this rank: an
+	 * HLC taken when it is created, never 0.
+	 */
+	uint64_t                 rt_instance;
+
+	/*
+	 * The migration requests which were let in, see ds_rebuild_exec_hold(), and have not
+	 * queued yet what they brought. And whether no request is let in anymore: from the
+	 * moment every rank is done with its scan, see rebuild_tgt_query(). The last state of
+	 * the rank is taken after both.
+	 */
+	ATOMIC uint32_t          rt_enqueuing;
+	bool                     rt_admit_closed;
+
+	/*
+	 * The targets of this rank which took part in this execution, by target id, and how
+	 * many: fixed when it is prepared. One which joins later is not added.
+	 */
+	bool                    *rt_tgts;
+	uint32_t                 rt_tgts_nr;
 
 	/* Only used by reclaim job to discard those half-rebuild data */
 	uint64_t                 rt_reclaim_epoch;
@@ -100,12 +146,31 @@ struct rebuild_tgt_pool_tracker {
 	/* clang-format on */
 };
 
+#define RIV_CPL_VALID (1ULL << 63)
+/* in riv_complete as well: the report is of a strict execution, see REBUILD_SCAN_STRICT */
+#define RIV_STRICT    (1ULL << 62)
+/*
+ * in riv_complete as well: an application, by which the tracker of a strict execution asks
+ * the leader whether it may run it. It carries no progress; riv_status is an error which
+ * the tracker met before it was granted.
+ */
+#define RIV_APPLY     (1ULL << 61)
+
 struct rebuild_server_status {
 	d_rank_t	rank;
 	double          last_update;
 	uint32_t	dtx_resync_version;
-	uint32_t	scan_done:1,
-			pull_done:1;
+	uint32_t        scan_done : 1, pull_done : 1,
+	    /* a report with RIV_CPL_VALID came with or after "pull done" */
+	    cpl_final : 1,
+	    /* the scan of this execution was sent to it, see rebuild_scan_broadcast() */
+	    scan_sent : 1;
+	/* the instance of the tracker of the rank which was granted this execution, 0: none */
+	uint64_t granted;
+	/* the incarnation of the rank when the scan was sent to it, 0: not known */
+	uint64_t incarnation;
+	/* enum ds_rebuild_incomplete of all its reports */
+	uint32_t incomplete;
 };
 
 /* Track the rebuild status globally */
@@ -178,10 +243,18 @@ struct rebuild_global_pool_tracker {
 	     * map: an admin stop is refused, the targets are reverted anyway.
 	     */
 	    rgt_reverting     : 1,
+	    /* targets being reintegrated kept their data: no retry once the scan was sent */
+	    rgt_reint_incr    : 1,
 	    /* The leader gave this rebuild up, see rgt_leader_abort(). Unlike rgt_abort, which
 	     * is also set e.g. when the migration fails.
 	     */
-	    rgt_leader_cancel : 1;
+	    rgt_leader_cancel : 1,
+	    /* only the notice to stop is sent, see REBUILD_OBJECTS_STOP */
+	    rgt_stop_only     : 1,
+	    /* REBUILD_SCAN_STRICT */
+	    rgt_strict        : 1,
+	    /* its scan was sent without an error: ranks may be granted, see rebuild_gate() */
+	    rgt_open          : 1;
 
 	/* only valid when rgt_include_up is true (FAIL_RECLAIM), the original rebuild version */
 	uint32_t rgt_orig_rb_ver;
@@ -289,6 +362,25 @@ struct rebuild_task {
 	uint32_t                        dst_num_op_upgrade;
 	uint32_t                        dst_num_op_rb_fail; /* count of rebuild failures */
 	uint32_t dst_num_op_freclaim_fail;                  /* count of Fail_recliam failures */
+
+	/*
+	 * The chain this task belongs to, see ds_pool_rebuild_chain_begin(): given to a
+	 * rebuild or an upgrade when it is dispatched, and passed on to the cleanup which is
+	 * scheduled for it and to the retries of that cleanup. A rebuild which is tried again
+	 * is a chain of its own.
+	 */
+	struct ds_pool_rebuild_chain dst_chain;
+	/* the pool service was asked to record the chain, whether the pool keeps it or not */
+	bool                         dst_chain_begun;
+	/* a cleanup: the pool map version of the rebuild or the upgrade it is the cleanup of */
+	uint32_t                     dst_parent_ver;
+	/*
+	 * The schedule generation of the pool the task was queued in, see
+	 * ds_rebuild_leader_begin(): what follows a task of a generation before is not queued.
+	 */
+	uint64_t                     dst_sched_gen;
+	/* the migration of the chain is not known to be complete, see rebuild_incomplete() */
+	bool                         dst_incomplete;
 };
 
 /* Per pool structure in TLS to check pool rebuild status
@@ -306,6 +398,13 @@ struct rebuild_pool_tls {
 	uint32_t	rebuild_pool_gen;
 	uint64_t        rebuild_pool_leader_term;
 	uint64_t        rebuild_pool_obj_send_pending;
+	/**
+	 * Reports of an object which did not ask for the same work as the first one, seen by
+	 * the scan of this xstream. "The task saw a conflict" is the OR of these over the
+	 * xstreams, to be taken when they are collected: the tracker of the task is shared by
+	 * the target xstreams and holds no flag for it.
+	 */
+	uint64_t        rebuild_pool_report_conflicts;
 	int		rebuild_pool_status;
 	unsigned int	rebuild_pool_scanning:1,
 			rebuild_pool_scan_done:1;
@@ -331,8 +430,15 @@ struct rebuild_tgt_query_info {
 	uint64_t rec_count;
 	uint64_t size;
 	bool rebuilding;
+	/* enum ds_rebuild_incomplete, as rt_incomplete was when it was asked */
+	uint32_t  incomplete;
+	/* the targets of rt_tgts which answered */
+	uint32_t  tgt_nr;
 	ABT_mutex lock;
 };
+
+void
+rpt_incomplete(struct rebuild_tgt_pool_tracker *rpt, uint32_t why);
 
 struct rebuild_iv {
 	uuid_t		riv_pool_uuid;
@@ -342,7 +448,15 @@ struct rebuild_iv {
 	uint64_t	riv_size;
 	uint64_t	riv_leader_term;
 	uint64_t	riv_stable_epoch;
-	uint64_t        riv_reserve[3];
+	/*
+	 * RIV_CPL_VALID and the enum ds_rebuild_incomplete of the rank for this execution, as
+	 * they are when the report is made: they are only set, never cleared. Zero from a
+	 * rank which does not report it: nothing is known of what it left out.
+	 */
+	uint64_t        riv_complete;
+	/* of a strict execution: rt_instance of the tracker which reports, and its operation */
+	uint64_t        riv_instance;
+	uint64_t        riv_op;
 	uint32_t	riv_seconds;
 	uint32_t	riv_dtx_resyc_version;
 	uint32_t	riv_global_dtx_resyc_version;
@@ -396,8 +510,10 @@ void
 rebuild_tgt_status_check_ult(void *arg);
 
 int
-rebuild_tgt_prepare(struct ds_pool *pool, struct rebuild_scan_in *rsi,
+rebuild_tgt_prepare(struct ds_pool *pool, struct rebuild_scan_in *rsi, bool strict,
 		    struct rebuild_tgt_pool_tracker **p_rpt);
+void
+rebuild_tgt_prepare_undo(struct rebuild_tgt_pool_tracker *rpt);
 
 bool
 rebuild_status_match(struct rebuild_tgt_pool_tracker *rpt,
@@ -439,6 +555,9 @@ rebuild_global_pool_tracker_lookup(const uuid_t pool_uuid, unsigned int ver, uns
 int
 rebuild_global_status_update(struct rebuild_global_pool_tracker *master_rpt,
 			     struct rebuild_iv *iv);
+
+int
+rebuild_leader_admit(struct rebuild_global_pool_tracker *rgt, struct rebuild_iv *iv);
 
 int
 rebuild_notify_ras_start(uuid_t *pool, uint32_t map_ver, char *op_str);
