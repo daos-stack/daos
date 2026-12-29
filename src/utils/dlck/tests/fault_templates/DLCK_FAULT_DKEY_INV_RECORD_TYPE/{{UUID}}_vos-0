@@ -3,7 +3,7 @@ Check pool: skipped.
 Check container: skipped.
 Check oid: skipped.
 Check DKEY[0]...
-- Record (off=0xb017c0)... ok.
+- Record (off=0xb01580)... ok.
 - ILOG... ok.
 - Record type... error: invalid bitmap 0x6: DER_SUCCESS(0): 'Success'
 Check DKEY[0]: ok.
@@ -12,24 +12,19 @@ Check DKEY[1]...
 - ILOG... ok.
 - Record type... error: invalid bitmap 0x6: DER_SUCCESS(0): 'Success'
 Check DKEY[1]: ok.
-Check DKEY[2]...
-- Record (off=0xb018e0)... ok.
-- ILOG... ok.
-- Record type... error: invalid bitmap 0x6: DER_SUCCESS(0): 'Success'
-Check DKEY[2]: ok.
 Check oid: skipped.
 Check DKEY[0]...
-- Record (off=0xb01a60)... ok.
+- Record (off=0xb01640)... ok.
 - ILOG... ok.
 - Record type... error: invalid bitmap 0x6: DER_SUCCESS(0): 'Success'
 Check DKEY[0]: ok.
 Check DKEY[1]...
-- Record (off=0xb01b80)... ok.
+- Record (off=0xb01940)... ok.
 - ILOG... ok.
 - Record type... error: invalid bitmap 0x6: DER_SUCCESS(0): 'Success'
 Check DKEY[1]: ok.
 Check DKEY[2]...
-- Record (off=0xb01580)... ok.
+- Record (off=0xb01a60)... ok.
 - ILOG... ok.
 - Record type... error: invalid bitmap 0x6: DER_SUCCESS(0): 'Success'
 Check DKEY[2]: ok.

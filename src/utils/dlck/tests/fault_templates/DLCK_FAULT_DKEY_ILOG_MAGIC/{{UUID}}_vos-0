@@ -3,27 +3,23 @@ Check pool: skipped.
 Check container: skipped.
 Check oid: skipped.
 Check DKEY[0]...
-- Record (off=0xb017c0)... ok.
-- ILOG... error: invalid magic (0x66).
+- Record (off=0xb01580)... ok.
+- ILOG... error: invalid magic (0x36).
 error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... error: invalid magic (0x46).
 error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check DKEY[2]...
-- Record (off=0xb018e0)... ok.
-- ILOG... error: invalid magic (0x46).
-error: Check DKEY[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check oid: skipped.
 Check DKEY[0]...
-- Record (off=0xb01a60)... ok.
-- ILOG... error: invalid magic (0x36).
+- Record (off=0xb01640)... ok.
+- ILOG... error: invalid magic (0x46).
 error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check DKEY[1]...
-- Record (off=0xb01b80)... ok.
+- Record (off=0xb01940)... ok.
 - ILOG... error: invalid magic (0x36).
 error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check DKEY[2]...
-- Record (off=0xb01580)... ok.
-- ILOG... error: invalid magic (0x66).
+- Record (off=0xb01a60)... ok.
+- ILOG... error: invalid magic (0x36).
 error: Check DKEY[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'

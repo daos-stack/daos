@@ -25,6 +25,9 @@
 
 #define SRAND_SEED 0x4321
 
+#define EXTRA_OIDS 1
+#define EXTRA_KEYS 2
+
 extern struct dss_module dtx_module;
 
 struct dlck_helper_paths {
@@ -401,17 +404,43 @@ setup(struct dlck_helper_args *args, struct bundle *bundle)
 	/** generate random elements of VOS path */
 	random_uuid(paths->co_uuid, &seed);
 
-	D_ALLOC_ARRAY(paths->oids, args->workload.oids_num);
+	D_ALLOC_ARRAY(paths->oids, args->workload.oids_num + EXTRA_OIDS);
 	assert(paths->oids != NULL);
-	for (int i = 0; i < args->workload.oids_num; ++i) {
-		paths->oids[i].id_pub.hi = rand_r(&seed);
-		paths->oids[i].id_pub.lo = rand_r(&seed);
+	for (int i = 0; i < args->workload.oids_num + EXTRA_OIDS;) {
+		daos_unit_oid_t oid;
+		oid.id_pub.hi = rand_r(&seed);
+		oid.id_pub.lo = rand_r(&seed);
+		bool unique   = true;
+		for (int j = 0; j < i; ++j) {
+			if (paths->oids[j].id_pub.hi == oid.id_pub.hi &&
+			    paths->oids[j].id_pub.lo == oid.id_pub.lo) {
+				unique = false;
+				break;
+			}
+		}
+		if (!unique) {
+			continue;
+		}
+		paths->oids[i] = oid;
+		++i;
 	}
 
-	D_ALLOC_ARRAY(paths->keys, args->workload.keys_num);
+	D_ALLOC_ARRAY(paths->keys, args->workload.keys_num + EXTRA_KEYS);
 	assert(paths->keys != NULL);
-	for (int i = 0; i < args->workload.keys_num; ++i) {
-		paths->keys[i] = rand_r(&seed);
+	for (int i = 0; i < args->workload.keys_num + EXTRA_KEYS;) {
+		uint64_t key    = rand_r(&seed);
+		bool     unique = true;
+		for (int j = 0; j < i; ++j) {
+			if (paths->keys[j] == key) {
+				unique = false;
+				break;
+			}
+		}
+		if (!unique) {
+			continue;
+		}
+		paths->keys[i] = key;
+		++i;
 	}
 
 	/** write relevant bits into the bundle */
