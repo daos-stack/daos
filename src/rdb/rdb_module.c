@@ -49,7 +49,12 @@ rdb_get_req_attr(crt_rpc_t *rpc, struct sched_req_attr *attr)
 {
 	attr->sra_type = SCHED_REQ_ANONYM;
 
-	/* Heartbeats and periodic EC epoch updates must not keep the xstream busy. */
+	/*
+	 * AE request with 0 entries is a heartbeat request, and the EC aggregation
+	 * epoch is periodically replicated by AE requests with entries. We'd inform
+	 * the scheduler that AE requests are periodic, so that scheduler will be
+	 * able to ignore them when trying to enter relaxing mode.
+	 */
 	if (opc_get(rpc->cr_opc) == RDB_APPENDENTRIES)
 		attr->sra_flags |= SCHED_REQ_FL_PERIODIC;
 
