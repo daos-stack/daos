@@ -50,10 +50,10 @@ rdb_get_req_attr(crt_rpc_t *rpc, struct sched_req_attr *attr)
 	attr->sra_type = SCHED_REQ_ANONYM;
 
 	/*
-	 * AE request with 0 entries is a heartbeat request, and the EC aggregation
-	 * epoch is periodically replicated by AE requests with entries. We'd inform
-	 * the scheduler that AE requests are periodic, so that scheduler will be
-	 * able to ignore them when trying to enter relaxing mode.
+	 * AE requests with 0 entries are heartbeats. The EC aggregation epoch is
+	 * also replicated periodically, by AE requests with entries. Inform the
+	 * scheduler that AE requests are periodic, so that it can ignore them
+	 * when trying to enter relaxing mode.
 	 */
 	if (opc_get(rpc->cr_opc) == RDB_APPENDENTRIES)
 		attr->sra_flags |= SCHED_REQ_FL_PERIODIC;
