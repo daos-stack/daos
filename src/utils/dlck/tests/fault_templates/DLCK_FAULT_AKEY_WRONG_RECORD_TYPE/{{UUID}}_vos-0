@@ -33,6 +33,7 @@ Check AKEY[1]...
 - Record type... error: AKEY != AKEY (expected).
 error: Check AKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check DKEY: skipped.
+Check DKEY: skipped.
 Check AKEY[0]...
 - Record (off=0xb01a00)... ok.
 - ILOG... ok.

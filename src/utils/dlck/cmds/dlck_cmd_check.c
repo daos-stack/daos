@@ -214,10 +214,19 @@ key_check(struct vos_krec_df *krec, enum record_type ktype, struct bundle *bndl)
 			CK_PRINTF_ERR(ck, "KREC_BF_NO_AKEY is not supported\n");
 			return -DER_DF_INVAL;
 		} else {
-			CK_PRINTF(ck, CK_AKEY_TREE_STR "...\n");
-			CK_INDENT(ck, rc = dbtree_check_inplace(&krec->kr_btr, &pool->vp_uma, NULL,
-								VOS_BTR_AKEY, ck));
-			CK_PRINTFL_RC(ck, rc, CK_AKEY_TREE_STR);
+			/** TODO: The result of the existance check ought the get cross-referenced
+			 * against the ILOG.
+			 */
+			if (dbtree_exists(&krec->kr_btr)) {
+				CK_PRINTF(ck, CK_AKEY_TREE_STR "...\n");
+				CK_INDENT(ck,
+					  rc = dbtree_check_inplace(&krec->kr_btr, &pool->vp_uma,
+								    NULL, VOS_BTR_AKEY, ck));
+				CK_PRINTFL_RC(ck, rc, CK_AKEY_TREE_STR);
+			} else {
+				CK_PRINTF(ck, CK_AKEY_TREE_STR DBTREE_DOES_NOT_EXIST_FMT,
+					  krec->kr_btr.tr_class);
+			}
 		}
 	}
 
@@ -285,7 +294,9 @@ key_process(d_iov_t *key, d_iov_t *value, enum record_type ktype, struct bundle 
 			  {
 				  if (rc == DER_SUCCESS && ktype == RT_DKEY) {
 					  if (!(rbund->rb_krec->kr_bmap & KREC_BF_NO_AKEY)) {
-						  akeys_process(rbund->rb_krec, bndl);
+						  if (dbtree_exists(&rbund->rb_krec->kr_btr)) {
+							  akeys_process(rbund->rb_krec, bndl);
+						  }
 					  } else {
 						  /** Handle value if stored directly in DKEY here.
 						   */

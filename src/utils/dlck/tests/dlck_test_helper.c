@@ -243,16 +243,33 @@ update_one(struct xstream_state *xst, daos_iod_type_t iod_type, bool is_leader, 
 	io_fini(io);
 }
 
+/**
+ * Handle cases known to require special handling.
+ *
+ * This function uses specially allocated OIDs and KEYs at the end of the respective arrays.
+ * Please see EXTRA_OIDS and EXTRA_KEYS.
+ */
 static void
 special_cases(struct xstream_state *xst)
 {
+	struct io      *io = &xst->io;
+
 	daos_unit_oid_t punch_oid = {0};
+	daos_unit_oid_t some_oid   = {0};
+	uint64_t        punch_dkey = xst->paths->keys[xst->args_workload->keys_num];
 	daos_epoch_t    epoch     = 1;
 	int             rc;
 
 	/** An OID which exists only as a result of the punch operation. */
 	punch_oid.id_pub = xst->paths->oids[xst->args_workload->oids_num].id_pub;
 	rc               = vos_obj_punch(xst->coh, punch_oid, epoch, 0, 0, NULL, 0, NULL, NULL);
+	assert(rc == 0);
+
+	/** A DKEY which exists only as a result of the punch operation. */
+	some_oid.id_pub = xst->paths->oids[0].id_pub;
+	io->dkey_buf    = xst->paths->keys[xst->args_workload->keys_num];
+	d_iov_set(&io->dkey, (void *)&punch_dkey, sizeof(punch_dkey));
+	rc = vos_obj_punch(xst->coh, some_oid, epoch, 0, 0, &io->dkey, 0, NULL, NULL);
 	assert(rc == 0);
 }
 

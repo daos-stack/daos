@@ -22,6 +22,6 @@ Check object[2]...
 - ILOG... ok.
 - Dkey tree...
 -- Tree class... ok.
--- Tree features... error: Unsupported features 6000000000000004/17
+-- Tree features... error: Unsupported features 6000000000080004/17
 - error: Dkey tree: DER_PROTO(-1014): 'Incompatible protocol'
 error: Check object[2]: DER_PROTO(-1014): 'Incompatible protocol'

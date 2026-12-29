@@ -17,10 +17,14 @@ Check DKEY[0]...
 - ILOG... error: invalid magic (0x46).
 error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check DKEY[1]...
-- Record (off=0xb01940)... ok.
+- Record (off=0xb01be0)... ok.
 - ILOG... error: invalid magic (0x36).
 error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check DKEY[2]...
-- Record (off=0xb01a60)... ok.
+- Record (off=0xb01940)... ok.
 - ILOG... error: invalid magic (0x36).
 error: Check DKEY[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check DKEY[3]...
+- Record (off=0xb01a60)... ok.
+- ILOG... error: invalid magic (0x36).
+error: Check DKEY[3]: DER_DF_INVAL(-2022): 'Unsupported durable format'

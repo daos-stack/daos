@@ -117,7 +117,7 @@ Check object[2]...
 - Dkey tree...
 -- Tree class... ok.
 -- Tree features... ok.
--- Node (off=0xb019a0)... ok.
+-- Node (off=0xc014c0)... ok.
 - Dkey tree: ok.
 Check object[2]: ok.
 Check DKEY[0]...
@@ -141,6 +141,12 @@ Check AKEY[1]...
 - Record type... ok.
 Check AKEY[1]: ok.
 Check DKEY[1]...
+- Record (off=0xb01be0)... ok.
+- ILOG... ok.
+- Record type... ok.
+- Akey tree does not exist (tr_class=0).
+Check DKEY[1]: ok.
+Check DKEY[2]...
 - Record (off=0xb01940)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -148,13 +154,13 @@ Check DKEY[1]...
 -- Tree class... ok.
 -- Tree features... ok.
 - Akey tree: ok.
-Check DKEY[1]: ok.
+Check DKEY[2]: ok.
 Check AKEY[0]...
 - Record (off=0xb01a00)... ok.
 - ILOG... ok.
 - Record type... ok.
 Check AKEY[0]: ok.
-Check DKEY[2]...
+Check DKEY[3]...
 - Record (off=0xb01a60)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -162,7 +168,7 @@ Check DKEY[2]...
 -- Tree class... ok.
 -- Tree features... ok.
 - Akey tree: ok.
-Check DKEY[2]: ok.
+Check DKEY[3]: ok.
 Check AKEY[0]...
 - Record (off=0xb01ac0)... ok.
 - ILOG... ok.

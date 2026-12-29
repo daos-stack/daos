@@ -33,6 +33,7 @@ Check AKEY[1]...
 - Record type... error: invalid bitmap 0x2: DER_SUCCESS(0): 'Success'
 Check AKEY[1]: ok.
 Check DKEY: skipped.
+Check DKEY: skipped.
 Check AKEY[0]...
 - Record (off=0xb01a00)... ok.
 - ILOG... ok.
