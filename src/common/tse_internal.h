@@ -50,7 +50,8 @@ struct tse_task_private {
 	ATOMIC uint8_t			dtp_running;
 	/* Don't propagate err-code from dependent tasks */
 	uint8_t				dtp_no_propagate;
-	uint8_t				dtp_pad;
+	/* task is in dsp_blocked_list */
+	uint8_t                          dtp_blocked;
 	/* number of dependent tasks */
 	uint16_t			 dtp_dep_cnt;
 	/* refcount of the task */
@@ -98,6 +99,11 @@ struct tse_sched_private {
 	 * will be added to dsp_sleeping_list.
 	 */
 	d_list_t	dsp_init_list;
+
+	/* Scheduled tasks waiting for dependent tasks, moved back to
+	 * dsp_init_list when the last one completes.
+	 */
+	d_list_t        dsp_blocked_list;
 
 	/* The task will be moved to complete list after the
 	 * complete callback is being executed
