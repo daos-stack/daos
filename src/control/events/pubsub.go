@@ -53,6 +53,7 @@ type subscriber struct {
 type filterUpdate struct {
 	enable bool
 	ids    []RASID
+	done   chan struct{}
 }
 
 type (
@@ -125,21 +126,13 @@ func NewPubSub(parent context.Context, log logging.Logger) *PubSub {
 // DisableEventIDs adds event IDs to the filter preventing those event IDs from
 // being published.
 func (ps *PubSub) DisableEventIDs(ids ...RASID) {
-	select {
-	case <-time.After(submitTimeout):
-		ps.log.Errorf("failed to submit filter update within %s", submitTimeout)
-	case ps.filterUpdates <- &filterUpdate{enable: false, ids: ids}:
-	}
+	ps.updateFilterSync(false, ids)
 }
 
 // EnableEventIDs removes event IDs from the filter enabling those event IDs
 // to be published.
 func (ps *PubSub) EnableEventIDs(ids ...RASID) {
-	select {
-	case <-time.After(submitTimeout):
-		ps.log.Errorf("failed to submit filter update within %s", submitTimeout)
-	case ps.filterUpdates <- &filterUpdate{enable: true, ids: ids}:
-	}
+	ps.updateFilterSync(true, ids)
 }
 
 // Publish passes an event to the event channel to be processed by subscribers.
@@ -236,6 +229,23 @@ func (ps *PubSub) publish(ctx context.Context, event *RASEvent) {
 	}
 }
 
+func (ps *PubSub) updateFilterSync(enable bool, ids []RASID) {
+	fu := &filterUpdate{enable: enable, ids: ids, done: make(chan struct{})}
+
+	select {
+	case <-time.After(submitTimeout):
+		ps.log.Errorf("failed to submit filter update within %s", submitTimeout)
+		return
+	case ps.filterUpdates <- fu:
+	}
+
+	select {
+	case <-time.After(submitTimeout):
+		ps.log.Errorf("failed to apply filter update within %s", submitTimeout)
+	case <-fu.done:
+	}
+}
+
 func (ps *PubSub) updateFilter(fu *filterUpdate) {
 	for _, id := range fu.ids {
 		_, exists := ps.disabledIDs[id]
@@ -271,6 +281,7 @@ func (ps *PubSub) eventLoop(ctx context.Context) {
 			ps.publish(ctx, event)
 		case fu := <-ps.filterUpdates:
 			ps.updateFilter(fu)
+			close(fu.done)
 		case msg := <-ps.dbncCtrlMsgs:
 			ps.dbncCtrl[msg.id] = msg
 		case <-cleanDebounceTicker.C:
