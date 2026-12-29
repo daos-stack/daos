@@ -182,9 +182,9 @@ class DlckRunner:
         """Return True if an NVMe device is specified."""
         return self._nvme is not None
 
-    def run(self, config, env):
+    def run(self, config):
         """Run dlck with the fault config (or without faults if config is None)."""
-        env = dict(os.environ, **env)
+        env = os.environ.copy()
         if config is not None:
             env["D_FI_CONFIG"] = str(config)
         else:
@@ -206,6 +206,26 @@ class TemplateMatcher:
     LOG_DIR_RE = "/tmp/dlck_check_[A-Za-z0-9]{6}"
     STORAGE_RE = r"/[\w./-]+/daos[\w.-]*(?=/|$)"
     _UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    # Match check blocks ending in "ok" by kind and optional index for abridged logs.
+    _CHECK_BLOCK_RE = re.compile(
+        r"(?P<first_line>^Check (?P<kind>pool|container|object|dkey)"
+        r"(?P<index>\[\d+\]|)(\.\.\.)\n)"
+        r"(.*\n)*?"
+        r"(?P<last_line>^Check (?P=kind)(?P=index): ok\.(\n|$))", re.MULTILINE)
+
+    @classmethod
+    def filter_checks(cls, text, excluded):
+        """Abridge successful checks of excluded kinds to a single line.
+
+        Leave other checks and blocks containing errors unchanged.
+        """
+        def filter_block(match):
+            if match.group("kind") in excluded and not re.search(
+                    r"(?:^|\s)error:", match.group(), re.IGNORECASE | re.MULTILINE):
+                return match.group("last_line").replace(": ok.", "... ok.", 1)
+            return match.group()
+
+        return cls._CHECK_BLOCK_RE.sub(filter_block, text)
 
     @classmethod
     def normalize(cls, text):
@@ -311,50 +331,34 @@ class FaultInjectionTest:
         return yaml.safe_dump({"fault_config": [{"id": int(fault_id)}]}, sort_keys=False)
 
     @staticmethod
-    def _env(name):
-        """Return the environment variables for the given fault."""
+    def _excluded_checks(name):
+        """Return the checks to omit from logs for the given fault."""
         # Note some key-words overlap on these lists, so the order of checks matters.
         pool_faults = ["ENGINE", "POOL", "CONT_TREE", "GC_TREE"]
         cont_faults = ["CONT", "OBJ_TREE", "DAE", "DBD"]
         obj_faults = ["OBJ_ILOG", "DKEY_TREE"]
         dkey_faults = ["DKEY_ILOG", "DKEY_WRONG_RECORD_TYPE", "AKEY_TREE"]
-        env_check_pool_only = {
-            "DLCK_CHECK_CONTAINERS": "0",
-            "DLCK_CHECK_OBJECTS": "0",
-            "DLCK_CHECK_DKEYS": "0",
-        }
-        env_check_cont_only = {
-            "DLCK_CHECK_POOLS": "0",
-            "DLCK_CHECK_OBJECTS": "0",
-            "DLCK_CHECK_DKEYS": "0",
-        }
-        env_check_obj_only = {
-            "DLCK_CHECK_POOLS": "0",
-            "DLCK_CHECK_CONTAINERS": "0",
-            "DLCK_CHECK_DKEYS": "0",
-        }
-        env_check_dkey_only = {
-            "DLCK_CHECK_POOLS": "0",
-            "DLCK_CHECK_CONTAINERS": "0",
-            "DLCK_CHECK_OBJECTS": "0",
-        }
+        checks = {"pool", "container", "object", "dkey"}
         if any(fault in name for fault in pool_faults):
-            return env_check_pool_only
+            return checks - {"pool"}
         if any(fault in name for fault in cont_faults):
-            return env_check_cont_only
+            return checks - {"container"}
         if any(fault in name for fault in obj_faults):
-            return env_check_obj_only
+            return checks - {"object"}
         if any(fault in name for fault in dkey_faults):
-            return env_check_dkey_only
-        return {}
+            return checks - {"dkey"}
+        return set()
 
     @staticmethod
-    def _collect_logs(log_dir, dest):
+    def _collect_logs(log_dir, dest, excluded):
         """Copy dlck's log directory to dest and remove the original."""
         subprocess.run(["sudo", "cp", "-r", log_dir, str(dest)], check=True)
         subprocess.run(["sudo", "chown", "-R", f"{os.getuid()}:{os.getgid()}",
                         str(dest)], check=True)
         subprocess.run(["sudo", "rm", "-rf", log_dir], check=True)
+        for log in dest.iterdir():
+            if log.is_file():
+                log.write_text(TemplateMatcher.filter_checks(log.read_text(), excluded))
 
     def _skip_code(self, name):
         """Return the ReturnCode for a fault that must be skipped, or None to run it."""
@@ -382,17 +386,15 @@ class FaultInjectionTest:
         if skip_code is not None:
             return skip_code
 
-        # generate result directory, config, and env for the fault
+        # generate result directory and config for the fault
         result_dir = Path(tempfile.mkdtemp(prefix=f"{name}_"))
         config = None
-        env = {}
         if fault_id is not None:
             config = result_dir / "fault_injection_dlck.yaml"
             config.write_text(self._make_config(fault_id))
-            env = self._env(name)
 
         # run dlck with the generated config and capture output
-        rc, output, errors = self._runner.run(config, env)
+        rc, output, errors = self._runner.run(config)
         (result_dir / "output.txt").write_text(output)
 
         # collect logs if dlck produced any
@@ -400,7 +402,7 @@ class FaultInjectionTest:
         log_dir = re.search(rf"^Log directory: ({TemplateMatcher.LOG_DIR_RE})$",
                             output, re.MULTILINE)
         if log_dir:
-            self._collect_logs(log_dir.group(1), logs_dir)
+            self._collect_logs(log_dir.group(1), logs_dir, self._excluded_checks(name))
 
         # print summary of the fault execution
         print(f"fault: {name}, dlck exit code: {rc}, results: {result_dir}")

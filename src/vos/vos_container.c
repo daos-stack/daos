@@ -352,7 +352,7 @@ vos_cont_open_ex(daos_handle_t poh, uuid_t co_uuid, struct checker *ck, daos_han
 	struct umem_attr		uma;
 
 	/** header with parameters */
-	CK_PRINTF(ck, "Check container:\n\tuuid: " DF_UUIDF "\n", DP_UUID(co_uuid));
+	CK_PRINTF(ck, "Check container...\n\tuuid: " DF_UUIDF "\n", DP_UUID(co_uuid));
 	checker_print_indent_inc(ck);
 
 	D_DEBUG(DB_TRACE, "Open container "DF_UUID"\n", DP_UUID(co_uuid));

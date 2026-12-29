@@ -1,7 +1,7 @@
 VOS file allocation: ok.
-Check pool:
+Check pool...
 	path: {{STORAGE}}/{{UUID}}/vos-0
 	uuid: {{UUID}}
 - NVMe devices (if applicable)... ok.
 - Open BIO meta context... error: DER_INVAL(-1003): 'Invalid parameters'
-error: Check pool: DER_INVAL(-1003): 'Invalid parameters'
+error: Check pool... DER_INVAL(-1003): 'Invalid parameters'

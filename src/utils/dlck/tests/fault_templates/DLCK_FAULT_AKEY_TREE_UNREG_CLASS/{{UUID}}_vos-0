@@ -1,7 +1,7 @@
 VOS file allocation: ok.
-Check pool: skipped.
-Check container: skipped.
-Check oid: skipped.
+Check pool... ok.
+Check container... ok.
+Check object[0]... ok.
 Check dkey[0]...
 - Record (off=0xb017c0)... ok.
 - ILOG... ok.
@@ -26,7 +26,7 @@ Check dkey[2]...
 -- Tree class... error: Unregistered class id 11
 - error: Akey tree: DER_NONEXIST(-1005): 'The specified entity does not exist'
 error: Check dkey[2]: DER_NONEXIST(-1005): 'The specified entity does not exist'
-Check oid: skipped.
+Check object[1]... ok.
 Check dkey[0]...
 - Record (off=0xb01a60)... ok.
 - ILOG... ok.

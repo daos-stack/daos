@@ -1,5 +1,5 @@
 VOS file allocation: ok.
-Check pool:
+Check pool...
 	path: {{STORAGE}}/{{UUID}}/vos-0
 	uuid: {{UUID}}
 - NVMe devices (if applicable)... ok.
@@ -20,7 +20,7 @@ Check pool:
 -- Empty tree
 - Garbage collector's tree: ok.
 Check pool: ok.
-Check container:
+Check container...
 	uuid: {{UUID}}
 - uuid... ok.
 - Padding (cd_pad)... ok.

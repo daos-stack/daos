@@ -178,22 +178,14 @@ dkey_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 
 	rbund = value->iov_buf;
 
-	FI_IF_ELSE__BLOCK(
-	    bndl->xa->ctrl->scope.dkeys,
-	    {
-		    checker_fi_entry(exp_fail_locs, &fi_reenable);
-		    CK_PRINTF(ck, DLCK_DKEY_FMT "...\n", bndl->dkey_idx);
-		    CK_INDENT(ck, rc = dkey_check(rbund->rb_krec, bndl));
-		    CK_PRINTFL_RC(ck, rc, DLCK_DKEY_FMT, bndl->dkey_idx);
-		    /** dkey_check() is fully instrumented, so rc is already accounted for in the
-		     * checker's status. */
-		    dlck_status_set(&bndl->xa->status, &ck->ck_status);
-		    checker_fi_exit(fi_reenable);
-	    },
-	    {
-		    CK_PRINTF(bndl->ck, "Check dkey: skipped.\n");
-		    /** Continue with calling the iterator to go down the VOS tree. */
-	    });
+	checker_fi_entry(exp_fail_locs, &fi_reenable);
+	CK_PRINTF(ck, DLCK_DKEY_FMT "...\n", bndl->dkey_idx);
+	CK_INDENT(ck, rc = dkey_check(rbund->rb_krec, bndl));
+	CK_PRINTFL_RC(ck, rc, DLCK_DKEY_FMT, bndl->dkey_idx);
+	/** dkey_check() is fully instrumented, so rc is already accounted for in the
+	 * checker's status. */
+	dlck_status_set(&bndl->xa->status, &ck->ck_status);
+	checker_fi_exit(fi_reenable);
 
 	++bndl->dkey_idx;
 }
@@ -295,22 +287,14 @@ obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 
 	obj = value->iov_buf;
 
-	FI_IF_ELSE__BLOCK(
-	    bndl->xa->ctrl->scope.objects,
-	    {
-		    checker_fi_entry(exp_fail_locs, &fi_reenable);
-		    CK_PRINTF(ck, DLCK_OBJ_FMT "...\n", bndl->obj_idx);
-		    CK_INDENT(ck, rc = obj_check(obj, value->iov_len, bndl));
-		    CK_PRINTFL_RC(ck, rc, DLCK_OBJ_FMT, bndl->obj_idx);
-		    /** obj_check() is fully instrumented, so rc is already accounted for in the
-		     * checker's status. */
-		    dlck_status_set(&bndl->xa->status, &ck->ck_status);
-		    checker_fi_exit(fi_reenable);
-	    },
-	    {
-		    CK_PRINTF(bndl->ck, "Check oid: skipped.\n");
-		    /** Continue with calling the iterator to go down the VOS tree. */
-	    });
+	checker_fi_entry(exp_fail_locs, &fi_reenable);
+	CK_PRINTF(ck, DLCK_OBJ_FMT "...\n", bndl->obj_idx);
+	CK_INDENT(ck, rc = obj_check(obj, value->iov_len, bndl));
+	CK_PRINTFL_RC(ck, rc, DLCK_OBJ_FMT, bndl->obj_idx);
+	/** obj_check() is fully instrumented, so rc is already accounted for in the
+	 * checker's status. */
+	dlck_status_set(&bndl->xa->status, &ck->ck_status);
+	checker_fi_exit(fi_reenable);
 	if (rc == DER_SUCCESS) {
 		dkeys_process(obj, bndl);
 	}
@@ -377,20 +361,13 @@ cont_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 	 */
 	co_uuid = args->ca_cont_df->cd_id;
 
-	FI_IF__NOP(!xa->ctrl->scope.containers, {
-		CK_PRINTF(ck, "Check container: skipped.\n");
-		/** Continue with calling the iterator to go down the VOS tree. */
-	});
-
 	checker_fi_entry(exp_fail_locs, &fi_reenable);
-	rc = vos_cont_open_ex(bndl->poh, co_uuid, FI_EFF_CK(xa->ctrl->scope.containers, ck), &coh);
+	rc = vos_cont_open_ex(bndl->poh, co_uuid, ck, &coh);
 	CONT_REPORT_RESULT(main_ck, xa->xs->tgt_id, co_uuid, rc, ck->ck_status.warnings_num);
 	checker_fi_exit(fi_reenable);
 	/** vos_cont_open_ex() is fully instrumented, so rc is already accounted for in the
 	 * checker's status if provided. */
-	FI_IF_ELSE__BLOCK(
-	    xa->ctrl->scope.containers, { dlck_status_set(&xa->status, &ck->ck_status); },
-	    { dlck_status_set_rc(&xa->status, rc); });
+	dlck_status_set(&xa->status, &ck->ck_status);
 	if (rc == DER_SUCCESS) {
 		objs_process(coh, bndl);
 		(void)vos_cont_close(coh);
@@ -472,21 +449,13 @@ pool_process(struct xstream_arg *xa, struct dlck_file *file, struct checker *ck)
 		goto report;
 	}
 
-	FI_IF__NOP(!xa->ctrl->scope.pools, {
-		CK_PRINTF(ck, "Check pool: skipped.\n");
-		/** Continue with going down the VOS tree. */
-	});
-
 	checker_fi_entry(exp_fail_locs, &fi_reenable);
-	rc = vos_pool_open_metrics(path, file->po_uuid, DLCK_POOL_OPEN_FLAGS, NULL,
-				   FI_EFF_CK(xa->ctrl->scope.pools, ck), &poh);
+	rc = vos_pool_open_metrics(path, file->po_uuid, DLCK_POOL_OPEN_FLAGS, NULL, ck, &poh);
 	checker_fi_exit(fi_reenable);
 	POOL_REPORT_RESULT(main_ck, xa->xs->tgt_id, file->po_uuid, rc, ck->ck_status.warnings_num);
 	/** vos_pool_open_metrics() is fully instrumented, so rc is already accounted for in the
 	 * checker's status if provided. */
-	FI_IF_ELSE__BLOCK(
-	    xa->ctrl->scope.pools, { dlck_status_set(&xa->status, &ck->ck_status); },
-	    { dlck_status_set_rc(&xa->status, rc); });
+	dlck_status_set(&xa->status, &ck->ck_status);
 	if (rc == DER_SUCCESS) {
 		conts_process(xa, poh, ck);
 		(void)vos_pool_close(poh);

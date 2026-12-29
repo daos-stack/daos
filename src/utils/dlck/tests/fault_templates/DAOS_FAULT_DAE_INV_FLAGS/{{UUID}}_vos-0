@@ -1,6 +1,6 @@
 VOS file allocation: ok.
-Check pool: skipped.
-Check container:
+Check pool... ok.
+Check container...
 	uuid: {{UUID}}
 - uuid... ok.
 - Padding (cd_pad)... ok.

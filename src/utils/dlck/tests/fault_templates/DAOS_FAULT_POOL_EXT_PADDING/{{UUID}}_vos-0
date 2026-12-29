@@ -1,5 +1,5 @@
 VOS file allocation: ok.
-Check pool:
+Check pool...
 	path: {{STORAGE}}/{{UUID}}/vos-0
 	uuid: {{UUID}}
 - NVMe devices (if applicable)... ok.
@@ -72,12 +72,12 @@ Check pool:
 -- Empty tree
 - Garbage collector's tree: ok.
 Check pool: ok.
-Check container: skipped.
-Check oid: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
-Check oid: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
+Check container... ok.
+Check object[0]... ok.
+Check dkey[0]... ok.
+Check dkey[1]... ok.
+Check dkey[2]... ok.
+Check object[1]... ok.
+Check dkey[0]... ok.
+Check dkey[1]... ok.
+Check dkey[2]... ok.
