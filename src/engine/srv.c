@@ -316,6 +316,9 @@ dss_rpc_hdlr(crt_context_t *ctx, void *hdlr_arg,
 			attr.sra_type = SCHED_REQ_ANONYM;
 	} else {
 		attr.sra_type = SCHED_REQ_ANONYM;
+		/* CaRT internal RPC, e.g. the periodic IV sync of the EC aggregation epoch. */
+		if (module == NULL)
+			attr.sra_flags |= SCHED_REQ_FL_PERIODIC;
 	}
 
 	rc = sched_req_enqueue(dx, &attr, real_rpc_hdlr, rpc);
