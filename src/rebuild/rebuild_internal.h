@@ -102,11 +102,51 @@ struct rebuild_tgt_pool_tracker {
 
 struct rebuild_server_status {
 	d_rank_t	rank;
+	/** incarnation of the rank when this rebuild began, 0 if not known */
+	uint64_t        incarnation;
 	double          last_update;
 	uint32_t	dtx_resync_version;
 	uint32_t	scan_done:1,
 			pull_done:1;
 };
+
+/** What the leader does with a rebuild in progress when one of its ranks is alive (again). */
+enum rebuild_alive_action {
+	/** nothing */
+	RB_ALIVE_IGNORE,
+	/** give the rebuild up: the rank had not reported pull done */
+	RB_ALIVE_ABORT_WIP,
+	/** give the rebuild up: the rank was started again after it reported pull done */
+	RB_ALIVE_ABORT_RESTARTED,
+};
+
+/**
+ * Decide what the leader does with a rebuild in progress for an event which tells that one of
+ * its ranks is alive, see ds_rebuild_restart_if_rank_wip().
+ *
+ * \param[in]	failed		the rebuild is given up or has an error already
+ * \param[in]	pull_done	the rank reported pull done
+ * \param[in]	all_pull_done	all the ranks reported pull done
+ * \param[in]	began		incarnation of the rank when this rebuild began, 0 if not known
+ * \param[in]	alive		incarnation of the rank by the event, 0 if not known
+ */
+static inline enum rebuild_alive_action
+rebuild_alive_decide(bool failed, bool pull_done, bool all_pull_done, uint64_t began,
+		     uint64_t alive)
+{
+	/* What was decided first stays: its error and its rank are not replaced. */
+	if (failed)
+		return RB_ALIVE_IGNORE;
+	if (!pull_done)
+		return RB_ALIVE_ABORT_WIP;
+	/* Nobody reads from the rank for this rebuild any more. */
+	if (all_pull_done)
+		return RB_ALIVE_IGNORE;
+	/* The engine which got the scan: an event which is repeated or late. */
+	if (began != 0 && alive != 0 && alive <= began)
+		return RB_ALIVE_IGNORE;
+	return RB_ALIVE_ABORT_RESTARTED;
+}
 
 /* Track the rebuild status globally */
 struct rebuild_global_pool_tracker {

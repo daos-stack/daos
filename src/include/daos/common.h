@@ -1047,6 +1047,15 @@ enum {
  * DAOS_EPOCH_MAX, as the engines did which reported the upper bound of their scan
  */
 #define DAOS_REBUILD_SCAN_MAX_PUNCH        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x104)
+/**
+ * For a test to see what a client is not told: the status of a rebuild (not a reclaim) which
+ * is in progress without error reports in rs_fail_rank whether the leader recorded the pull
+ * done of the rank of the fail value: DAOS_REBUILD_QUERY_PD_PENDING or
+ * DAOS_REBUILD_QUERY_PD_DONE. Any other value there is not from this fail_loc.
+ */
+#define DAOS_REBUILD_QUERY_PULL_DONE       (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x105)
+#define DAOS_REBUILD_QUERY_PD_PENDING      (-2)
+#define DAOS_REBUILD_QUERY_PD_DONE         (-3)
 
 /** DLCK fault injection */
 #define DLCK_DECOMMISSIONED_00             (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x100)

@@ -1647,8 +1647,12 @@ void ds_rebuild_running_query(uuid_t pool_uuid, uint32_t opc,
                               uint32_t *upper_ver, daos_epoch_t *stable_eph,
                               uint32_t *generation);
 
-/* Restart rebuild if rank's work is still in-progress (used for failure recovery). */
-void ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank);
+/* A rank of the pool is alive (again), with the incarnation of the event (0 if not known):
+ * give the rebuild in progress up, to be tried again, if the rank had not reported pull done,
+ * or if it was started again (a newer incarnation than it began this rebuild with) while not
+ * all the ranks have reported pull done. A rebuild which is given up or failed already is
+ * left as it is. */
+void ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank, uint64_t incarnation);
 
 /* Abort all rebuilds across all pools (used during engine shutdown). */
 void ds_rebuild_leader_abort_all(void);

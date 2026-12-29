@@ -802,13 +802,32 @@ ds_rebuild_running_query(uuid_t pool_uuid, uint32_t opc, uint32_t *upper_ver,
 }
 
 /*
- * Restart rebuild if \a rank's rebuild not finished.
- * Only used for massive failure recovery case, see pool_restart_rebuild_if_rank_wip().
+ * Restart rebuild if \a rank's rebuild not finished, or if \a rank was started again while
+ * other ranks may still read from it.
+ *
+ * An engine which is started again has no tracker of the rebuild: it does not get the rebuild
+ * epoch, so it refuses the reads of the migration for ever (see check_read_rebuild_fense()),
+ * and nothing pauses its EC aggregation for the rebuild. That it has reported its pull done
+ * does not help the ranks which still pull from it. So the rebuild is given up and tried
+ * again, with a new scan on participating engines when the same leader retries with a new
+ * generation, unless
+ * - all the ranks have reported pull done: nobody reads from \a rank for this rebuild any
+ *   more; or
+ * - \a rank has reported pull done and the event is not of a newer incarnation than the one
+ *   it had when this rebuild began: it is the engine which got the scan (an event which is
+ *   repeated, or which arrives late).
+ * \a incarnation is the one of the event, 0 if it is not known. A rebuild which is given up
+ * or has failed already is left as it is: its first error and rank decide what follows.
+ *
+ * See rebuild_alive_decide() and pool_restart_rebuild_if_rank_wip().
  */
 void
-ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank)
+ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank, uint64_t incarnation)
 {
 	struct rebuild_global_pool_tracker	*rgt;
+	struct rebuild_server_status            *status;
+	bool                                     failed;
+	bool                                     all_done;
 	int					 i;
 
 	rgt = rebuild_global_pool_tracker_lookup(pool_uuid, -1, -1);
@@ -821,17 +840,41 @@ ds_rebuild_restart_if_rank_wip(uuid_t pool_uuid, d_rank_t rank)
 	}
 
 	for (i = 0; i < rgt->rgt_servers_number; i++) {
-		if (rgt->rgt_servers[i].rank == rank) {
-			if (!rgt->rgt_servers[i].pull_done) {
-				rgt->rgt_status.rs_errno = -DER_STALE;
-				rgt->rgt_abort = 1;
-				rgt->rgt_status.rs_fail_rank = rank;
-				D_INFO(DF_RB ": abort rebuild because rank %d WIP\n",
-				       DP_RB_RGT(rgt), rank);
-			}
+		status = &rgt->rgt_servers[i];
+		if (status->rank != rank)
+			continue;
+
+		failed = rgt->rgt_abort || rgt->rgt_status.rs_errno != 0;
+		/*
+		 * Whether all the ranks are pull done is looked at by the decision only for a
+		 * rebuild which has not failed and a rank which is pull done: not walked through
+		 * otherwise.
+		 */
+		all_done = !failed && status->pull_done && is_rebuild_global_pull_done(rgt);
+		switch (rebuild_alive_decide(failed, status->pull_done, all_done,
+					     status->incarnation, incarnation)) {
+		case RB_ALIVE_ABORT_WIP:
+			D_INFO(DF_RB ": abort rebuild because rank %d WIP\n", DP_RB_RGT(rgt), rank);
+			break;
+		case RB_ALIVE_ABORT_RESTARTED:
+			D_INFO(DF_RB ": abort rebuild because rank %d was started again after "
+				     "its pull done, incarnation " DF_X64 " -> " DF_X64 "\n",
+			       DP_RB_RGT(rgt), rank, status->incarnation, incarnation);
+			break;
+		default:
+			D_INFO(DF_RB ": rank %d is alive, nothing to do: abort %d, " DF_RC
+				     ", pull done %d, incarnation " DF_X64 " -> " DF_X64 "\n",
+			       DP_RB_RGT(rgt), rank, rgt->rgt_abort,
+			       DP_RC(rgt->rgt_status.rs_errno), status->pull_done,
+			       status->incarnation, incarnation);
 			rgt_put(rgt);
 			return;
 		}
+		rgt->rgt_status.rs_errno     = -DER_STALE;
+		rgt->rgt_abort               = 1;
+		rgt->rgt_status.rs_fail_rank = rank;
+		rgt_put(rgt);
+		return;
 	}
 
 	D_INFO(DF_RB ": rank %d not in rgt_servers,  rgt_servers_number %d\n",
@@ -881,6 +924,18 @@ ds_rebuild_query(uuid_t pool_uuid, struct daos_rebuild_status *status)
 			status->rs_state = DRS_NOT_STARTED;
 			status->rs_errno = -DER_OP_CANCELED;
 			status->rs_flags &= ~DAOS_RSF_FINISH_RETRY;
+		}
+		/* Test only: an active rebuild without error tells the pull done of a rank. */
+		if (DAOS_FAIL_CHECK(DAOS_REBUILD_QUERY_PULL_DONE) &&
+		    rgt->rgt_opc == RB_OP_REBUILD && !rgt->rgt_abort &&
+		    status->rs_state == DRS_IN_PROGRESS && status->rs_errno == 0) {
+			struct rebuild_server_status *st;
+
+			st = rebuild_server_get_status(rgt, (d_rank_t)daos_fail_value_get());
+			if (st != NULL)
+				status->rs_fail_rank = st->pull_done
+							   ? DAOS_REBUILD_QUERY_PD_DONE
+							   : DAOS_REBUILD_QUERY_PD_PENDING;
 		}
 		rgt_put(rgt);
 	}
@@ -1300,9 +1355,16 @@ rebuild_global_pool_tracker_create(struct ds_pool *pool, uint32_t ver, uint32_t 
 	now                = ABT_get_wtime();
 	rgt->rgt_last_warn_ts = now;
 	for (i = 0; i < rank_nr; i++) {
+		struct swim_member_state state;
+
 		rgt->rgt_servers_sorted[i]      = &rgt->rgt_servers[i];
 		rgt->rgt_servers[i].rank        = doms[i].do_comp.co_rank;
 		rgt->rgt_servers[i].last_update = now;
+		/* To tell later whether an engine was started again, see
+		 * ds_rebuild_restart_if_rank_wip(). */
+		if (crt_rank_state_get(crt_group_lookup(NULL), doms[i].do_comp.co_rank, &state) ==
+		    0)
+			rgt->rgt_servers[i].incarnation = state.sms_incarnation;
 	}
 	rgt->rgt_servers_number = rank_nr;
 

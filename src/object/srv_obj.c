@@ -3278,14 +3278,21 @@ check_read_rebuild_fense(struct ds_cont_child *cont, uint64_t epoch, uint32_t op
 	/*
 	 * "epoch > pool->sp_rebuild_epoch means" means that current engine did not get latest
 	 * rebuild epoch via IV. Return "-DER_REBUILD_DELAY" to the RPC sponsor for retry later.
+	 *
+	 * An engine which was started again during the rebuild never gets it: it has no tracker
+	 * of that rebuild. It must not serve the read by its local stable epoch either: nothing
+	 * pauses its EC aggregation for the rebuild any more, which may have changed what is to
+	 * be read at that epoch. The read stays refused, and the leader gives the rebuild up
+	 * and tries again when the engine is back, see ds_rebuild_restart_if_rank_wip().
 	 */
 	if (unlikely(epoch > pool->sp_rebuild_epoch)) {
 		now = daos_gettime_coarse();
 		if (now - cont->sc_rebuild_delay_ts > 30) {
 			D_WARN(DF_CONT " delay rebuild ops %u with epoch " DF_X64
-				       " because of old rebuild epoch " DF_X64 " on the target.\n",
+				       " because of old rebuild epoch " DF_X64
+				       " on the target, local stable epoch " DF_X64 "\n",
 			       DP_CONT(pool->sp_uuid, cont->sc_uuid), opc, epoch,
-			       cont->sc_rebuild_delay_ts);
+			       pool->sp_rebuild_epoch, cont->sc_local_stable_epoch);
 			cont->sc_rebuild_delay_ts = now;
 		}
 

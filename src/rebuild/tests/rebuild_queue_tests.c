@@ -399,6 +399,37 @@ rq_after_rebuild(void **state)
 	}
 }
 
+/* A rank of a rebuild in progress is alive (again): what the leader does. */
+static void
+rq_rank_alive(void **state)
+{
+	/* The rank had not reported pull done: as before, whatever the incarnations. */
+	assert_int_equal(rebuild_alive_decide(false, false, false, 5, 5), RB_ALIVE_ABORT_WIP);
+	assert_int_equal(rebuild_alive_decide(false, false, false, 5, 9), RB_ALIVE_ABORT_WIP);
+	assert_int_equal(rebuild_alive_decide(false, false, false, 9, 5), RB_ALIVE_ABORT_WIP);
+	assert_int_equal(rebuild_alive_decide(false, false, false, 0, 0), RB_ALIVE_ABORT_WIP);
+
+	/* Pull done, other ranks still pull: a newer incarnation is another process. */
+	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 9), RB_ALIVE_ABORT_RESTARTED);
+	/* The same or an older one is the process which got the scan. */
+	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 5), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(false, true, false, 9, 5), RB_ALIVE_IGNORE);
+	/* Not known on either side: it may be another process. */
+	assert_int_equal(rebuild_alive_decide(false, true, false, 0, 9), RB_ALIVE_ABORT_RESTARTED);
+	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 0), RB_ALIVE_ABORT_RESTARTED);
+	assert_int_equal(rebuild_alive_decide(false, true, false, 0, 0), RB_ALIVE_ABORT_RESTARTED);
+
+	/* All the ranks reported pull done: nobody reads from the rank any more. */
+	assert_int_equal(rebuild_alive_decide(false, true, true, 5, 9), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(false, true, true, 0, 0), RB_ALIVE_IGNORE);
+
+	/* Given up or failed already: the first error stays, also for a rank without pull done. */
+	assert_int_equal(rebuild_alive_decide(true, false, false, 5, 9), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(true, true, false, 5, 9), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(true, true, false, 0, 0), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(true, true, true, 5, 9), RB_ALIVE_IGNORE);
+}
+
 static const struct CMUnitTest rq_tests[] = {
     RQ_TEST("order by version, reclaim first", rq_order),
     RQ_TEST("tasks of a pool stay together", rq_pools_together),
@@ -410,6 +441,7 @@ static const struct CMUnitTest rq_tests[] = {
     RQ_TEST("schedule time after a merge", rq_merge_time),
     RQ_TEST("a cleanup which failed keeps its reclaim epoch", rq_after_cleanup),
     RQ_TEST("what a rebuild which failed is followed by", rq_after_rebuild),
+    RQ_TEST("a rank of a rebuild in progress is alive", rq_rank_alive),
 };
 
 int
