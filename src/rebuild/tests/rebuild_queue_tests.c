@@ -403,31 +403,25 @@ rq_after_rebuild(void **state)
 static void
 rq_rank_alive(void **state)
 {
-	/* The rank had not reported pull done: as before, whatever the incarnations. */
-	assert_int_equal(rebuild_alive_decide(false, false, false, 5, 5), RB_ALIVE_ABORT_WIP);
-	assert_int_equal(rebuild_alive_decide(false, false, false, 5, 9), RB_ALIVE_ABORT_WIP);
-	assert_int_equal(rebuild_alive_decide(false, false, false, 9, 5), RB_ALIVE_ABORT_WIP);
-	assert_int_equal(rebuild_alive_decide(false, false, false, 0, 0), RB_ALIVE_ABORT_WIP);
-
-	/* Pull done, other ranks still pull: a newer incarnation may be another process. */
-	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 9), RB_ALIVE_OBSERVE);
+	/* Other ranks still pull, or the rank itself: a newer incarnation may be another process.
+	 */
+	assert_int_equal(rebuild_alive_decide(false, false, 5, 9), RB_ALIVE_OBSERVE);
 	/* The same or an older one is the process which got the scan. */
-	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 5), RB_ALIVE_IGNORE);
-	assert_int_equal(rebuild_alive_decide(false, true, false, 9, 5), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(false, false, 5, 5), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(false, false, 9, 5), RB_ALIVE_IGNORE);
 	/* Not known on either side: it may be another process. */
-	assert_int_equal(rebuild_alive_decide(false, true, false, 0, 9), RB_ALIVE_OBSERVE);
-	assert_int_equal(rebuild_alive_decide(false, true, false, 5, 0), RB_ALIVE_OBSERVE);
-	assert_int_equal(rebuild_alive_decide(false, true, false, 0, 0), RB_ALIVE_OBSERVE);
+	assert_int_equal(rebuild_alive_decide(false, false, 0, 9), RB_ALIVE_OBSERVE);
+	assert_int_equal(rebuild_alive_decide(false, false, 5, 0), RB_ALIVE_OBSERVE);
+	assert_int_equal(rebuild_alive_decide(false, false, 0, 0), RB_ALIVE_OBSERVE);
 
 	/* All the ranks reported pull done: nobody reads from the rank any more. */
-	assert_int_equal(rebuild_alive_decide(false, true, true, 5, 9), RB_ALIVE_IGNORE);
-	assert_int_equal(rebuild_alive_decide(false, true, true, 0, 0), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(false, true, 5, 9), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(false, true, 0, 0), RB_ALIVE_IGNORE);
 
-	/* Given up or failed already: the first error stays, also for a rank without pull done. */
-	assert_int_equal(rebuild_alive_decide(true, false, false, 5, 9), RB_ALIVE_IGNORE);
-	assert_int_equal(rebuild_alive_decide(true, true, false, 5, 9), RB_ALIVE_IGNORE);
-	assert_int_equal(rebuild_alive_decide(true, true, false, 0, 0), RB_ALIVE_IGNORE);
-	assert_int_equal(rebuild_alive_decide(true, true, true, 5, 9), RB_ALIVE_IGNORE);
+	/* Given up or failed already: the first error stays. */
+	assert_int_equal(rebuild_alive_decide(true, false, 5, 9), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(true, false, 0, 0), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(true, true, 5, 9), RB_ALIVE_IGNORE);
 }
 
 /* What rebuild_leader_alive_observe() does with the ranks, for one check at \a now. */
@@ -456,7 +450,26 @@ rq_observe(struct rebuild_server_status *st, int nr, bool all_pull_done, double 
 	return aborts;
 }
 
-/* A rank which was reported alive with a newer incarnation after its pull done. */
+/* A request to migrate objects, on an engine with and without a tracker of a rebuild. */
+static void
+rq_migrate_req(void **state)
+{
+	/* Of the rebuild which runs here. */
+	assert_int_equal(rebuild_migrate_req_check(true, 5, 5), 0);
+
+	/*
+	 * The engine was started again, or the request is late: no rebuild of the pool is
+	 * known. The rebuild of the sender is to be tried again, not reverted.
+	 */
+	assert_int_equal(rebuild_migrate_req_check(false, 0, 5), -DER_STALE);
+
+	/* The rebuild is being torn down here, or another one runs: as before. */
+	assert_int_equal(rebuild_migrate_req_check(true, 0, 5), -DER_SHUTDOWN);
+	assert_int_equal(rebuild_migrate_req_check(true, 7, 5), -DER_SHUTDOWN);
+	assert_int_equal(rebuild_migrate_req_check(true, 5, 7), -DER_SHUTDOWN);
+}
+
+/* A rank which was reported alive with a newer incarnation. */
 static void
 rq_rank_alive_observe(void **state)
 {
@@ -466,7 +479,7 @@ rq_rank_alive_observe(void **state)
 	int                          err;
 	double                       d;
 
-	/* Events with newer and newer incarnations, no update: given up 30 s after the first. */
+	/* Events with newer and newer incarnations, no update: given up a grace after the first. */
 	memset(st, 0, sizeof(st));
 	err               = -1;
 	st[0].rank        = 3;
@@ -480,14 +493,14 @@ rq_rank_alive_observe(void **state)
 	assert_true(st[0].alive_check == t);
 	assert_int_equal(st[0].alive_incarnation, 31);
 	/* What a later event is compared with: one which is repeated is ignored. */
-	assert_int_equal(rebuild_alive_decide(false, true, false,
-					      max(st[0].incarnation, st[0].alive_incarnation), 31),
-			 RB_ALIVE_IGNORE);
+	assert_int_equal(
+	    rebuild_alive_decide(false, false, max(st[0].incarnation, st[0].alive_incarnation), 31),
+	    RB_ALIVE_IGNORE);
 	assert_int_equal(rq_observe(st, 1, false, t + grace, &err), 1);
 	assert_int_equal(err, 3);
 	assert_true(st[0].alive_check == 0);
 
-	/* One late update of the engine which is gone: given up 30 s after it, not never. */
+	/* One late update of the engine which is gone: given up a grace after it, not never. */
 	memset(st, 0, sizeof(st));
 	err        = -1;
 	st[0].rank = 3;
@@ -508,7 +521,7 @@ rq_rank_alive_observe(void **state)
 	}
 	assert_true(st[0].alive_check == t);
 	/*
-	 * Then another event, and the engine was really started again: 30 s after the last
+	 * Then another event, and the engine was really started again: a grace after the last
 	 * update, which neither event moves.
 	 */
 	rebuild_alive_mark(&st[0], t + d + 5, 12);
@@ -548,6 +561,7 @@ static const struct CMUnitTest rq_tests[] = {
     RQ_TEST("what a rebuild which failed is followed by", rq_after_rebuild),
     RQ_TEST("a rank of a rebuild in progress is alive", rq_rank_alive),
     RQ_TEST("a rank which is alive is observed by its status updates", rq_rank_alive_observe),
+    RQ_TEST("a migration request without a tracker of the rebuild", rq_migrate_req),
 };
 
 int

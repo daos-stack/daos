@@ -1647,12 +1647,12 @@ void ds_rebuild_running_query(uuid_t pool_uuid, uint32_t opc,
                               uint32_t *upper_ver, daos_epoch_t *stable_eph,
                               uint32_t *generation);
 
-/* A rank of the pool is alive (again), with the incarnation of the event (0 if not known):
- * give the rebuild in progress up, to be tried again, if the rank had not reported pull done.
- * A rank which had, and comes with a newer incarnation than it began this rebuild with while
- * not all the ranks have reported pull done, is observed from then on, until the rebuild has
- * failed or all the ranks are pull done: the leader gives the rebuild up if it gets no status
- * update of that rank for REBUILD_ALIVE_GRACE seconds, counted from the first such event or
+/* A rank of the pool is alive (again), with the incarnation of the event (0 if not known).
+ * The event alone does not give the rebuild in progress up, whether the rank had reported
+ * pull done or not. A rank which comes with a newer incarnation than it began this rebuild
+ * with, while not all the ranks have reported pull done, is observed from then on, until the
+ * rebuild has failed or all the ranks are pull done: the leader gives the rebuild up if it
+ * gets no status update of that rank for REBUILD_ALIVE_GRACE seconds, from the first event or
  * from the last update it got (an engine which was started again has no tracker and sends
  * none). So a rank which is observed and whose updates do not reach the leader for that long
  * gives the rebuild up although it was not started again. A rebuild which is given up or

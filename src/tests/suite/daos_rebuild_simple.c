@@ -2083,7 +2083,7 @@ rebuild_with_dfs_inflight_punch_create(void **state)
 #define RSR_REC_SIZE  (256 * 1024)
 #define RSR_EC_SIZE   4096
 /* How long the rebuild may take after its source is back, in seconds. */
-#define RSR_WAIT_SECS 240
+#define RSR_WAIT_SECS 480
 
 /*
  * What rebuild_source_restart() and its callback and teardown share. Whatever is to be put

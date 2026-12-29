@@ -1695,7 +1695,9 @@ resume_event_handling(struct pool_svc *svc)
  * abort and retry the global rebuild task.
  *
  * The same for an engine which had finished its own part and was started again while other
- * engines still pull from it, see ds_rebuild_restart_if_rank_wip().
+ * engines still pull from it. In both cases the rebuild is given up only when the leader gets
+ * no status update of the rebuild from \a rank for a while afterwards, as the event does not
+ * prove that the engine was started again, see ds_rebuild_restart_if_rank_wip().
  */
 static void
 pool_restart_rebuild_if_rank_wip(struct ds_pool *pool, d_rank_t rank, uint64_t incarnation)
