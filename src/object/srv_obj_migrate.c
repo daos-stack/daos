@@ -2719,6 +2719,20 @@ migrate_try_merge_recx(struct migrate_one *mo, struct dc_object *obj,
 	int	i;
 	int	rc = 0;
 
+	/* Punch-only payloads must update migration punch epochs, not merge as IOD recxs. */
+	if (io->ui_dkey_punch_eph != 0 || io->ui_obj_punch_eph != 0) {
+		if (io->ui_dkey_punch_eph > mo->mo_dkey_punch_eph)
+			mo->mo_dkey_punch_eph = io->ui_dkey_punch_eph;
+		if (io->ui_obj_punch_eph > mo->mo_obj_punch_eph)
+			mo->mo_obj_punch_eph = io->ui_obj_punch_eph;
+
+		D_WARN("merged punch-only payload into migration item " DF_UOID
+		       " dkey " DF_KEY " dkey_punch=" DF_X64 " obj_punch=" DF_X64 "\n",
+		       DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey),
+		       mo->mo_dkey_punch_eph, mo->mo_obj_punch_eph);
+		return 0;
+	}
+
 	for (i = 0; i <= io->ui_iods_top; i++) {
 		int j;
 
