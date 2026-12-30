@@ -1857,6 +1857,13 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 		       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
 		       mrone->mo_dkey_punch_eph, mrone->mo_oid.id_shard,
 		       mrone->mo_version);
+	} else if (mrone->mo_dkey_punch_eph != 0) {
+		D_WARN(DF_RB ": skip dkey punch " DF_UOID " dkey " DF_KEY
+		       " punch_epoch=" DF_X64 " max_epoch=" DF_X64
+		       " target_shard=%u version=" DF_U64 "\n",
+		       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+		       mrone->mo_dkey_punch_eph, tls->mpt_max_eph, mrone->mo_oid.id_shard,
+		       mrone->mo_version);
 	}
 
 	for (i = 0; i < mrone->mo_iod_num; i++) {
@@ -2716,23 +2723,11 @@ migrate_try_merge_recx(struct migrate_one *mo, struct dc_object *obj,
 		       struct dc_obj_enum_unpack_io *io)
 {
 	bool	all_merged = true;
+	bool	has_punch = io->ui_dkey_punch_eph != 0 || io->ui_obj_punch_eph != 0;
 	int	i;
 	int	rc = 0;
 
-	/* Punch-only payloads must update migration punch epochs, not merge as IOD recxs. */
-	if (io->ui_dkey_punch_eph != 0 || io->ui_obj_punch_eph != 0) {
-		if (io->ui_dkey_punch_eph > mo->mo_dkey_punch_eph)
-			mo->mo_dkey_punch_eph = io->ui_dkey_punch_eph;
-		if (io->ui_obj_punch_eph > mo->mo_obj_punch_eph)
-			mo->mo_obj_punch_eph = io->ui_obj_punch_eph;
-
-		D_WARN("merged punch-only payload into migration item " DF_UOID
-		       " dkey " DF_KEY " dkey_punch=" DF_X64 " obj_punch=" DF_X64 "\n",
-		       DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey),
-		       mo->mo_dkey_punch_eph, mo->mo_obj_punch_eph);
-		return 0;
-	}
-
+	/* Merge punch epochs only if all IODs also merge into this migration item. */
 	for (i = 0; i <= io->ui_iods_top; i++) {
 		int j;
 
@@ -2761,6 +2756,25 @@ migrate_try_merge_recx(struct migrate_one *mo, struct dc_object *obj,
 		}
 		if (j == mo->mo_iod_num)
 			all_merged = false;
+	}
+
+	if (all_merged && has_punch) {
+		daos_epoch_t old_dkey_punch = mo->mo_dkey_punch_eph;
+		daos_epoch_t old_obj_punch = mo->mo_obj_punch_eph;
+
+		if (io->ui_dkey_punch_eph > mo->mo_dkey_punch_eph)
+			mo->mo_dkey_punch_eph = io->ui_dkey_punch_eph;
+		if (io->ui_obj_punch_eph > mo->mo_obj_punch_eph)
+			mo->mo_obj_punch_eph = io->ui_obj_punch_eph;
+
+		D_WARN("merged punch payload into migration item " DF_UOID
+		       " dkey " DF_KEY " hash=" DF_X64 " source_shard=%u target_shard=%u"
+		       " dkey_punch=" DF_X64 "->" DF_X64 " obj_punch=" DF_X64 "->" DF_X64
+		       " version=" DF_U64 "\n",
+		       DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey), io->ui_dkey_hash,
+		       io->ui_oid.id_shard, mo->mo_oid.id_shard, old_dkey_punch,
+		       mo->mo_dkey_punch_eph, old_obj_punch, mo->mo_obj_punch_eph,
+		       mo->mo_version);
 	}
 
 	if (!all_merged)
@@ -2807,6 +2821,23 @@ migrate_one_create(struct enum_unpack_arg *arg, struct dc_obj_enum_unpack_io *io
 	}
 	D_DEBUG(DB_REBUILD, DF_RB ": migrate dkey " DF_KEY " iod nr %d\n", DP_RB_MPT(tls),
 		DP_KEY(dkey), iod_eph_total);
+	D_DEBUG(DB_REBUILD,
+		DF_RB ": enum payload " DF_UOID " dkey " DF_KEY " hash=" DF_X64
+		" enum_shard=%u object_shard=%u version=%u iod_nr=%d"
+		" dkey_punch=" DF_X64 " obj_punch=" DF_X64 "\n",
+		DP_RB_MPT(tls), DP_UOID(oid), DP_KEY(dkey), io->ui_dkey_hash,
+		iter_arg->shard, oid.id_shard, version, iod_eph_total,
+		dkey_punch_eph, obj_punch_eph);
+	for (i = 0; i <= io->ui_iods_top; i++) {
+		if (iods[i].iod_nr == 0)
+			continue;
+		D_DEBUG(DB_REBUILD,
+			DF_RB ": enum payload IOD " DF_UOID " dkey " DF_KEY
+			" akey " DF_KEY " type=%u nr=%u size=" DF_U64 " enum_shard=%u\n",
+			DP_RB_MPT(tls), DP_UOID(oid), DP_KEY(dkey),
+			DP_KEY(&iods[i].iod_name), iods[i].iod_type, iods[i].iod_nr,
+			(uint64_t)iods[i].iod_size, iter_arg->shard);
+	}
 	if (dkey_punch_eph != 0 || obj_punch_eph != 0) {
 		D_WARN(DF_RB ": punch-only enum payload " DF_UOID
 		       " dkey " DF_KEY " dkey_hash=" DF_X64
