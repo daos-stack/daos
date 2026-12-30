@@ -254,10 +254,10 @@ special_cases(struct xstream_state *xst)
 {
 	struct io      *io = &xst->io;
 
-	daos_unit_oid_t punch_oid = {0};
+	daos_unit_oid_t punch_oid  = {0};
 	daos_unit_oid_t some_oid   = {0};
 	uint64_t        punch_dkey = xst->paths->keys[xst->args_workload->keys_num];
-	daos_epoch_t    epoch     = 1;
+	daos_epoch_t    epoch      = 1;
 	int             rc;
 
 	/** An OID which exists only as a result of the punch operation. */
