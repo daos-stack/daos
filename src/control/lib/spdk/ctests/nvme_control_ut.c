@@ -293,7 +293,7 @@ test_daos_spdk_init_pci_freed(void **state)
 
 	(void)state;
 
-	test_ret = daos_spdk_init(0, NULL, 1, pcil);
+	test_ret = daos_spdk_init(0, NULL, 1, pcil, 0);
 	/* spdk_env_init() is expected to fail in a unit-test context (no hugepages) */
 	assert_non_null(test_ret);
 }

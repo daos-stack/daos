@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2018-2022 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -34,6 +34,9 @@ func NewEnvImpl() *EnvImpl {
 type EnvOptions struct {
 	PCIAllowList *hardware.PCIAddressSet // restrict SPDK device access
 	EnableVMD    bool                    // flag if VMD functionality should be enabled
+	// NumaNode is the engine's NUMA node, or the first one with free hugepages if it has none.
+	// 0 is node 0 or not set: both look at node 0 first.
+	NumaNode uint
 }
 
 func (eo *EnvOptions) sanitizeAllowList() error {

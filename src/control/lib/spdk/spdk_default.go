@@ -17,7 +17,7 @@ package spdk
 #cgo CFLAGS: -I .
 #cgo LDFLAGS: -L . -lnvme_control
 #cgo LDFLAGS: -lspdk_util -lspdk_log -lspdk_env_dpdk -lspdk_nvme -lspdk_vmd
-#cgo LDFLAGS: -lrte_mempool -lrte_mempool_ring -lrte_bus_pci
+#cgo LDFLAGS: -lrte_mempool -lrte_mempool_ring -lrte_bus_pci -lnuma
 
 #include "stdlib.h"
 #include "daos_srv/control.h"
@@ -103,7 +103,7 @@ func (ei *EnvImpl) InitSPDKEnv(log logging.Logger, opts *EnvOptions) error {
 	envCtx := C.dpdk_cli_build_opts(C.DAOS_DPDK_LOG_DEFAULT, C.DAOS_DPDK_LOG_DEFAULT)
 
 	retPtr := C.daos_spdk_init(0, envCtx, C.ulong(opts.PCIAllowList.Len()),
-		cAllowList)
+		cAllowList, C.int(opts.NumaNode))
 	defer clean(retPtr)
 
 	if err := checkRet(retPtr, "daos_spdk_init()"); err != nil {

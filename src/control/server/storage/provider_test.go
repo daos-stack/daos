@@ -1098,3 +1098,17 @@ func TestStorage_UnmountTmpfs(t *testing.T) {
 		})
 	}
 }
+
+func TestStorage_BdevFormatRequestFromConfig_NumaNode(t *testing.T) {
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+
+	cfg := &Config{Tiers: TierConfigs{NewTierConfig().WithStorageClass(ClassNvme.String())}}
+	cfg.SetNUMAAffinity(1)
+
+	req, err := BdevFormatRequestFromConfig(log, cfg.Tiers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	test.AssertEqual(t, uint(1), req.NumaNode, "engine's NUMA node not in format request")
+}
