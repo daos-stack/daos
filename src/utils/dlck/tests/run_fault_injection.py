@@ -210,21 +210,22 @@ class TemplateMatcher:
     # Check pool[2]...
     # Pool details
     # Check pool[2]: ok.
+    #
+    # Skip blocks containing errors or warnings
     _CHECK_BLOCK_RE = re.compile(
         r"(?P<first_line>^Check (?P<kind>pool|container|object|dkey)"
         r"(?P<index>\[\d+\]|)\.\.\.\n)"
-        r"((?!^Check ).*\n)*?"
+        r"((?!^Check |.*(error|warning):).*\n)*?"
         r"(?P<last_line>^Check (?P=kind)(?P=index): ok\.\n)", re.MULTILINE)
 
     @classmethod
-    def filter_checks(cls, text, excluded):
+    def filter_checks(cls, text, checks_to_abridge):
         """Abridge successful checks of excluded kinds to a single line.
 
         Leave other checks and blocks containing errors or warnings unchanged.
         """
         def filter_block(match):
-            if match.group("kind") in excluded and not re.search(
-                    r"(error|warning):", match.group(), re.MULTILINE):
+            if match.group("kind") in checks_to_abridge:
                 return match.group("last_line").replace(": ok.", "... ok.", 1)
             return match.group()
 
