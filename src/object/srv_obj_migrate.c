@@ -3085,9 +3085,22 @@ migrate_enum_unpack_cb(struct dc_obj_enum_unpack_io *io, void *data)
 		daos_iod_t	*iod = &io->ui_iods[i];
 		daos_epoch_t	**ephs = &io->ui_recx_ephs[i];
 
-		if (iod->iod_type == DAOS_IOD_SINGLE || io->ui_akey_punch_ephs[i] != 0) {
+		if (iod->iod_type == DAOS_IOD_SINGLE) {
 			create_migrate_one = true;
 			continue;
+		}
+		/*
+		 * The punch epoch which an akey comes with is its next punch, after the upper
+		 * bound of the enumeration. It is handed whatever the akey has of records. An
+		 * akey which only has the punch has nothing to convert; one which has
+		 * extents as well has them alive at the bound: they are extents of the
+		 * source, of a parity shard maybe, and are converted and filtered for this
+		 * shard as those of an akey without a punch are.
+		 */
+		if (io->ui_akey_punch_ephs[i] != 0) {
+			create_migrate_one = true;
+			if (iod->iod_nr == 0)
+				continue;
 		}
 
 		if (daos_is_dkey_uint64(io->ui_oid.id_pub) && io->ui_dkey.iov_len == 8)

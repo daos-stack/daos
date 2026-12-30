@@ -925,6 +925,43 @@ rebuild_ec_parity_multi_group(void **state)
 }
 
 #define SNAP_CNT	20
+
+/*
+ * With fault injection, the EC snapshot cases also punch a second akey of the dkey after the
+ * epoch of the rebuild: the scans of the rebuild are held, "p_key" is punched, and the scans
+ * are released when the punch is committed (only a punch which is committed is reported by
+ * the enumeration). The enumeration, at the epoch of the rebuild, then gives the akey with
+ * its extents, which are alive there, and with its next punch. The extents are those of the
+ * shard which was asked, of a parity shard maybe: they have to be converted to extents of
+ * the object and filtered for the shard which is rebuilt, as those of an akey without a punch
+ * are. They were handed on as they came, and the engine which migrated them left on an
+ * assertion (mrone_recx_daos_vos_internal(), an extent longer than a cell), as did the
+ * engines which took over (DAOS-20285).
+ */
+#if FAULT_INJECTION
+static const bool res_punch = true;
+#else
+static const bool res_punch = false;
+#endif
+
+static struct ioreq *res_req;
+static int           res_clear_rc;
+
+/* The rebuild is in progress with its scans held: it has its epoch, nothing is enumerated. */
+static int
+rebuild_ec_snapshot_punch_cb(void *data)
+{
+	test_arg_t *arg = data;
+
+	sleep(10);
+	print_message("punch p_key while the scans of the rebuild are held\n");
+	punch_akey("d_key", "p_key", DAOS_TX_NONE, res_req);
+	sleep(20);
+	res_clear_rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	print_message("the scans are released: " DF_RC "\n", DP_RC(res_clear_rc));
+	return 0;
+}
+
 static void
 rebuild_ec_snapshot(void **state, daos_oclass_id_t oclass, int shard)
 {
@@ -933,9 +970,12 @@ rebuild_ec_snapshot(void **state, daos_oclass_id_t oclass, int shard)
 	struct ioreq	req;
 	daos_epoch_t	snap_epoch[SNAP_CNT];
 	daos_size_t	data_size;
+	daos_size_t      p_size;
 	d_rank_t	rank;
 	char		*data;
 	char		*verify_data;
+	char            *p_data;
+	int              shard_nr;
 	int		rc;
 	int		i;
 
@@ -949,6 +989,10 @@ rebuild_ec_snapshot(void **state, daos_oclass_id_t oclass, int shard)
 	assert_true(data != NULL);
 	verify_data = (char *)malloc(data_size);
 	assert_true(verify_data != NULL);
+	/* Several stripes in one extent: on a shard, cells which follow each other. */
+	p_size = 3 * ec_data_nr_get(oid) * (uint64_t)CELL_SIZE + 1000;
+	p_data = (char *)malloc(p_size);
+	assert_true(p_data != NULL);
 
 	for (i = 0; i < SNAP_CNT; i++) {
 		daos_recx_t recx;
@@ -959,12 +1003,33 @@ rebuild_ec_snapshot(void **state, daos_oclass_id_t oclass, int shard)
 		memset(data, 'a' + i, data_size);
 		insert_recxs("d_key", "a_key", 1, DAOS_TX_NONE, &recx, 1,
 			     data, data_size, &req);
+		recx.rx_nr = p_size;
+		memset(p_data, 'A' + i, p_size);
+		insert_recxs("d_key", "p_key", 1, DAOS_TX_NONE, &recx, 1, p_data, p_size, &req);
 		daos_cont_create_snap(arg->coh, &snap_epoch[i], NULL, NULL);
 	}
 
 	rank = get_rank_by_oid_shard(arg, oid, shard);
+	if (res_punch) {
+		rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+					   DAOS_REBUILD_TGT_SCAN_HANG | DAOS_FAIL_ALWAYS, 0, NULL);
+		assert_rc_equal(rc, 0);
+		res_req         = &req;
+		res_clear_rc    = -DER_UNINIT;
+		arg->rebuild_cb = rebuild_ec_snapshot_punch_cb;
+	}
 	rebuild_single_pool_rank(arg, rank, false);
+	if (res_punch) {
+		arg->rebuild_cb = NULL;
+		res_req         = NULL;
+		assert_rc_equal(res_clear_rc, 0);
+	}
 
+	/*
+	 * p_key at each snapshot, below its punch: as it is, and twice without two other
+	 * shards, so that the shard which was rebuilt is among those which are read.
+	 */
+	shard_nr = ec_data_nr_get(oid) + ec_parity_nr_get(oid);
 	for (i = 0; i < SNAP_CNT; i++) {
 		daos_handle_t		th_open;
 		daos_epoch_range_t	epr;
@@ -973,6 +1038,14 @@ rebuild_ec_snapshot(void **state, daos_oclass_id_t oclass, int shard)
 		memset(verify_data, 'a' + i, data_size);
 		ec_verify_parity_data(&req, "d_key", "a_key", 0, data_size,
 				      verify_data, th_open, false);
+		memset(p_data, 'A' + i, p_size);
+		ec_verify_parity_data(&req, "d_key", "p_key", 0, p_size, p_data, th_open, false);
+		ec_verify_parity_data_fail2shards(&req, "d_key", "p_key", 0, p_size, p_data,
+						  th_open, (shard + 1) % shard_nr,
+						  (shard + 2) % shard_nr);
+		ec_verify_parity_data_fail2shards(&req, "d_key", "p_key", 0, p_size, p_data,
+						  th_open, (shard + 3) % shard_nr,
+						  (shard + 4) % shard_nr);
 		daos_tx_close(th_open, NULL);
 
 		epr.epr_hi = epr.epr_lo = snap_epoch[i];
@@ -980,9 +1053,17 @@ rebuild_ec_snapshot(void **state, daos_oclass_id_t oclass, int shard)
 		assert_success(rc);
 	}
 
+	/* Now: a_key is as it was written last; p_key is punched, if it was. */
+	memset(verify_data, 'a' + SNAP_CNT - 1, data_size);
+	ec_verify_parity_data(&req, "d_key", "a_key", 0, data_size, verify_data, DAOS_TX_NONE,
+			      false);
+	memset(p_data, res_punch ? 0 : 'A' + SNAP_CNT - 1, p_size);
+	ec_verify_parity_data(&req, "d_key", "p_key", 0, p_size, p_data, DAOS_TX_NONE, false);
+
 	reintegrate_single_pool_rank(arg, rank, false);
 	free(data);
 	free(verify_data);
+	free(p_data);
 	ioreq_fini(&req);
 }
 
@@ -2972,9 +3053,9 @@ static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD12: rebuild EC parity with multiple group", rebuild_ec_parity_multi_group,
      rebuild_ec_8nodes_rf1_setup, test_teardown},
     {"REBUILD13: rebuild EC snapshot with data shard", rebuild_ec_snapshot_data_shard,
-     rebuild_ec_8nodes_setup, test_teardown},
+     rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
     {"REBUILD14: rebuild EC snapshot with parity shard", rebuild_ec_snapshot_parity_shard,
-     rebuild_ec_8nodes_setup, test_teardown},
+     rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
     {"REBUILD15: rebuild parity over write", rebuild_ec_parity_overwrite, rebuild_ec_8nodes_setup,
      test_teardown},
     {"REBUILD16: EC rebuild then aggregation", rebuild_ec_then_aggregation, rebuild_ec_8nodes_setup,

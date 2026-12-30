@@ -464,6 +464,10 @@ void
 ec_verify_parity_data(struct ioreq *req, char *dkey, char *akey,
 		      daos_off_t offset, daos_size_t size,
 		      char *verify_data, daos_handle_t th, bool degraded);
+void
+    ec_verify_parity_data_fail2shards(struct ioreq *req, char *dkey, char *akey, daos_off_t offset,
+				      daos_size_t size, char *verify_data, daos_handle_t th,
+				      uint16_t shard1, uint16_t shard2);
 
 int run_daos_sub_tests(char *test_name, const struct CMUnitTest *tests,
 		       int tests_size, int *sub_tests, int sub_tests_size,
