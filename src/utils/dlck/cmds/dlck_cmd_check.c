@@ -214,7 +214,7 @@ key_check(struct vos_krec_df *krec, enum record_type ktype, struct bundle *bndl)
 			CK_PRINTF_ERR(ck, "KREC_BF_NO_AKEY is not supported\n");
 			return -DER_DF_INVAL;
 		} else {
-			/** TODO: The result of the existance check ought the get cross-referenced
+			/** TODO: The result of the existence check ought the get cross-referenced
 			 * against the ILOG.
 			 */
 			if (dbtree_exists(&krec->kr_btr)) {
@@ -406,7 +406,7 @@ obj_check(struct vos_obj_df *obj, size_t iov_len, struct bundle *bndl)
 		return rc;
 	}
 
-	/** TODO: The result of the existance check ought the get cross-referenced against the ILOG.
+	/** TODO: The result of the existence check ought the get cross-referenced against the ILOG.
 	 */
 	if (dbtree_exists(&obj->vo_tree)) {
 		CK_PRINTF(ck, CK_DKEY_TREE_STR "...\n");
