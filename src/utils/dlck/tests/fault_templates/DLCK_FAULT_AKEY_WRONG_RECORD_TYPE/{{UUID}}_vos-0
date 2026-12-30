@@ -1,7 +1,7 @@
 VOS file allocation: ok.
-Check pool: skipped.
-Check container: skipped.
-Check oid: skipped.
+Check pool... ok.
+Check container[0]... ok.
+Check object[0]... ok.
 Check dkey[0]...
 - Akey tree...
 -- Tree class... ok.
@@ -46,7 +46,7 @@ Check dkey[2]...
 --- error: AKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 - error: Akey tree: DER_DF_INVAL(-2022): 'Unsupported durable format'
 error: Check dkey[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check oid: skipped.
+Check object[1]... ok.
 Check dkey[0]...
 - Akey tree...
 -- Tree class... ok.

@@ -1,6 +1,6 @@
 VOS file allocation: ok.
-Check pool: skipped.
-Check container:
+Check pool... ok.
+Check container[0]...
 	uuid: {{UUID}}
 - uuid... ok.
 - Padding (cd_pad)... ok.
@@ -31,12 +31,12 @@ Check container:
 ---- [7] Append to active DTX tree... ok.
 -- DTX blob (off=0x514650)... ok.
 - Active DTX blob list: ok.
-Check container: ok.
-Check oid: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
-Check oid: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
-Check dkey: skipped.
+Check container[0]: ok.
+Check object[0]... ok.
+Check dkey[0]... ok.
+Check dkey[1]... ok.
+Check dkey[2]... ok.
+Check object[1]... ok.
+Check dkey[0]... ok.
+Check dkey[1]... ok.
+Check dkey[2]... ok.

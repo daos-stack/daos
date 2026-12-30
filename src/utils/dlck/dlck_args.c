@@ -60,33 +60,10 @@ parser(int key, char *arg, struct argp_state *state)
 
 static struct argp argp = {empty_options, parser, NULL /** usage */, doc, children};
 
-/**
- * Configure what the check command checks. Everything is enabled by default.
- * Set the relevant environment variable to `0` to disable a scope.
- */
-static void
-dlck_env(struct dlck_control *ctrl)
-{
-#if FAULT_INJECTION
-	/** everything is enabled by default */
-	ctrl->scope.pools      = true;
-	ctrl->scope.containers = true;
-	ctrl->scope.objects    = true;
-	ctrl->scope.dkeys      = true;
-
-	d_getenv_bool("DLCK_CHECK_POOLS", &ctrl->scope.pools);
-	d_getenv_bool("DLCK_CHECK_CONTAINERS", &ctrl->scope.containers);
-	d_getenv_bool("DLCK_CHECK_OBJECTS", &ctrl->scope.objects);
-	d_getenv_bool("DLCK_CHECK_DKEYS", &ctrl->scope.dkeys);
-#endif /** FAULT_INJECTION */
-}
-
 void
 dlck_args_parse(int argc, char *argv[], struct dlck_control *ctrl)
 {
 	error_t ret;
-
-	dlck_env(ctrl);
 
 	ret = argp_parse(&argp, argc, argv, ARGP_IN_ORDER, 0, ctrl);
 	if (ret != 0) {

@@ -1,7 +1,7 @@
 VOS file allocation: ok.
-Check pool: skipped.
-Check container: skipped.
-Check oid: skipped.
+Check pool... ok.
+Check container[0]... ok.
+Check object[0]... ok.
 Check dkey[0]...
 - Record (off=0xb017c0)... ok.
 - ILOG... ok.
@@ -17,7 +17,7 @@ Check dkey[2]...
 - ILOG... ok.
 - Record type... error: Record is not a DKEY as expected.
 error: Check dkey[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check oid: skipped.
+Check object[1]... ok.
 Check dkey[0]...
 - Record (off=0xb01a60)... ok.
 - ILOG... ok.

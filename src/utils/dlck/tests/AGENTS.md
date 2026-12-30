@@ -11,6 +11,7 @@
 ## Unit Tests
 
 - Use the CMocka framework.
+- Name unused CMocka callback parameters `unused` instead of casting them to `void`.
 - In each CMocka test binary's `main(int argc, char **argv)`, call `dlck_ut_filter(argc, argv)`
   from `dlck_ut.h` only when `argc > 1`. It applies a wildcard filter from the single test-name
   argument and exits on invalid usage or when filtering is unsupported. With no argument, run the
@@ -80,8 +81,9 @@
 - Define helpers that register CMocka `expect_*()` expectations as macros, not functions. CMocka
   records the expectation's source location, so a function helper makes unconsumed-expectation
   diagnostics point to the helper instead of the test call site.
-- Define an expectation macro only when it queues multiple coupled values or conditionally queues
-  values. Place expectation macros next to the mocks they feed.
+- Group repeated sets of coupled mock parameter expectations and return values in expectation
+  macros. Define an expectation macro only when it queues multiple coupled values or conditionally
+  queues values. Place expectation macros next to the mocks they feed.
 - Write single expectations and return values inline.
 
 ## Strict Mocks

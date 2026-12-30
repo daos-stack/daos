@@ -1,5 +1,5 @@
 VOS file allocation: ok.
-Check pool:
+Check pool...
 	path: {{STORAGE}}/{{UUID}}/vos-0
 	uuid: {{UUID}}
 - NVMe devices (if applicable)... ok.
@@ -20,7 +20,7 @@ Check pool:
 -- Empty tree
 - Garbage collector's tree: ok.
 Check pool: ok.
-Check container:
+Check container[0]...
 	uuid: {{UUID}}
 - uuid... ok.
 - Padding (cd_pad)... ok.
@@ -51,7 +51,7 @@ Check container:
 ---- [7] Append to active DTX tree... ok.
 -- DTX blob (off=0x514650)... ok.
 - Active DTX blob list: ok.
-Check container: ok.
+Check container[0]: ok.
 Check object[0]...
 - Record (off=0xac05c0)... ok.
 - Oid: 1185667690.2136093645.0.0
