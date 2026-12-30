@@ -20,7 +20,7 @@ Check pool...
 -- Empty tree
 - Garbage collector's tree: ok.
 Check pool: ok.
-Check container... ok.
+Check container[0]... ok.
 Check object[0]... ok.
 Check dkey[0]... ok.
 Check dkey[1]... ok.

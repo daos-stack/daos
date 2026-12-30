@@ -1,6 +1,6 @@
 VOS file allocation: ok.
 Check pool... ok.
-Check container...
+Check container[0]...
 	uuid: {{UUID}}
 - uuid... ok.
 - Padding (cd_pad)... ok.
@@ -9,4 +9,4 @@ Check container...
 - Object index tree...
 -- Tree class... error: Unregistered class id 13
 - error: Object index tree: DER_NONEXIST(-1005): 'The specified entity does not exist'
-error: Check container: DER_NONEXIST(-1005): 'The specified entity does not exist'
+error: Check container[0]: DER_NONEXIST(-1005): 'The specified entity does not exist'

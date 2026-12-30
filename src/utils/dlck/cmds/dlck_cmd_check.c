@@ -46,6 +46,7 @@ struct bundle {
 	struct checker     *ck;
 	daos_handle_t       poh;
 	/** indices for tracking the current position in the iteration */
+	uint64_t            cont_idx;
 	uint64_t            obj_idx;
 	uint64_t            dkey_idx;
 };
@@ -329,6 +330,8 @@ objs_process(daos_handle_t coh, struct bundle *bndl)
 	dlck_status_set_rc(&bndl->xa->status, rc);
 }
 
+#define DLCK_CONT_FMT "Check container" CK_IDX_FMT
+
 /**
  * Target thread (worker). Check a single container.
  *
@@ -362,7 +365,10 @@ cont_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 	co_uuid = args->ca_cont_df->cd_id;
 
 	checker_fi_entry(exp_fail_locs, &fi_reenable);
-	rc = vos_cont_open_ex(bndl->poh, co_uuid, ck, &coh);
+	CK_PRINTF(ck, DLCK_CONT_FMT "...\n\tuuid: " DF_UUIDF "\n", bndl->cont_idx,
+		  DP_UUID(co_uuid));
+	CK_INDENT(ck, rc = vos_cont_open_ex(bndl->poh, co_uuid, ck, &coh));
+	CK_PRINTFL_RC(ck, rc, DLCK_CONT_FMT, bndl->cont_idx);
 	CONT_REPORT_RESULT(main_ck, xa->xs->tgt_id, co_uuid, rc, ck->ck_status.warnings_num);
 	checker_fi_exit(fi_reenable);
 	/** vos_cont_open_ex() is fully instrumented, so rc is already accounted for in the
@@ -372,6 +378,7 @@ cont_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 		objs_process(coh, bndl);
 		(void)vos_cont_close(coh);
 	}
+	++bndl->cont_idx;
 }
 
 /**
@@ -450,7 +457,11 @@ pool_process(struct xstream_arg *xa, struct dlck_file *file, struct checker *ck)
 	}
 
 	checker_fi_entry(exp_fail_locs, &fi_reenable);
-	rc = vos_pool_open_metrics(path, file->po_uuid, DLCK_POOL_OPEN_FLAGS, NULL, ck, &poh);
+	CK_PRINTF(ck, "Check pool...\n\tpath: %s\n\tuuid: " DF_UUIDF "\n", path,
+		  DP_UUID(file->po_uuid));
+	CK_INDENT(ck, rc = vos_pool_open_metrics(path, file->po_uuid, DLCK_POOL_OPEN_FLAGS, NULL,
+						 ck, &poh));
+	CK_PRINTFL_RC(ck, rc, "Check pool");
 	checker_fi_exit(fi_reenable);
 	POOL_REPORT_RESULT(main_ck, xa->xs->tgt_id, file->po_uuid, rc, ck->ck_status.warnings_num);
 	/** vos_pool_open_metrics() is fully instrumented, so rc is already accounted for in the

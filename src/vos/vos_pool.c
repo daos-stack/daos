@@ -1800,10 +1800,6 @@ vos_pool_open_metrics(const char *path, uuid_t uuid, unsigned int flags, void *m
 		return -DER_NOTSUPPORTED;
 	}
 
-	/** header with parameters */
-	CK_PRINTF(ck, "Check pool...\n\tpath: %s\n\tuuid: " DF_UUIDF "\n", path, DP_UUID(uuid));
-	checker_print_indent_inc(ck);
-
 	D_DEBUG(DB_MGMT, "Pool Path: %s, UUID: "DF_UUID"\n", path,
 		DP_UUID(uuid));
 
@@ -1901,8 +1897,6 @@ vos_pool_open_metrics(const char *path, uuid_t uuid, unsigned int flags, void *m
 
 out:
 	rc = pool_open_post(&ph, pool_df, flags, metrics, pool, ck, rc);
-	checker_print_indent_dec(ck);
-	CK_PRINTFL_RC(ck, rc, "Check pool");
 	if (rc == 0) {
 		*poh = vos_pool2hdl(pool);
 	}

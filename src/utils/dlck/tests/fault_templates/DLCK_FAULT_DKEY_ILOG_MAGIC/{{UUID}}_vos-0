@@ -1,6 +1,6 @@
 VOS file allocation: ok.
 Check pool... ok.
-Check container... ok.
+Check container[0]... ok.
 Check object[0]... ok.
 Check dkey[0]...
 - Record (off=0xb017c0)... ok.
