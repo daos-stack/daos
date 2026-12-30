@@ -2313,7 +2313,8 @@ migrate_one_ult(void *arg)
 	struct migrate_pool_tls	*tls;
 	daos_size_t              data_size;
 	uint64_t                 data_units;
-	int			rc = 0;
+	int				i;
+	int				rc = 0;
 
 	while (daos_fail_check(DAOS_REBUILD_TGT_REBUILD_HANG))
 		dss_sleep(0);
@@ -2348,6 +2349,18 @@ migrate_one_ult(void *arg)
 	       (uint64_t)data_size, mrone->mo_dkey_punch_eph, mrone->mo_obj_punch_eph,
 	       mrone->mo_iod_num, mrone->mo_oid.id_shard, mrone->mo_epoch,
 	       mrone->mo_min_epoch, mrone->mo_version);
+	for (i = 0; i < mrone->mo_iod_num; i++) {
+		D_WARN(DF_RB ": reintegration migration IOD " DF_UOID " dkey " DF_KEY
+		       " akey=" DF_KEY " type=%u nr=%u size=" DF_U64
+		       " iod_update_eph=" DF_X64 " akey_punch=" DF_X64
+		       " target_shard=%u\n",
+		       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+		       DP_KEY(&mrone->mo_iods[i].iod_name), mrone->mo_iods[i].iod_type,
+		       mrone->mo_iods[i].iod_nr, (uint64_t)mrone->mo_iods[i].iod_size,
+		       (mrone->mo_iods_update_ephs[i] == NULL || mrone->mo_iods[i].iod_nr == 0) ?
+		       0 : mrone->mo_iods_update_ephs[i][0],
+		       mrone->mo_akey_punch_ephs[i], mrone->mo_oid.id_shard);
+	}
 	rc = migrate_dkey(tls, mrone, data_size);
 	D_WARN(DF_RB ": reintegration migration item result " DF_UOID " dkey " DF_KEY
 	       " rc=" DF_RC " target_shard=%u epoch=" DF_X64 " min_epoch=" DF_X64

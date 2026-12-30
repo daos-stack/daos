@@ -955,6 +955,17 @@ dc_obj_verify_rep_rdg(struct dc_object *obj, struct dc_obj_verify_args *dova,
 					DP_OID(oid), DP_RC(rc));
 				goto out;
 			}
+			D_WARN(DF_OID" rep verify cursor rdg=%u shard=%u dkey="DF_KEY
+			       " akey="DF_KEY" type=%u gen=%u iod_type=%u iod_size="DF_U64
+			       " rec_start="DF_U64" rec_nr="DF_U64" eof=%u\n",
+			       DP_OID(oid), rdg_idx, start + i,
+			       DP_KEY(&dova[i].cursor.dkey), DP_KEY(&dova[i].cursor.iod.iod_name),
+			       dova[i].cursor.type, dova[i].cursor.gen,
+			       dova[i].cursor.iod.iod_type,
+			       (uint64_t)dova[i].cursor.iod.iod_size,
+			       dova[i].cursor.iod.iod_recxs == NULL ? 0 : dova[i].cursor.iod.iod_recxs->rx_idx,
+			       dova[i].cursor.iod.iod_recxs == NULL ? 0 : dova[i].cursor.iod.iod_recxs->rx_nr,
+			       dova[i].eof);
 		}
 
 		for (i = 1; i < reps; i++) {
