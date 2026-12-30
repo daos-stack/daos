@@ -661,19 +661,23 @@ static crt_init_options_t daos_crt_init_opt;
 crt_init_options_t *
 daos_crt_init_opt_get(bool server, int ctx_nr)
 {
-	uint32_t	limit = 0;
+	uint32_t limit = DAOS_RPC_SIZE;
 
 	/** enable statistics on the server side */
 	daos_crt_init_opt.cio_use_sensors = server;
 
 	/** configure cart for maximum bulk threshold */
-	d_getenv_uint32_t("DAOS_RPC_SIZE_LIMIT", &limit);
+	if (d_getenv_uint32_t("DAOS_RPC_SIZE_LIMIT", &limit) == 0 && limit < DAOS_RPC_SIZE) {
+		D_WARN("DAOS_RPC_SIZE_LIMIT %u is smaller than minimum %u, using %u", limit,
+		       DAOS_RPC_SIZE, DAOS_RPC_SIZE);
+		limit = DAOS_RPC_SIZE;
+	}
 
-	daos_crt_init_opt.cio_use_expected_size = 1;
-	daos_crt_init_opt.cio_max_expected_size = limit ? limit : DAOS_RPC_SIZE;
+	daos_crt_init_opt.cio_use_expected_size   = 1;
+	daos_crt_init_opt.cio_max_expected_size   = limit;
 	daos_crt_init_opt.cio_use_unexpected_size = 1;
-	daos_crt_init_opt.cio_max_unexpected_size = limit ? limit : DAOS_RPC_SIZE;
-	daos_crt_init_opt.cio_ctx_max_num = ctx_nr;
+	daos_crt_init_opt.cio_max_unexpected_size = limit;
+	daos_crt_init_opt.cio_ctx_max_num         = ctx_nr;
 
 	return &daos_crt_init_opt;
 }
