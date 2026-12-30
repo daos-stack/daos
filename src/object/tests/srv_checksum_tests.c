@@ -1,5 +1,6 @@
 /*
  * (C) Copyright 2019-2022 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -1471,6 +1472,59 @@ update_fetch_sv(void **state)
 #define assert_csum_err(fn) assert_rc_equal(-DER_CSUM, (fn))
 
 static void
+verify_fetch_data(void **state)
+{
+	struct daos_csummer *csummer;
+	struct dcs_ci_list   list = {0};
+	struct dcs_csum_info ci;
+	char                 data[] = "abcdefgh";
+	uint8_t              sums[8];
+	d_iov_t              val;
+	daos_recx_t          recxs[] = {{0, 2}, {5, 2}};
+	daos_iod_t           iod     = {
+			  .iod_type = DAOS_IOD_ARRAY, .iod_size = 1, .iod_nr = 2, .iod_recxs = recxs};
+	struct bio_iov iovs[] = {
+	    {.bi_data_len = 2},
+	    {.bi_buf = data, .bi_data_len = 4, .bi_prefix_len = 1, .bi_suffix_len = 1}};
+	struct bio_sglist sgl = {.bs_iovs = iovs, .bs_nr = 2, .bs_nr_out = 2};
+	uint32_t          idx = 0;
+
+	assert_success(daos_csummer_init_with_type(&csummer, HASH_TYPE_CRC32, 4, false));
+	assert_success(dcs_csum_info_list_init(&list, 2));
+	bio_addr_set_hole(&iovs[0].bi_addr, 1);
+	assert_csum_err(ds_csum_verify_fetch(csummer, &iod, &sgl, &list, &idx));
+
+	/* VOS retains the second checksum even when only the first chunk is read. */
+	d_iov_set(&val, data, 4);
+	assert_success(daos_csummer_calc_for_iov(csummer, &val, sums, 4));
+	d_iov_set(&val, data + 4, 4);
+	assert_success(daos_csummer_calc_for_iov(csummer, &val, sums + 4, 4));
+	ci_set(&ci, sums, sizeof(sums), 4, 2, 4, HASH_TYPE_CRC32);
+	assert_success(dcs_csum_info_save(&list, &ci));
+	assert_success(ds_csum_verify_fetch(csummer, &iod, &sgl, &list, &idx));
+	assert_int_equal(idx, 1);
+	idx = 0;
+	data[0]++;
+	assert_csum_err(ds_csum_verify_fetch(csummer, &iod, &sgl, &list, &idx));
+	data[0]--;
+
+	iod     = (daos_iod_t){.iod_type = DAOS_IOD_SINGLE, .iod_size = 8, .iod_nr = 1};
+	iovs[0] = (struct bio_iov){.bi_buf = data, .bi_data_len = 4};
+	iovs[1] = (struct bio_iov){.bi_buf = data + 4, .bi_data_len = 4};
+	d_iov_set(&val, data, 8);
+	assert_success(daos_csummer_calc_for_iov(csummer, &val, sums, 4));
+	ci_set(&ci, sums, 4, 4, 1, CSUM_NO_CHUNK, HASH_TYPE_CRC32);
+	assert_success(dcs_csum_info_save(&list, &ci));
+	idx = 1;
+	assert_success(ds_csum_verify_fetch(csummer, &iod, &sgl, &list, &idx));
+	idx = 1;
+	data[7]++;
+	assert_csum_err(ds_csum_verify_fetch(csummer, &iod, &sgl, &list, &idx));
+	dcs_csum_info_list_fini(&list);
+	daos_csummer_destroy(&csummer);
+}
+
+static void
 key_verify(void **state)
 {
 	struct daos_csummer  *csummer;
@@ -1523,6 +1577,7 @@ sct_teardown(void **state)
 #define	TA(desc, test_fn) \
 	{ desc, test_fn, sct_setup, sct_teardown }
 
+/* clang-format off */
 static const struct CMUnitTest srv_csum_tests[] = {
 	TA("SRV_CSUM_ARRAY01: Whole extent requested",
 	   request_that_matches_single_extent),
@@ -1570,7 +1625,9 @@ static const struct CMUnitTest srv_csum_tests[] = {
 	TA("SRV_CSUM_SV01: Various scenarios for update/fetch with fault injection",
 	   update_fetch_sv),
 	TA("SRV_CSUM_01: Server side key verification", key_verify),
+	TA("SRV_CSUM_02: Server side fetch verification", verify_fetch_data),
 };
+/* clang-format on */
 
 int
 main(int argc, char **argv)

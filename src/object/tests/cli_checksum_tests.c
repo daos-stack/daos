@@ -1,6 +1,6 @@
 /*
  * (C) Copyright 2019-2022 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -18,6 +18,108 @@ struct cli_checksum_test_state {
 	struct daos_csummer *csummer;
 	struct test_data     td;
 };
+
+static void
+ec_fetch_mixed_errors(void **state)
+{
+	int errors[] = {-DER_NVME_IO, -DER_CSUM};
+	int first;
+	int shard;
+	int verify;
+
+	/* TSE completion order and shard list traversal order are independent. */
+	for (first = 0; first < 2; first++) {
+		for (shard = 0; shard < 2; shard++) {
+			for (verify = 0; verify < 2; verify++) {
+				tse_task_t           task = {.dt_result = errors[first]};
+				struct obj_auxi_args auxi = {
+				    .obj_task  = &task,
+				    .opc       = DAOS_OBJ_RPC_FETCH,
+				    .is_ec_obj = 1,
+				    .io_retry  = 1,
+				    .flags     = verify ? ORF_SERVER_VERIFY_CSUM : 0,
+				};
+
+				obj_record_retry_error(&auxi, errors[shard]);
+				obj_record_retry_error(&auxi, errors[1 - shard]);
+				assert_int_equal(obj_abort_verified_fetch(&auxi), verify);
+				assert_int_equal(auxi.io_retry, !verify);
+				assert_int_equal(task.dt_result,
+						 verify ? -DER_CSUM : errors[first]);
+				assert_int_equal(auxi.result, verify ? -DER_CSUM : errors[shard]);
+			}
+		}
+	}
+}
+
+static int
+fetch_parent_run(tse_task_t *task)
+{
+	struct obj_auxi_args *auxi = tse_task_get_priv(task);
+
+	if (auxi->ec_wait_recov)
+		tse_task_complete(task, 0);
+
+	return 0;
+}
+
+static int
+fetch_parent_done(tse_task_t *task, void *data)
+{
+	obj_abort_verified_fetch(tse_task_get_priv(task));
+	return 0;
+}
+
+static void
+check_fetch_children(int other, bool csum_first, bool verify)
+{
+	tse_sched_t          sched;
+	tse_task_t          *children[2];
+	struct obj_auxi_args auxi = {
+	    .opc              = DAOS_OBJ_RPC_FETCH,
+	    .flags            = verify ? ORF_SERVER_VERIFY_CSUM : 0,
+	    .cond_fetch_split = other == -DER_NONEXIST,
+	    .io_retry         = 1,
+	};
+	int i;
+
+	assert_int_equal(tse_sched_init(&sched, NULL, NULL), 0);
+	assert_int_equal(tse_task_create(fetch_parent_run, &sched, &auxi, &auxi.obj_task), 0);
+	tse_task_addref(auxi.obj_task);
+	assert_int_equal(tse_task_schedule(auxi.obj_task, true), 0);
+	for (i = 0; i < 2; i++) {
+		assert_int_equal(tse_task_create(NULL, &sched, NULL, &children[i]), 0);
+		assert_int_equal(obj_fetch_task_depend(&auxi, children[i]), 0);
+	}
+	if (!auxi.cond_fetch_split) {
+		assert_int_equal(dc_task_resched(auxi.obj_task), 0);
+		auxi.ec_wait_recov = 1;
+	}
+	assert_int_equal(tse_task_register_comp_cb(auxi.obj_task, fetch_parent_done, NULL, 0), 0);
+	for (i = 0; i < 2; i++)
+		assert_int_equal(tse_task_schedule(children[i], false), 0);
+	tse_task_complete(children[0], csum_first ? -DER_CSUM : other);
+	tse_task_complete(children[1], csum_first ? other : -DER_CSUM);
+	tse_sched_progress(&sched);
+	assert_int_equal(auxi.obj_task->dt_result, verify || csum_first ? -DER_CSUM : other);
+	assert_int_equal(auxi.io_retry, !verify);
+	assert_int_equal(auxi.result, verify ? -DER_CSUM : 0);
+	tse_task_decref(auxi.obj_task);
+	tse_sched_complete(&sched, 0, false);
+}
+
+static void
+fetch_child_mixed_errors(void **state)
+{
+	int first, verify;
+
+	for (first = 0; first < 2; first++) {
+		for (verify = 0; verify < 2; verify++) {
+			check_fetch_children(-DER_NONEXIST, first, verify);
+			check_fetch_children(-DER_FETCH_AGAIN, first, verify);
+		}
+	}
+}
 
 static void
 timing_obj_csum_update(void **state)
@@ -138,9 +240,11 @@ cct_teardown(void **state)
 	{ #fn, fn, cct_setup, cct_teardown }
 
 static const struct CMUnitTest srv_csum_tests[] = {
-	TA(timing_obj_csum_update),
-	TA(timing_obj_csum_fetch),
-	TA(timiing_obj_csums_verify),
+    cmocka_unit_test(ec_fetch_mixed_errors),
+    cmocka_unit_test(fetch_child_mixed_errors),
+    TA(timing_obj_csum_update),
+    TA(timing_obj_csum_fetch),
+    TA(timiing_obj_csums_verify),
 };
 
 int

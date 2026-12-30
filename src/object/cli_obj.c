@@ -2353,6 +2353,8 @@ obj_ec_recov_cb(tse_task_t *task, struct dc_object *obj,
 			extra_flags |= DIOF_EC_RECOV_SNAP;
 		if (obj_auxi->flags & ORF_FOR_MIGRATION)
 			extra_flags |= DIOF_FOR_MIGRATION;
+		if (obj_auxi->flags & ORF_SERVER_VERIFY_CSUM)
+			extra_flags |= DIOF_SERVER_VERIFY_CSUM;
 		rc = dc_obj_fetch_task_create(args->oh, th, 0, args->dkey, 1,
 					      extra_flags,
 					      &recov_task->ert_iod,
@@ -2375,10 +2377,10 @@ obj_ec_recov_cb(tse_task_t *task, struct dc_object *obj,
 			goto out;
 		}
 
-		rc = dc_task_depend(task, 1, &sub_task);
+		rc = obj_fetch_task_depend(obj_auxi, sub_task);
 		if (rc) {
-			D_ERROR("task %p "DF_OID" dc_task_depend failed "DF_RC"\n",
-				task, DP_OID(obj->cob_md.omd_id), DP_RC(rc));
+			D_ERROR("task %p " DF_OID " obj_fetch_task_depend failed " DF_RC "\n", task,
+				DP_OID(obj->cob_md.omd_id), DP_RC(rc));
 			goto out;
 		}
 	}
@@ -4214,8 +4216,7 @@ obj_shard_comp_cb(tse_task_t *task, struct shard_auxi_args *shard_auxi,
 		int rc;
 
 		D_DEBUG(DB_IO, "shard %d ret %d.\n", shard_auxi->shard, ret);
-		if (obj_auxi->result == 0)
-			obj_auxi->result = ret;
+		obj_record_retry_error(obj_auxi, ret);
 		/* If the failure needs to be retried from different redundancy shards,
 		 * then let's remember the failure targets to make sure these targets
 		 * will be skipped during retry, see obj_ec_valid_shard_get() and
@@ -5732,6 +5733,9 @@ obj_comp_cb(tse_task_t *task, void *data)
 		pm_stale = true;
 	}
 
+	if (obj_abort_verified_fetch(obj_auxi))
+		goto args_fini;
+
 	if (obj_retry_error(task->dt_result)) {
 		/* If the RPC sponsor specify shard/group, then means it wants
 		 * to fetch data from the specified target. If such shard isn't
@@ -5752,8 +5756,8 @@ obj_comp_cb(tse_task_t *task, void *data)
 
 		if (task->dt_result == -DER_CSUM || task->dt_result == -DER_TX_UNCERTAIN ||
 		    task->dt_result == -DER_NVME_IO) {
-			if (!obj_auxi->spec_shard && !obj_auxi->spec_group &&
-			    !obj_auxi->no_retry && !obj_auxi->ec_wait_recov) {
+			if (!obj_auxi->spec_shard && !obj_auxi->spec_group && !obj_auxi->no_retry &&
+			    !obj_auxi->ec_wait_recov) {
 				/* Retry fetch on alternative shard */
 				if (obj_auxi->opc == DAOS_OBJ_RPC_FETCH) {
 					if (task->dt_result == -DER_CSUM)
@@ -6557,6 +6561,7 @@ obj_cond_fetch_prep(tse_task_t *task, struct obj_auxi_args *obj_auxi)
 	d_sg_list_t		*sgl;
 	bool			 per_akey = args->flags & DAOS_COND_PER_AKEY;
 	uint64_t		 fetch_flags;
+	uint32_t                 extra_flags = 0;
 	uint32_t		 i;
 	int			 rc = 0;
 
@@ -6571,11 +6576,15 @@ obj_cond_fetch_prep(tse_task_t *task, struct obj_auxi_args *obj_auxi)
 	 */
 	D_ASSERT(d_list_empty(task_list));
 	D_ASSERT(obj_auxi->cond_fetch_split == 0);
+
+	if (obj_auxi->flags & ORF_SERVER_VERIFY_CSUM)
+		extra_flags |= DIOF_SERVER_VERIFY_CSUM;
+
 	for (i = 0; i < args->nr; i++) {
 		fetch_flags = per_akey ? args->iods[i].iod_flags : args->flags;
 		sgl = args->sgls != NULL ? &args->sgls[i] : NULL;
 		rc = dc_obj_fetch_task_create(args->oh, obj_auxi->th, fetch_flags, args->dkey, 1,
-					      0, &args->iods[i], sgl, NULL, NULL, NULL,
+					      extra_flags, &args->iods[i], sgl, NULL, NULL, NULL,
 					      NULL, tse_task2sched(task), &sub_task);
 		if (rc) {
 			D_ERROR("task %p "DF_OID" dc_obj_fetch_task_create failed, "DF_RC"\n",
@@ -6586,10 +6595,10 @@ obj_cond_fetch_prep(tse_task_t *task, struct obj_auxi_args *obj_auxi)
 		tse_task_addref(sub_task);
 		tse_task_list_add(sub_task, task_list);
 
-		rc = dc_task_depend(task, 1, &sub_task);
+		rc = obj_fetch_task_depend(obj_auxi, sub_task);
 		if (rc) {
-			D_ERROR("task %p "DF_OID" dc_task_depend failed "DF_RC"\n",
-				task, DP_OID(obj_auxi->obj->cob_md.omd_id), DP_RC(rc));
+			D_ERROR("task %p " DF_OID " obj_fetch_task_depend failed " DF_RC "\n", task,
+				DP_OID(obj_auxi->obj->cob_md.omd_id), DP_RC(rc));
 			goto out;
 		}
 
@@ -6643,6 +6652,9 @@ dc_obj_fetch_task(tse_task_t *task)
 		D_ERROR(DF_OID" obj_sgls_dup failed %d.\n", DP_OID(obj->cob_md.omd_id), rc);
 		D_GOTO(out_task, rc);
 	}
+
+	if ((args->extra_flags & DIOF_SERVER_VERIFY_CSUM) && args->csum_iov == NULL)
+		obj_auxi->flags |= ORF_SERVER_VERIFY_CSUM;
 
 	if (obj_req_with_cond_flags(args->flags)) {
 		rc = obj_cond_fetch_prep(task, obj_auxi);

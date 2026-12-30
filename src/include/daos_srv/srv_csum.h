@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2019-2022 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -12,6 +13,11 @@
 #include <daos_srv/pool.h>
 #include <daos/checksum.h>
 #include <gurt/telemetry_producer.h>
+
+/** Verify one fetched IOD, advancing the checksum index past its non-hole extents. */
+int
+ds_csum_verify_fetch(struct daos_csummer *csummer, daos_iod_t *iod, struct bio_sglist *bsgl,
+		     struct dcs_ci_list *csums, uint32_t *idx);
 
 /**
  * Process the bsgl and create new checksums or use the stored
