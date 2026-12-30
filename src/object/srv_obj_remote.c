@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2019-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -393,7 +393,9 @@ ds_obj_cpd_dispatch(struct dtx_leader_handle *dlh, void *arg, int idx,
 		dcsr_dcs->dcs_type_base = DCST_REQ_SRV;
 		dcsr_dcs->dcs_buf = ds_obj_cpd_get_reqs(dca->dca_rpc, dca->dca_idx);
 	} else {
-		dcsr_dcs->dcs_buf = ds_obj_cpd_get_reqs_bulk(dca->dca_rpc, dca->dca_idx);
+		dcsr_dcs->dcs_buf = dca->dca_reqs_bulk != NULL
+					? dca->dca_reqs_bulk
+					: ds_obj_cpd_get_reqs_bulk(dca->dca_rpc, dca->dca_idx);
 	}
 	dcsr_dcs->dcs_nr = ds_obj_cpd_get_reqs_cnt(dca->dca_rpc, dca->dca_idx);
 	oci->oci_sub_reqs.ca_arrays = dcsr_dcs;

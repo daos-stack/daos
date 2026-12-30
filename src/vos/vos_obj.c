@@ -184,8 +184,8 @@ tail:
 
 static int
 vos_propagate_check(struct vos_object *obj, umem_off_t *known_key, daos_handle_t toh,
-		    struct vos_ts_set *ts_set, const daos_epoch_range_t *epr,
-		    vos_iter_type_t type)
+		    struct vos_ts_set *ts_set, const daos_epoch_range_t *epr, vos_iter_type_t type,
+		    uint64_t flags)
 {
 	const char	*tree_name = NULL;
 	uint64_t	 punch_flag = VOS_OF_PUNCH_PROPAGATE;
@@ -198,6 +198,10 @@ vos_propagate_check(struct vos_object *obj, umem_off_t *known_key, daos_handle_t
 			DP_RC(-DER_TX_RESTART));
 		return -DER_TX_RESTART;
 	}
+
+	/** The subtree is not looked at: the parent is not punched for what it has here */
+	if (flags & VOS_OF_PUNCH_NO_INFER)
+		return 0;
 
 	switch (type) {
 	case VOS_ITER_DKEY:
@@ -324,7 +328,7 @@ key_punch(struct vos_object *obj, daos_epoch_t epoch, daos_epoch_t bound,
 	if (rc == 0 && (flags & VOS_OF_REPLAY_PC) == 0) {
 		/** Check if we need to propagate the punch */
 		rc = vos_propagate_check(obj, &krec->kr_known_akey, toh, ts_set, &epr,
-					 VOS_ITER_AKEY);
+					 VOS_ITER_AKEY, flags);
 	}
 
 	if (rc != 1) {
@@ -348,7 +352,7 @@ punch_dkey:
 	if (rc == 0 && (flags & VOS_OF_REPLAY_PC) == 0) {
 		/** Check if we need to propagate to object */
 		rc = vos_propagate_check(obj, &obj->obj_df->vo_known_dkey, obj->obj_toh, ts_set,
-					 &epr, VOS_ITER_DKEY);
+					 &epr, VOS_ITER_DKEY, flags);
 	}
  out:
 	vos_ilog_fetch_finish(&info->ki_obj);

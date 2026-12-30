@@ -309,6 +309,13 @@ enum {
 	VOS_OF_REBUILD = (1 << 20),
 	/** Only query for checksums: no data fetched, checksums kept whole (see save_csum()) */
 	VOS_OF_FETCH_CSUM = (1 << 21),
+	/**
+	 * A key punch does not punch the parent key when the punch leaves it without a child:
+	 * that is inferred from what this target has, which is not all there is while the
+	 * target, or another one of its redundancy group, is being rebuilt. Nothing else of the
+	 * punch changes; it is not a replay.
+	 */
+	VOS_OF_PUNCH_NO_INFER = (1 << 22),
 };
 
 enum {
@@ -348,6 +355,7 @@ enum {
 
 D_CASSERT((VOS_OF_REPLAY_PC & DAOS_COND_MASK) == 0);
 D_CASSERT((VOS_OF_PUNCH_PROPAGATE & DAOS_COND_MASK) == 0);
+D_CASSERT((VOS_OF_PUNCH_NO_INFER & DAOS_COND_MASK) == 0);
 
 /** vos definitions that match daos_obj_key_query flags */
 enum {

@@ -331,6 +331,18 @@ struct daos_cpd_args {
 	crt_rpc_t             *dca_rpc;
 	uint32_t               dca_idx;
 	int                    dca_leader;
+	/*
+	 * The sub-requests as the leader decided them, encoded again: what is forwarded when
+	 * the client sent them by bulk, see obj_cpd_punch_decide(). NULL: as the client sent.
+	 */
+	struct daos_cpd_bulk  *dca_reqs_bulk;
+	crt_proc_t             dca_reqs_proc;
+	/*
+	 * A flag of a sub-request is not, or was not in a round before, what the client
+	 * sent: the bulk of the client is not forwarded anymore. And the rounds decided.
+	 */
+	bool                   dca_reqs_changed;
+	uint32_t               dca_decided;
 };
 
 static inline uint32_t

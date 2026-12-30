@@ -2077,6 +2077,686 @@ rebuild_with_dfs_inflight_punch_create(void **state)
 	T_END();
 }
 
+#define RPP_OBJ_NR 8
+
+/*
+ * Update (\a val not 0, \a len bytes of it) or punch single value akey \a akey_c of dkey
+ * \a dkey_c of \a oid, in the transaction \a th or DAOS_TX_NONE.
+ */
+static void
+rpp_key_op_th(daos_handle_t coh, daos_obj_id_t oid, char dkey_c, char akey_c, char val, int len,
+	      daos_handle_t th)
+{
+	static char   buf[4096];
+	daos_handle_t oh;
+	d_iov_t       dkey;
+	d_iov_t       akey;
+	d_iov_t       sg_iov;
+	d_sg_list_t   sgl;
+	daos_iod_t    iod = {0};
+	int           rc;
+
+	assert_true(len <= sizeof(buf));
+	rc = daos_obj_open(coh, oid, DAOS_OO_RW, &oh, NULL);
+	assert_rc_equal(rc, 0);
+	d_iov_set(&dkey, &dkey_c, 1);
+	d_iov_set(&akey, &akey_c, 1);
+	if (val == 0) {
+		rc = daos_obj_punch_akeys(oh, th, 0, &dkey, 1, &akey, NULL);
+	} else {
+		memset(buf, val, len);
+		iod.iod_name = akey;
+		iod.iod_type = DAOS_IOD_SINGLE;
+		iod.iod_size = len;
+		iod.iod_nr   = 1;
+		d_iov_set(&sg_iov, buf, len);
+		sgl.sg_nr     = 1;
+		sgl.sg_nr_out = 0;
+		sgl.sg_iovs   = &sg_iov;
+		rc            = daos_obj_update(oh, th, 0, &dkey, 1, &iod, &sgl, NULL);
+	}
+	assert_rc_equal(rc, 0);
+	rc = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+static void
+rpp_key_op(daos_handle_t coh, daos_obj_id_t oid, char dkey_c, char akey_c, char val)
+{
+	rpp_key_op_th(coh, oid, dkey_c, akey_c, val, 1, DAOS_TX_NONE);
+}
+
+/* The size of the value which the last rpp_fetch() read, 0 if there was none. */
+static daos_size_t rpp_fetch_size;
+
+/*
+ * Fetch single value akey \a akey_c of dkey \a dkey_c of \a oid from shard \a shard, with
+ * the fetch condition \a flags. The first byte of the value is returned in \a got, 0 if
+ * there is none.
+ */
+static int
+rpp_fetch(daos_handle_t coh, daos_obj_id_t oid, char dkey_c, char akey_c, int shard, uint64_t flags,
+	  char *got)
+{
+	daos_handle_t oh;
+	d_iov_t       dkey;
+	d_iov_t       sg_iov;
+	d_sg_list_t   sgl;
+	daos_iod_t    iod = {0};
+	static char   buf[4096];
+	int           rc;
+	int           rc2;
+
+	*got           = 0;
+	rpp_fetch_size = 0;
+	rc             = daos_obj_open(coh, oid, DAOS_OO_RO, &oh, NULL);
+	assert_rc_equal(rc, 0);
+	d_iov_set(&dkey, &dkey_c, 1);
+	d_iov_set(&iod.iod_name, &akey_c, 1);
+	iod.iod_type = DAOS_IOD_SINGLE;
+	iod.iod_size = DAOS_REC_ANY;
+	iod.iod_nr   = 1;
+	buf[0]       = 0;
+	d_iov_set(&sg_iov, buf, sizeof(buf));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 0;
+	sgl.sg_iovs   = &sg_iov;
+	daos_fail_value_set(shard);
+	daos_fail_loc_set(DAOS_OBJ_SPECIAL_SHARD | DAOS_FAIL_ALWAYS);
+	rc = daos_obj_fetch(oh, DAOS_TX_NONE, flags, &dkey, 1, &iod, &sgl, NULL, NULL);
+	daos_fail_loc_set(0);
+	daos_fail_value_set(0);
+	rc2 = daos_obj_close(oh, NULL);
+	assert_rc_equal(rc2, 0);
+	if (rc == 0 && iod.iod_size != 0) {
+		*got           = buf[0];
+		rpp_fetch_size = iod.iod_size;
+	}
+	return rc;
+}
+
+/* Whether dkey \a dkey_c of \a oid is there on shard \a shard. */
+static bool
+rpp_dkey_exists(daos_handle_t coh, daos_obj_id_t oid, char dkey_c, int shard)
+{
+	char got;
+	int  rc;
+
+	rc = rpp_fetch(coh, oid, dkey_c, 'z', shard, DAOS_COND_DKEY_FETCH, &got);
+	assert_true(rc == 0 || rc == -DER_NONEXIST);
+	return rc == 0;
+}
+
+static void
+rpp_fail_loc_set_val(test_arg_t *arg, d_rank_t rank, uint64_t fail_loc, uint64_t fail_value)
+{
+	int rc;
+
+	rc = daos_debug_set_params(arg->group, rank, DMG_KEY_FAIL_LOC, fail_loc, fail_value, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+static void
+rpp_fail_loc_set(test_arg_t *arg, d_rank_t rank, uint64_t fail_loc)
+{
+	rpp_fail_loc_set_val(arg, rank, fail_loc, 0);
+}
+
+#define RPP_GRP_NR 4
+
+/* A fetch which asks whether dkey \a dkey_c of \a oid is there on shard \a shard. */
+static int
+rpp_dkey_rc(daos_handle_t coh, daos_obj_id_t oid, char dkey_c, int shard)
+{
+	char got;
+
+	return rpp_fetch(coh, oid, dkey_c, 'z', shard, DAOS_COND_DKEY_FETCH, &got);
+}
+
+/* The number of targets of \a rank which are in \a state; \a total is the number it has. */
+static int
+rpp_tgt_state_nr(test_arg_t *arg, d_rank_t rank, daos_target_state_t state, int *total)
+{
+	daos_pool_info_t   pinfo = {0};
+	daos_target_info_t info;
+	int                nr = 0;
+	int                t;
+	int                rc;
+
+	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	*total = pinfo.pi_ntargets / pinfo.pi_nnodes;
+	for (t = 0; t < *total; t++) {
+		memset(&info, 0, sizeof(info));
+		rc = daos_pool_query_target(arg->pool.poh, t, rank, &info, NULL);
+		assert_rc_equal(rc, 0);
+		if (info.ta_state == state)
+			nr++;
+	}
+	return nr;
+}
+
+/* Wait until every target of \a rank is in \a state; false after \a secs seconds. */
+static bool
+rpp_wait_tgt_state(test_arg_t *arg, d_rank_t rank, daos_target_state_t state, int secs)
+{
+	int total;
+	int i;
+
+	for (i = 0; i < secs; i++) {
+		if (rpp_tgt_state_nr(arg, rank, state, &total) == total)
+			return true;
+		sleep(1);
+	}
+	return false;
+}
+
+/* The version of the pool map. */
+static uint32_t
+rpp_map_ver(test_arg_t *arg)
+{
+	daos_pool_info_t pinfo = {0};
+	int              rc;
+
+	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	return pinfo.pi_map_ver;
+}
+
+/*
+ * The rebuild which was started above pool map version \a ver ended: it is done, without an
+ * error, for a pool map version above \a ver, and every target of rank 1 is in \a state.
+ * The waits are a back-off, this is what is asserted.
+ */
+static void
+rpp_rebuild_done(test_arg_t *arg, const char *what, uint32_t ver, daos_target_state_t state)
+{
+	daos_pool_info_t pinfo = {0};
+	int              total;
+	int              nr;
+	int              i;
+	int              rc;
+
+	sleep(5);
+	test_rebuild_wait(&arg, 1);
+	/* The cleanup of that rebuild. */
+	sleep(25);
+	test_rebuild_wait(&arg, 1);
+
+	for (i = 0; i < 60; i++) {
+		pinfo.pi_bits = DPI_REBUILD_STATUS;
+		rc            = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+		assert_rc_equal(rc, 0);
+		nr = rpp_tgt_state_nr(arg, 1, state, &total);
+		if (pinfo.pi_rebuild_st.rs_state == DRS_COMPLETED && nr == total)
+			break;
+		sleep(1);
+	}
+	print_message("%s: rebuild of version %u (started above %u): state %d, error %d; %d of "
+		      "%d targets of rank 1 in state %d\n",
+		      what, pinfo.pi_rebuild_st.rs_version, ver, pinfo.pi_rebuild_st.rs_state,
+		      pinfo.pi_rebuild_st.rs_errno, nr, total, state);
+	if (pinfo.pi_rebuild_st.rs_state != DRS_COMPLETED)
+		fail_msg("%s: the rebuild is not done", what);
+	if (pinfo.pi_rebuild_st.rs_errno != 0)
+		fail_msg("%s: the rebuild failed: %d", what, pinfo.pi_rebuild_st.rs_errno);
+	if (pinfo.pi_rebuild_st.rs_version <= ver)
+		fail_msg("%s: the rebuild which is done is of version %u, not above %u", what,
+			 pinfo.pi_rebuild_st.rs_version, ver);
+	if (nr != total)
+		fail_msg("%s: %d of %d targets of rank 1 are in state %d", what, nr, total, state);
+}
+
+/*
+ * What a dkey of an affected group must be after the migration, on each shard of its group
+ * (\a base is the first shard of the group, \a r1 the one which was on rank 1 when the
+ * object was selected, the shard which is migrated to):
+ * - akey a, which was punched, is not there, on any shard;
+ * - with \a has_b: akey b, which was never punched, has its value on every shard;
+ * - without: the dkey has no akey left. It is there on the shards which were not migrated
+ *   to: this punch does not infer the punch of the parent. Whether the shard which was
+ *   migrated to has it is not guaranteed (a migration does not carry a dkey without akeys):
+ *   that is counted in \a on_r1, not asserted.
+ */
+static void
+rpp_dkey_check(daos_handle_t coh, const char *what, daos_obj_id_t oid, char dkey_c, int base,
+	       int r1, bool has_b, int *on_r1)
+{
+	char got;
+	int  s;
+	int  rc;
+
+	for (s = 0; s < 3; s++) {
+		rc = rpp_fetch(coh, oid, dkey_c, 'a', base + s, 0, &got);
+		if (rc != 0 || got != 0)
+			fail_msg("%s: " DF_OID " dkey %c: akey a, which was punched, is read from "
+				 "shard %d: rc %d, value %d",
+				 what, DP_OID(oid), dkey_c, base + s, rc, got);
+		if (has_b) {
+			rc = rpp_fetch(coh, oid, dkey_c, 'b', base + s, 0, &got);
+			if (rc != 0 || got != '2')
+				fail_msg("%s: " DF_OID " dkey %c: akey b, which was never punched, "
+					 "is not read from shard %d: rc %d, value %d",
+					 what, DP_OID(oid), dkey_c, base + s, rc, got);
+			continue;
+		}
+		if (s == r1) {
+			if (on_r1 != NULL && rpp_dkey_exists(coh, oid, dkey_c, base + s))
+				(*on_r1)++;
+			continue;
+		}
+		if (!rpp_dkey_exists(coh, oid, dkey_c, base + s))
+			fail_msg("%s: " DF_OID " dkey %c, without akeys, is punched on shard %d, "
+				 "which was not migrated to",
+				 what, DP_OID(oid), dkey_c, base + s);
+	}
+}
+
+/* A dkey of a healthy group whose only akey was punched is punched, on every shard. */
+static void
+rpp_dkey_gone(daos_handle_t coh, const char *what, daos_obj_id_t oid, char dkey_c, int base)
+{
+	int s;
+
+	for (s = 0; s < 3; s++)
+		if (rpp_dkey_exists(coh, oid, dkey_c, base + s))
+			fail_msg("%s: " DF_OID " dkey %c of a healthy group is not punched on "
+				 "shard %d",
+				 what, DP_OID(oid), dkey_c, base + s);
+}
+
+/* The objects and keys of one phase of rebuild_punch_while_migrated(). */
+struct rpp_phase {
+	const char *name;
+	/* of the single-group objects: dkey with akeys a and b, dkey with akey a only */
+	char        d;
+	char        e;
+	/* of the multi-group object: as d and e, in a group with a shard on rank 1 */
+	char        x1;
+	char        x2;
+	int         xg1;
+	int         xg2;
+	/* of the multi-group object: with akey a only, in a group without a shard on rank 1 */
+	char        y;
+	int         yg;
+};
+
+struct rpp_objs {
+	daos_obj_id_t oids[RPP_OBJ_NR];
+	/* the shard of each which was on rank 1 when it was selected */
+	int           r1[RPP_OBJ_NR];
+	daos_obj_id_t moid;
+	bool          on[RPP_GRP_NR];
+	/* of each group of moid: the shard which was on rank 1, -1 if none */
+	int           mr1[RPP_GRP_NR];
+	char          next;
+};
+
+/* Write the keys of \a ph: akey a of every dkey, and akey b of the dkeys d and x1. */
+static void
+rpp_phase_write(test_arg_t *arg, struct rpp_objs *objs, struct rpp_phase *ph)
+{
+	bool x1 = false;
+	bool x2 = false;
+	bool y  = false;
+	int  g;
+	int  i;
+
+	for (i = 0; i < RPP_OBJ_NR; i++) {
+		rpp_key_op(arg->coh, objs->oids[i], ph->d, 'a', '1');
+		rpp_key_op(arg->coh, objs->oids[i], ph->d, 'b', '2');
+		rpp_key_op(arg->coh, objs->oids[i], ph->e, 'a', '1');
+	}
+	/* The group of a dkey is the one whose shards have it; another one answers an error. */
+	while (!(x1 && x2 && y)) {
+		char c = objs->next++;
+
+		if (c > 'z')
+			fail_msg("phase %s: no dkey found for each kind of group", ph->name);
+		rpp_key_op(arg->coh, objs->moid, c, 'a', '1');
+		for (g = 0; g < RPP_GRP_NR; g++)
+			if (rpp_dkey_rc(arg->coh, objs->moid, c, g * 3) == 0)
+				break;
+		if (g == RPP_GRP_NR)
+			fail_msg("phase %s: dkey %c is on no group", ph->name, c);
+		if (objs->on[g] && !x1) {
+			ph->x1  = c;
+			ph->xg1 = g;
+			x1      = true;
+			rpp_key_op(arg->coh, objs->moid, c, 'b', '2');
+		} else if (objs->on[g] && !x2) {
+			ph->x2  = c;
+			ph->xg2 = g;
+			x2      = true;
+		} else if (!objs->on[g] && !y) {
+			ph->y  = c;
+			ph->yg = g;
+			y      = true;
+		}
+	}
+}
+
+/* Punch akey a of every dkey of \a ph. */
+static void
+rpp_phase_punch(test_arg_t *arg, struct rpp_objs *objs, struct rpp_phase *ph)
+{
+	int i;
+
+	print_message("phase %s: punching akey a of every dkey\n", ph->name);
+	for (i = 0; i < RPP_OBJ_NR; i++) {
+		rpp_key_op(arg->coh, objs->oids[i], ph->d, 'a', 0);
+		rpp_key_op(arg->coh, objs->oids[i], ph->e, 'a', 0);
+	}
+	rpp_key_op(arg->coh, objs->moid, ph->x1, 'a', 0);
+	rpp_key_op(arg->coh, objs->moid, ph->x2, 'a', 0);
+	rpp_key_op(arg->coh, objs->moid, ph->y, 'a', 0);
+}
+
+/*
+ * After the migration, for each object and each shard, see rpp_dkey_check(): on the
+ * single-group objects dkey d (akeys a and b) and dkey e (akey a only), on the multi-group
+ * object x1 and x2, which are as d and e, and y, of a healthy group, which is punched.
+ */
+static void
+rpp_phase_verify(test_arg_t *arg, struct rpp_objs *objs, struct rpp_phase *ph)
+{
+	int on_r1 = 0;
+	int i;
+
+	for (i = 0; i < RPP_OBJ_NR; i++) {
+		rpp_dkey_check(arg->coh, ph->name, objs->oids[i], ph->d, 0, objs->r1[i], true,
+			       NULL);
+		rpp_dkey_check(arg->coh, ph->name, objs->oids[i], ph->e, 0, objs->r1[i], false,
+			       &on_r1);
+	}
+	rpp_dkey_check(arg->coh, ph->name, objs->moid, ph->x1, ph->xg1 * 3, objs->mr1[ph->xg1],
+		       true, NULL);
+	rpp_dkey_check(arg->coh, ph->name, objs->moid, ph->x2, ph->xg2 * 3, objs->mr1[ph->xg2],
+		       false, &on_r1);
+	rpp_dkey_gone(arg->coh, ph->name, objs->moid, ph->y, ph->yg * 3);
+	print_message("phase %s: every shard checked; the dkey without akeys is there on %d of "
+		      "the %d shards which were migrated to (not asserted)\n",
+		      ph->name, on_r1, RPP_OBJ_NR + 1);
+}
+
+/* Select RP_3G1 objects with a shard on rank 1, and an RP_3G4 one with and without. */
+static void
+rpp_objs_select(test_arg_t *arg, struct rpp_objs *objs)
+{
+	struct daos_obj_layout *layout;
+	daos_obj_id_t           oid;
+	bool                    multi = false;
+	int                     nr    = 0;
+	int                     tried;
+	int                     g;
+	int                     s;
+	int                     rc;
+
+	objs->next = 'A';
+	for (tried = 0; tried < 100000 && (nr < RPP_OBJ_NR || !multi); tried++) {
+		int mr1[RPP_GRP_NR];
+		int nr_on = 0;
+
+		oid = daos_test_oid_gen(arg->coh, nr < RPP_OBJ_NR ? OC_RP_3G1 : OC_RP_3G4, 0, 0,
+					arg->myrank);
+		rc  = daos_obj_layout_get(arg->coh, oid, &layout);
+		assert_rc_equal(rc, 0);
+		for (g = 0; g < layout->ol_nr && g < RPP_GRP_NR; g++) {
+			mr1[g] = -1;
+			for (s = 0; s < 3; s++)
+				if (layout->ol_shards[g]->os_shard_loc[s].sd_rank == 1)
+					mr1[g] = s;
+			nr_on += mr1[g] >= 0;
+		}
+		g = layout->ol_nr;
+		daos_obj_layout_free(layout);
+		if (nr < RPP_OBJ_NR) {
+			if (nr_on > 0) {
+				objs->r1[nr]     = mr1[0];
+				objs->oids[nr++] = oid;
+			}
+		} else if (g == RPP_GRP_NR && nr_on > 0 && nr_on < RPP_GRP_NR) {
+			objs->moid = oid;
+			for (g = 0; g < RPP_GRP_NR; g++) {
+				objs->mr1[g] = mr1[g];
+				objs->on[g]  = mr1[g] >= 0;
+			}
+			multi = true;
+		}
+	}
+	assert_true(nr == RPP_OBJ_NR && multi);
+}
+
+/* The fail_loc of the engines is global: nothing of a test which failed is left set. */
+static int
+rebuild_punch_teardown(void **state)
+{
+	test_arg_t *arg = *state;
+
+	if (arg->myrank == 0)
+		daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	return test_teardown(state);
+}
+
+/* The updates of the transaction: more than 2 * RPP_OBJ_NR, and too large for the request. */
+#define RPP_TX_UPD_NR  24
+#define RPP_TX_UPD_LEN 1500
+
+/* The objects of the transaction of rebuild_punch_while_migrated(). */
+struct rpp_tx {
+	/* with a shard on rank 1, and which one it is */
+	daos_obj_id_t oids[RPP_OBJ_NR];
+	int           r1[RPP_OBJ_NR];
+	/* without a shard on rank 1 */
+	daos_obj_id_t free_oids[RPP_OBJ_NR];
+};
+
+static void
+rpp_tx_select(test_arg_t *arg, struct rpp_tx *tx)
+{
+	struct daos_obj_layout *layout;
+	daos_obj_id_t           oid;
+	int                     nr      = 0;
+	int                     free_nr = 0;
+	int                     tried   = 0;
+	int                     s;
+	int                     rc;
+
+	while ((nr < RPP_OBJ_NR || free_nr < RPP_OBJ_NR) && tried < 100000) {
+		int on_rank = -1;
+
+		tried++;
+		oid = daos_test_oid_gen(arg->coh, OC_RP_3G1, 0, 0, arg->myrank);
+		rc  = daos_obj_layout_get(arg->coh, oid, &layout);
+		assert_rc_equal(rc, 0);
+		for (s = 0; s < 3; s++)
+			if (layout->ol_shards[0]->os_shard_loc[s].sd_rank == 1)
+				on_rank = s;
+		daos_obj_layout_free(layout);
+		if (on_rank >= 0 && nr < RPP_OBJ_NR) {
+			tx->r1[nr]     = on_rank;
+			tx->oids[nr++] = oid;
+		} else if (on_rank < 0 && free_nr < RPP_OBJ_NR) {
+			tx->free_oids[free_nr++] = oid;
+		}
+	}
+	assert_true(nr == RPP_OBJ_NR && free_nr == RPP_OBJ_NR);
+}
+
+/*
+ * One transaction: updates of an object without a shard on rank 1 which make the
+ * sub-requests too large for the request, so that they are sent by bulk, the punch of akey a of
+ * dkey d (which has b as well) and of dkey e (which has only a) of the objects with a shard on rank
+ * 1, and of dkey e of those without.
+ */
+static void
+rpp_tx_punch(test_arg_t *arg, struct rpp_tx *tx)
+{
+	daos_handle_t th;
+	bool          committed = false;
+	int           restarts  = 0;
+	int           i;
+	int           s;
+	int           rc;
+
+	rc = daos_tx_open(arg->coh, &th, 0, NULL);
+	assert_rc_equal(rc, 0);
+	while (!committed) {
+		/*
+		 * The target with the most sub-requests leads the transaction. A target of
+		 * rank 1 has at most the two punches of each object with a shard on rank 1:
+		 * with more updates than that on an object without one, rank 1 is a
+		 * participant, which is what asks for the retry.
+		 */
+		for (s = 0; s < RPP_TX_UPD_NR; s++)
+			rpp_key_op_th(arg->coh, tx->free_oids[0], 'y', 'a' + s, 'x', RPP_TX_UPD_LEN,
+				      th);
+		for (i = 0; i < RPP_OBJ_NR; i++) {
+			rpp_key_op_th(arg->coh, tx->oids[i], 'd', 'a', 0, 1, th);
+			rpp_key_op_th(arg->coh, tx->oids[i], 'e', 'a', 0, 1, th);
+			rpp_key_op_th(arg->coh, tx->free_oids[i], 'e', 'a', 0, 1, th);
+		}
+		rc = daos_tx_commit(th, NULL);
+		if (rc == 0) {
+			committed = true;
+		} else {
+			assert_rc_equal(rc, -DER_TX_RESTART);
+			if (++restarts > 10)
+				fail_msg("the transaction is restarted again and again");
+			rc = daos_tx_restart(th, NULL);
+			assert_rc_equal(rc, 0);
+		}
+	}
+	rc = daos_tx_close(th, NULL);
+	assert_rc_equal(rc, 0);
+	print_message("the transaction is committed, restarted by the client %d times\n", restarts);
+}
+
+static void
+rpp_tx_verify(test_arg_t *arg, struct rpp_tx *tx)
+{
+	int  on_r1 = 0;
+	char got;
+	int  i;
+	int  s;
+	int  rc;
+
+	for (i = 0; i < RPP_OBJ_NR; i++) {
+		rpp_dkey_check(arg->coh, "bulk", tx->oids[i], 'd', 0, tx->r1[i], true, NULL);
+		rpp_dkey_check(arg->coh, "bulk", tx->oids[i], 'e', 0, tx->r1[i], false, &on_r1);
+		rpp_dkey_gone(arg->coh, "bulk", tx->free_oids[i], 'e', 0);
+	}
+	/* The updates of the same transaction, on every shard. */
+	for (s = 0; s < 3; s++) {
+		for (i = 0; i < RPP_TX_UPD_NR; i++) {
+			rc = rpp_fetch(arg->coh, tx->free_oids[0], 'y', 'a' + i, s, 0, &got);
+			if (rc != 0 || got != 'x' || rpp_fetch_size != RPP_TX_UPD_LEN)
+				fail_msg("akey %c of dkey y, written by the transaction, is not "
+					 "read from shard %d: rc %d, value %d, size %zu",
+					 'a' + i, s, rc, got, (size_t)rpp_fetch_size);
+		}
+	}
+	print_message("transaction: every shard checked; the dkey without akeys is there on %d "
+		      "of the %d shards which were migrated to (not asserted)\n",
+		      on_r1, RPP_OBJ_NR);
+}
+
+/*
+ * A client akey punch while a shard of the redundancy group does not have all its data yet.
+ *
+ * A shard which punches a parent key from what it has punches a dkey whose other akeys it
+ * was not sent yet, at the epoch of the punch, and the migration then writes those akeys
+ * below that punch: they are lost on that shard. The leader of each punch decides that no
+ * shard of such a group infers the punch of the parent.
+ *
+ * One exclusion and reintegration of rank 1 has both situations, and each is a phase with
+ * keys of its own: the spare shards are rebuilt after the exclusion, and the shards of rank
+ * 1 are reintegrated afterwards. In each phase the migration is held, the only akey but one
+ * (a, not b) of a dkey is punched, and so is the only akey of other dkeys; then the
+ * migration goes on. On RP_3 objects with a shard on rank 1, and on an RP_3G4 object which
+ * has groups with and without a shard on rank 1: the dkey of a healthy group is punched as
+ * it always was.
+ *
+ * While rank 1 is reintegrated there is also one transaction with akey punches whose
+ * sub-requests are sent by bulk, see rpp_tx_punch(). The other engines read the
+ * sub-requests from the bulk: they must get what the leader decided for each punch, not
+ * what the client sent, also when rank 1 answers the first request with -DER_AGAIN before it
+ * executes anything and the leader tries again in the same RPC.
+ */
+static void
+rebuild_punch_while_migrated(void **state)
+{
+	test_arg_t      *arg   = *state;
+	struct rpp_objs  objs  = {0};
+	struct rpp_tx    tx    = {0};
+	struct rpp_phase spare = {.name = "spare rebuilt", .d = 'd', .e = 'e'};
+	struct rpp_phase reint = {.name = "reintegrated", .d = 'f', .e = 'g'};
+	uint32_t         ver;
+	int              i;
+	int              rc;
+
+	FAULT_INJECTION_REQUIRED();
+	test_runnable_or_skip(arg, 6);
+	/* The pool map and the engine fail_loc are global: one client drives them. */
+	if (arg->myrank != 0)
+		return;
+
+	rpp_objs_select(arg, &objs);
+	rpp_tx_select(arg, &tx);
+	for (i = 0; i < RPP_OBJ_NR; i++) {
+		rpp_key_op(arg->coh, tx.oids[i], 'd', 'a', '1');
+		rpp_key_op(arg->coh, tx.oids[i], 'e', 'a', '1');
+		rpp_key_op(arg->coh, tx.free_oids[i], 'e', 'a', '1');
+	}
+
+	/* The spare shards of the exclusion. */
+	rpp_phase_write(arg, &objs, &spare);
+	rpp_fail_loc_set(arg, -1, DAOS_REBUILD_TGT_REBUILD_HANG | DAOS_FAIL_ALWAYS);
+	print_message("phase %s: excluding rank 1, the migration is held\n", spare.name);
+	ver = rpp_map_ver(arg);
+	rc  = ctl_pool_exclude(arg->dmg_config, arg->pool.pool_uuid, arg->group, 1, -1);
+	assert_rc_equal(rc, 0);
+	if (!rpp_wait_tgt_state(arg, 1, DAOS_TS_DOWN, 60))
+		fail_msg("phase %s: rank 1 is not DOWN", spare.name);
+	/* The scan, which hands the objects to the migration. */
+	sleep(20);
+	rpp_phase_punch(arg, &objs, &spare);
+	if (!rpp_wait_tgt_state(arg, 1, DAOS_TS_DOWN, 1))
+		fail_msg("phase %s: the rebuild did not wait for the punches", spare.name);
+	rpp_fail_loc_set(arg, -1, 0);
+	rpp_rebuild_done(arg, spare.name, ver, DAOS_TS_DOWN_OUT);
+	rpp_phase_verify(arg, &objs, &spare);
+
+	/* The shards of rank 1, which is reintegrated. Written while it is excluded. */
+	rpp_phase_write(arg, &objs, &reint);
+	for (i = 0; i < RPP_OBJ_NR; i++)
+		rpp_key_op(arg->coh, tx.oids[i], 'd', 'b', '2');
+	/*
+	 * Rank 1 holds its migration and asks once for a request of a transaction to be tried
+	 * again; what it gets then must be that request, with what the leader decided in
+	 * every akey punch, or it fails the commit: see DAOS_OBJ_CPD_AGAIN_HELD. The punches
+	 * which are no transaction are not concerned.
+	 */
+	rpp_fail_loc_set_val(arg, 1, DAOS_OBJ_CPD_AGAIN_HELD | DAOS_FAIL_ALWAYS, 1);
+	print_message("phase %s: reintegrating rank 1, the migration to it is held\n", reint.name);
+	ver = rpp_map_ver(arg);
+	rc  = ctl_pool_reintegrate(arg->dmg_config, arg->pool.pool_uuid, arg->group, 1, -1);
+	assert_rc_equal(rc, 0);
+	if (!rpp_wait_tgt_state(arg, 1, DAOS_TS_UP, 60))
+		fail_msg("phase %s: rank 1 is not UP", reint.name);
+	sleep(20);
+	rpp_phase_punch(arg, &objs, &reint);
+	rpp_tx_punch(arg, &tx);
+	if (!rpp_wait_tgt_state(arg, 1, DAOS_TS_UP, 1))
+		fail_msg("phase %s: the rebuild did not wait for the punches", reint.name);
+	rpp_fail_loc_set(arg, -1, 0);
+	rpp_rebuild_done(arg, reint.name, ver, DAOS_TS_UP_IN);
+	rpp_phase_verify(arg, &objs, &reint);
+	rpp_tx_verify(arg, &tx);
+	/* What the first phase left is as it was. */
+	rpp_phase_verify(arg, &objs, &spare);
+}
+
 /** create a new pool/container for each test */
 static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD1: rebuild small rec multiple dkeys", rebuild_dkeys, rebuild_small_sub_setup,
@@ -2135,6 +2815,8 @@ static const struct CMUnitTest rebuild_tests[] = {
      reintegration_no_data_sync_teardown},
     {"REBUILD29: reintegration fails if a target cannot be prepared", reint_fail_on_target_prepare,
      rebuild_small_sub_rf1_setup, test_teardown},
+    {"REBUILD30: akey punch while a shard is rebuilt or reintegrated", rebuild_punch_while_migrated,
+     rebuild_sub_rf1_setup, rebuild_punch_teardown},
 };
 
 int

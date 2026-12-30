@@ -4119,6 +4119,122 @@ obj_punch_complete(crt_rpc_t *rpc, int status, uint32_t map_version, int leader)
 		D_ERROR("send reply failed: "DF_RC"\n", DP_RC(rc));
 }
 
+/*
+ * Whether a key punch of \a oid under the dkey of \a dkey_hash, sent with pool map version
+ * \a map_ver, must not punch a parent key which it leaves without a child.
+ *
+ * A target infers that from what it has. A shard which is being rebuilt or reintegrated
+ * does not have all the keys yet, so it would punch a dkey which still has akeys elsewhere,
+ * and the migration, which is of an earlier epoch, does not bring them back. So if the
+ * redundancy group of the dkey has a shard which is not complete, no shard of the group
+ * infers: the answer is the one of the leader of the transaction, from the layout of the
+ * object at the pool map version of the request, and goes with the request to every shard.
+ * The cost is a dkey without akeys which stays on every replica.
+ *
+ * A group is complete if the layout which is written to has, for each of its shards, one
+ * target which is UPIN in the pool map the layout was computed from, and nothing else: no
+ * shard which is rebuilt or reintegrated, and no additional slot. The flags of the layout
+ * alone do not say that: a target which is drained, or UP, need not carry one. The group
+ * is the one of the layout as it was computed, as a client finds it.
+ *
+ * If there is no memory to compute the layout, nothing is decided: -DER_INPROGRESS, before
+ * anything is executed or forwarded in this attempt, and the client sends the request again.
+ * If it cannot be told otherwise, the answer is yes: the class or the layout version of the
+ * object is not what the container has, placement fails, or this engine has no placement
+ * map of the pool map version of the request. The last one is not given back to be tried
+ * again, because it can last: a target which was excluded keeps the pool map version of
+ * before on its pool child, and a client which did not learn of the exclusion still sends
+ * to it with that version, while the placement map of the engine is of the current one.
+ * Neither learns anything from an answer which says "try again", and the request would be
+ * sent again for ever; decided, it is forwarded, and the other shards tell the client that
+ * its pool map is stale. It is the case in which two attempts of one punch can be decided
+ * differently without a new pool map between them.
+ *
+ * \return	0 and the answer in \a no_prop, or -DER_INPROGRESS.
+ */
+static int
+obj_punch_no_propagate(struct obj_io_context *ioc, daos_unit_oid_t oid, uint64_t dkey_hash,
+		       uint32_t map_ver, bool *no_prop)
+{
+	struct cont_props       *props  = &ioc->ioc_coc->sc_props;
+	struct pl_obj_layout    *layout = NULL;
+	struct daos_oclass_attr *oca;
+	struct daos_obj_md       md = {0};
+	struct pl_map           *map;
+	uint32_t                 grp_size;
+	uint32_t                 grp;
+	uint32_t                 found      = 0;
+	bool                     incomplete = true;
+	int                      start;
+	int                      i;
+	int                      rc = 0;
+
+	*no_prop = true;
+
+	if (oid.id_layout_ver != props->dcp_obj_version)
+		return 0;
+	oca = daos_oclass_attr_find(oid.id_pub, NULL);
+	if (oca == NULL)
+		return 0;
+	if (ioc->ioc_map_ver != map_ver)
+		return 0;
+	map = pl_map_find(ioc->ioc_coc->sc_pool->spc_uuid, oid.id_pub);
+	if (map == NULL)
+		return 0;
+	if (pl_map_version(map) != map_ver) {
+		D_DEBUG(DB_IO, DF_UOID ": the placement map is of pool map version %u, not %u\n",
+			DP_UOID(oid), pl_map_version(map), map_ver);
+		goto out;
+	}
+
+	grp_size        = daos_oclass_grp_size(oca);
+	md.omd_id       = oid.id_pub;
+	md.omd_ver      = map_ver;
+	md.omd_fdom_lvl = props->dcp_redun_lvl;
+	md.omd_pdom_lvl = props->dcp_perf_domain;
+	md.omd_pda      = daos_cont_props2pda(props, daos_oclass_is_ec(oca));
+	/* The layout which is written to, as a client has it: not the one before a rebuild. */
+	rc = pl_obj_place(map, oid.id_layout_ver, &md, DAOS_OO_RW, NULL, &layout);
+	if (rc != 0)
+		D_GOTO(out, rc = (rc == -DER_NOMEM ? -DER_INPROGRESS : 0));
+	if (layout->ol_grp_nr == 0 || layout->ol_grp_size < grp_size ||
+	    layout->ol_nr < layout->ol_grp_nr * layout->ol_grp_size)
+		goto free;
+
+	/* The group of the dkey, by the number of groups the layout really has. */
+	grp        = obj_pl_grp_idx(oid.id_layout_ver, dkey_hash, layout->ol_grp_nr);
+	start      = grp * layout->ol_grp_size;
+	incomplete = false;
+	for (i = 0; i < layout->ol_grp_size && !incomplete; i++) {
+		struct pl_obj_shard *shard = &layout->ol_shards[start + i];
+		struct pool_target  *tgt   = NULL;
+
+		if (i >= grp_size) {
+			/* A slot which the layout has in addition: used by a migration. */
+			if (shard->po_shard != -1 || shard->po_target != -1)
+				incomplete = true;
+			continue;
+		}
+		if (shard->po_shard == -1 || shard->po_target == -1 || shard->po_rebuilding ||
+		    shard->po_reintegrating ||
+		    pool_map_find_target(map->pl_poolmap, shard->po_target, &tgt) != 1 ||
+		    tgt->ta_comp.co_status != PO_COMP_ST_UPIN)
+			incomplete = true;
+		found++;
+	}
+	if (found != grp_size)
+		incomplete = true;
+free:
+	pl_obj_layout_free(layout);
+	*no_prop = incomplete;
+out:
+	pl_map_decref(map);
+	if (rc != 0)
+		D_DEBUG(DB_IO, DF_UOID ": the layout of pool map version %u is not at hand\n",
+			DP_UOID(oid), map_ver);
+	return rc;
+}
+
 static int
 obj_punch_one(struct obj_punch_in *opi, crt_opcode_t opc,
 	      struct obj_io_context *ioc, struct dtx_handle *dth)
@@ -4152,6 +4268,8 @@ obj_punch_one(struct obj_punch_in *opi, crt_opcode_t opc,
 		dkey = &((daos_key_t *)opi->opi_dkeys.ca_arrays)[0];
 		if (ioc->ioc_drop_cond)
 			flags &= ~DAOS_COND_MASK;
+		if (opi->opi_flags & ORF_PUNCH_NO_PROPAGATE)
+			flags |= VOS_OF_PUNCH_NO_INFER;
 
 		rc = vos_obj_punch(cont->sc_hdl, opi->opi_oid, opi->opi_epoch, opi->opi_map_ver,
 				   flags, dkey, opi->opi_akeys.ca_count, opi->opi_akeys.ca_arrays,
@@ -4546,6 +4664,29 @@ again:
 		dtx_flags |= DTX_PREPARED;
 	else
 		dtx_flags &= ~DTX_PREPARED;
+
+	/*
+	 * Decided here, once for an attempt, for all the shards; a shard which executed an
+	 * attempt before does not execute again. A request which is sent or tried again is
+	 * decided again, the same way: a group which is complete propagates then as well, so
+	 * its replicas agree. They can differ on a dkey without akeys only if two attempts
+	 * are decided differently and the first one executed on a part of the shards: the
+	 * group became complete, or incomplete, between them, with a new pool map; or the
+	 * leader of one of them could not tell (it did not have the placement map of that
+	 * pool map version, or placement failed) and the leader of the other could.
+	 */
+	if (opi->opi_dkeys.ca_count != 0) {
+		bool no_prop;
+
+		rc = obj_punch_no_propagate(&ioc, opi->opi_oid, opi->opi_dkey_hash,
+					    opi->opi_map_ver, &no_prop);
+		if (rc != 0)
+			goto out;
+		if (no_prop)
+			opi->opi_flags |= ORF_PUNCH_NO_PROPAGATE;
+		else
+			opi->opi_flags &= ~ORF_PUNCH_NO_PROPAGATE;
+	}
 
 	rc = dtx_leader_begin(ioc.ioc_vos_coh, &opi->opi_dti, &epoch, 1, opi->opi_map_ver,
 			      &opi->opi_oid, dti_cos, dti_cos_cnt, tgts, tgt_cnt, dtx_flags, mbs,
@@ -5466,11 +5607,25 @@ ds_cpd_handle_one(crt_rpc_t *rpc, struct daos_cpd_sub_head *dcsh, struct daos_cp
 			if (rc != 0)
 				goto out;
 
+			/* For the tests, see DAOS_OBJ_CPD_AGAIN_HELD. */
+			if (dcsr->dcsr_opc == DCSO_PUNCH_AKEY &&
+			    !(dcsr->dcsr_api_flags & DCSR_PUNCH_NO_PROPAGATE) &&
+			    daos_fail_value_get() == 2 &&
+			    daos_fail_check(DAOS_OBJ_CPD_AGAIN_HELD)) {
+				D_ERROR("DTX " DF_DTI ": the akey punch of " DF_UOID " which was "
+					"tried again does not carry the decision of the leader\n",
+					DP_DTI(&dcsh->dcsh_xid), DP_UOID(dcsr->dcsr_oid));
+				D_GOTO(out, rc = -DER_IO);
+			}
+
 			rc = vos_obj_punch(ioc->ioc_vos_coh, dcsr->dcsr_oid,
-				dcsh->dcsh_epoch.oe_value, dth->dth_ver,
-				dcsr->dcsr_api_flags, dkey,
-				dkey != NULL ? dcsr->dcsr_nr : 0, dkey != NULL ?
-				dcsr->dcsr_punch.dcp_akeys : NULL, dth);
+					   dcsh->dcsh_epoch.oe_value, dth->dth_ver,
+					   (dcsr->dcsr_api_flags & ~DCSR_PUNCH_NO_PROPAGATE) |
+					       (dcsr->dcsr_api_flags & DCSR_PUNCH_NO_PROPAGATE
+						    ? VOS_OF_PUNCH_NO_INFER
+						    : 0),
+					   dkey, dkey != NULL ? dcsr->dcsr_nr : 0,
+					   dkey != NULL ? dcsr->dcsr_punch.dcp_akeys : NULL, dth);
 			if (rc != 0)
 				goto out;
 		}
@@ -5629,6 +5784,27 @@ ds_obj_dtx_follower(crt_rpc_t *rpc, struct obj_io_context *ioc)
 	if (dcde->dcde_write_cnt != 0 && epoch < dss_get_start_epoch())
 		D_GOTO(out, rc = -DER_TX_RESTART);
 
+	/* For the tests, see DAOS_OBJ_CPD_AGAIN_HELD. */
+	if (dcde->dcde_write_cnt != 0 && daos_fail_check(DAOS_OBJ_CPD_AGAIN_HELD)) {
+		static struct dtx_id again_xid;
+
+		if (daos_fail_value_get() == 1) {
+			daos_fail_value_set(2);
+			again_xid = dcsh->dcsh_xid;
+			D_INFO("DTX " DF_DTI ": this participant asks for the request to be "
+			       "tried again\n",
+			       DP_DTI(&dcsh->dcsh_xid));
+			D_GOTO(out, rc = -DER_AGAIN);
+		}
+		if (daos_fail_value_get() == 2 &&
+		    memcmp(&again_xid, &dcsh->dcsh_xid, sizeof(again_xid)) != 0) {
+			D_ERROR("DTX " DF_DTI ": not the transaction " DF_DTI " which this "
+				"participant asked to be tried again\n",
+				DP_DTI(&dcsh->dcsh_xid), DP_DTI(&again_xid));
+			D_GOTO(out, rc = -DER_IO);
+		}
+	}
+
 	/* The check for read capa has been done before handling the CPD RPC.
 	 * So here, only need to check the write capa.
 	 */
@@ -5700,6 +5876,122 @@ comp:
 
 	/* Dispatch CPD RPC and handle sub requests remotely */
 	return ds_obj_cpd_dispatch(dlh, arg, idx, comp_cb);
+}
+
+/* Give back what obj_cpd_punch_decide() made to forward the sub-requests. */
+static void
+obj_cpd_reqs_bulk_free(struct daos_cpd_args *dca)
+{
+	struct daos_cpd_bulk *dcb = dca->dca_reqs_bulk;
+
+	if (dcb == NULL)
+		return;
+	if (dcb->dcb_bulk != CRT_BULK_NULL)
+		crt_bulk_free(dcb->dcb_bulk);
+	if (dca->dca_reqs_proc != NULL)
+		crt_proc_destroy(dca->dca_reqs_proc);
+	D_FREE(dcb->dcb_iov.iov_buf);
+	D_FREE(dcb);
+	dca->dca_reqs_bulk = NULL;
+	dca->dca_reqs_proc = NULL;
+}
+
+/*
+ * The leader of a CPD transaction decides for each key punch of it whether it punches a
+ * parent key, see obj_punch_no_propagate() and ds_obj_punch_handler(), before anything is
+ * executed or forwarded. The answer is a flag of the sub-request, which the leader executes
+ * and forwards. Sub-requests which the client sent inline are forwarded as the leader has
+ * them. Sent by bulk they are forwarded as the bulk of the client, which the other engines
+ * read from the client: if a flag is not what the client sent, the leader encodes the
+ * sub-requests again and forwards a bulk of its own, kept until the transaction is over
+ * here, see ds_obj_cpd_dispatch().
+ *
+ * The request may be tried again in the same RPC, see ds_obj_dtx_leader(): the sub-requests
+ * are then those which the round before modified, not what the client sent. Once a flag was
+ * changed, every later round forwards a bulk of the leader, encoded from the sub-requests as
+ * that round decided them, whether or not the round changed a flag again: a participant
+ * which did not execute before must not get the bulk of the client.
+ */
+static int
+obj_cpd_punch_decide(struct daos_cpd_args *dca, struct daos_cpd_sub_req *dcsrs, int req_cnt,
+		     uint32_t map_ver)
+{
+	struct daos_cpd_bulk *orig = ds_obj_cpd_get_reqs_bulk(dca->dca_rpc, dca->dca_idx);
+	struct daos_cpd_bulk *dcb;
+	crt_context_t         ctx     = dss_get_module_info()->dmi_ctx;
+	bool                  changed = false;
+	int                   i;
+	int                   rc;
+
+	obj_cpd_reqs_bulk_free(dca);
+	dca->dca_decided++;
+	for (i = 0; i < req_cnt; i++) {
+		struct daos_cpd_sub_req *dcsr = &dcsrs[i];
+		uint64_t                 was  = dcsr->dcsr_api_flags;
+		bool                     no_prop;
+
+		if (dcsr->dcsr_opc != DCSO_PUNCH_DKEY && dcsr->dcsr_opc != DCSO_PUNCH_AKEY)
+			continue;
+		rc = obj_punch_no_propagate(dca->dca_ioc, dcsr->dcsr_oid, dcsr->dcsr_dkey_hash,
+					    map_ver, &no_prop);
+		/* Nothing is sent in this round; flags which were changed in it stay. */
+		if (rc != 0) {
+			if (changed)
+				dca->dca_reqs_changed = true;
+			return rc;
+		}
+		dcsr->dcsr_api_flags &= ~DCSR_PUNCH_NO_PROPAGATE;
+		if (no_prop)
+			dcsr->dcsr_api_flags |= DCSR_PUNCH_NO_PROPAGATE;
+		if (dcsr->dcsr_api_flags != was)
+			changed = true;
+	}
+	if (changed)
+		dca->dca_reqs_changed = true;
+	if (orig == NULL || !dca->dca_reqs_changed)
+		return 0;
+
+	D_ALLOC_PTR(dcb);
+	if (dcb == NULL)
+		return -DER_NOMEM;
+	dca->dca_reqs_bulk = dcb;
+	dcb->dcb_bulk      = CRT_BULK_NULL;
+	D_ALLOC(dcb->dcb_iov.iov_buf, orig->dcb_size);
+	if (dcb->dcb_iov.iov_buf == NULL)
+		D_GOTO(err, rc = -DER_NOMEM);
+	rc = crt_proc_create(ctx, dcb->dcb_iov.iov_buf, orig->dcb_size, CRT_PROC_ENCODE,
+			     &dca->dca_reqs_proc);
+	if (rc != 0)
+		goto err;
+	for (i = 0; i < req_cnt; i++) {
+		rc = crt_proc_struct_daos_cpd_sub_req(dca->dca_reqs_proc, CRT_PROC_ENCODE,
+						      &dcsrs[i], true);
+		if (rc != 0)
+			goto err;
+	}
+	/* The same sub-requests but for a flag: they take the room they took. */
+	if (crp_proc_get_size_used(dca->dca_reqs_proc) != orig->dcb_size)
+		D_GOTO(err, rc = -DER_PROTO);
+
+	dcb->dcb_size            = orig->dcb_size;
+	dcb->dcb_iov.iov_buf_len = orig->dcb_size;
+	dcb->dcb_iov.iov_len     = orig->dcb_size;
+	dcb->dcb_sgl.sg_nr       = 1;
+	dcb->dcb_sgl.sg_nr_out   = 1;
+	dcb->dcb_sgl.sg_iovs     = &dcb->dcb_iov;
+	rc                       = crt_bulk_create(ctx, &dcb->dcb_sgl, CRT_BULK_RO, &dcb->dcb_bulk);
+	if (rc == 0)
+		rc = crt_bulk_bind(dcb->dcb_bulk, ctx);
+	if (rc == 0) {
+		D_INFO("the %d sub-requests of a CPD request are forwarded as the leader "
+		       "decided their punches, %u bytes, round %u\n",
+		       req_cnt, dcb->dcb_size, dca->dca_decided);
+		return 0;
+	}
+err:
+	DL_ERROR(rc, "the sub-requests of a CPD request cannot be encoded again");
+	obj_cpd_reqs_bulk_free(dca);
+	return rc;
 }
 
 static void
@@ -5795,6 +6087,10 @@ again:
 	else
 		dtx_flags &= ~DTX_PREPARED;
 
+	rc = obj_cpd_punch_decide(dca, dcsrs, req_cnt, oci->oci_map_ver);
+	if (rc != 0)
+		goto out;
+
 	rc = dtx_leader_begin(dca->dca_ioc->ioc_vos_coh, &dcsh->dcsh_xid, &dcsh->dcsh_epoch,
 			      dcde->dcde_write_cnt, oci->oci_map_ver, &dcsh->dcsh_leader_oid,
 			      NULL /* dti_cos */, 0 /* dti_cos_cnt */, tgts, tgt_cnt - 1,
@@ -5841,6 +6137,7 @@ out:
 			       DP_DTI(&dcsh->dcsh_xid), DP_RC(rc1));
 	}
 
+	obj_cpd_reqs_bulk_free(dca);
 	ds_obj_cpd_set_sub_result(oco, dca->dca_idx, rc,
 				  dcsh->dcsh_epoch.oe_value);
 }
