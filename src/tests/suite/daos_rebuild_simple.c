@@ -746,6 +746,8 @@ rebuild_objects(void **state)
 	}
 
 	reintegrate_with_inflight_io(arg, NULL, ranks_to_kill[0], tgt);
+	print_message("rebuild_objects validate data after reintegration\n");
+	rebuild_io_validate(arg, oids, OBJ_NR);
 	for (i = 0; i < OBJ_NR; i++) {
 		print_message("rebuild_objects verify after reintegration index %d " DF_OID " epoch=" DF_X64 "\n",
 			      i, DP_OID(oids[i]), (uint64_t)DAOS_EPOCH_MAX);
