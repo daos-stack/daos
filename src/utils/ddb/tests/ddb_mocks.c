@@ -152,6 +152,27 @@ __wrap_dw_close(struct bio_meta_context *mc)
 	return __real_dw_close(mc);
 }
 
+/* Test-installed dw_hdr_get() implementation; NULL selects the real function. */
+static dw_hdr_get_fn_t mock_dw_hdr_get;
+
+void
+mock_dw_hdr_get_set(dw_hdr_get_fn_t mock_fn)
+{
+	mock_dw_hdr_get = mock_fn;
+}
+
+void
+__real_dw_hdr_get(struct bio_meta_context *mc, struct ddb_wal_hdr *hdr);
+
+void
+__wrap_dw_hdr_get(struct bio_meta_context *mc, struct ddb_wal_hdr *hdr)
+{
+	if (mock_dw_hdr_get != NULL)
+		mock_dw_hdr_get(mc, hdr);
+	else
+		__real_dw_hdr_get(mc, hdr);
+}
+
 /* Test-installed vos_self_init() implementation; NULL selects the real function. */
 static vos_self_init_fn_t mock_vos_self_init;
 

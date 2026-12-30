@@ -11,6 +11,7 @@
 
 #include "ddb.h"
 #include "ddb_parse.h"
+#include "ddb_wal.h"
 
 /** Signature of vos_dtx_discard_invalid(), for installing a test-provided fake implementation. */
 typedef int (*vos_dtx_discard_invalid_fn_t)(daos_handle_t coh, struct dtx_id *dti, int *discarded);
@@ -76,6 +77,16 @@ typedef int (*dw_close_fn_t)(struct bio_meta_context *mc);
  */
 void
 mock_dw_close_set(dw_close_fn_t mock_fn);
+
+/** Signature of dw_hdr_get(), for installing a test-provided fake implementation. */
+typedef void (*dw_hdr_get_fn_t)(struct bio_meta_context *mc, struct ddb_wal_hdr *hdr);
+
+/**
+ * Install mock_fn as __wrap_dw_hdr_get()'s implementation. Pass NULL to restore the real
+ * dw_hdr_get() passthrough.
+ */
+void
+mock_dw_hdr_get_set(dw_hdr_get_fn_t mock_fn);
 
 /** Signature of vos_self_init(), for installing a test-provided fake implementation. */
 typedef int (*vos_self_init_fn_t)(const char *db_path, bool use_sys_db, int tgt_id);

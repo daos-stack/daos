@@ -271,5 +271,7 @@ int
 ddb_run_wal_open(struct ddb_ctx *ctx, struct wal_open_options *opt);
 int
 ddb_run_wal_close(struct ddb_ctx *ctx);
+int
+ddb_run_wal_dump_hdr(struct ddb_ctx *ctx);
 
 #endif /* __DDB_RUN_CMDS_H */

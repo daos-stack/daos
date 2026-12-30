@@ -4,6 +4,7 @@
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
+#include <bio_wal.h>
 #include <ddb_vos.h>
 #include <ddb_printer.h>
 #include "ddb_cmocka.h"
@@ -220,6 +221,55 @@ print_superblock_test(void **state)
 }
 
 static void
+print_wal_hdr_test(void **state)
+{
+	struct ddb_wal_hdr hdr = {
+	    .dwh_magic       = BIO_WAL_MAGIC,
+	    .dwh_version     = BIO_WAL_VERSION,
+	    .dwh_gen         = 3049215994,
+	    .dwh_blk_bytes   = 4096,
+	    .dwh_flags       = WAL_HDR_FL_NO_TAIL,
+	    .dwh_tot_blks    = 1024,
+	    .dwh_ckp_id      = seqoff2id(3, 16),
+	    .dwh_commit_id   = seqoff2id(3, 32),
+	    .dwh_ckp_blks    = 2,
+	    .dwh_commit_blks = 5,
+	    .dwh_compat      = 6,
+	    .dwh_vos_id      = 7,
+	    .dwh_csum        = 0x1234abcd,
+	    .dwh_used_blks   = 19,
+	    .dwh_unused_id   = seqoff2id(3, 37),
+	};
+
+	uuid_parse("12345678-1234-1234-1234-123456789012", hdr.dwh_pool_id);
+
+	ddb_print_wal_hdr(&g_ctx, &hdr);
+	assert_printed_exact("Magic: 0xaf202209\n"
+			     "Version: 2\n"
+			     "Generation: 3049215994\n"
+			     "Flags: 0x1 (NO_TAIL)\n"
+			     "Compat Flags: 0x6\n"
+			     "Pool UUID: 12345678-1234-1234-1234-123456789012\n"
+			     "Target ID: 7\n"
+			     "Block Size: 4KB\n"
+			     "Total Blocks: 1024\n"
+			     "Used Blocks: 19\n"
+			     "Free Blocks: 1005\n"
+			     "Checkpoint ID: 12884901904 (seq: 3, off: 16)\n"
+			     "Checkpoint Blocks: 2\n"
+			     "Commit ID: 12884901920 (seq: 3, off: 32)\n"
+			     "Commit Blocks: 5\n"
+			     "Next Unused ID: 12884901925 (seq: 3, off: 37)\n"
+			     "Checksum: 0x1234abcd\n");
+
+	/* No flag, nothing to decode */
+	dvt_fake_print_reset();
+	hdr.dwh_flags = 0;
+	ddb_print_wal_hdr(&g_ctx, &hdr);
+	assert_printed_contains("Flags: 0x0\n");
+}
+
+static void
 print_ilog_test(void **state)
 {
 	struct ddb_ilog_entry ilog = {
@@ -338,17 +388,10 @@ ddb_print_setup(void **state)
 
 #define TEST(x) { #x, x, ddb_print_setup, NULL }
 static const struct CMUnitTest tests[] = {
-	TEST(print_container_test),
-	TEST(print_object_test),
-	TEST(print_key_test),
-	TEST(print_sv_test),
-	TEST(print_array_test),
-	TEST(bytes_hr_tests),
-	TEST(print_superblock_test),
-	TEST(print_ilog_test),
-	TEST(print_dtx_active_test),
-	TEST(print_dtx_committed_test),
-	TEST(iov_to_printable_test),
+    TEST(print_container_test),  TEST(print_object_test),        TEST(print_key_test),
+    TEST(print_sv_test),         TEST(print_array_test),         TEST(bytes_hr_tests),
+    TEST(print_superblock_test), TEST(print_wal_hdr_test),       TEST(print_ilog_test),
+    TEST(print_dtx_active_test), TEST(print_dtx_committed_test), TEST(iov_to_printable_test),
 };
 
 int

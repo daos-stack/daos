@@ -6,6 +6,8 @@
  */
 #define D_LOGFAC DD_FAC(ddb)
 
+#include <bio_wal.h>
+
 #include "ddb_printer.h"
 
 static void
@@ -247,4 +249,34 @@ ddb_print_dtx_active(struct ddb_ctx *ctx, struct dv_dtx_active_entry *entry)
 	ddb_printf(ctx, "\tMbs Flags: %d\n", entry->ddtx_mbs_flags);
 	ddb_printf(ctx, "\tFlags: %d\n", entry->ddtx_flags);
 	ddb_printf(ctx, "\tOid: "DF_UOID"\n", DP_UOID(entry->ddtx_oid));
+}
+
+static void
+print_wal_id(struct ddb_ctx *ctx, const char *prefix, uint64_t id)
+{
+	ddb_printf(ctx, "%s: " DF_U64 " (seq: %" PRIu32 ", off: %" PRIu32 ")\n", prefix, id,
+		   id2seq(id), id2off(id));
+}
+
+void
+ddb_print_wal_hdr(struct ddb_ctx *ctx, struct ddb_wal_hdr *hdr)
+{
+	ddb_printf(ctx, "Magic: 0x%08" PRIx32 "\n", hdr->dwh_magic);
+	ddb_printf(ctx, "Version: %" PRIu32 "\n", hdr->dwh_version);
+	ddb_printf(ctx, "Generation: %" PRIu32 "\n", hdr->dwh_gen);
+	ddb_printf(ctx, "Flags: 0x%" PRIx16 "%s\n", hdr->dwh_flags,
+		   (hdr->dwh_flags & WAL_HDR_FL_NO_TAIL) ? " (NO_TAIL)" : "");
+	ddb_printf(ctx, "Compat Flags: 0x%" PRIx32 "\n", hdr->dwh_compat);
+	ddb_printf(ctx, "Pool UUID: " DF_UUIDF "\n", DP_UUID(hdr->dwh_pool_id));
+	ddb_printf(ctx, "Target ID: %" PRIu32 "\n", hdr->dwh_vos_id);
+	print_bytes(ctx, "Block Size", hdr->dwh_blk_bytes);
+	ddb_printf(ctx, "Total Blocks: " DF_U64 "\n", hdr->dwh_tot_blks);
+	ddb_printf(ctx, "Used Blocks: %" PRIu32 "\n", hdr->dwh_used_blks);
+	ddb_printf(ctx, "Free Blocks: " DF_U64 "\n", hdr->dwh_tot_blks - hdr->dwh_used_blks);
+	print_wal_id(ctx, "Checkpoint ID", hdr->dwh_ckp_id);
+	ddb_printf(ctx, "Checkpoint Blocks: %" PRIu32 "\n", hdr->dwh_ckp_blks);
+	print_wal_id(ctx, "Commit ID", hdr->dwh_commit_id);
+	ddb_printf(ctx, "Commit Blocks: %" PRIu32 "\n", hdr->dwh_commit_blks);
+	print_wal_id(ctx, "Next Unused ID", hdr->dwh_unused_id);
+	ddb_printf(ctx, "Checksum: 0x%08" PRIx32 "\n", hdr->dwh_csum);
 }
