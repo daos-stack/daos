@@ -225,6 +225,7 @@ struct chk_pending_bundle {
 	uint64_t             cpb_seq;
 	uint32_t             cpb_option_nr;
 	uint32_t            *cpb_options;
+	bool                 cpb_require_decision;
 };
 
 static int
@@ -270,6 +271,7 @@ chk_pending_alloc(struct btr_instance *tins, d_iov_t *key_iov, d_iov_t *val_iov,
 	cpr->cpr_rank = cpb->cpb_rank;
 	cpr->cpr_class = cpb->cpb_class;
 	cpr->cpr_action = CHK__CHECK_INCONSIST_ACTION__CIA_INTERACT;
+	cpr->cpr_require_decision = cpb->cpb_require_decision;
 
 	D_ASSERTF(cpb->cpb_option_nr <= CHK_INTERACT_OPTION_MAX, "Too many options: %u > %u(max)\n",
 		  cpb->cpb_option_nr, CHK_INTERACT_OPTION_MAX);
@@ -1148,7 +1150,7 @@ chk_pool_shard_cleanup(struct chk_instance *ins)
 static int
 chk_pending_add(struct chk_instance *ins, d_list_t *pool_head, uuid_t uuid, uint64_t seq,
 		uint32_t rank, uint32_t cla, uint32_t option_nr, uint32_t *options,
-		struct chk_pending_rec **cpr)
+		bool require_decision, struct chk_pending_rec **cpr)
 {
 	struct chk_pending_bundle	rbund;
 	d_iov_t				kiov;
@@ -1166,6 +1168,7 @@ chk_pending_add(struct chk_instance *ins, d_list_t *pool_head, uuid_t uuid, uint
 	rbund.cpb_class     = cla;
 	rbund.cpb_option_nr = option_nr;
 	rbund.cpb_options   = options;
+	rbund.cpb_require_decision = require_decision;
 
 	d_iov_set(&viov, NULL, 0);
 	d_iov_set(&riov, &rbund, sizeof(rbund));
@@ -1289,7 +1292,7 @@ new_seq:
 
 		rc = chk_pending_add(ins, &pool->cpr_pending_list, *cru->cru_pool, *seq,
 				     cru->cru_rank, cru->cru_cla, cru->cru_option_nr,
-				     cru->cru_options, &cpr);
+				     cru->cru_options, cru->cru_require_decision, &cpr);
 		if (unlikely(rc == -DER_AGAIN))
 			goto new_seq;
 
@@ -1462,6 +1465,9 @@ chk_set_policy(struct chk_instance *ins, uint64_t gen, uint32_t policy_nr,
 		goto out;
 
 	d_list_for_each_entry_safe(pending, tmp, &ins->ci_pending_list, cpr_ins_link) {
+		if (pending->cpr_require_decision)
+			continue;
+
 		if (chk_is_valid_action(pending, ins->ci_prop.cp_policies[pending->cpr_class])) {
 			d_list_del(&pending->cpr_ins_link);
 			d_list_add_tail(&pending->cpr_ins_link, &ins->ci_interaction_filter_list);

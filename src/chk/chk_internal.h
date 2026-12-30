@@ -653,7 +653,7 @@ struct chk_pending_rec {
 	d_rank_t  cpr_rank;
 	uint32_t  cpr_class;
 	uint32_t  cpr_action;
-	uint32_t  cpr_busy : 1, cpr_exiting : 1;
+	uint32_t  cpr_busy : 1, cpr_exiting : 1, cpr_require_decision : 1;
 	uint32_t  cpr_option_nr;
 	/* Currently, support at most three options, can be extended if necessary in future. */
 	uint32_t  cpr_options[CHK_INTERACT_OPTION_MAX];
@@ -710,6 +710,7 @@ struct chk_report_unit {
 	d_sg_list_t		*cru_details;
 	uint32_t		 cru_sugg;
 	uint32_t		 cru_result;
+	bool                     cru_require_decision;
 };
 
 struct chk_traverse_pools_args {

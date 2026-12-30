@@ -1718,6 +1718,7 @@ chk_leader_pool_mbs_one(struct chk_pool_rec *cpr)
 	d_rank_list_t		*ps_ranks = NULL;
 	struct chk_pool_shard	*cps;
 	struct ds_pool_clue	*clue;
+	uint32_t                 shard_nr;
 	uint32_t		 interval;
 	int			 svc_rc = 0;
 	int			 rc = 0;
@@ -1726,6 +1727,10 @@ chk_leader_pool_mbs_one(struct chk_pool_rec *cpr)
 	bool			 notify = true;
 
 	D_ASSERT(cpr->cpr_mbs == NULL);
+
+	/* All the engines with the pool shard may be dead during the checking. */
+	if (unlikely(cpr->cpr_shard_nr == 0))
+		D_GOTO(out_post, rc = -DER_EXCLUDED);
 
 	D_ALLOC_ARRAY(cpr->cpr_mbs, cpr->cpr_shard_nr);
 	if (cpr->cpr_mbs == NULL)
@@ -1745,6 +1750,11 @@ chk_leader_pool_mbs_one(struct chk_pool_rec *cpr)
 		cpr->cpr_mbs[i].cpm_tgt_status = clue->pc_tgt_status;
 		i++;
 	}
+
+init_client:
+	shard_nr = cpr->cpr_shard_nr;
+	if (unlikely(shard_nr == 0))
+		D_GOTO(out_post, rc = -DER_EXCLUDED);
 
 	ps_ranks = chk_leader_cpr2ranklist(cpr, true);
 	if (ps_ranks == NULL)
@@ -1788,6 +1798,11 @@ again:
 		if (cpr->cpr_stop || !ins->ci_sched_running || ins->ci_sched_exiting) {
 			notify = false;
 			D_GOTO(out_client, rc = 0);
+		}
+		/* The last service replica may be gone even if data shards remain. */
+		if (unlikely(cpr->cpr_shard_nr != shard_nr)) {
+			rsvc_client_fini(&client);
+			goto init_client;
 		}
 		goto again;
 	}
@@ -1981,6 +1996,33 @@ chk_is_current_leader(void)
 }
 
 static void
+chk_leader_mbs_del_rank(struct chk_pool_rec *cpr, d_rank_t rank)
+{
+	int i;
+
+	D_ASSERT(cpr->cpr_shard_nr > 0);
+
+	if (cpr->cpr_mbs != NULL) {
+		for (i = 0; i < cpr->cpr_shard_nr; i++) {
+			if (cpr->cpr_mbs[i].cpm_rank != rank)
+				continue;
+
+			if (i < cpr->cpr_shard_nr - 1) {
+				memmove(&cpr->cpr_mbs[i], &cpr->cpr_mbs[i + 1],
+					sizeof(cpr->cpr_mbs[i]) * (cpr->cpr_shard_nr - 1 - i));
+				i = cpr->cpr_shard_nr - 1;
+			}
+
+			cpr->cpr_mbs[i].cpm_rank       = rank;
+			cpr->cpr_mbs[i].cpm_tgt_nr     = 0;
+			cpr->cpr_mbs[i].cpm_tgt_status = NULL;
+		}
+	}
+
+	cpr->cpr_shard_nr--;
+}
+
+static void
 chk_leader_mark_rank_dead(struct chk_instance *ins, struct chk_dead_rank *cdr)
 {
 	struct chk_pool_rec   *cpr;
@@ -2017,6 +2059,14 @@ chk_leader_mark_rank_dead(struct chk_instance *ins, struct chk_dead_rank *cdr)
 		d_list_for_each_entry_safe(cps, tmp, &cpr->cpr_shard_list, cps_link) {
 			if (cps->cps_rank == cdr->cdr_rank) {
 				d_list_del(&cps->cps_link);
+				/*
+				 * Keep cpr_shard_nr (and cpr_mbs if it has been generated, that
+				 * references the cps_data to be freed) consistent with the shard
+				 * list. Otherwise, some invalid or stale shard will be sent to the
+				 * PS leader, and then the PS leader may regard the healthy pool
+				 * map entries as dangling ones by wrong.
+				 */
+				chk_leader_mbs_del_rank(cpr, cdr->cdr_rank);
 				if (cps->cps_data != NULL) {
 					if (cps->cps_free_cb != NULL)
 						cps->cps_free_cb(cps->cps_data);
