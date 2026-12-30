@@ -126,12 +126,14 @@ func (f *setRepPolFlag) UnmarshalFlag(fv string) error {
 
 func (f *setRepPolFlag) Complete(match string) []flags.Completion {
 	actions := control.CheckerPolicyActions()
-	actKeys := make([]string, len(actions))
-	for i, act := range actions {
-		actKeys[i] = act.String()
-	}
 	comps := make(ui.CompletionMap)
 	for _, class := range control.CheckerPolicyClasses() {
+		var actKeys []string
+		for _, act := range actions {
+			if class.SupportsAction(act) {
+				actKeys = append(actKeys, act.String())
+			}
+		}
 		comps[class.String()] = actKeys
 	}
 	f.SetCompletions(comps)

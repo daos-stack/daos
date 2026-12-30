@@ -17,8 +17,6 @@
 #include "chk.pb-c.h"
 #include "chk_internal.h"
 
-#define CHK_ACTION_MAX	CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_EC_DATA
-
 static void
 chk_sg_free(char **buf, int cnt)
 {

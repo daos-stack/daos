@@ -667,7 +667,7 @@ func (svc *mgmtSvc) mergePoliciesWithCurrent(policies []*mgmtpb.CheckInconsistPo
 
 	// Allow the requested policies to override any policies stored in the policy map.
 	for _, pol := range policies {
-		pm[pol.InconsistCas] = pol
+		pm.set(pol)
 	}
 	return pm.ToSlice(), nil
 }
@@ -766,6 +766,17 @@ func (svc *mgmtSvc) SystemCheckQuery(ctx context.Context, req *mgmtpb.CheckQuery
 
 type policyMap map[chkpb.CheckInconsistClass]*mgmtpb.CheckInconsistPolicy
 
+func (pm policyMap) set(pol *mgmtpb.CheckInconsistPolicy) {
+	// Resolve DEFAULT for both saved policies and explicit resets.
+	if pol.InconsistCas == chkpb.CheckInconsistClass_CIC_DTX_ORPHAN && pol.InconsistAct == chkpb.CheckInconsistAction_CIA_DEFAULT {
+		pol = &mgmtpb.CheckInconsistPolicy{
+			InconsistCas: pol.InconsistCas,
+			InconsistAct: chkpb.CheckInconsistAction_CIA_INTERACT,
+		}
+	}
+	pm[pol.InconsistCas] = pol
+}
+
 // ToSlice returns a sorted slice of policies from the map.
 func (pm policyMap) ToSlice(classes ...chkpb.CheckInconsistClass) []*mgmtpb.CheckInconsistPolicy {
 	policies := []*mgmtpb.CheckInconsistPolicy{}
@@ -819,7 +830,7 @@ func (svc *mgmtSvc) getCheckerPolicyMapWithKey(key string) (policyMap, error) {
 	pm := make(policyMap)
 
 	for _, pol := range polList {
-		pm[pol.InconsistCas] = pol
+		pm.set(pol)
 	}
 
 	return pm, nil
@@ -832,10 +843,10 @@ func (svc *mgmtSvc) defaultPolicyMap() policyMap {
 		if cic == chkpb.CheckInconsistClass_CIC_NONE || cic == chkpb.CheckInconsistClass_CIC_UNKNOWN {
 			continue
 		}
-		pm[cic] = &mgmtpb.CheckInconsistPolicy{
+		pm.set(&mgmtpb.CheckInconsistPolicy{
 			InconsistCas: cic,
 			InconsistAct: chkpb.CheckInconsistAction_CIA_DEFAULT,
-		}
+		})
 	}
 	return pm
 }
@@ -988,7 +999,10 @@ func (svc *mgmtSvc) SystemCheckEngineReport(ctx context.Context, req *sharedpb.C
 	}
 
 	if err := svc.verifyCheckerReady(); err != nil {
-		return nil, err
+		// The checker can detect engine loss before the rank is administratively excluded.
+		if req.Report.Class != chkpb.CheckInconsistClass_CIC_ENGINE_LOST || !checker.IsIncorrectMemberStates(err) {
+			return nil, err
+		}
 	}
 
 	if req.Report.PoolLabel == "" && req.Report.PoolUuid != "" {

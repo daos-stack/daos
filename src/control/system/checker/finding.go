@@ -79,6 +79,16 @@ func NewFinding(report *chkpb.CheckReport) *Finding {
 func GetActionMsg(class chkpb.CheckInconsistClass, action chkpb.CheckInconsistAction, details ...string) string {
 	var ro reportObject
 	switch {
+	case class == chkpb.CheckInconsistClass_CIC_DTX_ORPHAN:
+		switch action {
+		case chkpb.CheckInconsistAction_CIA_COMMIT:
+			return "Commit the orphan DTX"
+		case chkpb.CheckInconsistAction_CIA_ABORT:
+			return "Abort the orphan DTX"
+		case chkpb.CheckInconsistAction_CIA_IGNORE:
+			return "Leave the DTX marked as orphaned"
+		}
+		ro = otherObj
 	case class >= chkpb.CheckInconsistClass_CIC_POOL_LESS_SVC_WITH_QUORUM && class <= chkpb.CheckInconsistClass_CIC_POOL_BAD_LABEL:
 		ro = poolObj
 	case class >= chkpb.CheckInconsistClass_CIC_CONT_NONEXIST_ON_PS && class <= chkpb.CheckInconsistClass_CIC_CONT_BAD_LABEL:
@@ -103,7 +113,9 @@ func GetActionMsg(class chkpb.CheckInconsistClass, action chkpb.CheckInconsistAc
 		case chkpb.CheckInconsistAction_CIA_WAIT:
 			return "Wait for the lost engine to be back, or stop the check explicitly"
 		case chkpb.CheckInconsistAction_CIA_ABORT:
-			return "The check is stopped for the lost PS leader, restart it later"
+			return "The pool check stopped because an engine was lost; restart it later"
+		case chkpb.CheckInconsistAction_CIA_DISCARD:
+			return "Exclude the lost engine from this pool check before pool cleanup"
 		case chkpb.CheckInconsistAction_CIA_IGNORE:
 			return "The lost engine is back, or does not affect the check"
 		}

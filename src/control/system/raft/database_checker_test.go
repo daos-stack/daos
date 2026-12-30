@@ -1,5 +1,5 @@
 //
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -15,6 +15,63 @@ import (
 	"github.com/daos-stack/daos/src/control/system/checker"
 	"github.com/pkg/errors"
 )
+
+func TestRaft_Database_EngineLossInteractions(t *testing.T) {
+	const (
+		pending = chk.CheckInconsistAction_CIA_INTERACT
+		ignore  = chk.CheckInconsistAction_CIA_IGNORE
+		stale   = chk.CheckInconsistAction_CIA_STALE
+	)
+	for _, action := range []chk.CheckInconsistAction{
+		chk.CheckInconsistAction_CIA_WAIT,
+		chk.CheckInconsistAction_CIA_ABORT,
+		chk.CheckInconsistAction_CIA_DISCARD,
+	} {
+		t.Run(action.String(), func(t *testing.T) {
+			db := MockDatabase(t, logging.FromContext(test.MustLogContext(t)))
+			report := func(r *chk.CheckReport) {
+				t.Helper()
+				if err := db.AddOrUpdateCheckerFinding(checker.NewFinding(r)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			interaction := func(seq uint64, rank uint32, pool string) {
+				report(&chk.CheckReport{
+					Seq: seq, Rank: rank, PoolUuid: pool, Action: pending,
+					ActChoices: []chk.CheckInconsistAction{ignore},
+				})
+			}
+			interaction(1, 2, "pool1")
+			interaction(2, 2, "pool1")
+			interaction(3, 3, "pool1")
+			interaction(4, 2, "pool2")
+			report(&chk.CheckReport{Seq: 5, Rank: 2, PoolUuid: "pool1", Action: ignore})
+			loss := &chk.CheckReport{
+				Seq: 6, Rank: 2, PoolUuid: "pool1", Action: action,
+				Class: chk.CheckInconsistClass_CIC_ENGINE_LOST,
+			}
+			report(loss)
+			interaction(7, 2, "pool1")
+			report(loss)
+			if action == chk.CheckInconsistAction_CIA_WAIT {
+				loss.Action = ignore
+				report(loss)
+			}
+
+			for seq, want := range map[uint64]chk.CheckInconsistAction{
+				1: stale, 2: stale, 3: pending, 4: pending, 5: ignore, 6: loss.Action, 7: pending,
+			} {
+				f, err := db.GetCheckerFinding(seq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if f.Action != want || f.HasChoice(ignore) != (want == pending) {
+					t.Errorf("finding %d: expected %s, got %s with choices %v", seq, want, f.Action, f.ActChoices)
+				}
+			}
+		})
+	}
+}
 
 func TestRaft_Database_SetCheckerFindingAction(t *testing.T) {
 	createDBWithFindings := func(t *testing.T, log logging.Logger, findings ...*checker.Finding) *Database {

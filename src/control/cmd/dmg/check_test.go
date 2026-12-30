@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2023 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -14,6 +15,35 @@ import (
 	"github.com/daos-stack/daos/src/control/lib/control"
 	"github.com/pkg/errors"
 )
+
+func TestCheckOrphanDTXPolicy(t *testing.T) {
+	runCmdTests(t, []cmdTest{
+		{
+			"Commit orphan DTXs",
+			"check set-policy DTX_ORPHAN:COMMIT",
+			printRequest(t, &control.SystemCheckSetPolicyReq{
+				Policies: []*control.SystemCheckPolicy{{
+					FindingClass: control.SystemCheckFindingClass(chkpb.CheckInconsistClass_CIC_DTX_ORPHAN),
+					RepairAction: control.SystemCheckRepairAction(chkpb.CheckInconsistAction_CIA_COMMIT),
+				}},
+				CheckSetPolicyReq: mgmtpb.CheckSetPolicyReq{
+					Sys: "daos_server-unset",
+					Policies: []*mgmtpb.CheckInconsistPolicy{{
+						InconsistCas: chkpb.CheckInconsistClass_CIC_DTX_ORPHAN,
+						InconsistAct: chkpb.CheckInconsistAction_CIA_COMMIT,
+					}},
+				},
+			}),
+			nil,
+		},
+		{
+			"Commit only applies to orphan DTXs",
+			"check set-policy ENGINE_LOST:COMMIT",
+			"",
+			errors.New("invalid repair policy ENGINE_LOST:COMMIT"),
+		},
+	})
+}
 
 func TestCheckGetPolicyCommand(t *testing.T) {
 	runCmdTests(t, []cmdTest{

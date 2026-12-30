@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2022-2023 Intel Corporation.
-// (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -104,10 +104,36 @@ func (db *Database) AddOrUpdateCheckerFinding(finding *checker.Finding) error {
 	defer db.Unlock()
 
 	if _, err := db.GetCheckerFinding(finding.Seq); IsFindingNotFound(err) {
+		// A restarted engine cannot resume the ULT waiting for a repair decision.
+		// Only process a new loss, not a duplicate or the subsequent WAIT resolution.
+		if finding.Class == chk.CheckInconsistClass_CIC_ENGINE_LOST && finding.Action != chk.CheckInconsistAction_CIA_IGNORE {
+			if err := db.staleRankInteractions(finding.Rank, finding.PoolUuid); err != nil {
+				return err
+			}
+		}
 		return db.submitCheckerUpdate(raftOpAddCheckerFinding, finding)
 	}
 
 	return db.submitCheckerUpdate(raftOpUpdateCheckerFinding, finding)
+}
+
+// staleRankInteractions runs with db locked to serialize with repair decisions.
+func (db *Database) staleRankInteractions(rank uint32, poolUUID string) error {
+	var seqs []uint64
+	db.data.RLock()
+	for seq, f := range db.data.Checker.Findings {
+		if f.Action == chk.CheckInconsistAction_CIA_INTERACT && f.Rank == rank && f.PoolUuid == poolUUID {
+			seqs = append(seqs, seq)
+		}
+	}
+	db.data.RUnlock()
+
+	for _, seq := range seqs {
+		if err := db.setCheckerFindingAction(seq, chk.CheckInconsistAction_CIA_STALE); err != nil {
+			return errors.Wrapf(err, "marking interaction 0x%x stale", seq)
+		}
+	}
+	return nil
 }
 
 // UpdateCheckerFinding updates a finding that is already in the database.
@@ -152,11 +178,13 @@ func (db *Database) SetCheckerFindingAction(seq uint64, action int32) error {
 	if _, ok := chk.CheckInconsistAction_name[action]; !ok {
 		return errors.Errorf("invalid action %d", action)
 	}
-	chkAction := chk.CheckInconsistAction(action)
-
 	db.Lock()
 	defer db.Unlock()
 
+	return db.setCheckerFindingAction(seq, chk.CheckInconsistAction(action))
+}
+
+func (db *Database) setCheckerFindingAction(seq uint64, chkAction chk.CheckInconsistAction) error {
 	f, err := db.GetCheckerFinding(seq)
 	if err != nil {
 		return err
@@ -190,7 +218,7 @@ func (db *Database) SetCheckerFindingAction(seq uint64, action int32) error {
 		}
 
 		if !found {
-			return errors.Errorf("action not available for this finding: %s", chk.CheckInconsistAction_name[action])
+			return errors.Errorf("action not available for this finding: %s", chkAction)
 		}
 	}
 
