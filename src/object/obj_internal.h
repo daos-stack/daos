@@ -509,6 +509,7 @@ struct obj_auxi_args {
 	uint32_t                         retry_cnt;
 	/* Last timestamp (in second) when report retry warning message. */
 	uint32_t                         retry_warn_ts;
+	ATOMIC bool                      child_csum_error;
 	struct obj_req_tgts		 req_tgts;
 	d_sg_list_t			*sgls_dup;
 	crt_bulk_t			*bulks;
@@ -883,17 +884,42 @@ obj_retry_error(int err)
 }
 
 static inline bool
-obj_verified_fetch_csum_error(struct obj_auxi_args *obj_auxi, int rc)
+obj_is_verified_fetch(struct obj_auxi_args *obj_auxi)
 {
-	return rc == -DER_CSUM && obj_auxi->opc == DAOS_OBJ_RPC_FETCH &&
-	       (obj_auxi->flags & ORF_SERVER_VERIFY_CSUM);
+	return obj_auxi->opc == DAOS_OBJ_RPC_FETCH && (obj_auxi->flags & ORF_SERVER_VERIFY_CSUM);
+}
+
+static inline int
+obj_fetch_child_cb(tse_task_t *task, void *data)
+{
+	struct obj_auxi_args *parent = *(struct obj_auxi_args **)data;
+
+	/* TSE propagates only the first dependency error. Siblings may finish concurrently. */
+	if (task->dt_result == -DER_CSUM)
+		atomic_store_relaxed(&parent->child_csum_error, true);
+
+	return 0;
+}
+
+static inline int
+obj_fetch_task_depend(struct obj_auxi_args *parent, tse_task_t *child)
+{
+	int rc;
+
+	if (obj_is_verified_fetch(parent)) {
+		rc = tse_task_register_comp_cb(child, obj_fetch_child_cb, &parent, sizeof(parent));
+		if (rc != 0)
+			return rc;
+	}
+
+	return dc_task_depend(parent->obj_task, 1, &child);
 }
 
 static inline void
 obj_record_retry_error(struct obj_auxi_args *obj_auxi, int rc)
 {
 	/* TSE may already have propagated another shard's error to the parent. */
-	if (obj_verified_fetch_csum_error(obj_auxi, rc))
+	if (rc == -DER_CSUM && obj_is_verified_fetch(obj_auxi))
 		obj_auxi->obj_task->dt_result = rc;
 	if (obj_auxi->result == 0)
 		obj_auxi->result = rc;
@@ -902,12 +928,14 @@ obj_record_retry_error(struct obj_auxi_args *obj_auxi, int rc)
 static inline bool
 obj_abort_verified_fetch(struct obj_auxi_args *obj_auxi)
 {
-	if (!obj_verified_fetch_csum_error(obj_auxi, obj_auxi->obj_task->dt_result))
+	if (!obj_is_verified_fetch(obj_auxi) || (obj_auxi->obj_task->dt_result != -DER_CSUM &&
+						 !atomic_load_relaxed(&obj_auxi->child_csum_error)))
 		return false;
 
 	/* Neither retry another shard nor start EC recovery. */
-	obj_auxi->io_retry = 0;
-	obj_auxi->result   = -DER_CSUM;
+	obj_auxi->obj_task->dt_result = -DER_CSUM;
+	obj_auxi->result              = -DER_CSUM;
+	obj_auxi->io_retry            = 0;
 	return true;
 }
 

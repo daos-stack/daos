@@ -2377,10 +2377,10 @@ obj_ec_recov_cb(tse_task_t *task, struct dc_object *obj,
 			goto out;
 		}
 
-		rc = dc_task_depend(task, 1, &sub_task);
+		rc = obj_fetch_task_depend(obj_auxi, sub_task);
 		if (rc) {
-			D_ERROR("task %p "DF_OID" dc_task_depend failed "DF_RC"\n",
-				task, DP_OID(obj->cob_md.omd_id), DP_RC(rc));
+			D_ERROR("task %p " DF_OID " obj_fetch_task_depend failed " DF_RC "\n", task,
+				DP_OID(obj->cob_md.omd_id), DP_RC(rc));
 			goto out;
 		}
 	}
@@ -6561,7 +6561,7 @@ obj_cond_fetch_prep(tse_task_t *task, struct obj_auxi_args *obj_auxi)
 	d_sg_list_t		*sgl;
 	bool			 per_akey = args->flags & DAOS_COND_PER_AKEY;
 	uint64_t		 fetch_flags;
-	uint32_t                 extra_flags = args->extra_flags & DIOF_SERVER_VERIFY_CSUM;
+	uint32_t                 extra_flags = 0;
 	uint32_t		 i;
 	int			 rc = 0;
 
@@ -6576,13 +6576,16 @@ obj_cond_fetch_prep(tse_task_t *task, struct obj_auxi_args *obj_auxi)
 	 */
 	D_ASSERT(d_list_empty(task_list));
 	D_ASSERT(obj_auxi->cond_fetch_split == 0);
+
+	if (obj_auxi->flags & ORF_SERVER_VERIFY_CSUM)
+		extra_flags |= DIOF_SERVER_VERIFY_CSUM;
+
 	for (i = 0; i < args->nr; i++) {
 		fetch_flags = per_akey ? args->iods[i].iod_flags : args->flags;
 		sgl = args->sgls != NULL ? &args->sgls[i] : NULL;
 		rc = dc_obj_fetch_task_create(args->oh, obj_auxi->th, fetch_flags, args->dkey, 1,
-					      args->csum_iov == NULL ? extra_flags : 0,
-					      &args->iods[i], sgl, NULL, NULL, NULL, NULL,
-					      tse_task2sched(task), &sub_task);
+					      extra_flags, &args->iods[i], sgl, NULL, NULL, NULL,
+					      NULL, tse_task2sched(task), &sub_task);
 		if (rc) {
 			D_ERROR("task %p "DF_OID" dc_obj_fetch_task_create failed, "DF_RC"\n",
 				task, DP_OID(obj_auxi->obj->cob_md.omd_id), DP_RC(rc));
@@ -6592,10 +6595,10 @@ obj_cond_fetch_prep(tse_task_t *task, struct obj_auxi_args *obj_auxi)
 		tse_task_addref(sub_task);
 		tse_task_list_add(sub_task, task_list);
 
-		rc = dc_task_depend(task, 1, &sub_task);
+		rc = obj_fetch_task_depend(obj_auxi, sub_task);
 		if (rc) {
-			D_ERROR("task %p "DF_OID" dc_task_depend failed "DF_RC"\n",
-				task, DP_OID(obj_auxi->obj->cob_md.omd_id), DP_RC(rc));
+			D_ERROR("task %p " DF_OID " obj_fetch_task_depend failed " DF_RC "\n", task,
+				DP_OID(obj_auxi->obj->cob_md.omd_id), DP_RC(rc));
 			goto out;
 		}
 
@@ -6650,6 +6653,9 @@ dc_obj_fetch_task(tse_task_t *task)
 		D_GOTO(out_task, rc);
 	}
 
+	if ((args->extra_flags & DIOF_SERVER_VERIFY_CSUM) && args->csum_iov == NULL)
+		obj_auxi->flags |= ORF_SERVER_VERIFY_CSUM;
+
 	if (obj_req_with_cond_flags(args->flags)) {
 		rc = obj_cond_fetch_prep(task, obj_auxi);
 		D_ASSERT(rc <= 1);
@@ -6677,8 +6683,6 @@ dc_obj_fetch_task(tse_task_t *task)
 		obj_auxi->flags |= ORF_EC_RECOV_FROM_PARITY;
 	if (args->extra_flags & DIOF_FETCH_EPOCH_EC_AGG_BOUNDARY)
 		obj_auxi->flags |= ORF_FETCH_EPOCH_EC_AGG_BOUNDARY;
-	if ((args->extra_flags & DIOF_SERVER_VERIFY_CSUM) && args->csum_iov == NULL)
-		obj_auxi->flags |= ORF_SERVER_VERIFY_CSUM;
 
 	if (args->extra_flags & DIOF_FOR_FORCE_DEGRADE ||
 	    DAOS_FAIL_CHECK(DAOS_OBJ_FORCE_DEGRADE))
