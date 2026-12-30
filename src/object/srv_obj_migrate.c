@@ -173,6 +173,12 @@ migr_hdl2res(struct migr_res_handle *rsh);
 static void
 migr_res_wakeup_pool(uuid_t pool_uuid);
 
+/* A punch of an akey which a work item replays: for the akey of that name, at that epoch. */
+struct migrate_akey_punch {
+	d_iov_t      map_name;
+	daos_epoch_t map_eph;
+};
+
 struct migrate_one {
 	struct migrate_pool_tls  *mo_tls;
 	struct iter_obj_arg      *mo_obj_arg;
@@ -215,7 +221,13 @@ struct migrate_one {
 
 	daos_iod_t		*mo_punch_iods;
 
-	daos_epoch_t		*mo_akey_punch_ephs;
+	/*
+	 * The punches of the akeys this work has records of, see migrate_akey_punch_add(). By
+	 * the name of the akey: an akey is not at the same place in mo_iods as in its batch
+	 * when records of an akey before it were filtered out or went to another list.
+	 */
+	struct migrate_akey_punch *mo_akey_punches;
+	unsigned int               mo_akey_punch_nr;
 	daos_epoch_t		 mo_rec_punch_eph;
 
 	struct dcs_iod_csums	*mo_iods_csums;
@@ -1953,18 +1965,17 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 		}
 	}
 
-	for (i = 0; i < mrone->mo_iod_num; i++) {
-		daos_epoch_t eph;
+	for (i = 0; i < mrone->mo_akey_punch_nr; i++) {
+		d_iov_t     *akey = &mrone->mo_akey_punches[i].map_name;
+		daos_epoch_t eph  = mrone->mo_akey_punches[i].map_eph;
 
-		eph = mrone->mo_akey_punch_ephs[i];
-		D_ASSERT(eph != DAOS_EPOCH_MAX);
-		if (eph == 0 || eph > tls->mpt_max_eph) {
+		D_ASSERT(eph != 0 && eph != DAOS_EPOCH_MAX);
+		if (eph > tls->mpt_max_eph) {
 			D_DEBUG(DB_REBUILD,
 				DF_RB ": " DF_UOID " skip mrone %p punch dkey " DF_KEY
 				      " akey " DF_KEY " eph " DF_X64 " current " DF_X64 "\n",
 				DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), mrone,
-				DP_KEY(&mrone->mo_dkey), DP_KEY(&mrone->mo_iods[i].iod_name), eph,
-				mrone->mo_epoch);
+				DP_KEY(&mrone->mo_dkey), DP_KEY(akey), eph, mrone->mo_epoch);
 			continue;
 		}
 
@@ -1972,13 +1983,10 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 			DF_RB ": " DF_UOID " mrone %p punch dkey " DF_KEY "akey " DF_KEY
 			      " eph " DF_U64 "\n",
 			DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), mrone, DP_KEY(&mrone->mo_dkey),
-			DP_KEY(&mrone->mo_iods[i].iod_name), eph);
+			DP_KEY(akey), eph);
 
-		rc = vos_obj_punch(cont->sc_hdl, mrone->mo_oid,
-				   eph, tls->mpt_version,
-				   VOS_OF_REPLAY_PC, &mrone->mo_dkey,
-				   1, &mrone->mo_iods[i].iod_name,
-				   NULL);
+		rc = vos_obj_punch(cont->sc_hdl, mrone->mo_oid, eph, tls->mpt_version,
+				   VOS_OF_REPLAY_PC, &mrone->mo_dkey, 1, akey, NULL);
 		if (rc) {
 			D_ERROR(DF_UOID" punch akey failed: "DF_RC"\n",
 				DP_UOID(mrone->mo_oid), DP_RC(rc));
@@ -2158,8 +2166,9 @@ migrate_one_destroy(struct migrate_one *mrone)
 	if (mrone->mo_punch_iods)
 		daos_iods_free(mrone->mo_punch_iods, mrone->mo_iod_alloc_num, true);
 
-	if (mrone->mo_akey_punch_ephs)
-		D_FREE(mrone->mo_akey_punch_ephs);
+	for (i = 0; i < mrone->mo_akey_punch_nr; i++)
+		daos_iov_free(&mrone->mo_akey_punches[i].map_name);
+	D_FREE(mrone->mo_akey_punches);
 
 	if (mrone->mo_sgls) {
 		for (i = 0; i < mrone->mo_iod_alloc_num; i++)
@@ -2761,6 +2770,56 @@ out:
 	return rc;
 }
 
+/*
+ * The batch came with the punch \a eph of akey \a name, the next punch of that akey after the
+ * upper bound of the enumeration, and the work gets values of that akey: it replays the punch
+ * for that akey, see migrate_akey_punch_needed(). It is not replayed if it is later than the
+ * epoch of the rebuild, see migrate_punch(). One which the work has already is not added
+ * again.
+ */
+static int
+migrate_akey_punch_add(struct migrate_one *mrone, d_iov_t *name, daos_epoch_t eph)
+{
+	struct migrate_akey_punch *punches;
+	unsigned int               i;
+	int                        rc;
+
+	for (i = 0; i < mrone->mo_akey_punch_nr; i++) {
+		if (mrone->mo_akey_punches[i].map_eph == eph &&
+		    daos_iov_cmp(&mrone->mo_akey_punches[i].map_name, name))
+			return 0;
+	}
+
+	D_REALLOC_ARRAY(punches, mrone->mo_akey_punches, mrone->mo_akey_punch_nr,
+			mrone->mo_akey_punch_nr + 1);
+	if (punches == NULL)
+		return -DER_NOMEM;
+	mrone->mo_akey_punches = punches;
+
+	memset(&punches[mrone->mo_akey_punch_nr], 0, sizeof(*punches));
+	rc = daos_iov_copy(&punches[mrone->mo_akey_punch_nr].map_name, name);
+	if (rc != 0)
+		return rc;
+	punches[mrone->mo_akey_punch_nr].map_eph = eph;
+	mrone->mo_akey_punch_nr++;
+	return 0;
+}
+
+/*
+ * Whether iod \a i of the batch makes the work replay the punch of its akey: the akey has a
+ * punch, and the iod brings values of it to the shard which is rebuilt, which that punch has
+ * to hide. Each iod of an akey has the punch epoch of that akey, see next_iod(), so the punch
+ * is replayed if any of them brings values. It is not replayed, as before, for an akey of
+ * which nothing is left for this shard (the records were filtered out), nor for one of which
+ * only punched extents are left: those hide nothing which the punch has to hide.
+ */
+static bool
+migrate_akey_punch_needed(struct dc_obj_enum_unpack_io *io, int i)
+{
+	return io->ui_akey_punch_ephs[i] != 0 && io->ui_iods[i].iod_nr > 0 &&
+	       io->ui_iods[i].iod_size > 0;
+}
+
 static int
 migrate_one_insert_recx(struct migrate_one *mrone, struct dc_object *obj, daos_iod_t *iod,
 			daos_epoch_t *recx_ephs, daos_epoch_t punch_eph, d_sg_list_t *sgl)
@@ -2817,6 +2876,14 @@ migrate_try_merge_recx(struct migrate_one *mo, struct dc_object *obj,
 						     io->ui_rec_punch_ephs[i], NULL);
 			if (rc)
 				D_GOTO(out, rc);
+
+			/* The records go to that work: the punch of their akey with them. */
+			if (migrate_akey_punch_needed(io, i)) {
+				rc = migrate_akey_punch_add(mo, &io->ui_iods[i].iod_name,
+							    io->ui_akey_punch_ephs[i]);
+				if (rc)
+					D_GOTO(out, rc);
+			}
 
 			/* If recxs can be merged to other iods, then
 			 * it do not need to be processed anymore
@@ -2904,10 +2971,6 @@ migrate_one_create(struct enum_unpack_arg *arg, struct dc_obj_enum_unpack_io *io
 	mrone->mo_epoch = arg->epr.epr_hi;
 	mrone->mo_obj_punch_eph = obj_punch_eph;
 	mrone->mo_dkey_punch_eph = dkey_punch_eph;
-	D_ALLOC_ARRAY(mrone->mo_akey_punch_ephs, iod_eph_total);
-	if (mrone->mo_akey_punch_ephs == NULL)
-		D_GOTO(free, rc = -DER_NOMEM);
-
 	rc = daos_iov_copy(&mrone->mo_dkey, dkey);
 	if (rc != 0)
 		D_GOTO(free, rc);
@@ -2958,14 +3021,19 @@ migrate_one_create(struct enum_unpack_arg *arg, struct dc_obj_enum_unpack_io *io
 	}
 
 	for (i = 0; i < iod_eph_total; i++) {
-		if (akey_punch_ephs[i] != 0) {
-			mrone->mo_akey_punch_ephs[i] = akey_punch_ephs[i];
+		if (iods[i].iod_nr == 0)
+			continue;
+
+		/* With the records of the akey: its punch, by its name. */
+		if (migrate_akey_punch_needed(io, i)) {
+			rc = migrate_akey_punch_add(mrone, &iods[i].iod_name, akey_punch_ephs[i]);
+			if (rc) {
+				obj_decref(obj);
+				D_GOTO(free, rc);
+			}
 			D_DEBUG(DB_REBUILD, DF_RB ": punched %d akey " DF_KEY " " DF_U64 "\n",
 				DP_RB_MPT(tls), i, DP_KEY(&iods[i].iod_name), akey_punch_ephs[i]);
 		}
-
-		if (iods[i].iod_nr == 0)
-			continue;
 
 		rc = migrate_one_insert_recx(mrone, obj, &io->ui_iods[i], io->ui_recx_ephs[i],
 					     rec_punch_ephs[i], inline_copy ? &sgls[i] : NULL);

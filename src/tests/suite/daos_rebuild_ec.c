@@ -3025,6 +3025,377 @@ rebuild_ec_reclaim_stale_copy(void **state)
 	print_message("END %s\n", __FUNCTION__);
 }
 
+/*
+ * Read an akey with \a th and compare: an array of \a size bytes at \a off, or (\a single) a
+ * single value of \a size bytes; \a expect is what must be there, NULL if nothing must be.
+ * \a away: two shards which are taken away for the read, NULL for a read as it is. A read
+ * which is wrong is printed with the key, the view and the shards, and counted: returns 1.
+ */
+static int
+ec_read_check(daos_handle_t oh, daos_handle_t th, const char *view, const char *dkey_str,
+	      const char *akey_str, bool single, daos_off_t off, daos_size_t size,
+	      const char *expect, uint16_t *away, int rebuilt)
+{
+	d_iov_t     dkey;
+	d_iov_t     sg_iov;
+	d_sg_list_t sgl = {0};
+	daos_iod_t  iod = {0};
+	daos_recx_t recx;
+	daos_size_t i;
+	daos_size_t first = 0;
+	daos_size_t bad   = 0;
+	char       *buf;
+	int         rc;
+
+	buf = calloc(1, size);
+	assert_non_null(buf);
+	d_iov_set(&dkey, (void *)dkey_str, strlen(dkey_str));
+	d_iov_set(&iod.iod_name, (void *)akey_str, strlen(akey_str));
+	iod.iod_nr = 1;
+	if (single) {
+		iod.iod_type = DAOS_IOD_SINGLE;
+		iod.iod_size = DAOS_REC_ANY;
+	} else {
+		/* The record size is given: the read is of several cells, some of them decoded. */
+		iod.iod_type  = DAOS_IOD_ARRAY;
+		iod.iod_size  = 1;
+		recx.rx_idx   = off;
+		recx.rx_nr    = size;
+		iod.iod_recxs = &recx;
+	}
+	d_iov_set(&sg_iov, buf, size);
+	sgl.sg_nr   = 1;
+	sgl.sg_iovs = &sg_iov;
+
+	if (away != NULL) {
+		daos_fail_value_set(daos_shard_fail_value(away, 2));
+		daos_fail_loc_set(DAOS_FAIL_SHARD_OPEN | DAOS_FAIL_ALWAYS);
+	}
+	rc = daos_obj_fetch(oh, th, 0, &dkey, 1, &iod, &sgl, NULL, NULL);
+	daos_fail_loc_set(0);
+	daos_fail_value_set(0);
+
+	for (i = 0; rc == 0 && i < size; i++) {
+		if (buf[i] == (expect != NULL ? expect[i] : 0))
+			continue;
+		if (bad++ == 0)
+			first = i;
+	}
+	/* A single value which is not there reads as size 0, one which is there has its size. */
+	if (rc == 0 && bad == 0 && single && iod.iod_size != (expect != NULL ? size : 0))
+		bad = 1;
+	free(buf);
+	if (rc == 0 && bad == 0)
+		return 0;
+
+	print_message("WRONG: dkey %s akey %s (%s) at %s, expected %s; shards taken away: %d, %d "
+		      "(the shard which was rebuilt is %d): " DF_RC ", size " DF_U64 ", " DF_U64
+		      " wrong bytes of " DF_U64 ", the first at " DF_U64 "\n",
+		      dkey_str, akey_str, single ? "single value" : "array", view,
+		      expect != NULL ? "as written" : "nothing", away != NULL ? away[0] : -1,
+		      away != NULL ? away[1] : -1, rebuilt, DP_RC(rc), iod.iod_size, bad, size,
+		      first);
+	return 1;
+}
+
+/*
+ * ec_read_check() as it is, and, with fault injection, twice without two other shards than
+ * the one rebuilt: without it no shard can be taken away, and those would be the same read.
+ */
+static int
+ec_read_check3(daos_handle_t oh, daos_handle_t th, const char *view, const char *dkey_str,
+	       const char *akey_str, bool single, daos_off_t off, daos_size_t size,
+	       const char *expect, int rebuilt, int shard_nr)
+{
+	uint16_t away[2];
+	int      bad;
+	int      pass;
+
+	bad = ec_read_check(oh, th, view, dkey_str, akey_str, single, off, size, expect, NULL,
+			    rebuilt);
+	for (pass = 1; res_punch && pass < 3; pass++) {
+		away[0] = (rebuilt + 2 * pass - 1) % shard_nr;
+		away[1] = (rebuilt + 2 * pass) % shard_nr;
+		bad += ec_read_check(oh, th, view, dkey_str, akey_str, single, off, size, expect,
+				     away, rebuilt);
+	}
+	return bad;
+}
+
+/*
+ * REBUILD26: the punch of an akey is replayed for that akey (DAOS-20285).
+ *
+ * A work item of the migration kept the punch epochs of its akeys by their place in the batch
+ * which was enumerated, and replayed them by the place of the akey in its own list of records.
+ * The two differ when an akey before has no record left for the shard which is rebuilt: its
+ * records are of another cell and were filtered out. The punch of an akey was then not
+ * replayed, or replayed for the akey after it.
+ *
+ * One object, dkeys whose first data cell is on the same shard; the shard of their second
+ * data cell is rebuilt. Each dkey has two array akeys with one small extent each, one in the
+ * first cell, which is filtered out, and one in the second: partial stripes, of which the
+ * parity shards keep replicas while they are not aggregated (the aggregation is disabled),
+ * so that both come from a parity shard in one batch. Which of the two akeys is in the cell
+ * which is rebuilt, and which of the two is punched, makes the four cases: which akey comes
+ * first in the enumeration is not known here, and with either order two of them are wrong
+ * without the fix. A snapshot before the punches, one after them; nothing needs fault
+ * injection.
+ *
+ * Five more dkeys, for the punch epoch of an akey whose records take more than one iod when
+ * the enumeration is unpacked, or none (see akp_more[]):
+ * - one akey with an extent in the cell which is rebuilt and a punched extent in the cell after
+ *   it, which comes first and is filtered out: the punch epoch came with that one only;
+ * - an array akey and a single value akey which is punched, with either name first: the
+ *   single value which comes after the array starts another IO, which had the name of its
+ *   akey without the punch epoch;
+ * - an akey which is written before a first snapshot and punched after the next one, and one
+ *   which is written between the two, with either name first: for the range between the
+ *   snapshots the first has its punch epoch and no record, and the second took its place, and
+ *   its punch epoch.
+ */
+#define AKP_SIZE 4096
+#define AKP_MORE 5
+
+/* What is read of an akey of the further dkeys: at the two snapshots and at the head. */
+struct akp_read {
+	/* which of the further dkeys */
+	int         ar_dkey;
+	const char *ar_akey;
+	bool        ar_single;
+	/* the data cell of the extent: 1 is the one which is rebuilt */
+	int         ar_cell;
+	bool        ar_there[3];
+};
+
+static const struct akp_read akp_more[] = {
+    /* dkey 0: "a" has an extent in cell 1 and a punched extent in cell 2, and is punched */
+    {0, "a", false, 1, {true, false, false}},
+    {0, "a", false, 2, {false, false, false}},
+    {0, "keep", false, 1, {true, true, true}},
+    /* dkey 1 and 2: an array akey, and a single value akey which is punched */
+    {1, "a", false, 1, {true, true, true}},
+    {1, "b", true, 0, {true, false, false}},
+    {2, "b", false, 1, {true, true, true}},
+    {2, "a", true, 0, {true, false, false}},
+    /* dkey 3 and 4: the first akey is written before the first snapshot and is punched, the
+     * second is written after that snapshot */
+    {3, "a", false, 1, {true, false, false}},
+    {3, "b", false, 1, {true, true, true}},
+    {4, "b", false, 1, {true, false, false}},
+    {4, "a", false, 1, {true, true, true}},
+};
+
+/* The data of read \a r of akp_more[]. */
+static void
+akp_more_fill(int r, char *buf)
+{
+	memset(buf, 'a' + r, AKP_SIZE);
+}
+
+/* Write the akeys of dkey \a d of the further dkeys: all of them, or the second one of dkey 3
+ * and 4 only (\a second). */
+static void
+akp_more_write(struct ioreq *req, char (*dkeys)[16], int d, bool second)
+{
+	daos_recx_t recx;
+	char        buf[AKP_SIZE];
+	int         r;
+
+	for (r = 0; r < ARRAY_SIZE(akp_more); r++) {
+		const struct akp_read *ar = &akp_more[r];
+
+		if (ar->ar_dkey != d)
+			continue;
+		/* the second akey of dkey 3 and 4 is the one which stays */
+		if (d >= 3 && second != ar->ar_there[2])
+			continue;
+
+		akp_more_fill(r, buf);
+		if (ar->ar_single) {
+			req->iod_type = DAOS_IOD_SINGLE;
+			insert_single(dkeys[d], ar->ar_akey, 0, buf, AKP_SIZE, DAOS_TX_NONE, req);
+			req->iod_type = DAOS_IOD_ARRAY;
+			continue;
+		}
+		recx.rx_idx = ar->ar_cell * (daos_off_t)CELL_SIZE;
+		recx.rx_nr  = AKP_SIZE;
+		insert_recxs(dkeys[d], ar->ar_akey, 1, DAOS_TX_NONE, &recx, 1, buf, AKP_SIZE, req);
+		/* the extent which is never read: it is punched at once */
+		if (!ar->ar_there[0])
+			punch_recxs(dkeys[d], ar->ar_akey, &recx, 1, DAOS_TX_NONE, req);
+	}
+}
+
+struct akp_case {
+	/* akey "a" is in the cell which is rebuilt, else akey "b" */
+	bool ac_a_rebuilt;
+	/* the akey which is punched is the one in the cell which is rebuilt */
+	bool ac_punch_rebuilt;
+	/* the dkey is punched after the second snapshot */
+	bool ac_punch_dkey;
+};
+
+static const struct akp_case akp_cases[] = {
+    {true, true, false},
+    {true, false, false},
+    {false, true, false},
+    {false, false, false},
+};
+
+static void
+rebuild_ec_akey_punch_name(void **state)
+{
+	test_arg_t        *arg   = *state;
+	daos_pool_info_t   pinfo = {.pi_bits = DPI_REBUILD_STATUS};
+	daos_epoch_range_t epr;
+	daos_handle_t      th[2];
+	daos_epoch_t       snap[2];
+	daos_epoch_t       snap_first;
+	daos_obj_id_t      oid;
+	struct ioreq       req;
+	daos_recx_t        recx;
+	d_rank_t           rank;
+	char               dkeys[ARRAY_SIZE(akp_cases) + AKP_MORE][16];
+	char               name[16];
+	char               buf[2][AKP_SIZE];
+	const char        *views[3] = {"the snapshot before the punch",
+				       "the snapshot after the akey punch", "the head"};
+	uint64_t           hash;
+	int                start = -1;
+	int                shard_nr;
+	int                rebuilt;
+	int                bad = 0;
+	int                nr  = 0;
+	int                c;
+	int                d;
+	int                r;
+	int                v;
+	int                i;
+	int                rc;
+
+	test_runnable_or_skip(arg, 6);
+	if (arg->rank_size > 1)
+		skip();
+
+	/* The replicas of the partial stripes stay on the parity shards. */
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "reclaim", "disabled");
+	assert_rc_equal(rc, 0);
+
+	oid      = daos_test_oid_gen(arg->coh, OC_EC_4P2G1, 0, 0, arg->myrank);
+	shard_nr = ec_data_nr_get(oid) + ec_parity_nr_get(oid);
+	ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
+
+	/* The shard of the first data cell of a dkey is given by its hash, as in
+	 * obj_ec_shard_off(). */
+	for (i = 0; nr < ARRAY_SIZE(dkeys); i++) {
+		assert_true(i < 4096);
+		sprintf(name, "akp_%d", i);
+		hash = d_hash_murmur64((const unsigned char *)name, strlen(name), 5731);
+		if (start < 0)
+			start = hash % shard_nr;
+		if (hash % shard_nr != start)
+			continue;
+		strcpy(dkeys[nr++], name);
+	}
+	nr      = ARRAY_SIZE(akp_cases);
+	rebuilt = (start + 1) % shard_nr;
+	rank    = get_rank_by_oid_shard(arg, oid, rebuilt);
+	print_message("the first data cell of the %d dkeys is on shard %d; shard %d, of their "
+		      "second data cell, on rank %u, is rebuilt\n",
+		      (int)ARRAY_SIZE(dkeys), start, rebuilt, rank);
+
+	for (c = 0; c < nr; c++) {
+		for (i = 0; i < 2; i++) {
+			/* i == 0: akey "a". The cell which is rebuilt is the second one. */
+			bool in_rebuilt = (i == 0) == akp_cases[c].ac_a_rebuilt;
+
+			recx.rx_idx = in_rebuilt ? CELL_SIZE : 0;
+			recx.rx_nr  = AKP_SIZE;
+			memset(buf[i], 'A' + 2 * c + i, AKP_SIZE);
+			insert_recxs(dkeys[c], i == 0 ? "a" : "b", 1, DAOS_TX_NONE, &recx, 1,
+				     buf[i], AKP_SIZE, &req);
+		}
+	}
+	for (d = 0; d < AKP_MORE; d++)
+		akp_more_write(&req, &dkeys[ARRAY_SIZE(akp_cases)], d, false);
+	rc = daos_cont_create_snap(arg->coh, &snap_first, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	for (d = 3; d < AKP_MORE; d++)
+		akp_more_write(&req, &dkeys[ARRAY_SIZE(akp_cases)], d, true);
+	rc = daos_cont_create_snap(arg->coh, &snap[0], NULL, NULL);
+	assert_rc_equal(rc, 0);
+	for (c = 0; c < nr; c++) {
+		bool punch_a = akp_cases[c].ac_a_rebuilt == akp_cases[c].ac_punch_rebuilt;
+
+		punch_akey(dkeys[c], punch_a ? "a" : "b", DAOS_TX_NONE, &req);
+	}
+	/* of the further dkeys: the akey which is read before the punches and not after them */
+	for (r = 0; r < ARRAY_SIZE(akp_more); r++) {
+		if (akp_more[r].ar_there[0] && !akp_more[r].ar_there[1])
+			punch_akey(dkeys[ARRAY_SIZE(akp_cases) + akp_more[r].ar_dkey],
+				   akp_more[r].ar_akey, DAOS_TX_NONE, &req);
+	}
+	rc = daos_cont_create_snap(arg->coh, &snap[1], NULL, NULL);
+	assert_rc_equal(rc, 0);
+	for (c = 0; c < nr; c++) {
+		if (akp_cases[c].ac_punch_dkey)
+			punch_dkey(dkeys[c], DAOS_TX_NONE, &req);
+	}
+
+	rebuild_single_pool_rank(arg, rank, false);
+
+	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(pinfo.pi_rebuild_st.rs_state, DRS_COMPLETED);
+	assert_rc_equal(pinfo.pi_rebuild_st.rs_errno, 0);
+
+	for (v = 0; v < 2; v++) {
+		rc = daos_tx_open_snap(arg->coh, snap[v], &th[v], NULL);
+		assert_rc_equal(rc, 0);
+	}
+	for (c = 0; c < nr; c++) {
+		bool punch_a = akp_cases[c].ac_a_rebuilt == akp_cases[c].ac_punch_rebuilt;
+
+		for (v = 0; v < 3; v++) {
+			for (i = 0; i < 2; i++) {
+				bool in_rebuilt = (i == 0) == akp_cases[c].ac_a_rebuilt;
+				bool there;
+
+				memset(buf[i], 'A' + 2 * c + i, AKP_SIZE);
+				there = v == 0 || ((i == 0) != punch_a &&
+						   !(v == 2 && akp_cases[c].ac_punch_dkey));
+				bad += ec_read_check3(req.oh, v < 2 ? th[v] : DAOS_TX_NONE,
+						      views[v], dkeys[c], i == 0 ? "a" : "b", false,
+						      in_rebuilt ? CELL_SIZE : 0, AKP_SIZE,
+						      there ? buf[i] : NULL, rebuilt, shard_nr);
+			}
+		}
+	}
+	for (r = 0; r < ARRAY_SIZE(akp_more); r++) {
+		const struct akp_read *ar = &akp_more[r];
+
+		akp_more_fill(r, buf[0]);
+		for (v = 0; v < 3; v++)
+			bad += ec_read_check3(req.oh, v < 2 ? th[v] : DAOS_TX_NONE, views[v],
+					      dkeys[ARRAY_SIZE(akp_cases) + ar->ar_dkey],
+					      ar->ar_akey, ar->ar_single,
+					      ar->ar_cell * (daos_off_t)CELL_SIZE, AKP_SIZE,
+					      ar->ar_there[v] ? buf[0] : NULL, rebuilt, shard_nr);
+	}
+	for (v = 0; v < 2; v++) {
+		rc = daos_tx_close(th[v], NULL);
+		assert_rc_equal(rc, 0);
+		epr.epr_lo = epr.epr_hi = snap[v];
+		rc                      = daos_cont_destroy_snap(arg->coh, epr, NULL);
+		assert_rc_equal(rc, 0);
+	}
+	epr.epr_lo = epr.epr_hi = snap_first;
+	rc                      = daos_cont_destroy_snap(arg->coh, epr, NULL);
+	assert_rc_equal(rc, 0);
+	ioreq_fini(&req);
+	assert_int_equal(bad, 0);
+}
+
 static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD0: rebuild all update types with data tgt fail", rebuild_fail_data,
      rebuild_ec_8nodes_rf1_setup, test_teardown},
@@ -3078,6 +3449,8 @@ static const struct CMUnitTest rebuild_tests[] = {
      rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
     {"REBUILD25: reclaim leaves no stale copy on the spare", rebuild_ec_reclaim_stale_copy,
      rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
+    {"REBUILD26: the punch of an akey is replayed for that akey", rebuild_ec_akey_punch_name,
+     rebuild_ec_8nodes_setup, test_teardown},
 };
 
 int
