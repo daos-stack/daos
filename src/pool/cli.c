@@ -398,7 +398,7 @@ dc_hdl2pool(daos_handle_t poh)
 {
 	struct d_hlink *hlink;
 
-	hlink = daos_hhash_link_lookup(poh.cookie);
+	hlink = daos_hhash_link_lookup(poh.cookie, DAOS_HTYPE_POOL);
 	if (hlink == NULL)
 		return NULL;
 

@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2019-2021 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -154,6 +155,86 @@ static void test_process_sgl_span_iov_with_diff_requests(void **state)
 	d_sgl_fini(&sgl, true);
 }
 
+static void
+test_daos_hhash_type_check(void **state)
+{
+	struct d_hlink  pool_hlink;
+	struct d_hlink  obj_hlink;
+	struct d_hlink *found;
+	uint64_t        pool_key = 0;
+	uint64_t        obj_key  = 0;
+	int             rc;
+
+	rc = daos_hhash_init_feats(D_HASH_FT_RWLOCK);
+	assert_int_equal(rc, 0);
+
+	daos_hhash_hlink_init(&pool_hlink, NULL);
+	daos_hhash_link_insert(&pool_hlink, DAOS_HTYPE_POOL);
+	daos_hhash_link_key(&pool_hlink, &pool_key);
+
+	daos_hhash_hlink_init(&obj_hlink, NULL);
+	daos_hhash_link_insert(&obj_hlink, DAOS_HTYPE_OBJ);
+	daos_hhash_link_key(&obj_hlink, &obj_key);
+
+	/** Matching handle types succeed */
+	found = daos_hhash_link_lookup(pool_key, DAOS_HTYPE_POOL);
+	assert_ptr_equal(found, &pool_hlink);
+	daos_hhash_link_putref(found);
+
+	found = daos_hhash_link_lookup(obj_key, DAOS_HTYPE_OBJ);
+	assert_ptr_equal(found, &obj_hlink);
+	daos_hhash_link_putref(found);
+
+	/** Mismatched handle types and invalid cookies are rejected */
+	assert_null(daos_hhash_link_lookup(pool_key, DAOS_HTYPE_OBJ));
+	assert_null(daos_hhash_link_lookup(pool_key, DAOS_HTYPE_CO));
+	assert_null(daos_hhash_link_lookup(obj_key, DAOS_HTYPE_POOL));
+	assert_null(daos_hhash_link_lookup(obj_key, DAOS_HTYPE_KV));
+	assert_null(daos_hhash_link_lookup(obj_key, DAOS_HTYPE_ARRAY));
+	assert_null(daos_hhash_link_lookup(DAOS_HDL_INVAL.cookie, DAOS_HTYPE_OBJ));
+
+	assert_true(daos_hhash_link_delete(&obj_hlink));
+	daos_hhash_link_putref(&obj_hlink);
+	assert_true(daos_hhash_link_empty(&obj_hlink));
+
+	assert_true(daos_hhash_link_delete(&pool_hlink));
+	daos_hhash_link_putref(&pool_hlink);
+	assert_true(daos_hhash_link_empty(&pool_hlink));
+
+	rc = daos_hhash_fini();
+	assert_int_equal(rc, 0);
+}
+
+static void
+test_daos_hhash_ptrtype(void **state)
+{
+	struct d_hlink  obj_hlink;
+	struct d_hlink *found;
+	uint64_t        obj_key = 0;
+	int             rc;
+
+	rc = daos_hhash_init();
+	assert_int_equal(rc, 0);
+	rc = d_hhash_set_ptrtype(daos_ht.dht_hhash);
+	assert_int_equal(rc, 0);
+
+	daos_hhash_hlink_init(&obj_hlink, NULL);
+	daos_hhash_link_insert(&obj_hlink, DAOS_HTYPE_OBJ);
+	daos_hhash_link_key(&obj_hlink, &obj_key);
+	assert_true(d_hhash_key_isptr(obj_key));
+
+	found = daos_hhash_link_lookup(obj_key, DAOS_HTYPE_OBJ);
+	assert_ptr_equal(found, &obj_hlink);
+	daos_hhash_link_putref(found);
+
+	assert_true(daos_hhash_link_delete(&obj_hlink));
+	daos_hhash_link_putref(&obj_hlink);
+	assert_true(daos_hhash_link_empty(&obj_hlink));
+
+	rc = daos_hhash_fini();
+	assert_int_equal(rc, 0);
+}
+
 static const struct CMUnitTest tests[] = {
 	{"SGL01: Processing an SGL",
 		test_sgl_get_bytes_with_single_iov,           NULL, NULL},
@@ -165,6 +246,8 @@ static const struct CMUnitTest tests[] = {
 		test_completely_process_sgl,                  NULL, NULL},
 	{"SGL04: SGL processing, spanning iovs",
 		test_process_sgl_span_iov_with_diff_requests, NULL, NULL},
+    {"HHASH01: Reject mismatched handle types on lookup", test_daos_hhash_type_check, NULL, NULL},
+    {"HHASH02: Allow pointer-type handle lookup", test_daos_hhash_ptrtype, NULL, NULL},
 };
 
 int

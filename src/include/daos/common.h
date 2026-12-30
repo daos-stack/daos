@@ -1136,7 +1136,8 @@ daos_hhash_init(void)
 	return daos_hhash_init_feats(D_HASH_FT_GLOCK | D_HASH_FT_LRU);
 }
 int daos_hhash_fini(void);
-struct d_hlink *daos_hhash_link_lookup(uint64_t key);
+struct d_hlink *
+daos_hhash_link_lookup(uint64_t key, int type);
 void daos_hhash_link_insert(struct d_hlink *hlink, int type);
 void daos_hhash_link_getref(struct d_hlink *hlink);
 void daos_hhash_link_putref(struct d_hlink *hlink);

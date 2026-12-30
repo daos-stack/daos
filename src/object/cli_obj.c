@@ -178,7 +178,7 @@ obj_hdl2ptr(daos_handle_t oh)
 {
 	struct d_hlink *hlink;
 
-	hlink = daos_hhash_link_lookup(oh.cookie);
+	hlink = daos_hhash_link_lookup(oh.cookie, DAOS_HTYPE_OBJ);
 	if (hlink == NULL)
 		return NULL;
 
