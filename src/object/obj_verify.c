@@ -966,6 +966,28 @@ dc_obj_verify_rep_rdg(struct dc_object *obj, struct dc_obj_verify_args *dova,
 				D_GOTO(out, rc = -DER_MISMATCH);
 			}
 			if (rc != 0) {
+				struct dc_obj_verify_cursor *cur_a = &dova[0].cursor;
+				struct dc_obj_verify_cursor *cur_b = &dova[i].cursor;
+
+				D_ERROR(DF_OID" rep verify mismatch rdg=%u shard=%u/%u rc="DF_RC
+					" shard0 dkey="DF_KEY" akey="DF_KEY
+					" type=%u gen=%u iod_type=%u iod_size="DF_U64
+					" rec_start="DF_U64" rec_nr="DF_U64
+					"; shard%d dkey="DF_KEY" akey="DF_KEY
+					" type=%u gen=%u iod_type=%u iod_size="DF_U64
+					" rec_start="DF_U64" rec_nr="DF_U64" eof=%u/%u\n",
+					DP_OID(oid), rdg_idx, start, start + i, DP_RC(rc),
+					DP_KEY(&cur_a->dkey), DP_KEY(&cur_a->iod.iod_name),
+					cur_a->type, cur_a->gen, cur_a->iod.iod_type,
+					(uint64_t)cur_a->iod.iod_size,
+					cur_a->iod.iod_recxs == NULL ? 0 : cur_a->iod.iod_recxs->rx_idx,
+					cur_a->iod.iod_recxs == NULL ? 0 : cur_a->iod.iod_recxs->rx_nr,
+					start + i, DP_KEY(&cur_b->dkey), DP_KEY(&cur_b->iod.iod_name),
+					cur_b->type, cur_b->gen, cur_b->iod.iod_type,
+					(uint64_t)cur_b->iod.iod_size,
+					cur_b->iod.iod_recxs == NULL ? 0 : cur_b->iod.iod_recxs->rx_idx,
+					cur_b->iod.iod_recxs == NULL ? 0 : cur_b->iod.iod_recxs->rx_nr,
+					dova[0].eof, dova[i].eof);
 				D_ERROR(DF_OID" failed to cmp rep object: "DF_RC"\n",
 					DP_OID(oid), DP_RC(rc));
 				goto out;
