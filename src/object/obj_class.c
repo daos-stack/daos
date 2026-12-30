@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2016-2023 Intel Corporation.
  * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2026 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -290,12 +291,15 @@ reserve_grp_by_rf(int domain_cur, int target_nr, int grp_size, int rf)
 	int reserv_tgts;
 	int tgt_per_dom;
 
-	D_ASSERT(target_nr >= domain_cur && domain_cur >= 1); /* unless pool map is corrupted */
+	D_ASSERT(domain_cur >= 1); /* unless pool map is corrupted */
 	if (oc_gx_reserved > 0) {
 		reserv_tgts = oc_gx_reserved;
 		goto out_tgt;
 	}
-	tgt_per_dom = target_nr / domain_cur;
+	/* domain_cur may include excluded domains but target_nr is UPIN targets only, so there can
+	 * be fewer targets than domains.
+	 */
+	tgt_per_dom = max(1, target_nr / domain_cur);
 
 	if (domain_cur < DOM_TINY) {
 		domain_low  = 1;
