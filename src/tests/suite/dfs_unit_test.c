@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2019-2024 Intel Corporation.
  * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2026 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -1218,6 +1219,49 @@ dfs_test_mt_mkdir(void **state)
 	par_barrier(PAR_COMM_WORLD);
 }
 
+/** create a symlink with an xattr that has the same value as the symlink */
+static void
+dfs_test_rename_create_syml(const char *name, const char *value)
+{
+	dfs_obj_t *sym;
+	int        rc;
+
+	rc = dfs_open(dfs_mt, NULL, name, S_IFLNK | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT | O_EXCL, 0,
+		      0, value, &sym);
+	assert_int_equal(rc, 0);
+	rc = dfs_setxattr(dfs_mt, sym, "user.value", value, strlen(value) + 1, 0);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(sym);
+	assert_int_equal(rc, 0);
+}
+
+/** check that old_name is gone and that new_name is the symlink created with value */
+static void
+dfs_test_rename_check_syml(const char *old_name, const char *new_name, const char *value)
+{
+	dfs_obj_t  *sym;
+	struct stat stbuf;
+	char        buf[64];
+	daos_size_t size = sizeof(buf);
+	int         rc;
+
+	rc = dfs_stat(dfs_mt, NULL, old_name, &stbuf);
+	assert_int_equal(rc, ENOENT);
+	rc = dfs_lookup_rel(dfs_mt, NULL, new_name, O_RDONLY | O_NOFOLLOW, &sym, NULL, &stbuf);
+	assert_int_equal(rc, 0);
+	assert_true(S_ISLNK(stbuf.st_mode));
+	rc = dfs_get_symlink_value(sym, buf, &size);
+	assert_int_equal(rc, 0);
+	assert_string_equal(buf, value);
+	size = sizeof(buf);
+	rc   = dfs_getxattr(dfs_mt, sym, "user.value", buf, &size);
+	assert_int_equal(rc, 0);
+	assert_int_equal(size, strlen(value) + 1);
+	assert_string_equal(buf, value);
+	rc = dfs_release(sym);
+	assert_int_equal(rc, 0);
+}
+
 static void
 dfs_test_rename(void **state)
 {
@@ -1232,6 +1276,8 @@ dfs_test_rename(void **state)
 	daos_size_t              read_size;
 	struct stat		stbuf;
 	struct timespec		prev_ts;
+	char                    *sym1 = "rename_sym1";
+	char                    *sym2 = "rename_sym2";
 	int			rc;
 
 	if (arg->myrank != 0)
@@ -1369,6 +1415,21 @@ dfs_test_rename(void **state)
 	rc = dfs_release(obj2);
 	assert_int_equal(rc, 0);
 	rc = dfs_release(obj1);
+	assert_int_equal(rc, 0);
+
+	/** renaming a symlink must move the entry with its value and xattrs */
+	dfs_test_rename_create_syml(sym1, f1);
+	rc = dfs_move(dfs_mt, NULL, sym1, NULL, sym2, NULL);
+	assert_int_equal(rc, 0);
+	dfs_test_rename_check_syml(sym1, sym2, f1);
+
+	/** same over an existing symlink */
+	dfs_test_rename_create_syml(sym1, f2);
+	rc = dfs_move(dfs_mt, NULL, sym1, NULL, sym2, NULL);
+	assert_int_equal(rc, 0);
+	dfs_test_rename_check_syml(sym1, sym2, f2);
+
+	rc = dfs_remove(dfs_mt, NULL, sym2, false, NULL);
 	assert_int_equal(rc, 0);
 }
 
