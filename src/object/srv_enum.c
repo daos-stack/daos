@@ -579,8 +579,15 @@ fill_rec(daos_handle_t ih, vos_iter_entry_t *key_ent, struct ds_obj_enum_arg *ar
 				data_size = iod_size;
 		} else {
 			iod_size = key_ent->ie_rsize;
+			/* Array data is only inlined on request (DFS inode entries) */
+			if (arg->inline_recx)
+				data_size = key_ent->ie_recx.rx_nr * iod_size;
 		}
 	}
+
+	/* An inlined recx must be a record of its own, not merged into the previous one */
+	if (type == OBJ_ITER_RECX && data_size > 0 && !need_new_entry(arg, key_ent, iod_size, type))
+		data_size = 0;
 
 	/* Inline the data? A 0 threshold disables this completely. */
 	/*
@@ -652,7 +659,7 @@ fill_rec(daos_handle_t ih, vos_iter_entry_t *key_ent, struct ds_obj_enum_arg *ar
 		 * may be invisible to current enumeration. Then it
 		 * may be located on SCM or NVMe.
 		 */
-		D_ASSERT(type != OBJ_ITER_RECX);
+		D_ASSERT(type != OBJ_ITER_RECX || arg->inline_recx);
 		D_ASSERTF(key_ent->ie_biov.bi_addr.ba_type ==
 			  DAOS_MEDIA_SCM, "Invalid storage media type %d, ba_off "
 			  DF_X64", thres %ld, data_size %ld, type %d, iod_size %ld\n",

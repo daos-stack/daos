@@ -2159,6 +2159,9 @@ dc_obj_shard_list(struct dc_obj_shard *obj_shard, enum obj_rpc_opc opc,
 			oei->oei_flags |= ORF_FOR_MIGRATION;
 		if (daos_anchor_get_flags(args->la_dkey_anchor) & DIOF_RECX_REVERSE)
 			oei->oei_flags |= ORF_DESCENDING_ORDER;
+		if (opc == DAOS_OBJ_RPC_ENUMERATE &&
+		    (daos_anchor_get_flags(args->la_dkey_anchor) & DIOF_ENUM_INLINE))
+			oei->oei_flags |= ORF_ENUM_INLINE;
 	}
 	if (args->la_akey_anchor != NULL)
 		enum_anchor_copy(&oei->oei_akey_anchor, args->la_akey_anchor);
