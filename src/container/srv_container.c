@@ -1159,11 +1159,6 @@ cont_create(struct rdb_tx *tx, struct ds_pool_hdl *pool_hdl, struct cont_svc *sv
 		D_GOTO(out, rc = -DER_NO_PERM);
 	}
 
-	/* Reset recov_cont prop to notify on flight pool_recov_cont to retry. */
-	rc = ds_pool_prop_recov_cont_reset(tx, svc->cs_rsvc);
-	if (rc != 0)
-		goto out;
-
 	cont_create_in_get_data(rpc, &cprop);
 
 	/* Determine if the label property was supplied, and if so,
@@ -1218,6 +1213,15 @@ cont_create(struct rdb_tx *tx, struct ds_pool_hdl *pool_hdl, struct cont_svc *sv
 	 * deferred to the time when the container is first successfully
 	 * opened.
 	 */
+
+	/*
+	 * The list of the containers changes: who recovers containers by one has to retry.
+	 * Only now that the request is known to be valid, right before the list is changed:
+	 * one which is refused does not make a preparation start over.
+	 */
+	rc = ds_pool_cont_dir_changed(tx, svc->cs_rsvc);
+	if (rc != 0)
+		goto out;
 
 	/* Create the container property KVS under the container KVS. */
 	d_iov_set(&key, in->ci_uuid, sizeof(uuid_t));
@@ -1749,11 +1753,6 @@ cont_destroy(struct rdb_tx *tx, struct ds_pool_hdl *pool_hdl, struct cont *cont,
 	if (rc != 0)
 		goto out;
 
-	/* Reset recov_cont prop to notify on flight pool_recov_cont to retry. */
-	rc = ds_pool_prop_recov_cont_reset(tx, cont->c_svc->cs_rsvc);
-	if (rc != 0)
-		goto out;
-
 	/* Fetch the container props to check access for delete */
 	rc = cont_prop_read(tx, cont,
 			    DAOS_CO_QUERY_PROP_ACL |
@@ -1799,6 +1798,14 @@ cont_destroy(struct rdb_tx *tx, struct ds_pool_hdl *pool_hdl, struct cont *cont,
 		if (rc != 0)
 			goto out_prop;
 	}
+
+	/*
+	 * The container leaves the list: who recovers containers by one has to retry. Only
+	 * now that nothing refuses the destroy, see cont_create().
+	 */
+	rc = ds_pool_cont_dir_changed(tx, cont->c_svc->cs_rsvc);
+	if (rc != 0)
+		goto out_prop;
 
 	container_flags |= CONTAINER_F_DESTROYING;
 	d_iov_set(&val, &container_flags, sizeof(container_flags));
@@ -2552,22 +2559,55 @@ out_put:
 	return rc;
 }
 
-#define EPH_ARG_TGT_INLINE	(64)
 struct refresh_track_eph_arg {
 	uuid_t		 pool_uuid;
 	uuid_t		 cont_uuid;
 	daos_epoch_t	 min_ec_agg_eph;
 	daos_epoch_t	 min_stable_eph;
-	uint8_t		*tgt_status;
-	uint8_t		 tgt_status_inline[EPH_ARG_TGT_INLINE];
+	/* Version of the pool map which min_stable_eph was computed with, 0 if unknown. */
+	uint32_t         map_ver;
 };
+
+/*
+ * Whether this target may take a global stable epoch which the leader computed with the pool
+ * map of \a map_ver. The epoch is the minimum over the ranks which are not excluded in that
+ * map, so it covers this target only if the target is UPIN in a map which is not older:
+ * - An excluded target must keep the global stable epoch it had, that is what an incremental
+ *   reintegration pulls from.
+ * - A target which has not got the map that excludes it still sees itself as UPIN, while the
+ *   leader does not wait for its report anymore.
+ * A leader which does not send the version (\a map_ver is 0) cannot be checked.
+ *
+ * Called on the xstream of the target, with the current pool map rather than a copy taken
+ * earlier on another xstream.
+ */
+static bool
+cont_stable_eph_allowed(struct ds_pool *pool, uint32_t map_ver)
+{
+	struct pool_target *tgt     = NULL;
+	bool                allowed = false;
+	int                 rc;
+
+	if (map_ver == 0)
+		return false;
+
+	ABT_rwlock_rdlock(pool->sp_lock);
+	if (pool->sp_map != NULL && pool_map_get_version(pool->sp_map) >= map_ver) {
+		rc = pool_map_find_target_by_rank_idx(pool->sp_map, dss_self_rank(),
+						      dss_get_module_info()->dmi_tgt_id, &tgt);
+		if (rc == 1)
+			allowed = tgt->ta_comp.co_status == PO_COMP_ST_UPIN;
+	}
+	ABT_rwlock_unlock(pool->sp_lock);
+
+	return allowed;
+}
 
 static int
 cont_refresh_track_eph_one(void *data)
 {
 	struct refresh_track_eph_arg	*arg = data;
-	struct ds_cont_child		*cont_child;
-	unsigned int			 idx = dss_get_module_info()->dmi_tgt_id;
+	struct ds_cont_child            *cont_child;
 	int				 rc;
 
 	rc = ds_cont_child_lookup(arg->pool_uuid, arg->cont_uuid, &cont_child);
@@ -2588,55 +2628,49 @@ cont_refresh_track_eph_one(void *data)
 
 	cont_child->sc_ec_agg_eph_valid = 1;
 
-	/* Only should update local stable epoch if the target is in UPIN status */
+	/*
+	 * Only the global stable epoch is skipped if it is not allowed, the EC aggregation
+	 * boundary above is always taken.
+	 */
 	if (cont_child->sc_global_stable_eph < arg->min_stable_eph &&
-	    (arg->tgt_status[idx] & PO_COMP_ST_UPIN)) {
-		rc = vos_cont_set_global_stable_epoch(cont_child->sc_hdl, arg->min_stable_eph);
-		if (rc == 0)
-			cont_child->sc_global_stable_eph = arg->min_stable_eph;
-		else
-			rc = 0;
+	    ds_pool_child_stable_gate_enter(cont_child->sc_pool)) {
+		/*
+		 * Inside the gate from the check to the value in DRAM: the update may yield
+		 * before it is stored, and a preparation of the target which starts meanwhile
+		 * waits for it before it reads or resets any stable epoch.
+		 */
+		if (cont_stable_eph_allowed(cont_child->sc_pool->spc_pool, arg->map_ver)) {
+			rc = vos_cont_set_global_stable_epoch(cont_child->sc_hdl,
+							      arg->min_stable_eph);
+			if (rc == 0)
+				cont_child->sc_global_stable_eph = arg->min_stable_eph;
+			else
+				rc = 0;
+		}
+		ds_pool_child_stable_gate_leave(cont_child->sc_pool);
 	}
 
 	ds_cont_child_put(cont_child);
 	return rc;
 }
 
+/**
+ * Refresh the EC aggregation boundary and the global stable epoch of a container on the
+ * targets of this engine. \a map_ver is the version of the pool map which \a stable_eph was
+ * computed with, see cont_stable_eph_allowed(); pass 0 with a zero \a stable_eph.
+ */
 int
-ds_cont_tgt_refresh_track_eph(uuid_t pool_uuid, uuid_t cont_uuid,
-			      daos_epoch_t ec_agg_eph, daos_epoch_t stable_eph)
+ds_cont_tgt_refresh_track_eph(uuid_t pool_uuid, uuid_t cont_uuid, daos_epoch_t ec_agg_eph,
+			      daos_epoch_t stable_eph, uint32_t map_ver)
 {
-	struct ds_pool			*pool = NULL;
-	struct pool_target		*tgts;
 	struct refresh_track_eph_arg	 arg;
-	d_rank_t			 rank;
-	int				 i, rc;
+	int                              rc;
 
 	uuid_copy(arg.pool_uuid, pool_uuid);
 	uuid_copy(arg.cont_uuid, cont_uuid);
 	arg.min_ec_agg_eph = ec_agg_eph;
 	arg.min_stable_eph = stable_eph;
-	if (likely(dss_tgt_nr <= EPH_ARG_TGT_INLINE)) {
-		arg.tgt_status = arg.tgt_status_inline;
-	} else {
-		D_ALLOC_ARRAY(arg.tgt_status, dss_tgt_nr);
-		if (arg.tgt_status == NULL) {
-			return -DER_NOMEM;
-		}
-	}
-
-	rc = ds_pool_lookup(pool_uuid, &pool);
-	if (rc != 0) {
-		DL_CDEBUG(rc != 0 && rc != -DER_SHUTDOWN, DLOG_ERR, DB_MD, rc,
-			  DF_UUID " lookup pool failed", DP_UUID(pool_uuid));
-		goto out;
-	}
-	rank = dss_self_rank();
-	rc = pool_map_find_target_by_rank_idx(pool->sp_map, rank, -1, &tgts);
-	D_ASSERT(rc == dss_tgt_nr);
-	for (i = 0; i < dss_tgt_nr; i++)
-		arg.tgt_status[i] = tgts[i].ta_comp.co_status;
-	ds_pool_put(pool);
+	arg.map_ver        = map_ver;
 
 	rc = ds_pool_thread_collective(
 	    pool_uuid, PO_COMP_ST_NEW | PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT,
@@ -2646,9 +2680,6 @@ ds_cont_tgt_refresh_track_eph(uuid_t pool_uuid, uuid_t cont_uuid,
 			  "stable_eph " DF_X64,
 		  DP_CONT(pool_uuid, cont_uuid), ec_agg_eph, stable_eph);
 
-out:
-	if (arg.tgt_status != NULL && arg.tgt_status != arg.tgt_status_inline)
-		D_FREE(arg.tgt_status);
 	return rc;
 }
 
@@ -2795,9 +2826,16 @@ cont_agg_eph_sync(struct ds_pool *pool, struct cont_svc *svc)
 	int				 i;
 	int                              warn_slug_ranks = 8; /* 8 ranks at most */
 	int                              cont_num        = 0;
+	uint32_t                         map_ver;
 	int				 rc = 0;
 
-	rc = map_ranks_failed(pool->sp_map, &fail_ranks);
+	/*
+	 * The version is of the map which tells the excluded ranks: the targets check it
+	 * before they take the global stable epoch, see cont_stable_eph_allowed(). No yield in
+	 * between.
+	 */
+	rc      = map_ranks_failed(pool->sp_map, &fail_ranks);
+	map_ver = pool_map_get_version(pool->sp_map);
 	if (rc) {
 		D_ERROR(DF_UUID ": ranks init failed: %d\n", DP_UUID(pool->sp_uuid), rc);
 		return;
@@ -2927,7 +2965,7 @@ cont_agg_eph_sync(struct ds_pool *pool, struct cont_svc *svc)
 		}
 
 		rc = cont_iv_track_eph_refresh(pool->sp_iv_ns, eph_ldr->cte_cont_uuid,
-					       min_ec_agg_eph, min_stable_eph,
+					       min_ec_agg_eph, min_stable_eph, map_ver,
 					       svc->cs_cont_ephs_leader_req);
 		if (rc) {
 			DL_CDEBUG(cont_gone_rc(rc), DB_MD, DLOG_ERR, rc, DF_CONT ": refresh failed",
@@ -5277,6 +5315,89 @@ enum_cont_cb(daos_handle_t ih, d_iov_t *key, d_iov_t *val, void *varg)
 	return 0;
 }
 
+struct snap_any_args {
+	struct rdb_tx   *saa_tx;
+	struct cont_svc *saa_svc;
+	uint64_t         saa_nr;
+};
+
+static int
+snap_any_snap_cb(daos_handle_t ih, d_iov_t *key, d_iov_t *val, void *varg)
+{
+	struct snap_any_args *args = varg;
+
+	args->saa_nr++;
+	return 0;
+}
+
+static int
+snap_any_cont_cb(daos_handle_t ih, d_iov_t *key, d_iov_t *val, void *varg)
+{
+	struct snap_any_args *args = varg;
+	struct cont          *cont;
+	int                   rc;
+
+	if (key->iov_len != sizeof(uuid_t)) {
+		D_ERROR("invalid key size: key=" DF_U64 "\n", key->iov_len);
+		return -DER_IO;
+	}
+	/* What is being destroyed counts: its shards may still be there. */
+	rc = cont_lookup_internal(args->saa_tx, args->saa_svc, key->iov_buf,
+				  true /* include_destroying */, &cont);
+	if (rc != 0)
+		return rc;
+	rc = rdb_tx_iterate(args->saa_tx, &cont->c_snaps, false /* !backward */, snap_any_snap_cb,
+			    args);
+	cont_put(cont);
+	return rc;
+}
+
+/**
+ * Whether a container of the pool has a snapshot, read under the lock which a snapshot is
+ * created under: a creation which holds it has committed or failed before this returns. Only
+ * the snapshots of the container service count (not the object ID tables).
+ *
+ * \param[in]	pool_uuid	pool
+ * \param[in]	fence		if not 0: an epoch which every snapshot created from now on
+ *				must be later than. The service takes the epoch of a snapshot
+ *				from its clock, under the lock: if the clock is not past the
+ *				fence, that counts as a snapshot.
+ * \param[out]	any		there is a snapshot, or the fence does not hold
+ */
+int
+ds_cont_svc_snap_any(uuid_t pool_uuid, daos_epoch_t fence, bool *any)
+{
+	struct snap_any_args args = {0};
+	struct cont_svc     *svc;
+	struct rdb_tx        tx;
+	daos_epoch_t         now;
+	int                  rc;
+
+	*any = false;
+	rc   = cont_svc_lookup_leader(pool_uuid, 0 /* id */, &svc, NULL /* hint */);
+	if (rc != 0)
+		return rc;
+	rc = rdb_tx_begin(svc->cs_rsvc->s_db, svc->cs_rsvc->s_term, &tx);
+	if (rc != 0)
+		goto out_svc;
+	args.saa_tx  = &tx;
+	args.saa_svc = svc;
+	ABT_rwlock_rdlock(svc->cs_lock);
+	rc  = rdb_tx_iterate(&tx, &svc->cs_conts, false /* !backward */, snap_any_cont_cb, &args);
+	now = d_hlc_get();
+	ABT_rwlock_unlock(svc->cs_lock);
+	rdb_tx_end(&tx);
+	if (rc == 0) {
+		*any = args.saa_nr > 0 || (fence != 0 && now <= fence);
+		D_CDEBUG(*any, DLOG_INFO, DB_MD,
+			 DF_UUID ": " DF_U64 " snapshots, clock " DF_X64 ", fence " DF_X64 "\n",
+			 DP_UUID(pool_uuid), args.saa_nr, now, fence);
+	}
+out_svc:
+	cont_svc_put_leader(svc);
+	return rc;
+}
+
 /**
  * List all containers in a pool.
  *
@@ -6447,6 +6568,7 @@ out:
 static int
 cont_op_with_svc(struct ds_pool_hdl *pool_hdl, struct cont_svc *svc, crt_rpc_t *rpc)
 {
+	bool                             dir_locked = false;
 	struct cont_op_in               *in       = crt_req_get(rpc);
 	struct cont_op_out              *out      = crt_reply_get(rpc);
 	struct cont_open_bylabel_v8_out *olbl_out = NULL;
@@ -6477,6 +6599,14 @@ cont_op_with_svc(struct ds_pool_hdl *pool_hdl, struct cont_svc *svc, crt_rpc_t *
 		ABT_rwlock_wrlock(svc->cs_lock);
 	else
 		ABT_rwlock_rdlock(svc->cs_lock);
+
+	/*
+	 * What changes the container directory holds its read lock until the transaction is
+	 * committed, see ds_pool_cont_dir_changed(). After cs_lock, never the other way.
+	 */
+	dir_locked = (opc == CONT_CREATE || opc == CONT_DESTROY || opc == CONT_DESTROY_BYLABEL);
+	if (dir_locked)
+		ds_pool_cont_dir_rdlock(svc->cs_rsvc);
 
 	rc = cont_op_lookup(&tx, pool_hdl, svc, rpc, &dup_op, &op_val);
 	if (rc != 0)
@@ -6538,6 +6668,13 @@ cont_op_with_svc(struct ds_pool_hdl *pool_hdl, struct cont_svc *svc, crt_rpc_t *
 out_commit:
 	if ((rc == 0) && !dup_op && (fi_fail_noreply || fi_fail_nl_noreply))
 		rc = -DER_MISC;
+	/*
+	 * A create or a destroy which failed commits nothing of what it did before it failed:
+	 * the container, its label and the count of the directory change together or not at
+	 * all. Otherwise it depends on whether the result is saved below.
+	 */
+	if (dir_locked && rc != 0 && !dup_op)
+		rdb_tx_discard(&tx);
 	rc = cont_op_save(&tx, pool_hdl, svc, rpc, dup_op, rc, &op_val);
 	if (rc != 0)
 		goto out_contref;
@@ -6555,6 +6692,8 @@ out_contref:
 	if (cont)
 		cont_put(cont);
 out_lock:
+	if (dir_locked)
+		ds_pool_cont_dir_unlock(svc->cs_rsvc);
 	ABT_rwlock_unlock(svc->cs_lock);
 	rdb_tx_end(&tx);
 	if (rc != 0)

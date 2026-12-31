@@ -1148,6 +1148,45 @@ out:
 }
 
 int
+vos_cont_reset_global_stable_epoch(daos_handle_t coh)
+{
+	struct umem_instance   *umm;
+	struct vos_container   *cont;
+	struct vos_cont_ext_df *cont_ext;
+	daos_epoch_t            old;
+	int                     rc;
+
+	cont = vos_hdl2cont(coh);
+	D_ASSERT(cont != NULL);
+
+	umm      = vos_cont2umm(cont);
+	cont_ext = umem_off2ptr(umm, cont->vc_cont_df->cd_ext);
+
+	/* Without the extension the global stable epoch is always zero. */
+	if (cont_ext == NULL || cont_ext->ced_global_stable_epoch == 0)
+		return 0;
+
+	old = cont_ext->ced_global_stable_epoch;
+	rc  = umem_tx_begin(umm, NULL);
+	if (rc == 0) {
+		rc = umem_tx_add_ptr(umm, &cont_ext->ced_global_stable_epoch,
+				     sizeof(cont_ext->ced_global_stable_epoch));
+		if (rc == 0) {
+			cont_ext->ced_global_stable_epoch = 0;
+			rc                                = umem_tx_commit(umm);
+		} else {
+			rc = umem_tx_abort(umm, rc);
+		}
+	}
+
+	DL_CDEBUG(rc != 0, DLOG_ERR, DLOG_INFO, rc,
+		  "Reset global stable epoch from " DF_X64 " for container " DF_UUID, old,
+		  DP_UUID(cont->vc_id));
+
+	return rc;
+}
+
+int
 vos_cont_set_mod_bound(daos_handle_t coh, uint64_t epoch)
 {
 	struct vos_container	*cont;

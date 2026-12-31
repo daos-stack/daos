@@ -131,11 +131,11 @@ test_d_errstr(void **state)
 	assert_string_equal(value, "DER_UNKNOWN");
 
 	/* Check the end of the DAOS error numbers. */
-	value = d_errstr(-DER_REBUILD_DELAY);
-	assert_string_equal(value, "DER_REBUILD_DELAY");
-	value = d_errstr(-2053);
-	assert_string_equal(value, "DER_REBUILD_DELAY");
-	value = d_errstr(-(DER_REBUILD_DELAY + 1));
+	value = d_errstr(-DER_REINT_INVALID);
+	assert_string_equal(value, "DER_REINT_INVALID");
+	value = d_errstr(-2055);
+	assert_string_equal(value, "DER_REINT_INVALID");
+	value = d_errstr(-(DER_REINT_INVALID + 1));
 	assert_string_equal(value, "DER_UNKNOWN");
 }
 

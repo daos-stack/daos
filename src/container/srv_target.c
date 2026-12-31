@@ -81,6 +81,13 @@ agg_rate_ctl(void *arg)
 		return -1;
 
 	/*
+	 * The target left UPIN, or is being prepared for a reintegration, in a pool whose
+	 * reintegration is incremental: the round which runs gives up, VOS or EC.
+	 */
+	if (!ds_pool_child_agg_allowed(cont->sc_pool))
+		return -1;
+
+	/*
 	 * XXX temporary workaround: EC aggregation needs to be paused during rebuilding
 	 * to avoid the race between EC rebuild and EC aggregation.
 	 **/
@@ -232,8 +239,33 @@ cont_aggregate_runnable(struct ds_cont_child *cont, struct sched_request *req,
 		return false;
 	}
 
-	if (!vos_agg && cont_tgt_excluded(cont))
+	/* For INC_REINT56, as ds_pool_child_agg_allowed(): the engine was not told. */
+	if (!vos_agg && cont_tgt_excluded(cont) &&
+	    !(DAOS_FAIL_CHECK(DAOS_POOL_AGG_HOLD) &&
+	      daos_fail_value_get() >= DAOS_POOL_AGG_HOLD_LET_IN))
 		return false;
+
+	/*
+	 * The reintegration mode of the pool, and, for a pool child which was started again,
+	 * the pool map: from the pool service, before either is relied on below.
+	 */
+	if (!ds_pool_child_agg_confirm(cont->sc_pool)) {
+		D_DEBUG(DB_EPC,
+			DF_CONT ": skip %s aggregation: properties or pool map not confirmed\n",
+			DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid), vos_agg ? "VOS" : "EC");
+		return false;
+	}
+
+	/*
+	 * In a pool whose reintegration is incremental, VOS and EC aggregation run only while
+	 * the target is UPIN: a target which is being reintegrated with its data kept may
+	 * miss a write, and its own aggregation would lift an older value over it.
+	 */
+	if (!ds_pool_child_agg_allowed(cont->sc_pool)) {
+		D_DEBUG(DB_EPC, DF_CONT ": skip %s aggregation: the target is not UPIN\n",
+			DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid), vos_agg ? "VOS" : "EC");
+		return false;
+	}
 
 	if (vos_agg) {
 		if (!cont->sc_vos_agg_active)
@@ -316,20 +348,92 @@ get_hae(struct ds_cont_child *cont, bool vos_agg)
 	return cinfo.ci_hae;
 }
 
+/* Seconds the global stable epoch may be behind the aggregation before it is told. */
+#define CONT_AGG_STABLE_WARN 600
+
+/*
+ * In a pool whose reintegration is incremental nothing above the global stable epoch of the
+ * container on this target is aggregated, VOS or EC. That epoch only advances while the
+ * target is UPIN for the pool service, and below it the target has every write. So a target
+ * which was excluded and was not told, because its engine went on running with the pool
+ * map of before, merges nothing which a reintegration with its data kept pulls again: the
+ * reintegration pulls from that epoch, see migrate_obj_ult(). A round merges and removes
+ * only within the range it is given.
+ *
+ * While the epoch is zero, as for a new container or after a reintegration in full, nothing
+ * is aggregated.
+ */
+static void
+cut_at_stable(struct ds_cont_child *cont, bool vos_agg, uint64_t lower_bound, uint64_t *upper_bound)
+{
+	struct ds_pool_child *child  = cont->sc_pool;
+	daos_epoch_t          stable = vos_cont_get_global_stable_epoch(cont->sc_hdl);
+	uint64_t              now    = daos_gettime_coarse();
+	uint64_t              behind;
+
+	if (!ds_pool_child_incr(child) || stable >= *upper_bound) {
+		if (vos_agg)
+			cont->sc_agg_stable_behind_ts = 0;
+		return;
+	}
+
+	behind = d_hlc2msec(*upper_bound) - d_hlc2msec(stable);
+	D_DEBUG(DB_EPC,
+		DF_CONT "[%d]: %s aggregation: cut at the global stable epoch " DF_X64 ", " DF_U64
+			" ms below " DF_X64 "\n",
+		DP_CONT(child->spc_uuid, cont->sc_uuid), dss_get_module_info()->dmi_tgt_id,
+		vos_agg ? "VOS" : "EC", stable, behind, *upper_bound);
+	if (vos_agg) {
+		if (behind < CONT_AGG_STABLE_WARN * 1000) {
+			cont->sc_agg_stable_behind_ts = 0;
+		} else if (cont->sc_agg_stable_behind_ts == 0) {
+			cont->sc_agg_stable_behind_ts = now;
+		} else if (now - cont->sc_agg_stable_behind_ts >= CONT_AGG_STABLE_WARN) {
+			D_WARN(DF_CONT "[%d]: no aggregation above the global stable epoch " DF_X64
+				       ", which is " DF_U64 " seconds behind and did not catch "
+				       "up for %d seconds: aggregated up to " DF_X64
+				       ", EC boundary " DF_X64 ", space pressure %d\n",
+			       DP_CONT(child->spc_uuid, cont->sc_uuid),
+			       dss_get_module_info()->dmi_tgt_id, stable, behind / 1000,
+			       CONT_AGG_STABLE_WARN, lower_bound, cont->sc_ec_agg_eph_boundary,
+			       sched_req_space_check(cont2req(cont, true)));
+			cont->sc_agg_stable_behind_ts = now;
+		}
+	}
+	if (lower_bound < *upper_bound && DAOS_FAIL_CHECK(DAOS_POOL_AGG_HOLD) &&
+	    daos_fail_value_get() == DAOS_POOL_AGG_HOLD_CUT)
+		child->spc_agg_test_cut |= vos_agg ? 1 : 2;
+	*upper_bound = stable;
+}
+
 /* Adjust the calculated EC/VOS aggregation upper bound */
 static inline void
-adjust_upper_bound(struct ds_cont_child *cont, bool vos_agg, uint64_t *upper_bound)
+adjust_upper_bound(struct ds_cont_child *cont, bool vos_agg, uint64_t lower_bound,
+		   uint64_t *upper_bound)
 {
 	/* Cap the upper bound when taking snapshot */
 	if (*upper_bound >= cont->sc_aggregation_max)
 		*upper_bound = cont->sc_aggregation_max - 1;
 
-	/* Adjust EC aggregation upper bound, or EC aggregation disabled */
-	if (!vos_agg || unlikely(ec_agg_disabled))
-		return;
+	/* Cap VOS aggregation upper bound to EC aggregation HAE, unless it is disabled */
+	if (vos_agg && likely(!ec_agg_disabled))
+		*upper_bound = min(*upper_bound, cont->sc_ec_agg_eph_boundary);
 
-	/* Cap VOS aggregation upper bound to EC aggregation HAE */
-	*upper_bound = min(*upper_bound, cont->sc_ec_agg_eph_boundary);
+	cut_at_stable(cont, vos_agg, lower_bound, upper_bound);
+}
+
+/* For the tests of the above: a range which a round is given is not above that epoch. */
+static inline void
+range_check(struct ds_cont_child *cont, daos_epoch_range_t *epr)
+{
+	D_ASSERTF(!DAOS_FAIL_CHECK(DAOS_POOL_AGG_HOLD) ||
+		      daos_fail_value_get() != DAOS_POOL_AGG_HOLD_CUT ||
+		      !ds_pool_child_incr(cont->sc_pool) ||
+		      epr->epr_hi <= vos_cont_get_global_stable_epoch(cont->sc_hdl),
+		  DF_CONT ": aggregation of " DF_X64 "-" DF_X64
+			  ", above the global stable epoch " DF_X64 "\n",
+		  DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid), epr->epr_lo, epr->epr_hi,
+		  vos_cont_get_global_stable_epoch(cont->sc_hdl));
 }
 
 #define MAX_SNAPSHOT_LOCAL	16
@@ -386,7 +490,8 @@ cont_child_aggregate(struct ds_cont_child *cont, cont_aggregate_cb_t agg_cb,
 	    sched_req_space_check(req) == SCHED_SPACE_PRESS_NONE)
 		return 0;
 
-	adjust_upper_bound(cont, param->ap_vos_agg, &epoch_max);
+	adjust_upper_bound(cont, param->ap_vos_agg, epoch_min, &epoch_max);
+
 	if (!param->ap_vos_agg && DAOS_FAIL_CHECK(DAOS_CONT_EC_AGG_EPOCH_MAX))
 		epoch_max = min(epoch_max, daos_fail_value_get());
 
@@ -438,6 +543,7 @@ cont_child_aggregate(struct ds_cont_child *cont, cont_aggregate_cb_t agg_cb,
 			vos_cont_set_mod_bound(cont->sc_hdl, epoch_range.epr_hi);
 
 		flags |= VOS_AGG_FL_FORCE_MERGE;
+		range_check(cont, &epoch_range);
 		rc = agg_cb(cont, &epoch_range, flags, param);
 		if (rc)
 			D_GOTO(free, rc);
@@ -458,6 +564,7 @@ cont_child_aggregate(struct ds_cont_child *cont, cont_aggregate_cb_t agg_cb,
 
 	if (dss_xstream_is_busy())
 		flags &= ~VOS_AGG_FL_FORCE_MERGE;
+	range_check(cont, &epoch_range);
 	rc = agg_cb(cont, &epoch_range, flags, param);
 out:
 	if (rc == 0 && epoch_min == 0)
@@ -478,6 +585,7 @@ cont_aggregate_interval(struct ds_cont_child *cont, cont_aggregate_cb_t cb,
 {
 	struct dss_module_info	*dmi = dss_get_module_info();
 	struct sched_request	*req = cont2req(cont, param->ap_vos_agg);
+	bool                     held = false;
 	int			 rc = 0;
 
 	D_DEBUG(DB_EPC, DF_CONT "[%d]: %s Aggregation ULT started\n",
@@ -501,8 +609,89 @@ cont_aggregate_interval(struct ds_cont_child *cont, cont_aggregate_cb_t cb,
 		if (param->ap_vos_agg && cont->sc_query_stable_eph != NULL)
 			*cont->sc_query_stable_eph = vos_cont_get_local_stable_epoch(cont->sc_hdl);
 
+		/* What the tests of the admission assert of this target, see below. */
+		if (DAOS_FAIL_CHECK(DAOS_POOL_AGG_HOLD)) {
+			uint64_t what = daos_fail_value_get();
+
+			D_ASSERTF(what != DAOS_POOL_AGG_HOLD_REFUSED ||
+				      cont->sc_pool->spc_agg_test_refused > 0,
+				  DF_CONT "[%d]: no aggregation round was held and then refused\n",
+				  DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid), dmi->dmi_tgt_id);
+			D_ASSERTF(what != DAOS_POOL_AGG_HOLD_WAITED ||
+				      cont->sc_pool->spc_agg_test_busy_seen > 0,
+				  DF_CONT "[%d]: no preparation waited for an aggregation round\n",
+				  DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid), dmi->dmi_tgt_id);
+			D_ASSERTF(what != DAOS_POOL_AGG_HOLD_WAS_CUT ||
+				      (cont->sc_pool->spc_agg_test_cut & 2) != 0,
+				  DF_CONT "[%d]: rounds cut at the global stable epoch: %#x, no EC "
+					  "one\n",
+				  DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid), dmi->dmi_tgt_id,
+				  cont->sc_pool->spc_agg_test_cut);
+		}
+
 		if (!cont_aggregate_runnable(cont, req, param->ap_vos_agg))
 			goto next;
+
+		held = false;
+		if (DAOS_FAIL_CHECK(DAOS_POOL_AGG_HOLD) &&
+		    daos_fail_value_get() == DAOS_POOL_AGG_HOLD_BEFORE) {
+			D_INFO(DF_CONT "[%d]: %s aggregation: held before it enters\n",
+			       DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid), dmi->dmi_tgt_id,
+			       param->ap_vos_agg ? "VOS" : "EC");
+			held = true;
+			while (DAOS_FAIL_CHECK(DAOS_POOL_AGG_HOLD) &&
+			       daos_fail_value_get() == DAOS_POOL_AGG_HOLD_BEFORE &&
+			       !dss_ult_exiting(req))
+				sched_req_sleep(req, 1000);
+			if (dss_ult_exiting(req))
+				break;
+		}
+
+		/*
+		 * The checks above may have yielded, e.g. for the checksum properties: the
+		 * target may have been prepared for a reintegration meanwhile, and the
+		 * preparation did not see a round. Asked again, and counted, without a yield
+		 * in between; from here on the preparation waits for the round.
+		 */
+		if (!ds_pool_child_agg_enter(cont->sc_pool)) {
+			D_INFO(DF_CONT "[%d]: %s aggregation: not let in, the target is not UPIN "
+				       "or is being prepared\n",
+			       DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid), dmi->dmi_tgt_id,
+			       param->ap_vos_agg ? "VOS" : "EC");
+			if (held)
+				cont->sc_pool->spc_agg_test_refused++;
+			goto next;
+		}
+
+		/*
+		 * For INC_REINT50: a round which the test held is let in although the gate of
+		 * an incremental preparation still has to keep it out.
+		 */
+		D_ASSERTF(!held || !ds_pool_child_agg_gate_refuses(cont->sc_pool),
+			  DF_CONT "[%d]: %s aggregation was let in on a target which is prepared\n",
+			  DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid), dmi->dmi_tgt_id,
+			  param->ap_vos_agg ? "VOS" : "EC");
+
+		/* For INC_REINT52: held after it entered, until a preparation waited for it. */
+		if (DAOS_FAIL_CHECK(DAOS_POOL_AGG_HOLD) &&
+		    daos_fail_value_get() == DAOS_POOL_AGG_HOLD_AFTER) {
+			uint32_t seen = cont->sc_pool->spc_agg_test_busy_seen;
+
+			D_INFO(DF_CONT "[%d]: %s aggregation: held after it entered\n",
+			       DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid), dmi->dmi_tgt_id,
+			       param->ap_vos_agg ? "VOS" : "EC");
+			cont->sc_pool->spc_agg_test_held_in++;
+			while (DAOS_FAIL_CHECK(DAOS_POOL_AGG_HOLD) &&
+			       daos_fail_value_get() == DAOS_POOL_AGG_HOLD_AFTER &&
+			       cont->sc_pool->spc_agg_test_busy_seen == seen &&
+			       !dss_ult_exiting(req))
+				sched_req_sleep(req, 100);
+			cont->sc_pool->spc_agg_test_held_in--;
+			if (dss_ult_exiting(req)) {
+				ds_pool_child_agg_leave(cont->sc_pool);
+				break;
+			}
+		}
 
 		if (param->ap_vos_agg)
 			cont->sc_vos_agg_active = 1;
@@ -510,11 +699,12 @@ cont_aggregate_interval(struct ds_cont_child *cont, cont_aggregate_cb_t cb,
 			cont->sc_ec_agg_active = 1;
 
 		rc = cont_child_aggregate(cont, cb, param);
+		ds_pool_child_agg_leave(cont->sc_pool);
 		if (rc == -DER_SHUTDOWN) {
 			break;	/* pool destroyed */
 		} else if (rc < 0) {
-			DL_CDEBUG(rc == -DER_BUSY || rc == -DER_INPROGRESS, DB_EPC, DLOG_ERR, rc,
-				  DF_CONT ": %s aggregate failed",
+			DL_CDEBUG(rc == -DER_BUSY || rc == -DER_INPROGRESS || rc == -DER_AGAIN,
+				  DB_EPC, DLOG_ERR, rc, DF_CONT ": %s aggregate failed",
 				  DP_CONT(cont->sc_pool->spc_uuid, cont->sc_uuid),
 				  param->ap_vos_agg ? "VOS" : "EC");
 		} else if (sched_req_space_check(req) != SCHED_SPACE_PRESS_NONE) {
@@ -988,6 +1178,23 @@ ds_cont_child_stop_all(struct ds_pool_child *pool_child)
 					  struct ds_cont_child, sc_link);
 		cont_child_stop(cont_child);
 	}
+}
+
+/**
+ * Reset the global stable epoch of the container on this target to zero, persistently. To
+ * be called on the xstream of the target. The value cached in DRAM is changed only after it
+ * is stored, so on failure both are as before.
+ */
+int
+ds_cont_child_reset_stable_eph(struct ds_cont_child *cont_child)
+{
+	int rc;
+
+	rc = vos_cont_reset_global_stable_epoch(cont_child->sc_hdl);
+	if (rc == 0)
+		cont_child->sc_global_stable_eph = 0;
+
+	return rc;
 }
 
 void
@@ -1675,10 +1882,26 @@ int
 ds_cont_child_open_create(uuid_t pool_uuid, uuid_t cont_uuid, bool locked,
 			  struct ds_cont_child **cont)
 {
+	return ds_cont_child_open_create_new(pool_uuid, cont_uuid, locked, cont, NULL);
+}
+
+/*
+ * As ds_cont_child_open_create(); \a created tells whether the container was created by this
+ * call, and is therefore empty, rather than found on the target. Only a caller which holds
+ * sp_recov_lock (\a locked) may ask for \a created: without the lock a container which is
+ * found may be reported as created.
+ */
+int
+ds_cont_child_open_create_new(uuid_t pool_uuid, uuid_t cont_uuid, bool locked,
+			      struct ds_cont_child **cont, bool *created)
+{
 	int rc;
 
+	D_ASSERT(created == NULL || locked);
 	/* status_pm_ver has no sense for rebuild container */
 	rc = cont_child_create_start(pool_uuid, cont_uuid, 0, locked, NULL, cont);
+	if (created != NULL)
+		*created = (rc == 1);
 	if (rc == 1)
 		rc = 0;
 

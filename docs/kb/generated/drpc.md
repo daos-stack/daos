@@ -53,6 +53,8 @@ IDs from `src/include/daos/drpc_modules.h`; Go constants from `src/control/lib/d
 | 250 | `DRPC_METHOD_MGMT_POOL_REBUILD_START` | `MethodPoolRebuildStart` | `src/control/server/mgmt_pool.go` | `ds_mgmt_drpc_pool_rebuild_start` | `src/mgmt/srv_drpc.c` |
 | 251 | `DRPC_METHOD_MGMT_POOL_REBUILD_STOP` | `MethodPoolRebuildStop` | `src/control/server/mgmt_pool.go` | `ds_mgmt_drpc_pool_rebuild_stop` | `src/mgmt/srv_drpc.c` |
 | 252 | `DRPC_METHOD_MGMT_POOL_SELF_HEAL_EVAL` | `MethodPoolSelfHealEval` | `src/control/server/mgmt_pool.go` | `ds_mgmt_drpc_pool_self_heal_eval` | `src/mgmt/srv_drpc.c` |
+| 253 | `DRPC_METHOD_MGMT_POOL_DISCARD` | `MethodPoolDiscard` | `src/control/server/mgmt_pool.go` | `ds_mgmt_drpc_pool_discard` | `src/mgmt/srv_drpc.c` |
+| 254 | `DRPC_METHOD_MGMT_POOL_DISCARD_QUERY` | `MethodPoolDiscardQuery` | `src/control/server/mgmt_pool.go` | `ds_mgmt_drpc_pool_discard_query` | `src/mgmt/srv_drpc.c` |
 | 301 | `DRPC_METHOD_SRV_NOTIFY_READY` | `MethodNotifyReady` | `src/control/server/mgmt_drpc.go` |  |  |
 | 303 | `DRPC_METHOD_SRV_GET_POOL_SVC` | `MethodGetPoolServiceRanks` | `src/control/server/mgmt_drpc.go` |  |  |
 | 304 | `DRPC_METHOD_SRV_CLUSTER_EVENT` | `MethodClusterEvent` | `src/control/server/mgmt_drpc.go` |  |  |

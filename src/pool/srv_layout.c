@@ -58,6 +58,12 @@ RDB_STRING_KEY(ds_pool_prop_, checkpoint_freq);
 RDB_STRING_KEY(ds_pool_prop_, checkpoint_thresh);
 RDB_STRING_KEY(ds_pool_prop_, reint_mode);
 RDB_STRING_KEY(ds_pool_prop_, ca_cert);
+RDB_STRING_KEY(ds_pool_prop_, incr_reint_win);
+RDB_STRING_KEY(ds_pool_prop_, reint_recov);
+RDB_STRING_KEY(ds_pool_prop_, reint_recov_quar);
+RDB_STRING_KEY(ds_pool_prop_, rebuild_started);
+RDB_STRING_KEY(ds_pool_prop_, incr_enabled);
+RDB_STRING_KEY(ds_pool_prop_, cont_dir_ver);
 RDB_STRING_KEY(ds_pool_prop_, cert_watermarks);
 
 /** default properties, should cover all optional pool properties */

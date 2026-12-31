@@ -106,6 +106,37 @@ ds_pool_child_find(const uuid_t uuid)
 	return child;
 }
 
+/*
+ * Whether the VOS pool of \a child can be used: the child is started, and has storage. A
+ * child which is looked up may still be starting, or be started without storage if its VOS
+ * shard is missing: neither has a VOS pool handle.
+ *
+ * \return	0; -DER_AGAIN if it is not started yet; -DER_NONEXIST if it has no storage.
+ */
+int
+ds_pool_child_usable(struct ds_pool_child *child)
+{
+	if (*child->spc_state != POOL_CHILD_STARTED)
+		return -DER_AGAIN;
+	if (child->spc_no_storage || DAOS_FAIL_CHECK(DAOS_POOL_CHILD_UNUSABLE))
+		return -DER_NONEXIST;
+	return 0;
+}
+
+/**
+ * The generation of the storage of \a child, see ds_pool_child::spc_storage_gen. To be read
+ * with a reference on the child, on its xstream.
+ */
+uint64_t
+ds_pool_child_storage_gen(struct ds_pool_child *child)
+{
+	if (*child->spc_state != POOL_CHILD_STARTED || child->spc_no_storage)
+		return 0;
+	if (DAOS_FAIL_CHECK(DAOS_POOL_CHILD_REOPENED))
+		return d_hlc_get();
+	return child->spc_storage_gen;
+}
+
 struct ds_pool_child *
 ds_pool_child_lookup(const uuid_t uuid)
 {
@@ -507,6 +538,9 @@ ds_pool_apply_flags(struct ds_pool_flags_arg *args)
 	return 0;
 }
 
+/* For the tests, see DAOS_POOL_CHILD_RESTART: the starts of a restart are held. */
+static bool pool_child_restart_hold;
+
 static int
 pool_child_start(struct ds_pool_child *child, bool recreate)
 {
@@ -520,6 +554,18 @@ pool_child_start(struct ds_pool_child *child, bool recreate)
 	D_ASSERT(!d_list_empty(&child->spc_list));
 
 	*child->spc_state = POOL_CHILD_STARTING;
+
+	/* For the tests, see DAOS_POOL_CHILD_RESTART values 5 to 7. */
+	if (pool_child_restart_hold) {
+		while (daos_fail_value_get() == 5 || daos_fail_value_get() == 6)
+			dss_sleep(200);
+		if (daos_fail_value_get() == 7) {
+			daos_fail_value_set(0);
+			D_INFO(DF_UUID ": the start of the pool child fails\n",
+			       DP_UUID(child->spc_uuid));
+			D_GOTO(out, rc = -DER_IO);
+		}
+	}
 
 	if (recreate) {
 		rc = pool_child_recreate(child);
@@ -558,6 +604,8 @@ pool_child_start(struct ds_pool_child *child, bool recreate)
 		child->spc_no_storage = 1;
 		goto done;
 	}
+	/* The child may have been started without storage before. */
+	child->spc_no_storage = 0;
 
 	if (!ds_pool_skip_for_check(child->spc_pool) &&
 	    vos_pool_feature_skip_start(child->spc_hdl)) {
@@ -609,7 +657,9 @@ pool_child_start(struct ds_pool_child *child, bool recreate)
 		goto out_cont;
 
 done:
-	*child->spc_state = POOL_CHILD_STARTED;
+	/* Only a start which opened the VOS pool gives a generation. */
+	child->spc_storage_gen = child->spc_no_storage ? 0 : d_hlc_get();
+	*child->spc_state      = POOL_CHILD_STARTED;
 	return 0;
 
 out_cont:
@@ -678,9 +728,18 @@ pool_child_stop(struct ds_pool_child *child)
 		return 0;
 	}
 
-	D_DEBUG(DB_MGMT, DF_UUID": Stopping pool child.\n", DP_UUID(child->spc_uuid));
+	D_DEBUG(DB_MGMT, DF_UUID ": Stopping pool child.\n", DP_UUID(child->spc_uuid));
 
 	*child->spc_state = POOL_CHILD_STOPPING;
+	/* From the first moment of the stop: nothing is of this generation anymore. */
+	child->spc_storage_gen = 0;
+	/*
+	 * If it is started again, it is with the pool map this engine has then, which may
+	 * be older than what happened to the target meanwhile, see
+	 * ds_pool_child_agg_confirm().
+	 */
+	child->spc_open_unconfirmed = true;
+	child->spc_open_seq++;
 
 	if (unlikely(child->spc_no_storage))
 		goto wait;
@@ -739,6 +798,56 @@ ds_pool_child_stop(uuid_t pool_uuid, bool free)
 		pool_child_free(child);
 
 	return rc;
+}
+
+/* Stop the pool child of this xstream and start it again on its VOS pool. */
+static int
+pool_child_restart_one(void *arg)
+{
+	unsigned char        *uuid  = arg;
+	struct ds_pool_child *child = pool_child_lookup_noref(uuid);
+	uint64_t              gen;
+	int                   rc;
+
+	if (child == NULL)
+		return 0;
+	gen = child->spc_storage_gen;
+	rc  = ds_pool_child_stop(uuid, false);
+	if (rc == 0)
+		rc = ds_pool_child_start(uuid, false);
+	if (rc == -DER_IO && pool_child_restart_hold) {
+		D_INFO(DF_UUID ": target %d: the pool child is started a second time\n",
+		       DP_UUID(uuid), dss_get_module_info()->dmi_tgt_id);
+		rc = ds_pool_child_start(uuid, false);
+	}
+	D_INFO(DF_UUID
+	       ": target %d: the pool child was stopped and started: storage generation " DF_X64
+	       " then " DF_X64 ": " DF_RC "\n",
+	       DP_UUID(uuid), dss_get_module_info()->dmi_tgt_id, gen, child->spc_storage_gen,
+	       DP_RC(rc));
+	return rc;
+}
+
+/**
+ * For the tests, see DAOS_POOL_CHILD_RESTART: if the fail value is \a point, stop the pool
+ * children of \a pool_uuid on this rank, which waits until nothing uses them, and start
+ * them again on the VOS pools they had. With \a self only the one of this xstream.
+ */
+void
+ds_pool_child_restart_test(uuid_t pool_uuid, uint64_t point, bool self)
+{
+	int rc;
+
+	if (daos_fail_value_get() != point || !DAOS_FAIL_CHECK(DAOS_POOL_CHILD_RESTART))
+		return;
+	pool_child_restart_hold = point >= 5;
+	if (self)
+		rc = pool_child_restart_one(pool_uuid);
+	else
+		rc = dss_thread_collective(pool_child_restart_one, pool_uuid, 0);
+	pool_child_restart_hold = false;
+	DL_INFO(rc, DF_UUID ": pool children restarted at point " DF_U64, DP_UUID(pool_uuid),
+		point);
 }
 
 struct pool_child_lookup_arg {
@@ -908,6 +1017,10 @@ pool_alloc_ref(void *key, unsigned int ksize, void *varg,
 		goto err_cond;
 	}
 
+	rc = ds_pool_prep_init(pool);
+	if (rc != 0)
+		goto err_recov_lock;
+
 	D_INIT_LIST_HEAD(&pool->sp_ec_ephs_list);
 	uuid_copy(pool->sp_uuid, key);
 	D_INIT_LIST_HEAD(&pool->sp_hdls);
@@ -927,7 +1040,7 @@ pool_alloc_ref(void *key, unsigned int ksize, void *varg,
 	if (rc != 0) {
 		D_ERROR(DF_UUID": failed to set up ds_pool metrics: %d\n",
 			DP_UUID(key), rc);
-		goto err_recov_lock;
+		goto err_prep;
 	}
 
 	uuid_unparse_lower(key, group_id);
@@ -957,6 +1070,8 @@ err_group:
 			DP_UUID(pool->sp_uuid), DP_RC(rc_tmp));
 err_metrics:
 	ds_pool_metrics_stop(pool);
+err_prep:
+	ds_pool_prep_fini(pool);
 err_recov_lock:
 	ABT_rwlock_free(&pool->sp_recov_lock);
 err_cond:
@@ -1001,6 +1116,7 @@ pool_free_ref(struct daos_llink *llink)
 
 	if (pool->sp_map_bc != NULL)
 		ds_pool_put_map_bc(pool->sp_map_bc);
+	ds_pool_prep_fini(pool);
 	ABT_rwlock_free(&pool->sp_recov_lock);
 	ABT_cond_free(&pool->sp_fetch_hdls_cond);
 	ABT_mutex_free(&pool->sp_mutex);
@@ -2349,9 +2465,31 @@ int
 ds_pool_tgt_prop_update(struct ds_pool *pool, struct pool_iv_prop *iv_prop)
 {
 	struct update_vos_prop_arg arg;
+	uint64_t                   term = iv_prop->pip_prop_term;
+	uint32_t                   seq  = iv_prop->pip_prop_seq;
 	int                        ret;
 
 	D_ASSERT(dss_get_module_info()->dmi_xs_id == 0);
+	/*
+	 * Properties which are older than what this engine has, e.g. of a leader of a term
+	 * before, or without a generation once the engine has one, are not applied: they
+	 * would take the mode and the other properties back. The same generation, resent or
+	 * fetched again, is applied again. Whether the pool is enabled does not go back
+	 * whatever arrives, see ds_pool_enabled_merge(). The generation is published here,
+	 * before anything yields, so that an older entry which comes meanwhile is refused.
+	 *
+	 * \return 1: not applied, and not to be cached by the caller.
+	 */
+	if (ds_pool_prop_gen_old(pool->sp_prop_term, pool->sp_prop_seq, iv_prop->pip_prop_term,
+				 iv_prop->pip_prop_seq)) {
+		D_INFO(DF_UUID ": properties of generation " DF_U64 "/%u are not applied: the "
+			       "engine has " DF_U64 "/%u\n",
+		       DP_UUID(pool->sp_uuid), iv_prop->pip_prop_term, iv_prop->pip_prop_seq,
+		       pool->sp_prop_term, pool->sp_prop_seq);
+		return 1;
+	}
+	pool->sp_prop_term      = iv_prop->pip_prop_term;
+	pool->sp_prop_seq       = iv_prop->pip_prop_seq;
 	pool->sp_ec_cell_sz = iv_prop->pip_ec_cell_sz;
 	pool->sp_global_version = iv_prop->pip_global_version;
 	pool->sp_reclaim = iv_prop->pip_reclaim;
@@ -2362,8 +2500,7 @@ ds_pool_tgt_prop_update(struct ds_pool *pool, struct pool_iv_prop *iv_prop)
 	pool->sp_space_rb = iv_prop->pip_space_rb;
 	pool->sp_data_thresh = iv_prop->pip_data_thresh;
 	pool->sp_self_heal      = iv_prop->pip_self_heal;
-	if (iv_prop->pip_reint_mode == DAOS_REINT_MODE_INCREMENTAL)
-		pool->sp_incr_reint = 1;
+	pool->sp_incr_reint     = (iv_prop->pip_reint_mode == DAOS_REINT_MODE_INCREMENTAL);
 
 	D_DEBUG(DB_CSUM, "Updating pool to sched: %lu\n",
 		iv_prop->pip_scrub_mode);
@@ -2371,6 +2508,14 @@ ds_pool_tgt_prop_update(struct ds_pool *pool, struct pool_iv_prop *iv_prop)
 	pool->sp_scrub_freq_sec = iv_prop->pip_scrub_freq;
 	pool->sp_scrub_thresh = iv_prop->pip_scrub_thresh;
 	pool->sp_reint_mode = iv_prop->pip_reint_mode;
+	if (pool->sp_incr_enabled == DS_POOL_ENABLED_YES &&
+	    iv_prop->pip_incr_enabled != DS_POOL_ENABLED_YES)
+		D_WARN(DF_UUID ": properties which do not say that the pool is enabled for the "
+			       "incremental reintegration (%u): it stays enabled\n",
+		       DP_UUID(pool->sp_uuid), iv_prop->pip_incr_enabled);
+	pool->sp_incr_enabled =
+	    ds_pool_enabled_merge(pool->sp_incr_enabled, iv_prop->pip_incr_enabled);
+	pool->sp_prop_known = 1;
 
 	arg.uvp_pool                     = pool;
 	arg.uvp_checkpoint_props_changed = false;
@@ -2390,6 +2535,19 @@ ds_pool_tgt_prop_update(struct ds_pool *pool, struct pool_iv_prop *iv_prop)
 		arg.uvp_checkpoint_props_changed = 1;
 	}
 
+	/*
+	 * For the tests: the first properties which arrive while this is set wait here. After
+	 * every field of the pool is assigned: properties of a newer generation which are
+	 * applied meanwhile are not written over when these go on.
+	 */
+	if (DAOS_FAIL_CHECK(DAOS_POOL_PROP_HOLD) && daos_fail_value_get() == 1) {
+		daos_fail_value_set(2);
+		D_INFO(DF_UUID ": properties of generation " DF_U64 "/%u are held\n",
+		       DP_UUID(pool->sp_uuid), iv_prop->pip_prop_term, iv_prop->pip_prop_seq);
+		while (DAOS_FAIL_CHECK(DAOS_POOL_PROP_HOLD) && daos_fail_value_get() == 2)
+			dss_sleep(100);
+	}
+
 	ret = ds_pool_thread_collective(pool->sp_uuid,
 					PO_COMP_ST_DOWN | PO_COMP_ST_DOWNOUT | PO_COMP_ST_NEW,
 					update_vos_prop_on_targets, &arg, DSS_ULT_DEEP_STACK);
@@ -2397,8 +2555,22 @@ ds_pool_tgt_prop_update(struct ds_pool *pool, struct pool_iv_prop *iv_prop)
 		return ret;
 
 	ret = ds_pool_svc_upgrade_vos_pool(pool);
+	if (ret != 0)
+		return ret;
 
-	return ret;
+	/*
+	 * What is above yields. If newer properties were applied meanwhile, they are what
+	 * the engine has, and what the cache of the caller has or is going to have: these
+	 * are not written over them.
+	 */
+	if (ds_pool_prop_gen_old(pool->sp_prop_term, pool->sp_prop_seq, term, seq)) {
+		D_INFO(DF_UUID ": properties of generation " DF_U64 "/%u were overtaken by " DF_U64
+			       "/%u while they were applied: not cached\n",
+		       DP_UUID(pool->sp_uuid), term, seq, pool->sp_prop_term, pool->sp_prop_seq);
+		return 1;
+	}
+
+	return 0;
 }
 
 /**
@@ -2486,6 +2658,12 @@ out:
 
 struct tgt_discard_arg {
 	uuid_t			     pool_uuid;
+	/*
+	 * The pool whose sp_discarding was taken for this discard, with a reference for the
+	 * discard ULT: the ULT gives back the guard and publishes a result whatever happens to
+	 * the pool before it runs.
+	 */
+	struct ds_pool              *pool;
 	uint64_t		     epoch;
 	/*
 	 * Seconds to wait after a successful discard for the in-device NVMe
@@ -2495,14 +2673,45 @@ struct tgt_discard_arg {
 	 * reintegration path (ds_pool_tgt_discard_handler()) keeps it 0.
 	 */
 	uint32_t                     quiesce_sec;
+	/*
+	 * Reset the global stable epoch of each container before its objects are discarded.
+	 * The discard keeps the object index entries: with a stable epoch left, a later
+	 * incremental reintegration takes the container as complete up to that epoch, and
+	 * does not pull what was discarded. Only set by the manual discard path for now.
+	 */
+	bool                         reset_stable;
+	/* Optional, called by the discard ULT once the discard is over and published. */
+	void (*done_cb)(void *arg, int rc);
+	void *done_arg;
+	/* Optional, see ds_pool_discard_req::dr_verify_cb. */
+	int (*verify_cb)(void *arg);
+	void *verify_arg;
+	/* Optional, see ds_pool_discard_req::dr_gen. */
+	uint64_t (*gen_cb)(void *arg, uint32_t tgt_idx);
+	void *gen_arg;
+	/* Optional, see ds_pool_discard_req::dr_filter. */
+	bool (*filter)(void *arg, uint32_t tgt_idx, uuid_t cont);
+	void                        *filter_arg;
 	struct pool_target_addr_list tgt_list;
 };
 
 struct child_discard_arg {
-	uint64_t ca_epoch;
-	uuid_t   ca_po_uuid;
-	uuid_t   ca_co_uuid;
+	uint64_t                ca_epoch;
+	uuid_t                  ca_po_uuid;
+	uuid_t                  ca_co_uuid;
+	bool                    ca_reset_stable;
+	struct tgt_discard_arg *ca_tgt_arg;
 };
+
+/*
+ * Whether the pool of a discard stops: its loops which try again while VOS is busy do not go
+ * on then, the stop of the pool waits for them.
+ */
+static bool
+tgt_discard_pool_stopping(struct tgt_discard_arg *arg)
+{
+	return arg != NULL && arg->pool != NULL && arg->pool->sp_stopping;
+}
 
 static struct tgt_discard_arg*
 tgt_discard_arg_alloc(struct pool_target_addr_list *tgt_list)
@@ -2529,9 +2738,19 @@ tgt_discard_arg_alloc(struct pool_target_addr_list *tgt_list)
 	return arg;
 }
 
+/* The discard ULT of \a arg gets its own reference of \a pool, see tgt_discard_arg::pool. */
+static void
+tgt_discard_arg_set_pool(struct tgt_discard_arg *arg, struct ds_pool *pool)
+{
+	ds_pool_get(pool);
+	arg->pool = pool;
+}
+
 static void
 tgt_discard_arg_free(struct tgt_discard_arg *arg)
 {
+	if (arg->pool != NULL)
+		ds_pool_put(arg->pool);
 	pool_target_addr_list_free(&arg->tgt_list);
 	D_FREE(arg);
 }
@@ -2558,6 +2777,11 @@ obj_discard_cb(daos_handle_t ch, vos_iter_entry_t *ent,
 		rc = vos_discard(param->ip_hdl, &ent->ie_oid, &epr, NULL, NULL);
 		if (rc != -DER_BUSY && rc != -DER_INPROGRESS)
 			break;
+		/* Not tried again for a pool which stops: the discard fails. */
+		if (tgt_discard_pool_stopping(arg->ca_tgt_arg)) {
+			rc = -DER_SHUTDOWN;
+			break;
+		}
 
 		D_DEBUG(DB_REBUILD, "retry by "DF_RC"/"DF_UOID"\n",
 			DP_RC(rc), DP_UOID(ent->ie_oid));
@@ -2586,8 +2810,24 @@ cont_discard_cb(daos_handle_t ih, vos_iter_entry_t *entry,
 	int			rc;
 
 	D_ASSERT(type == VOS_ITER_COUUID);
+	/*
+	 * For INC_REINT49: the test says that the storage is of another generation than the
+	 * one the discard was decided for. Nothing of it is looked at, let alone discarded:
+	 * a discard which gets here did not check, or checked too late.
+	 */
+	D_ASSERTF(arg->ca_tgt_arg->gen_cb == NULL || !DAOS_FAIL_CHECK(DAOS_POOL_DISCARD_REOPENED),
+		  DF_CONT ": discard of storage of another generation\n",
+		  DP_CONT(arg->ca_po_uuid, entry->ie_couuid));
 	if (uuid_compare(arg->ca_co_uuid, entry->ie_couuid) == 0) {
 		D_DEBUG(DB_REBUILD, DF_UUID " already discard\n", DP_UUID(arg->ca_co_uuid));
+		return 0;
+	}
+
+	if (arg->ca_tgt_arg->filter != NULL &&
+	    !arg->ca_tgt_arg->filter(arg->ca_tgt_arg->filter_arg, dss_get_module_info()->dmi_tgt_id,
+				     entry->ie_couuid)) {
+		D_DEBUG(DB_REBUILD, DF_CONT ": kept, not discarded\n",
+			DP_CONT(arg->ca_po_uuid, entry->ie_couuid));
 		return 0;
 	}
 
@@ -2596,6 +2836,17 @@ cont_discard_cb(daos_handle_t ih, vos_iter_entry_t *entry,
 		D_ERROR("Lookup container '"DF_UUIDF"' failed: "DF_RC"\n",
 			DP_UUID(entry->ie_couuid), DP_RC(rc));
 		return rc;
+	}
+
+	/* Stored before anything of the container is discarded, see tgt_discard_arg. */
+	if (arg->ca_reset_stable) {
+		rc = ds_cont_child_reset_stable_eph(cont);
+		if (rc != 0) {
+			DL_ERROR(rc, DF_CONT ": failed to reset the stable epoch, not discarded",
+				 DP_CONT(arg->ca_po_uuid, entry->ie_couuid));
+			ds_cont_child_put(cont);
+			return rc;
+		}
 	}
 
 	rc = d_backoff_seq_init(&backoff_seq, 0 /* nzeros */, 16 /* factor */, 8 /* next (ms) */,
@@ -2609,10 +2860,14 @@ cont_discard_cb(daos_handle_t ih, vos_iter_entry_t *entry,
 	do {
 		/* Inform the iterator and delete the object */
 		*acts |= VOS_ITER_CB_DELETE;
-		rc = vos_iterate(&param, VOS_ITER_OBJ, false, &anchor, obj_discard_cb, NULL,
-				 arg, NULL);
+		rc = vos_iterate(&param, VOS_ITER_OBJ, false, &anchor, obj_discard_cb, NULL, arg,
+				 NULL);
 		if (rc != -DER_BUSY && rc != -DER_INPROGRESS)
 			break;
+		if (tgt_discard_pool_stopping(arg->ca_tgt_arg)) {
+			rc = -DER_SHUTDOWN;
+			break;
+		}
 
 		D_DEBUG(DB_REBUILD, "retry by "DF_RC"/"DF_UUID"\n",
 			DP_RC(rc), DP_UUID(entry->ie_couuid));
@@ -2631,7 +2886,12 @@ static int
 pool_child_discard(void *data)
 {
 	struct tgt_discard_arg  *arg = data;
-	struct child_discard_arg cont_arg;
+	/*
+	 * ca_co_uuid is the container which was discarded last, for an iteration which is
+	 * restarted: none yet. Left as it was on the stack it could be the first container,
+	 * which would then be skipped as discarded.
+	 */
+	struct child_discard_arg cont_arg = {0};
 	struct ds_pool_child    *child;
 	vos_iter_param_t	param = { 0 };
 	struct vos_iter_anchors  anchor = {0};
@@ -2651,6 +2911,9 @@ pool_child_discard(void *data)
 
 	D_INFO(DF_UUID " discard started rank/target=%u/%d\n", DP_UUID(arg->pool_uuid),
 	       addr.pta_rank, addr.pta_target);
+	if (arg->gen_cb != NULL)
+		ds_pool_child_restart_test(arg->pool_uuid, 3, true);
+
 	/**
 	 * When a faulty device is replaced with a new one using the
 	 * “dmg storage replace nvme” command, the reintegration of
@@ -2667,8 +2930,37 @@ pool_child_discard(void *data)
 	child = ds_pool_child_lookup(arg->pool_uuid);
 	if (child == NULL)
 		D_GOTO(out, rc = -DER_AGAIN);
+	/* Looked up again since the discard was asked for: it may have been restarted. */
+	rc = ds_pool_child_usable(child);
+	if (rc != 0)
+		D_GOTO(out, rc);
 
-	cont_arg.ca_epoch = arg->epoch;
+	/*
+	 * And be usable again, with other storage or with what a restart left of it. With
+	 * the reference held and before anything is looked at or changed: what the discard
+	 * was decided for is not what is there, and nothing of it is discarded.
+	 */
+	if (arg->gen_cb != NULL) {
+		uint64_t expect = arg->gen_cb(arg->gen_arg, addr.pta_target);
+		uint64_t now    = ds_pool_child_storage_gen(child);
+
+		if (DAOS_FAIL_CHECK(DAOS_POOL_DISCARD_REOPENED))
+			now = expect + 1;
+		if (expect == 0 || now != expect) {
+			rc = -DER_NO_HDL;
+			DL_ERROR(rc,
+				 DF_UUID ": rank/target=%u/%d: the discard was decided for "
+					 "storage of generation " DF_X64 ", the target has " DF_X64
+					 ": nothing is discarded",
+				 DP_UUID(arg->pool_uuid), addr.pta_rank, addr.pta_target, expect,
+				 now);
+			D_GOTO(out, rc);
+		}
+	}
+
+	cont_arg.ca_epoch        = arg->epoch;
+	cont_arg.ca_reset_stable = arg->reset_stable;
+	cont_arg.ca_tgt_arg      = arg;
 	uuid_copy(cont_arg.ca_po_uuid, arg->pool_uuid);
 
 	rc = d_backoff_seq_init(&backoff_seq, 0 /* nzeros */, 16 /* factor */, 8 /* next (ms) */,
@@ -2681,6 +2973,10 @@ pool_child_discard(void *data)
 				 &cont_arg, NULL);
 		if (rc != -DER_BUSY && rc != -DER_INPROGRESS)
 			break;
+		if (tgt_discard_pool_stopping(arg)) {
+			rc = -DER_SHUTDOWN;
+			break;
+		}
 
 		D_DEBUG(DB_REBUILD, "retry by " DF_RC "/" DF_UUID "\n", DP_RC(rc),
 			DP_UUID(arg->pool_uuid));
@@ -2836,8 +3132,8 @@ ds_pool_wait_discard(struct ds_pool *pool, uint32_t timeout_secs, bool fail_on_e
 static void
 ds_pool_tgt_discard_ult(void *data)
 {
-	struct ds_pool         *pool;
-	struct tgt_discard_arg *arg = data;
+	struct tgt_discard_arg *arg  = data;
+	struct ds_pool         *pool = arg->pool;
 	int                     discarding;
 	int                     rc;
 
@@ -2845,10 +3141,10 @@ ds_pool_tgt_discard_ult(void *data)
 	 * still succeed, though it might leave some garbage on the reintegration
 	 * target, the future scrub tool might fix it. XXX
 	 */
-	rc = ds_pool_lookup(arg->pool_uuid, &pool);
-	if (pool == NULL) {
-		D_INFO(DF_UUID " can not be found: %d\n", DP_UUID(arg->pool_uuid), rc);
-		D_GOTO(free, rc = 0);
+	if (pool->sp_stopping || DAOS_FAIL_CHECK(DAOS_POOL_TGT_DISCARD_STOPPING)) {
+		/* Nothing is discarded, and that is the result which is published. */
+		D_INFO(DF_UUID ": stopping, no discard\n", DP_UUID(arg->pool_uuid));
+		D_GOTO(publish, rc = -DER_SHUTDOWN);
 	}
 
 	/* Serialize against container recovery (see ds_pool_recov_cont_handler). */
@@ -2863,6 +3159,11 @@ ds_pool_tgt_discard_ult(void *data)
 	rc = ds_pool_thread_collective(arg->pool_uuid, 0 /* exclude_status */, pool_child_discard,
 				       arg, DSS_ULT_DEEP_STACK);
 	ABT_rwlock_unlock(pool->sp_recov_lock);
+	if (rc == 0 && DAOS_FAIL_CHECK(DAOS_POOL_TGT_DISCARD_FAIL))
+		rc = -DER_IO;
+	/* Before the result is published and the guard sp_discarding is dropped. */
+	if (rc == 0 && arg->verify_cb != NULL)
+		rc = arg->verify_cb(arg->verify_arg);
 
 	/*
 	 * Quiesce (manual discard only): the unmaps above leave the NVMe
@@ -2872,6 +3173,7 @@ ds_pool_tgt_discard_ult(void *data)
 	 * the wait so that a premature reintegration keeps being fenced.
 	 * Reintegration may skip this optional wait.
 	 */
+publish:
 	ABT_mutex_lock(pool->sp_mutex);
 	if (rc == 0 && arg->quiesce_sec > 0 && !pool->sp_discard_skip_quiesce) {
 		uint64_t quiesce_end = daos_getmtime_coarse() + (uint64_t)arg->quiesce_sec * 1000;
@@ -2905,8 +3207,9 @@ ds_pool_tgt_discard_ult(void *data)
 
 	D_INFO(DF_UUID ": discard finished: " DF_RC "\n", DP_UUID(arg->pool_uuid), DP_RC(rc));
 
-	ds_pool_put(pool);
-free:
+	if (arg->done_cb != NULL)
+		arg->done_cb(arg->done_arg, rc);
+
 	tgt_discard_arg_free(arg);
 }
 
@@ -2921,6 +3224,10 @@ ds_pool_tgt_discard_handler(crt_rpc_t *rpc)
 	uint32_t                         map_version = 0;
 	int                              discarding = 0;
 	int				rc;
+
+	rc = ds_pool_prep_refuse_old(in->ptdi_uuid, "POOL_TGT_DISCARD");
+	if (rc != 0)
+		goto out;
 
 	pta_list.pta_number = in->ptdi_addrs.ca_count;
 	pta_list.pta_addrs = in->ptdi_addrs.ca_arrays;
@@ -3001,6 +3308,7 @@ ds_pool_tgt_discard_handler(crt_rpc_t *rpc)
 
 	D_INFO(DF_UUID " discard is scheduled\n", DP_UUID(arg->pool_uuid));
 
+	tgt_discard_arg_set_pool(arg, pool);
 	rc = dss_ult_create(ds_pool_tgt_discard_ult, arg, DSS_XS_SYS, 0, 0, NULL);
 	if (rc == 0) {
 		arg = NULL; /* taken over by ds_pool_tgt_discard_ult */
@@ -3023,6 +3331,95 @@ out:
 	crt_reply_send(rpc);
 	if (arg != NULL)
 		tgt_discard_arg_free(arg);
+}
+
+/*
+ * Start the discard ULT for \a req, as ds_pool_tgt_discard_handler() does for its request.
+ *
+ * \return	0: the ULT runs, and calls dr_done_cb when it is over; -DER_BUSY if a discard
+ *		is already running, nothing is changed; another error if the ULT cannot be
+ *		created, which is published as the result of the discard.
+ */
+int
+ds_pool_tgt_discard_start(struct ds_pool *pool, struct ds_pool_discard_req *req)
+{
+	struct tgt_discard_arg *arg;
+	int                     discarding = 0;
+	int                     rc;
+
+	arg = tgt_discard_arg_alloc(req->dr_tgts);
+	if (arg == NULL)
+		return -DER_NOMEM;
+	uuid_copy(arg->pool_uuid, pool->sp_uuid);
+	arg->epoch        = DAOS_EPOCH_MAX;
+	arg->quiesce_sec  = req->dr_quiesce_sec;
+	arg->reset_stable = req->dr_reset_stable;
+	arg->done_cb      = req->dr_done_cb;
+	arg->done_arg     = req->dr_done_arg;
+	arg->filter       = req->dr_filter;
+	arg->filter_arg   = req->dr_filter_arg;
+	arg->gen_cb       = req->dr_gen;
+	arg->gen_arg      = req->dr_gen_arg;
+	arg->verify_cb    = req->dr_verify_cb;
+	arg->verify_arg   = req->dr_verify_arg;
+
+	ABT_mutex_lock(pool->sp_mutex);
+	if (!atomic_compare_exchange(&pool->sp_discarding, discarding, 1)) {
+		ABT_mutex_unlock(pool->sp_mutex);
+		tgt_discard_arg_free(arg);
+		return -DER_BUSY;
+	}
+	pool->sp_discard_status       = 0;
+	pool->sp_discard_phase        = DS_POOL_DISCARD_DISCARDING;
+	pool->sp_discard_map_version  = req->dr_map_version;
+	pool->sp_discard_source       = req->dr_source;
+	pool->sp_discard_skip_quiesce = false;
+	pool->sp_discard_quiesce_sec  = req->dr_quiesce_sec;
+
+	tgt_discard_arg_set_pool(arg, pool);
+	rc = dss_ult_create(ds_pool_tgt_discard_ult, arg, DSS_XS_SYS, 0, 0, NULL);
+	if (rc != 0) {
+		pool->sp_discard_status      = rc;
+		pool->sp_discard_phase       = DS_POOL_DISCARD_FAILED;
+		pool->sp_discard_quiesce_sec = 0;
+		atomic_fetch_sub(&pool->sp_discarding, 1);
+	}
+	ABT_mutex_unlock(pool->sp_mutex);
+
+	if (rc != 0)
+		tgt_discard_arg_free(arg);
+	return rc;
+}
+
+/*
+ * A manual discard failed before its discard ULT ran: publish that as the result of the
+ * discard, so that a query does not report the one before it. Not while a discard ULT runs,
+ * whose result it is not.
+ */
+void
+ds_pool_tgt_discard_publish_failed(struct ds_pool *pool, int rc, uint32_t map_version)
+{
+	ABT_mutex_lock(pool->sp_mutex);
+	if (atomic_load(&pool->sp_discarding) == 0) {
+		pool->sp_discard_status       = rc;
+		pool->sp_discard_phase        = DS_POOL_DISCARD_FAILED;
+		pool->sp_discard_source       = DS_POOL_DISCARD_SOURCE_MANUAL;
+		pool->sp_discard_map_version  = map_version;
+		pool->sp_discard_skip_quiesce = false;
+		pool->sp_discard_quiesce_sec  = 0;
+	}
+	ABT_mutex_unlock(pool->sp_mutex);
+}
+
+/* The manual discard which is running, if any, shall skip its optional wait. */
+void
+ds_pool_tgt_discard_skip_quiesce(struct ds_pool *pool)
+{
+	ABT_mutex_lock(pool->sp_mutex);
+	if (atomic_load(&pool->sp_discarding) != 0 &&
+	    pool->sp_discard_source == DS_POOL_DISCARD_SOURCE_MANUAL)
+		pool->sp_discard_skip_quiesce = true;
+	ABT_mutex_unlock(pool->sp_mutex);
 }
 
 /*
@@ -3077,6 +3474,101 @@ out_eventual:
 	return rc;
 }
 
+static int
+pool_prop_known_ult(void *arg)
+{
+	return ds_pool_iv_prop_refresh(arg);
+}
+
+/**
+ * ds_pool_incr_state() for a caller which acts on the answer, on any xstream: an engine
+ * which does not know asks once for the properties of the pool, see
+ * ds_pool_iv_prop_refresh(). May yield. Still DS_POOL_INCR_UNKNOWN if the pool service
+ * cannot be asked now: the caller takes the strict side.
+ */
+enum ds_pool_incr
+ds_pool_incr_state_ask(struct ds_pool *pool)
+{
+	int rc;
+
+	if (ds_pool_incr_state(pool) != DS_POOL_INCR_UNKNOWN)
+		return ds_pool_incr_state(pool);
+	if (dss_get_module_info()->dmi_xs_id == 0)
+		rc = ds_pool_iv_prop_refresh(pool);
+	else
+		rc = dss_ult_execute(pool_prop_known_ult, pool, NULL, NULL, DSS_XS_SYS, 0,
+				     DSS_DEEP_STACK_SZ);
+	DL_CDEBUG(rc != 0, DLOG_WARN, DLOG_INFO, rc,
+		  DF_UUID ": the properties of the pool were asked for: state %d",
+		  DP_UUID(pool->sp_uuid), ds_pool_incr_state(pool));
+	return ds_pool_incr_state(pool);
+}
+
+/* How often a pool child asks the pool service again, in seconds. */
+#define POOL_CHILD_CONFIRM_INTV 5
+
+/**
+ * Before the aggregation of the target of \a child asks whether it may run, on the xstream
+ * of the target: get from the pool service what the answer must not be given without, see
+ * daos_srv/pool_agg_rule.h. May yield.
+ *
+ * - The properties of the pool, if they did not reach this engine since the pool was started.
+ * - The pool map, if the pool child was stopped and started again: the target is not taken
+ *   for UPIN by a pool map of before. A map which is the same as before is as good as a
+ *   newer one, so a target which was UPIN all the time does not wait for a change of the
+ *   pool map which may never come. On the pool service leader its own map is the answer.
+ *
+ * If the pool service cannot be asked now, it is asked again later.
+ *
+ * \return	true if both are there.
+ */
+bool
+ds_pool_child_agg_confirm(struct ds_pool_child *child)
+{
+	struct ds_pool *pool = child->spc_pool;
+	uint64_t        now;
+	uint32_t        seq;
+	int             rc = 0;
+
+	if (ds_pool_incr_state(pool) != DS_POOL_INCR_UNKNOWN && !child->spc_open_unconfirmed)
+		return true;
+	if (child->spc_confirming)
+		return false;
+	now = daos_gettime_coarse();
+	if (child->spc_confirm_time != 0 && now < child->spc_confirm_time + POOL_CHILD_CONFIRM_INTV)
+		return false;
+
+	child->spc_confirming   = true;
+	child->spc_confirm_time = now;
+	if (ds_pool_incr_state(pool) == DS_POOL_INCR_UNKNOWN) {
+		rc = dss_ult_execute(pool_prop_known_ult, pool, NULL, NULL, DSS_XS_SYS, 0,
+				     DSS_DEEP_STACK_SZ);
+		if (rc == 0 && ds_pool_incr_state(pool) == DS_POOL_INCR_UNKNOWN)
+			rc = -DER_AGAIN;
+		DL_CDEBUG(rc != 0, DLOG_WARN, DLOG_INFO, rc,
+			  DF_UUID ": target %d: the properties of the pool for the aggregation",
+			  DP_UUID(pool->sp_uuid), dss_get_module_info()->dmi_tgt_id);
+	}
+	if (rc == 0 && child->spc_open_unconfirmed) {
+		seq = child->spc_open_seq;
+		rc  = pool_tgt_discard_map_refresh(pool);
+		/* Stopped again meanwhile: the answer is not of this start. */
+		if (rc == 0 && child->spc_open_seq != seq)
+			rc = -DER_AGAIN;
+		if (rc == 0)
+			child->spc_open_unconfirmed = false;
+		DL_CDEBUG(rc != 0, DLOG_WARN, DLOG_INFO, rc,
+			  DF_UUID ": target %d: the pool map for the aggregation of a pool child "
+				  "which was started again, version %u",
+			  DP_UUID(pool->sp_uuid), dss_get_module_info()->dmi_tgt_id,
+			  pool->sp_map_version);
+	}
+	child->spc_confirming = false;
+
+	return rc == 0 && ds_pool_incr_state(pool) != DS_POOL_INCR_UNKNOWN &&
+	       !child->spc_open_unconfirmed;
+}
+
 /*
  * Self validation of the manual discard: only proceed when this rank believes
  * itself unavailable (every local target in DOWN or DOWNOUT) in its own pool
@@ -3091,8 +3583,8 @@ out_eventual:
  * and holds a fresh map, so it can never reach this fallback. There is
  * deliberately no way to skip this validation.
  */
-static int
-pool_tgt_discard_self_validate(struct ds_pool *pool, uint32_t leader_map_version)
+int
+ds_pool_tgt_discard_self_validate(struct ds_pool *pool, uint32_t leader_map_version)
 {
 	struct pool_target *tgts = NULL;
 	d_rank_t            rank = dss_self_rank();
@@ -3170,6 +3662,10 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 	uint32_t                            reused     = 0;
 	int                                 rc;
 
+	rc = ds_pool_prep_refuse_old(in->ptdmi_uuid, "POOL_TGT_DISCARD_MANUAL");
+	if (rc != 0)
+		goto out;
+
 	if (in->ptdmi_rank != dss_self_rank()) {
 		D_ERROR(DF_UUID ": misdispatched: request rank %u != self rank %u\n",
 			DP_UUID(in->ptdmi_uuid), in->ptdmi_rank, dss_self_rank());
@@ -3185,8 +3681,9 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 		D_GOTO(out, rc = -DER_NOMEM);
 
 	uuid_copy(arg->pool_uuid, in->ptdmi_uuid);
-	arg->epoch       = DAOS_EPOCH_MAX;
-	arg->quiesce_sec = in->ptdmi_quiesce_sec;
+	arg->epoch        = DAOS_EPOCH_MAX;
+	arg->quiesce_sec  = in->ptdmi_quiesce_sec;
+	arg->reset_stable = true;
 
 	D_INFO(DF_UUID ": manual discard request: rank %u all targets quiesce %u sec\n",
 	       DP_UUID(arg->pool_uuid), in->ptdmi_rank, arg->quiesce_sec);
@@ -3201,7 +3698,7 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 		D_GOTO(out, rc);
 	}
 
-	rc = pool_tgt_discard_self_validate(pool, in->ptdmi_map_version);
+	rc = ds_pool_tgt_discard_self_validate(pool, in->ptdmi_map_version);
 	if (rc != 0)
 		goto out_put;
 
@@ -3237,6 +3734,7 @@ ds_pool_tgt_discard_manual_handler(crt_rpc_t *rpc)
 	D_INFO(DF_UUID " manual discard is scheduled: rank %u all targets quiesce %u sec\n",
 	       DP_UUID(arg->pool_uuid), in->ptdmi_rank, arg->quiesce_sec);
 
+	tgt_discard_arg_set_pool(arg, pool);
 	rc = dss_ult_create(ds_pool_tgt_discard_ult, arg, DSS_XS_SYS, 0, 0, NULL);
 	if (rc == 0) {
 		arg = NULL; /* taken over by ds_pool_tgt_discard_ult */
@@ -3457,6 +3955,9 @@ pool_tgt_recov_cont(void *data)
 			DP_UUID(prca->prca_po_uuid), myrank, addr.pta_target);
 		D_GOTO(out, rc = -DER_NONEXIST);
 	}
+	rc = ds_pool_child_usable(pool);
+	if (rc != 0)
+		D_GOTO(out, rc);
 
 	/*
 	 * Then, go through the PS leader offered containers list, for each one check whether it
@@ -3526,6 +4027,10 @@ ds_pool_recov_cont_handler(crt_rpc_t *rpc)
 
 	D_DEBUG(DB_REBUILD, "Try to recover ( " DF_U64 ") containers for the pool " DF_UUID "\n",
 		prci->prci_cont_nr, DP_UUID(prci->prci_uuid));
+
+	rc = ds_pool_prep_refuse_old(prci->prci_uuid, "POOL_RECOV_CONT");
+	if (rc != 0)
+		goto out;
 
 	if (DAOS_FAIL_CHECK(DAOS_POOL_REINT_SLOW))
 		dss_sleep(6000);

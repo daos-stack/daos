@@ -922,6 +922,16 @@
    "src": "mgmt"
   },
   {
+   "dst": "drpc:DRPC_METHOD_MGMT_POOL_DISCARD",
+   "kind": "handles_drpc",
+   "src": "mgmt"
+  },
+  {
+   "dst": "drpc:DRPC_METHOD_MGMT_POOL_DISCARD_QUERY",
+   "kind": "handles_drpc",
+   "src": "mgmt"
+  },
+  {
    "dst": "drpc:DRPC_METHOD_MGMT_POOL_DRAIN",
    "kind": "handles_drpc",
    "src": "mgmt"
@@ -1572,6 +1582,16 @@
    "src": "pool"
   },
   {
+   "dst": "rpc:POOL_DISCARD",
+   "kind": "handles_rpc",
+   "src": "pool"
+  },
+  {
+   "dst": "rpc:POOL_DISCARD_QUERY",
+   "kind": "handles_rpc",
+   "src": "pool"
+  },
+  {
    "dst": "rpc:POOL_DISCONNECT",
    "kind": "handles_rpc",
    "src": "pool"
@@ -1613,6 +1633,11 @@
   },
   {
    "dst": "rpc:POOL_LIST_CONT",
+   "kind": "handles_rpc",
+   "src": "pool"
+  },
+  {
+   "dst": "rpc:POOL_PREP_GRANT",
    "kind": "handles_rpc",
    "src": "pool"
   },
@@ -1682,7 +1707,22 @@
    "src": "pool"
   },
   {
+   "dst": "rpc:POOL_TGT_DISCARD_MANUAL",
+   "kind": "handles_rpc",
+   "src": "pool"
+  },
+  {
+   "dst": "rpc:POOL_TGT_DISCARD_QUERY",
+   "kind": "handles_rpc",
+   "src": "pool"
+  },
+  {
    "dst": "rpc:POOL_TGT_DISCONNECT",
+   "kind": "handles_rpc",
+   "src": "pool"
+  },
+  {
+   "dst": "rpc:POOL_TGT_PREP",
    "kind": "handles_rpc",
    "src": "pool"
   },
@@ -1716,13 +1756,13 @@
    "dst": "container",
    "kind": "includes",
    "src": "pool",
-   "weight": 3
+   "weight": 5
   },
   {
    "dst": "engine",
    "kind": "includes",
    "src": "pool",
-   "weight": 6
+   "weight": 8
   },
   {
    "dst": "mgmt",
@@ -1758,7 +1798,7 @@
    "dst": "vos",
    "kind": "includes",
    "src": "pool",
-   "weight": 4
+   "weight": 6
   },
   {
    "dst": "iv",
@@ -2436,6 +2476,18 @@
    "id": "drpc:DRPC_METHOD_MGMT_POOL_DESTROY",
    "kind": "drpc",
    "method_id": 208
+  },
+  {
+   "handler": "ds_mgmt_drpc_pool_discard",
+   "id": "drpc:DRPC_METHOD_MGMT_POOL_DISCARD",
+   "kind": "drpc",
+   "method_id": 253
+  },
+  {
+   "handler": "ds_mgmt_drpc_pool_discard_query",
+   "id": "drpc:DRPC_METHOD_MGMT_POOL_DISCARD_QUERY",
+   "kind": "drpc",
+   "method_id": 254
   },
   {
    "handler": "ds_mgmt_drpc_pool_drain",
@@ -3562,6 +3614,24 @@
    "kind": "rpc"
   },
   {
+   "direction": "server->server",
+   "handler": "ds_pool_discard_handler",
+   "handler_files": [
+    "src/pool/srv_pool.c"
+   ],
+   "id": "rpc:POOL_DISCARD",
+   "kind": "rpc"
+  },
+  {
+   "direction": "server->server",
+   "handler": "ds_pool_discard_query_handler",
+   "handler_files": [
+    "src/pool/srv_pool.c"
+   ],
+   "id": "rpc:POOL_DISCARD_QUERY",
+   "kind": "rpc"
+  },
+  {
    "direction": "client->server",
    "handler": "ds_pool_disconnect_handler",
    "handler_files": [
@@ -3640,6 +3710,15 @@
     "src/pool/srv_pool.c"
    ],
    "id": "rpc:POOL_LIST_CONT",
+   "kind": "rpc"
+  },
+  {
+   "direction": "server->server",
+   "handler": "ds_pool_prep_grant_handler",
+   "handler_files": [
+    "src/pool/srv_pool.c"
+   ],
+   "id": "rpc:POOL_PREP_GRANT",
    "kind": "rpc"
   },
   {
@@ -3761,11 +3840,38 @@
   },
   {
    "direction": "server->server",
+   "handler": "ds_pool_tgt_discard_manual_handler",
+   "handler_files": [
+    "src/pool/srv_target.c"
+   ],
+   "id": "rpc:POOL_TGT_DISCARD_MANUAL",
+   "kind": "rpc"
+  },
+  {
+   "direction": "server->server",
+   "handler": "ds_pool_tgt_discard_query_handler",
+   "handler_files": [
+    "src/pool/srv_target.c"
+   ],
+   "id": "rpc:POOL_TGT_DISCARD_QUERY",
+   "kind": "rpc"
+  },
+  {
+   "direction": "server->server",
    "handler": "ds_pool_tgt_disconnect_handler",
    "handler_files": [
     "src/pool/srv_target.c"
    ],
    "id": "rpc:POOL_TGT_DISCONNECT",
+   "kind": "rpc"
+  },
+  {
+   "direction": "server->server",
+   "handler": "ds_pool_tgt_prep_handler",
+   "handler_files": [
+    "src/pool/srv_prep_tgt.c"
+   ],
+   "id": "rpc:POOL_TGT_PREP",
    "kind": "rpc"
   },
   {

@@ -37,7 +37,7 @@ An edge A -> B means files in `src/A` include a `daos_srv/` header owned by B or
 | mgmt | bio (5), chk (2), container (1), engine (4), pool (4), rdb (3), rsvc (3), security (1), vos (1) |
 | object | bio (4), container (4), dtx (5), engine (8), pool (5), rebuild (3), security (1), vos (6) |
 | pipeline | bio (1), container (1), engine (2), vos (1) |
-| pool | bio (2), container (3), engine (6), mgmt (4), object (2), rdb (4), rebuild (3), security (3), vos (4) |
+| pool | bio (2), container (5), engine (8), mgmt (4), object (2), rdb (4), rebuild (3), security (3), vos (6) |
 | rdb | dtx (1), engine (5), mgmt (1), object (1), vos (4) |
 | rebuild | container (3), dtx (1), engine (5), mgmt (2), object (2), pool (3), security (1), vos (1) |
 | rsvc | engine (2), rdb (1) |

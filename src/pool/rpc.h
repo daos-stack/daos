@@ -24,6 +24,8 @@
 #include <daos/pool.h>
 
 #include <cart/rpc_gen_macros.h>
+/* struct pool_prep_tgt, a field of POOL_TGT_PREP */
+#include "srv_prep.h"
 
 /*
  * RPC operation codes
@@ -90,7 +92,9 @@
 	X(POOL_TGT_DISCARD_MANUAL, 0, &CQF_pool_tgt_discard_manual,                                \
 	  ds_pool_tgt_discard_manual_handler, NULL)                                                \
 	X(POOL_TGT_DISCARD_QUERY, 0, &CQF_pool_tgt_discard_query,                                  \
-	  ds_pool_tgt_discard_query_handler, NULL)
+	  ds_pool_tgt_discard_query_handler, NULL)                                                 \
+	X(POOL_TGT_PREP, 0, &CQF_pool_tgt_prep, ds_pool_tgt_prep_handler, NULL)                    \
+	X(POOL_PREP_GRANT, 0, &CQF_pool_prep_grant, ds_pool_prep_grant_handler, NULL)
 
 #define POOL_PROTO_RPC_LIST                                                                        \
 	POOL_PROTO_CLI_RPC_LIST(DAOS_POOL_VERSION)                                                 \
@@ -1018,6 +1022,77 @@ CRT_RPC_DECLARE(pool_eval_self_heal, DAOS_ISEQ_POOL_EVAL_SELF_HEAL, DAOS_OSEQ_PO
 	((int32_t)			(prco_ret)		CRT_VAR)
 
 CRT_RPC_DECLARE(pool_recov_cont, DAOS_ISEQ_POOL_RECOV_CONT, DAOS_OSEQ_POOL_RECOV_CONT)
+
+/*
+ * POOL_TGT_PREP: PS leader -> one rank. Prepare the targets of the rank for a
+ * reintegration or an extension, or discard them (manual discard), as attempt
+ * (tpi_term, tpi_seq) of the leader; see srv_prep.h. tpi_rank is the rank it is
+ * sent to, tpi_flags is POOL_PREP_F_* of srv_prep.h and any other bit must be 0.
+ */
+#define DAOS_ISEQ_POOL_TGT_PREP		/* input fields */		 \
+	((uuid_t)			(tpi_uuid)		CRT_VAR) \
+	((uint64_t)			(tpi_term)		CRT_VAR) \
+	((uint64_t)			(tpi_seq)		CRT_VAR) \
+	((d_rank_t)			(tpi_rank)		CRT_VAR) \
+	((uint32_t)			(tpi_flags)		CRT_VAR) \
+	/* enum pool_prep_op */						 \
+	((uint32_t)			(tpi_op)		CRT_VAR) \
+	/* DAOS_REINT_MODE_* stored by the leader */			 \
+	((uint32_t)			(tpi_reint_mode)	CRT_VAR) \
+	/* pool map version the request was screened with */		 \
+	((uint32_t)			(tpi_map_ver)		CRT_VAR) \
+	/* reset the stable epoch of all the containers */		 \
+	((uint32_t)			(tpi_reset_all)		CRT_VAR) \
+	/* manual discard: seconds to wait after the discard */		 \
+	((uint32_t)			(tpi_quiesce_sec)	CRT_VAR) \
+	/* how long the request may wait before it replies */		 \
+	((uint32_t)			(tpi_wait_ms)		CRT_VAR) \
+	/* how often a debt was made when the request was screened */	 \
+	((uint64_t)			(tpi_debt_seq)		CRT_VAR) \
+	/* the sequence of what tpi_cont_bulk tells by container */	 \
+	((uint64_t)			(tpi_policy_seq)	CRT_VAR) \
+	/* the strict rebuild executions of tpi_term the leader had allocated then */ \
+	((uint64_t)			(tpi_gen_bound)		CRT_VAR) \
+	/* struct pool_prep_cont_in[tpi_cont_nr], if any */		 \
+	((uint64_t)			(tpi_cont_nr)		CRT_VAR) \
+	((crt_bulk_t)			(tpi_cont_bulk)		CRT_VAR) \
+	((struct pool_prep_tgt)		(tpi_tgts)		CRT_ARRAY)
+
+#define DAOS_OSEQ_POOL_TGT_PREP		/* output fields */		 \
+	((int32_t)			(tpo_rc)		CRT_VAR) \
+	/* enum pool_tgt_prep_state, if tpo_rc is 0 */			 \
+	((uint32_t)			(tpo_state)		CRT_VAR) \
+	/* the job instance which replies */				 \
+	((uint64_t)			(tpo_instance)		CRT_VAR)
+
+CRT_RPC_DECLARE(pool_tgt_prep, DAOS_ISEQ_POOL_TGT_PREP, DAOS_OSEQ_POOL_TGT_PREP)
+
+enum pool_tgt_prep_state {
+	/* prepared; a manual discard: accepted, its discard goes on */
+	POOL_TGT_PREP_READY = 1,
+	/* still preparing: send the request of a new attempt later */
+	POOL_TGT_PREP_PREPARING,
+	/* manual discard: an active one does the same */
+	POOL_TGT_PREP_REUSED,
+};
+
+/*
+ * POOL_PREP_GRANT: a rank -> the PS leader which sent it POOL_TGT_PREP. Ask
+ * whether job pgi_instance may start to work for the attempt.
+ */
+#define DAOS_ISEQ_POOL_PREP_GRANT	/* input fields */		 \
+	((uuid_t)			(pgi_uuid)		CRT_VAR) \
+	((uint64_t)			(pgi_term)		CRT_VAR) \
+	((uint64_t)			(pgi_seq)		CRT_VAR) \
+	((d_rank_t)			(pgi_rank)		CRT_VAR) \
+	((uint32_t)			(pgi_padding)		CRT_VAR) \
+	((uint64_t)			(pgi_instance)		CRT_VAR)
+
+#define DAOS_OSEQ_POOL_PREP_GRANT	/* output fields */		 \
+	/* 0: granted; -DER_NO_PERM: not granted; or why it is not known */ \
+	((int32_t)			(pgo_rc)		CRT_VAR)
+
+CRT_RPC_DECLARE(pool_prep_grant, DAOS_ISEQ_POOL_PREP_GRANT, DAOS_OSEQ_POOL_PREP_GRANT)
 /* clang-format on */
 
 static inline int

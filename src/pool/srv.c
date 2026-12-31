@@ -21,7 +21,7 @@
 #include "srv_internal.h"
 #include "srv_layout.h"
 
-bool		ec_agg_disabled;
+bool            ec_agg_disabled;
 uint32_t        pw_rf = -1; /* pool wise redundancy factor */
 uint32_t        ps_cache_intvl = 2;  /* pool space cache expiration time, in seconds */
 #define PW_RF_DEFAULT (2)

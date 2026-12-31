@@ -40,6 +40,8 @@ int
 int
     ds_cont_svc_refresh_agg_eph(uuid_t pool_uuid);
 int
+ds_cont_svc_snap_any(uuid_t pool_uuid, daos_epoch_t fence, bool *any);
+int
     ds_cont_list(uuid_t pool_uuid, bool include_destroying, struct daos_pool_cont_info **conts,
 		 uint64_t *ncont);
 int ds_cont_filter(uuid_t pool_uuid, daos_pool_cont_filter_t *filt,
@@ -126,6 +128,8 @@ struct ds_cont_child {
 	 * stable (committed or aborted). Used as the start epoch for incremental reintegration.
 	 */
 	uint64_t		sc_global_stable_eph;
+	/* Since when it is more than CONT_AGG_STABLE_WARN seconds behind the aggregation. */
+	uint64_t                 sc_agg_stable_behind_ts;
 
 	/* The global minimum EC aggregation epoch, which will be upper
 	 * limit for VOS aggregation, i.e. EC object VOS aggregation can
@@ -248,6 +252,11 @@ ds_cont_child_destroy(uuid_t pool_uuid, uuid_t cont_uuid);
 
 void
 ds_cont_child_reset_ec_agg_eph_all(struct ds_pool_child *pool_child);
+int
+ds_cont_child_reset_stable_eph(struct ds_cont_child *cont_child);
+int
+ds_cont_child_open_create_new(uuid_t pool_uuid, uuid_t cont_uuid, bool locked,
+			      struct ds_cont_child **cont, bool *created);
 int
      ds_cont_child_wait_ec_agg_pause(struct ds_pool_child *pool_child, int wait_timeout);
 

@@ -223,7 +223,14 @@ struct cont_iv_track_eph {
 	daos_epoch_t	ite_ec_agg_eph;
 	daos_epoch_t	ite_stable_eph;
 	d_rank_t	ite_rank;
+	/*
+	 * Version of the pool map which the leader used to compute ite_stable_eph, the map
+	 * that tells which ranks are excluded from it. Zero from a leader which does not set
+	 * it, and in a report to the leader. It takes the padding of the structure.
+	 */
+	uint32_t        ite_map_ver;
 };
+D_CASSERT(sizeof(struct cont_iv_track_eph) == 24, "ite_map_ver must not change the size");
 
 struct cont_iv_entry {
 	uuid_t	cont_uuid;
@@ -329,8 +336,9 @@ int ds_cont_tgt_snapshots_update(uuid_t pool_uuid, uuid_t cont_uuid,
 				 uint64_t *snapshots, int snap_count);
 int ds_cont_tgt_snapshots_refresh(uuid_t pool_uuid, uuid_t cont_uuid);
 int ds_cont_tgt_close(uuid_t pool_uuid, uuid_t cont_hdl_uuid);
-int ds_cont_tgt_refresh_track_eph(uuid_t pool_uuid, uuid_t cont_uuid,
-				  daos_epoch_t ec_agg_eph, daos_epoch_t stable_eph);
+int
+    ds_cont_tgt_refresh_track_eph(uuid_t pool_uuid, uuid_t cont_uuid, daos_epoch_t ec_agg_eph,
+				  daos_epoch_t stable_eph, uint32_t map_ver);
 int ds_cont_tgt_prop_update(uuid_t pool_uuid, uuid_t cont_uuid, daos_prop_t *prop);
 
 /* oid_iv.c */
@@ -359,7 +367,7 @@ cont_iv_track_eph_update(void *ns, uuid_t cont_uuid, daos_epoch_t ec_agg_eph,
 			 daos_epoch_t stable_eph, struct sched_request *req);
 int
       cont_iv_track_eph_refresh(void *ns, uuid_t cont_uuid, daos_epoch_t ec_agg_eph,
-				daos_epoch_t stable_eph, struct sched_request *req);
+				daos_epoch_t stable_eph, uint32_t map_ver, struct sched_request *req);
 int cont_iv_entry_delete(void *ns, uuid_t pool_uuid, uuid_t cont_uuid);
 
 /* srv_metrics.c*/

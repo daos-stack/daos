@@ -45,6 +45,22 @@ crt_proc_struct_pool_target_addr(crt_proc_t proc, crt_proc_op_t proc_op,
 }
 
 static int
+crt_proc_struct_pool_prep_tgt(crt_proc_t proc, crt_proc_op_t proc_op, struct pool_prep_tgt *tgt)
+{
+	int rc;
+
+	rc = crt_proc_uint32_t(proc, proc_op, &tgt->ppt_idx);
+	if (rc != 0)
+		return -DER_HG;
+
+	rc = crt_proc_uint32_t(proc, proc_op, &tgt->ppt_fseq);
+	if (rc != 0)
+		return -DER_HG;
+
+	return 0;
+}
+
+static int
 crt_proc_struct_pool_discard_rank_result(crt_proc_t proc, crt_proc_op_t proc_op,
 					 struct pool_discard_rank_result *result)
 {
@@ -265,6 +281,8 @@ CRT_RPC_DEFINE(pool_rebuild_start, DAOS_ISEQ_POOL_REBUILD_START, DAOS_OSEQ_POOL_
 CRT_RPC_DEFINE(pool_tgt_warmup, DAOS_ISEQ_POOL_TGT_WARMUP, DAOS_OSEQ_POOL_TGT_WARMUP)
 CRT_RPC_DEFINE(pool_eval_self_heal, DAOS_ISEQ_POOL_EVAL_SELF_HEAL, DAOS_OSEQ_POOL_EVAL_SELF_HEAL)
 CRT_RPC_DEFINE(pool_recov_cont, DAOS_ISEQ_POOL_RECOV_CONT, DAOS_OSEQ_POOL_RECOV_CONT)
+CRT_RPC_DEFINE(pool_tgt_prep, DAOS_ISEQ_POOL_TGT_PREP, DAOS_OSEQ_POOL_TGT_PREP)
+CRT_RPC_DEFINE(pool_prep_grant, DAOS_ISEQ_POOL_PREP_GRANT, DAOS_OSEQ_POOL_PREP_GRANT)
 
 /* Define for cont_rpcs[] array population below.
  * See POOL_PROTO_*_RPC_LIST macro definition

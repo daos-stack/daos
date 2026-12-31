@@ -37,6 +37,37 @@
  * because version is absent from pool_buf, it has to be stored separately in
  * ds_pool_prop_map_version.
  *
+ * The ds_pool_prop_incr_reint_win property stores the incremental reintegration windows and
+ * the batch of targets being reintegrated, see srv_incr_win.h. It only exists while there is
+ * a window or a batch, in a pool whose global version has it and whose reintegration mode is
+ * incremental. It is updated by every transaction which changes the pool map.
+ *
+ * The ds_pool_prop_reint_recov property stores what is remembered of reintegrations which did
+ * not complete: the targets which owe a full preparation and the rounds which must not be
+ * reused, see srv_recov.h. It only exists while there is such a target or round, in a pool
+ * whose global version has the incremental reintegration windows, whatever its
+ * reintegration mode is.
+ *
+ * The ds_pool_prop_reint_recov_quar property exists, with a value which is not 0, once a
+ * transaction which changed the pool service found that ds_pool_prop_reint_recov cannot be
+ * read: from then on that value is not read any more, whatever it would decode to later,
+ * and every target of the pool owes a full preparation. Nothing removes it yet.
+ *
+ * The ds_pool_prop_rebuild_started property stores the marker of the chain of rebuild tasks
+ * which was dispatched and is not over, see struct pool_started in srv_recov.h. In a pool
+ * which is enabled for the incremental reintegration, see ds_pool_prop_incr_enabled, it
+ * always exists, from the creation of the pool on: with the marker of no chain while there
+ * is none. If it does not exist there, it was lost, and that is not the same as no chain.
+ * It says nothing about whether the pool is enabled.
+ *
+ * The ds_pool_prop_incr_enabled property says that the pool is enabled for the incremental
+ * reintegration: the pool service keeps the windows, the record of the reintegrations which
+ * did not complete and the marker of the rebuild chain from the first transaction of the
+ * pool on. It is written by the transaction which creates the pool, with a value of a fixed
+ * format, and by nothing else: not by an upgrade, whose pool has no such history. A pool
+ * without it, or with a value which is not that format, is not enabled, whatever its global
+ * version is and whatever else it stores. Once written it is never removed.
+ *
  * IMPORTANT! Please add new keys to this KVS like this:
  *
  *   extern d_iov_t ds_pool_prop_new_key;	comment_on_value_type
@@ -89,6 +120,12 @@ extern d_iov_t ds_pool_prop_srv_handle;         /* uuid_t */
 extern d_iov_t ds_pool_prop_srv_cont_handle;    /* uuid_t */
 extern d_iov_t ds_pool_prop_recov_cont;         /* uint32_t */
 extern d_iov_t ds_pool_prop_ca_cert;            /* opaque blob */
+extern d_iov_t ds_pool_prop_incr_reint_win;     /* struct pool_incr_win_stack */
+extern d_iov_t ds_pool_prop_reint_recov;        /* struct pool_recov_hdr */
+extern d_iov_t ds_pool_prop_reint_recov_quar;   /* uint32_t */
+extern d_iov_t ds_pool_prop_rebuild_started;    /* struct pool_started */
+extern d_iov_t ds_pool_prop_incr_enabled;       /* struct pool_incr_enabled */
+extern d_iov_t ds_pool_prop_cont_dir_ver;       /* uint64_t */
 extern d_iov_t ds_pool_prop_cert_watermarks;    /* opaque blob */
 /* Please read the IMPORTANT notes above before adding new keys. */
 
@@ -98,6 +135,15 @@ extern d_iov_t ds_pool_prop_cert_watermarks;    /* opaque blob */
  * Each key is a pool handle UUID in uuid_t. Each value is a pool_hdl object
  * defined below.
  */
+/* The value of ds_pool_prop_incr_enabled. */
+struct pool_incr_enabled {
+	uint32_t pie_magic;
+	uint32_t pie_format;
+};
+
+#define POOL_INCR_ENABLED_MAGIC  0x696e6372 /* "incr" */
+#define POOL_INCR_ENABLED_FORMAT 1
+
 struct pool_hdl {
 	uint64_t	ph_flags;
 	uint64_t	ph_sec_capas;
