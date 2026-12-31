@@ -235,6 +235,7 @@ hostfile
 hostlist
 hostname
 hostnames
+hotplug
 https
 hugepage
 hugepages
@@ -321,6 +322,7 @@ msgs
 mst
 mtime
 multi
+multipath
 munge
 mux
 mv
@@ -403,6 +405,7 @@ readdir
 readlink
 realloc
 rebase
+rebind
 relink
 relinked
 recurse
@@ -410,6 +413,8 @@ redistributions
 refactor
 repo
 reproducibility
+rescan
+reseated
 returncode
 rf
 rmdir
@@ -479,6 +484,7 @@ svc
 symlink
 symlinks
 sys
+sysfs
 syslog
 systemctl
 systemd
@@ -521,6 +527,7 @@ unlinking
 unmangle
 unmount
 unordered
+unplug
 unwritable
 uri
 url
@@ -552,6 +559,7 @@ xattrs
 xfer
 xfersize
 xml
+xstream
 xunit
 yaml
 yamllint

@@ -1142,7 +1142,7 @@ class TestGroup():
             logger.debug("Checking for auto-storage request in %s", test.yaml_file)
 
             storage = dict_extract_values(yaml_data, ["server_config", "engines", "*", "storage"])
-            if "auto" in storage:
+            if any(self._is_auto_storage(value) for value in storage):
                 if len(list_unique(storage)) > 1:
                     raise StorageException("storage: auto only supported for all or no engines")
                 engines = list_unique(dict_extract_values(yaml_data, ["engines_per_host"]))
@@ -1150,18 +1150,61 @@ class TestGroup():
                     raise StorageException(
                         "storage: auto not supported for varying engines_per_host")
                 engines = engines[0]
-                yaml_file = os.path.join(yaml_dir, f"extra_yaml_storage_{engines}_engine.yaml")
-                if engines not in engine_storage_yaml:
+                nvme_tiers = self._get_auto_storage_nvme_tiers(storage[0], max_nvme_tiers)
+                name = f"extra_yaml_storage_{engines}_engine"
+                if nvme_tiers != max_nvme_tiers:
+                    name += f"_{nvme_tiers}_nvme_tier"
+                yaml_file = os.path.join(yaml_dir, f"{name}.yaml")
+                key = (engines, nvme_tiers)
+                if key not in engine_storage_yaml:
                     logger.debug("-" * 80)
                     storage_info.write_storage_yaml(
-                        yaml_file, engines, tier_0_type, scm_size, scm_mount, max_nvme_tiers,
+                        yaml_file, engines, tier_0_type, scm_size, scm_mount, nvme_tiers,
                         control_metadata)
-                    engine_storage_yaml[engines] = yaml_file
+                    engine_storage_yaml[key] = yaml_file
                 logger.debug(
                     "  - Adding auto-storage extra yaml %s for %s",
-                    engine_storage_yaml[engines], str(test))
+                    engine_storage_yaml[key], str(test))
                 # Allow extra yaml files to be to override the generated storage yaml
-                test.extra_yaml.insert(0, engine_storage_yaml[engines])
+                test.extra_yaml.insert(0, engine_storage_yaml[key])
+
+    @staticmethod
+    def _is_auto_storage(value):
+        """Determine whether a test yaml engine storage value requests an automatic storage config.
+
+        Args:
+            value (object): the test yaml engine 'storage' value
+
+        Returns:
+            bool: True for 'auto' or 'auto_<N>_nvme_tier', False otherwise
+        """
+        return isinstance(value, str) and re.fullmatch(r"auto(_\d+_nvme_tier)?", value) is not None
+
+    @staticmethod
+    def _get_auto_storage_nvme_tiers(storage, max_nvme_tiers):
+        """Get the maximum number of NVMe tiers to generate for a test's automatic storage config.
+
+        A plain 'auto' value uses the launch-determined maximum. An 'auto_<N>_nvme_tier' value
+        lowers it to N, e.g. 'auto_1_nvme_tier' places all of each engine's NVMe devices in one
+        tier with all roles.
+
+        Args:
+            storage (str): the test yaml engine 'storage' value requesting automatic storage
+            max_nvme_tiers (int): maximum number of NVMe tiers determined by the launch arguments
+
+        Raises:
+            StorageException: if the number of NVMe tiers requested is less than 1
+
+        Returns:
+            int: the maximum number of NVMe tiers to generate
+        """
+        match = re.fullmatch(r"auto_(\d+)_nvme_tier", storage)
+        if not match:
+            return max_nvme_tiers
+        requested = int(match.group(1))
+        if requested < 1:
+            raise StorageException(f"Invalid storage: {storage}; expected at least 1 NVMe tier")
+        return min(requested, max_nvme_tiers)
 
     def _add_launch_param_yaml(self, logger, yaml_dir):
         """Optionally add an extra yaml to include (filter in) test variants.
