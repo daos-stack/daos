@@ -1841,10 +1841,13 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 		D_DEBUG(DB_REBUILD, DF_RB ": " DF_UOID " punch dkey " DF_KEY "/" DF_U64 "\n",
 			DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
 			mrone->mo_dkey_punch_eph);
+dkey_punch_again:
 		rc = vos_obj_punch(cont->sc_hdl, mrone->mo_oid,
 				   mrone->mo_dkey_punch_eph,
 				   tls->mpt_version, VOS_OF_REPLAY_PC,
 				   &mrone->mo_dkey, 0, NULL, NULL);
+		OBJ_CHECK_EAGAIN(rc, ts, "vos_obj_punch dkey", mrone->mo_oid,
+				 dkey_punch_again);
 		if (rc) {
 			DL_ERROR(rc, DF_RB ": " DF_UOID " punch dkey failed dkey " DF_KEY
 				 " eph=" DF_X64 " target_shard=%u", DP_RB_MPT(tls),
@@ -1888,11 +1891,14 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 			DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), mrone, DP_KEY(&mrone->mo_dkey),
 			DP_KEY(&mrone->mo_iods[i].iod_name), eph);
 
+akey_punch_again:
 		rc = vos_obj_punch(cont->sc_hdl, mrone->mo_oid,
 				   eph, tls->mpt_version,
 				   VOS_OF_REPLAY_PC, &mrone->mo_dkey,
 				   1, &mrone->mo_iods[i].iod_name,
 				   NULL);
+		OBJ_CHECK_EAGAIN(rc, ts, "vos_obj_punch akey", mrone->mo_oid,
+				 akey_punch_again);
 		if (rc) {
 			D_ERROR(DF_RB " punch akey failed " DF_UOID " dkey " DF_KEY
 				" akey " DF_KEY " eph=" DF_X64 " target_shard=%u rc=" DF_RC "\n",
@@ -1966,6 +1972,7 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 	struct ds_cont_child    *cont = NULL;
 	daos_handle_t		 oh  = DAOS_HDL_INVAL;
 	bool                     ec_touched = false;
+	uint64_t                 ts = daos_gettime_coarse();
 	int			 rc;
 
 	D_ASSERT(dss_get_module_info()->dmi_xs_id != 0);
@@ -1999,10 +2006,13 @@ migrate_dkey(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 		       " dkey=" DF_KEY " iod_num=%d version=" DF_U64 "\n",
 		       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), mrone->mo_obj_punch_eph,
 		       DP_KEY(&mrone->mo_dkey), mrone->mo_iod_num, mrone->mo_version);
+obj_punch_again:
 		rc = vos_obj_punch(cont->sc_hdl, mrone->mo_oid,
 				   mrone->mo_obj_punch_eph,
 				   tls->mpt_version, VOS_OF_REPLAY_PC,
 				   NULL, 0, NULL, NULL);
+		OBJ_CHECK_EAGAIN(rc, ts, "vos_obj_punch object", mrone->mo_oid,
+				 obj_punch_again);
 		if (rc) {
 			DL_ERROR(rc, DF_RB ": " DF_UOID " punch obj failed", DP_RB_MPT(tls),
 				 DP_UOID(mrone->mo_oid));
