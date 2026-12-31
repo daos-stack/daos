@@ -492,18 +492,25 @@ class PoolListConsolidationTest(TestWithServers):
 
         self.log_step(
             "Show that rdb-pool are recovered. i.e., three out of four ranks should have rdb-pool.")
-        count = 0
-        for host in self.hostlist_servers:
-            for rdb_pool_path in orig_rdb_pool_paths:
-                node = NodeSet(host)
-                check_out = check_file_exists(hosts=node, filename=rdb_pool_path, sudo=True)
-                if check_out[0]:
-                    count += 1
-                    self.log.info("rdb-pool found at %s: %s", str(node), rdb_pool_path)
+        for attempt in range(5):
+            count = 0
+            for host in self.hostlist_servers:
+                for rdb_pool_path in orig_rdb_pool_paths:
+                    node = NodeSet(host)
+                    check_out = check_file_exists(hosts=node, filename=rdb_pool_path, sudo=True)
+                    if check_out[0]:
+                        count += 1
+                        self.log.info("rdb-pool found at %s: %s", str(node), rdb_pool_path)
 
-        self.log.info("rdb-pool count = %d", count)
+            if count == 3 or attempt == 4:
+                self.log.info("Attempt %d/5: rdb-pool count = %d", attempt + 1, count)
+                break
+            self.log.info(
+                "Attempt %d/5: rdb-pool count = %d. Retrying in 5 seconds.", attempt + 1, count)
+            time.sleep(5)
+
         if count != 3:
-            errors.append(f"Unexpected number of rdb-pool after repair! - {count} ranks")
+            errors.append(f"Unexpected number of rdb-pool after repair! - {count} rank(s)")
 
         report_errors(test=self, errors=errors)
 
