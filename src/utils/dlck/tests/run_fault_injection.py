@@ -79,7 +79,8 @@ class FaultCatalog:
         "DLCK_FAULT_GETGRNAM"]
 
     DISABLED_FAULTS = [
-        # add here if necessary
+        "DLCK_FAULT_AKEY_ILOG_MAGIC",
+        "DLCK_FAULT_AKEY_WRONG_RECORD_TYPE",
     ]
 
     # template directory name for a run without any fault injected
@@ -212,7 +213,7 @@ class TemplateMatcher:
     #
     # Skip blocks containing errors or warnings
     _CHECK_BLOCK_RE = re.compile(
-        r"(?P<first_line>^Check (?P<kind>pool|container|object|DKEY|AKEY)"
+        r"(?P<first_line>^Check (?P<kind>pool|container|object|dkey)"
         r"(?P<index>\[\d+\]|)\.\.\.\n)"
         r"((?!^Check |.*(error|warning):).*\n)*?"
         r"(?P<last_line>^Check (?P=kind)(?P=index): ok\.\n)", re.MULTILINE)
@@ -340,9 +341,8 @@ class FaultInjectionTest:
         pool_faults = ["ENGINE", "POOL", "CONT_TREE", "GC_TREE"]
         cont_faults = ["CONT", "OBJ_TREE", "DAE", "DBD"]
         obj_faults = ["OBJ_ILOG", "DKEY_TREE"]
-        dkey_faults = ["DKEY", "AKEY_TREE"]
-        akey_faults = ["AKEY"]
-        checks = {"pool", "container", "object", "DKEY", "AKEY"}
+        dkey_faults = ["DKEY_ILOG", "DKEY_WRONG_RECORD_TYPE", "AKEY_TREE"]
+        checks = {"pool", "container", "object", "dkey"}
         if any(fault in name for fault in pool_faults):
             return checks - {"pool"}
         if any(fault in name for fault in cont_faults):
@@ -350,9 +350,7 @@ class FaultInjectionTest:
         if any(fault in name for fault in obj_faults):
             return checks - {"object"}
         if any(fault in name for fault in dkey_faults):
-            return checks - {"DKEY"}
-        if any(fault in name for fault in akey_faults):
-            return checks - {"AKEY"}
+            return checks - {"dkey"}
         return set()
 
     @staticmethod

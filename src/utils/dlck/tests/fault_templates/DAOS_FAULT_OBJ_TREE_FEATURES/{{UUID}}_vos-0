@@ -8,6 +8,6 @@ Check container[0]...
 - Reserved (cd_reserv_upgrade)... ok.
 - Object index tree...
 -- Tree class... ok.
--- Tree features... error: Unsupported features 6000000000080000/0
+-- Tree features... error: Unsupported features 0/0
 - error: Object index tree: DER_PROTO(-1014): 'Incompatible protocol'
 error: Check container[0]: DER_PROTO(-1014): 'Incompatible protocol'

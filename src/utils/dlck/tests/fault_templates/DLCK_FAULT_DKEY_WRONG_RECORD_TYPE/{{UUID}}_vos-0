@@ -2,35 +2,34 @@ VOS file allocation: ok.
 Check pool... ok.
 Check container[0]... ok.
 Check object[0]... ok.
-Check object[1]... ok.
-Check DKEY[0]...
-- Record (off=0xb01580)... ok.
+Check dkey[0]...
+- Record (off=0xb017c0)... ok.
 - ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check DKEY[1]...
+- Record type... error: Record is not a DKEY as expected.
+error: Check dkey[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check dkey[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check object[2]... ok.
-Check DKEY[0]...
-- Record (off=0xb01640)... ok.
+- Record type... error: Record is not a DKEY as expected.
+error: Check dkey[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check dkey[2]...
+- Record (off=0xb018e0)... ok.
 - ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check DKEY[1]...
-- Record (off=0xb01be0)... ok.
-- ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check DKEY[2]...
-- Record (off=0xb01940)... ok.
-- ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check DKEY[3]...
+- Record type... error: Record is not a DKEY as expected.
+error: Check dkey[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check object[1]... ok.
+Check dkey[0]...
 - Record (off=0xb01a60)... ok.
 - ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[3]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+- Record type... error: Record is not a DKEY as expected.
+error: Check dkey[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check dkey[1]...
+- Record (off=0xb01b80)... ok.
+- ILOG... ok.
+- Record type... error: Record is not a DKEY as expected.
+error: Check dkey[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check dkey[2]...
+- Record (off=0xb01580)... ok.
+- ILOG... ok.
+- Record type... error: Record is not a DKEY as expected.
+error: Check dkey[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'

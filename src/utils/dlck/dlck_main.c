@@ -28,7 +28,6 @@
 	"the '" DAOS_DEFAULT_SYS_NAME "' group.\n"                                                 \
 	"Running it under any other account may cause the program to stop due to insufficient "    \
 	"privileges.\n\n"
-
 static bool
 user_is_root(struct checker *ck)
 {
