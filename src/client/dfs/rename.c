@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2018-2024 Intel Corporation.
  * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2026 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -37,7 +38,6 @@ xattr_copy(daos_handle_t src_oh, const char *src_name, daos_handle_t dst_oh, con
 	iod.iod_nr    = 1;
 	iod.iod_recxs = NULL;
 	iod.iod_type  = DAOS_IOD_SINGLE;
-	iod.iod_size  = DFS_MAX_XATTR_LEN;
 
 	/** set sgl for fetch - user a preallocated buf to avoid a roundtrip */
 	D_ALLOC(val_buf, DFS_MAX_XATTR_LEN);
@@ -87,6 +87,8 @@ xattr_copy(daos_handle_t src_oh, const char *src_name, daos_handle_t dst_oh, con
 			/** set akey as the xattr name */
 			d_iov_set(&iod.iod_name, ptr, kds[i].kd_key_len);
 			d_iov_set(&fiov, val_buf, DFS_MAX_XATTR_LEN);
+			/** the previous fetch set this to the size of that xattr */
+			iod.iod_size = DFS_MAX_XATTR_LEN;
 
 			/** fetch the xattr value from the src */
 			rc = daos_obj_fetch(src_oh, th, 0, &src_dkey, 1, &iod, &fsgl, NULL, NULL);
@@ -243,28 +245,16 @@ restart:
 			oid_cp(oid, new_entry.oid);
 	}
 
-	/** rename symlink */
-	if (S_ISLNK(entry.mode)) {
-		rc = remove_entry(dfs, th, parent->oh, name, len, entry);
-		if (rc) {
-			D_ERROR("Failed to remove entry %s (%d)\n", name, rc);
-			D_GOTO(out, rc);
-		}
+	/** a symlink keeps its timestamps */
+	if (!S_ISLNK(entry.mode)) {
+		struct timespec now;
 
-		rc = insert_entry(dfs->layout_v, new_parent->oh, th, new_name, new_len,
-				  dfs->use_dtx ? 0 : DAOS_COND_DKEY_INSERT, &entry);
+		rc = clock_gettime(CLOCK_REALTIME, &now);
 		if (rc)
-			D_ERROR("Inserting new entry %s failed (%d)\n", new_name, rc);
-		D_GOTO(out, rc);
+			D_GOTO(out, rc = errno);
+		entry.mtime = entry.ctime = now.tv_sec;
+		entry.mtime_nano = entry.ctime_nano = now.tv_nsec;
 	}
-
-	struct timespec now;
-
-	rc = clock_gettime(CLOCK_REALTIME, &now);
-	if (rc)
-		D_GOTO(out, rc = errno);
-	entry.mtime = entry.ctime = now.tv_sec;
-	entry.mtime_nano = entry.ctime_nano = now.tv_nsec;
 
 	/** insert old entry in new parent object */
 	rc = insert_entry(dfs->layout_v, new_parent->oh, th, new_name, new_len,
@@ -303,11 +293,8 @@ restart:
 
 out:
 	rc = check_tx(th, rc);
-	if (rc == ERESTART)
-		goto restart;
-	if (rc == 0)
-		DFS_OP_STAT_INCR(dfs, DOS_RENAME);
 
+	/** a restart fetches both entries again, so free the symlink values first */
 	if (entry.value) {
 		D_ASSERT(S_ISLNK(entry.mode));
 		D_FREE(entry.value);
@@ -316,6 +303,11 @@ out:
 		D_ASSERT(S_ISLNK(new_entry.mode));
 		D_FREE(new_entry.value);
 	}
+
+	if (rc == ERESTART)
+		goto restart;
+	if (rc == 0)
+		DFS_OP_STAT_INCR(dfs, DOS_RENAME);
 	return rc;
 }
 
@@ -446,9 +438,8 @@ restart:
 
 out:
 	rc = check_tx(th, rc);
-	if (rc == ERESTART)
-		goto restart;
 
+	/** a restart fetches both entries again, so free the symlink values first */
 	if (entry1.value) {
 		D_ASSERT(S_ISLNK(entry1.mode));
 		D_FREE(entry1.value);
@@ -457,5 +448,8 @@ out:
 		D_ASSERT(S_ISLNK(entry2.mode));
 		D_FREE(entry2.value);
 	}
+
+	if (rc == ERESTART)
+		goto restart;
 	return rc;
 }
