@@ -175,6 +175,7 @@
     - cmd: ["src/object/tests/cli_checksum_tests"]
     - cmd: ["src/object/tests/srv_ec_agg_tests"]
     - cmd: ["src/object/tests/obj_enum_tests"]
+    - cmd: ["src/object/tests/migrate_status_tests"]
 - name: bio
   base: "BUILD_DIR"
   tests:

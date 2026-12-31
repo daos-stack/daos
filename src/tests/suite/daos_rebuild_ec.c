@@ -3213,9 +3213,52 @@ ec_read_check3(daos_handle_t oh, daos_handle_t th, const char *view, const char 
  *   which is written between the two, with either name first: for the range between the
  *   snapshots the first has its punch epoch and no record, and the second took its place, and
  *   its punch epoch.
+ *
+ * And dkeys for the epochs of small records (see akp_epoch_write()): akey "a" is written, and
+ * after the snapshot akey "b" is written, "a" is punched and written again. What is alive at
+ * the second snapshot and was not at the first is "b" and the new "a". When they come in one
+ * work of the migration, it wrote both with one update at the lowest of their epochs: the new
+ * "a" at the epoch of "b", before the punch of "a", which is replayed for the first snapshot
+ * and hid it.
+ * - One dkey with extents of 512 bytes in the cell which is rebuilt, a work which is small
+ *   enough to be written inline.
+ * - AKP_SV_NR dkeys with single values of 512 bytes, which are small enough to be on the
+ *   shard of the first data cell only (and on the parity shards): those dkeys have their
+ *   first data cell on the shard which is rebuilt.
+ * - AKP_PAR_NR dkeys with such single values which have their first parity on the shard
+ *   which is rebuilt.
+ * Several of each, as the two values of a dkey only come in one work when the reply of the
+ * enumeration is not cut between them.
+ *
+ * With fault injection the engines repeat the first end of the update of each extent which
+ * they write by itself, and take the extents of an akey named "fi_empty" as fetched empty
+ * (DAOS_REBUILD_EC_EXTENT). AKP_FE_NR dkeys have that akey and two more, all three written
+ * at their own epochs after the first snapshot, with small extents in the cell which is
+ * rebuilt: the two others have to be there whatever their place in the work is, before or
+ * after the one which is fetched empty: half of the dkeys have two which are enumerated
+ * before "fi_empty", half two which are enumerated after it, see akp_fe_akeys[]. "fi_empty"
+ * itself is not read then: it is missing on the shard which was rebuilt.
  */
-#define AKP_SIZE 4096
-#define AKP_MORE 5
+#define AKP_SIZE     4096
+#define AKP_MORE     5
+#define AKP_SV_NR    6
+#define AKP_PAR_NR   6
+#define AKP_EPOCH    (1 + AKP_SV_NR + AKP_PAR_NR)
+#define AKP_FE_NR    6
+#define AKP_EXT_SIZE 512
+#define AKP_SV_SIZE  512
+#define AKP_FE_AKEY  "fi_empty"
+
+/*
+ * The two akeys which a dkey of AKP_FE_AKEY has besides it: by turns two which are
+ * enumerated before it and two which are enumerated after it. VOS has the keys of up to 15
+ * bytes in the order of their first seven bytes read from the last one, see
+ * hkey_common_gen().
+ */
+static const char *akp_fe_akeys[2][2] = {
+    {"y0", "y1"},
+    {"zzzzzzz0", "zzzzzzz1"},
+};
 
 /* What is read of an akey of the further dkeys: at the two snapshots and at the head. */
 struct akp_read {
@@ -3245,6 +3288,38 @@ static const struct akp_read akp_more[] = {
     {4, "b", false, 1, {true, false, false}},
     {4, "a", false, 1, {true, true, true}},
 };
+
+/* A record of a dkey for the epochs: a small extent in the second cell, or a single value. */
+static void
+akp_epoch_write(struct ioreq *req, const char *dkey, bool single, const char *akey, char fill)
+{
+	daos_recx_t recx;
+	char        buf[AKP_SV_SIZE];
+
+	memset(buf, fill, sizeof(buf));
+	if (single) {
+		req->iod_type = DAOS_IOD_SINGLE;
+		insert_single(dkey, akey, 0, buf, AKP_SV_SIZE, DAOS_TX_NONE, req);
+		req->iod_type = DAOS_IOD_ARRAY;
+		return;
+	}
+	recx.rx_idx = CELL_SIZE;
+	recx.rx_nr  = AKP_EXT_SIZE;
+	insert_recxs(dkey, akey, 1, DAOS_TX_NONE, &recx, 1, buf, AKP_EXT_SIZE, req);
+}
+
+/* Read akey \a akey of a dkey for the epochs: \a fill is what was written, 0 for nothing. */
+static int
+akp_epoch_check(daos_handle_t oh, daos_handle_t th, const char *view, const char *dkey, bool single,
+		const char *akey, char fill, int rebuilt, int shard_nr)
+{
+	char buf[AKP_SV_SIZE];
+
+	memset(buf, fill, sizeof(buf));
+	return ec_read_check3(oh, th, view, dkey, akey, single, single ? 0 : CELL_SIZE,
+			      single ? AKP_SV_SIZE : AKP_EXT_SIZE, fill != 0 ? buf : NULL, rebuilt,
+			      shard_nr);
+}
 
 /* The data of read \a r of akp_more[]. */
 static void
@@ -3303,6 +3378,9 @@ static const struct akp_case akp_cases[] = {
     {false, false, false},
 };
 
+/* The first of the dkeys for the epochs. */
+#define AKP_E0 (ARRAY_SIZE(akp_cases) + AKP_MORE)
+
 static void
 rebuild_ec_akey_punch_name(void **state)
 {
@@ -3316,7 +3394,8 @@ rebuild_ec_akey_punch_name(void **state)
 	struct ioreq       req;
 	daos_recx_t        recx;
 	d_rank_t           rank;
-	char               dkeys[ARRAY_SIZE(akp_cases) + AKP_MORE][16];
+	char               dkeys[ARRAY_SIZE(akp_cases) + AKP_MORE + AKP_EPOCH + AKP_FE_NR][16];
+	char               akey[16];
 	char               name[16];
 	char               buf[2][AKP_SIZE];
 	const char        *views[3] = {"the snapshot before the punch",
@@ -3347,23 +3426,34 @@ rebuild_ec_akey_punch_name(void **state)
 	ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
 
 	/* The shard of the first data cell of a dkey is given by its hash, as in
-	 * obj_ec_shard_off(). */
+	 * obj_ec_shard_off(). The dkeys of the small single values have their first data
+	 * cell, which is where such a value is, or their first parity on the shard which is
+	 * rebuilt. */
 	for (i = 0; nr < ARRAY_SIZE(dkeys); i++) {
+		int e    = nr - (int)AKP_E0;
+		int want = 0;
+
 		assert_true(i < 4096);
 		sprintf(name, "akp_%d", i);
 		hash = d_hash_murmur64((const unsigned char *)name, strlen(name), 5731);
 		if (start < 0)
 			start = hash % shard_nr;
-		if (hash % shard_nr != start)
+		if (e >= 1 && e < 1 + AKP_SV_NR)
+			want = 1;
+		else if (e >= 1 + AKP_SV_NR && e < AKP_EPOCH)
+			want = 1 + shard_nr - ec_data_nr_get(oid);
+		if (hash % shard_nr != (start + want) % shard_nr)
 			continue;
 		strcpy(dkeys[nr++], name);
 	}
 	nr      = ARRAY_SIZE(akp_cases);
 	rebuilt = (start + 1) % shard_nr;
 	rank    = get_rank_by_oid_shard(arg, oid, rebuilt);
-	print_message("the first data cell of the %d dkeys is on shard %d; shard %d, of their "
-		      "second data cell, on rank %u, is rebuilt\n",
-		      (int)ARRAY_SIZE(dkeys), start, rebuilt, rank);
+	print_message("the first data cell of %d dkeys is on shard %d; shard %d, on rank %u, is "
+		      "rebuilt: their second data cell, the first one of %d more, and the first "
+		      "parity of %d more\n",
+		      (int)ARRAY_SIZE(dkeys) - AKP_SV_NR - AKP_PAR_NR, start, rebuilt, rank,
+		      AKP_SV_NR, AKP_PAR_NR);
 
 	for (c = 0; c < nr; c++) {
 		for (i = 0; i < 2; i++) {
@@ -3379,6 +3469,8 @@ rebuild_ec_akey_punch_name(void **state)
 	}
 	for (d = 0; d < AKP_MORE; d++)
 		akp_more_write(&req, &dkeys[ARRAY_SIZE(akp_cases)], d, false);
+	for (d = 0; d < AKP_EPOCH; d++)
+		akp_epoch_write(&req, dkeys[AKP_E0 + d], d >= 1, "a", 'o');
 	rc = daos_cont_create_snap(arg->coh, &snap_first, NULL, NULL);
 	assert_rc_equal(rc, 0);
 	for (d = 3; d < AKP_MORE; d++)
@@ -3396,6 +3488,20 @@ rebuild_ec_akey_punch_name(void **state)
 			punch_akey(dkeys[ARRAY_SIZE(akp_cases) + akp_more[r].ar_dkey],
 				   akp_more[r].ar_akey, DAOS_TX_NONE, &req);
 	}
+	/* the dkeys for the epochs: "b", the punch of "a", "a" again */
+	for (d = 0; d < AKP_EPOCH; d++) {
+		akp_epoch_write(&req, dkeys[AKP_E0 + d], d >= 1, "b", 'b');
+		punch_akey(dkeys[AKP_E0 + d], "a", DAOS_TX_NONE, &req);
+		akp_epoch_write(&req, dkeys[AKP_E0 + d], d >= 1, "a", 'n');
+	}
+	/* the dkeys of the akey which is fetched empty: three akeys, each at its own epoch */
+	for (d = 0; d < AKP_FE_NR; d++) {
+		akp_epoch_write(&req, dkeys[AKP_E0 + AKP_EPOCH + d], false, AKP_FE_AKEY, 'e');
+		for (i = 0; i < 2; i++) {
+			strcpy(akey, akp_fe_akeys[d % 2][i]);
+			akp_epoch_write(&req, dkeys[AKP_E0 + AKP_EPOCH + d], false, akey, '0' + i);
+		}
+	}
 	rc = daos_cont_create_snap(arg->coh, &snap[1], NULL, NULL);
 	assert_rc_equal(rc, 0);
 	for (c = 0; c < nr; c++) {
@@ -3403,7 +3509,17 @@ rebuild_ec_akey_punch_name(void **state)
 			punch_dkey(dkeys[c], DAOS_TX_NONE, &req);
 	}
 
+	if (res_punch) {
+		/* the fail value, 1 | 2, is set with the fail_loc, as its extra value */
+		rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC,
+					   DAOS_REBUILD_EC_EXTENT | DAOS_FAIL_ALWAYS, 3, NULL);
+		assert_rc_equal(rc, 0);
+	}
 	rebuild_single_pool_rank(arg, rank, false);
+	if (res_punch) {
+		rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+		assert_rc_equal(rc, 0);
+	}
 
 	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
 	assert_rc_equal(rc, 0);
@@ -3442,6 +3558,32 @@ rebuild_ec_akey_punch_name(void **state)
 					      ar->ar_akey, ar->ar_single,
 					      ar->ar_cell * (daos_off_t)CELL_SIZE, AKP_SIZE,
 					      ar->ar_there[v] ? buf[0] : NULL, rebuilt, shard_nr);
+	}
+	for (d = 0; d < AKP_EPOCH; d++) {
+		for (v = 0; v < 3; v++) {
+			daos_handle_t view = v < 2 ? th[v] : DAOS_TX_NONE;
+
+			bad += akp_epoch_check(req.oh, view, views[v], dkeys[AKP_E0 + d], d >= 1,
+					       "a", v == 0 ? 'o' : 'n', rebuilt, shard_nr);
+			bad += akp_epoch_check(req.oh, view, views[v], dkeys[AKP_E0 + d], d >= 1,
+					       "b", v == 0 ? 0 : 'b', rebuilt, shard_nr);
+		}
+	}
+	for (d = 0; d < AKP_FE_NR; d++) {
+		for (v = 0; v < 3; v++) {
+			daos_handle_t view = v < 2 ? th[v] : DAOS_TX_NONE;
+
+			for (i = 0; i < 2; i++) {
+				strcpy(akey, akp_fe_akeys[d % 2][i]);
+				bad += akp_epoch_check(req.oh, view, views[v],
+						       dkeys[AKP_E0 + AKP_EPOCH + d], false, akey,
+						       v == 0 ? 0 : '0' + i, rebuilt, shard_nr);
+			}
+			if (!res_punch)
+				bad += akp_epoch_check(
+				    req.oh, view, views[v], dkeys[AKP_E0 + AKP_EPOCH + d], false,
+				    AKP_FE_AKEY, v == 0 ? 0 : 'e', rebuilt, shard_nr);
+		}
 	}
 	for (v = 0; v < 2; v++) {
 		rc = daos_tx_close(th[v], NULL);
@@ -3511,7 +3653,7 @@ static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD25: reclaim leaves no stale copy on the spare", rebuild_ec_reclaim_stale_copy,
      rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
     {"REBUILD26: the punch of an akey is replayed for that akey", rebuild_ec_akey_punch_name,
-     rebuild_ec_8nodes_setup, test_teardown},
+     rebuild_ec_8nodes_setup, rebuild_ec_fi_teardown},
 };
 
 int
