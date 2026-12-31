@@ -1018,6 +1018,27 @@ crt_hg_ctx_init_tm(struct crt_hg_context *hg_ctx, int idx)
 		DL_WARN(rc, "Failed to create hg resp sent counter");
 }
 
+/* Progress deadlines come from d_gettime_coarse(), which is a monotonic clock */
+static int
+crt_hg_progress_cond_init(pthread_cond_t *cond)
+{
+	pthread_condattr_t attr;
+	int                rc;
+
+	rc = pthread_condattr_init(&attr);
+	if (rc != 0)
+		return d_errno2der(rc);
+
+	rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+	if (rc != 0)
+		D_GOTO(out, rc = d_errno2der(rc));
+
+	rc = D_COND_INIT(cond, &attr);
+out:
+	pthread_condattr_destroy(&attr);
+	return rc;
+}
+
 int
 crt_hg_ctx_init(struct crt_hg_context *hg_ctx, crt_provider_t provider, int idx, bool primary,
 		int iface_idx)
@@ -1033,7 +1054,7 @@ crt_hg_ctx_init(struct crt_hg_context *hg_ctx, crt_provider_t provider, int idx,
 	rc = D_MUTEX_INIT(&hg_ctx->chc_progress_multi.mutex, NULL);
 	if (rc != 0)
 		return rc;
-	rc = D_COND_INIT(&hg_ctx->chc_progress_multi.cond, NULL);
+	rc = crt_hg_progress_cond_init(&hg_ctx->chc_progress_multi.cond);
 	if (rc != 0) {
 		D_MUTEX_DESTROY(&hg_ctx->chc_progress_multi.mutex);
 		return rc;
