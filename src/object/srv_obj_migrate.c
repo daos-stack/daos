@@ -2843,13 +2843,14 @@ migrate_one_create(struct enum_unpack_arg *arg, struct dc_obj_enum_unpack_io *io
 	}
 	D_DEBUG(DB_REBUILD, DF_RB ": migrate dkey " DF_KEY " iod nr %d\n", DP_RB_MPT(tls),
 		DP_KEY(dkey), iod_eph_total);
-	D_DEBUG(DB_REBUILD,
-		DF_RB ": enum payload " DF_UOID " dkey " DF_KEY " hash=" DF_X64
-		" enum_shard=%u object_shard=%u version=%u iod_nr=%d"
-		" dkey_punch=" DF_X64 " obj_punch=" DF_X64 "\n",
+	D_WARN(DF_RB ": enum payload " DF_UOID " dkey " DF_KEY " hash=" DF_X64
+		" source_shard=%u target_shard=%u version=%u iod_nr=%d"
+		" dkey_punch=" DF_X64 " obj_punch=" DF_X64
+		" max_epoch=" DF_X64 " epoch_range=" DF_X64 "/" DF_X64 "\n",
 		DP_RB_MPT(tls), DP_UOID(oid), DP_KEY(dkey), io->ui_dkey_hash,
 		iter_arg->shard, oid.id_shard, version, iod_eph_total,
-		dkey_punch_eph, obj_punch_eph);
+		dkey_punch_eph, obj_punch_eph, tls->mpt_max_eph,
+		arg->epr.epr_lo, arg->epr.epr_hi);
 	for (i = 0; i <= io->ui_iods_top; i++) {
 		if (iods[i].iod_nr == 0)
 			continue;
