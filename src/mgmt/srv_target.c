@@ -1001,6 +1001,65 @@ out_reply:
 		D_FREE(rank);
 }
 
+struct vos_unlink_arg {
+	pthread_t vua_thread;
+	char     *vua_path;
+	int       vua_tgt_id;
+	int       vua_rc;
+};
+
+static void *
+vos_unlink_thread(void *varg)
+{
+	struct vos_unlink_arg *arg = varg;
+
+	dss_bind_to_xstream_cpuset(arg->vua_tgt_id);
+	if (unlink(arg->vua_path) != 0 && errno != ENOENT) {
+		arg->vua_rc = daos_errno2der(errno);
+		DL_ERROR(arg->vua_rc, "failed to remove %s", arg->vua_path);
+	}
+	return NULL;
+}
+
+/*
+ * Free the VOS files with one thread per target, as ds_mgmt_tgt_preallocate_parallel() creates
+ * them. Each thread is bound to its target, or all would inherit the CPU of the caller.
+ */
+static int
+vos_files_unlink_parallel(const char *dir)
+{
+	struct vos_unlink_arg *args;
+	int                    nr;
+	int                    i;
+	int                    rc = 0;
+
+	D_ALLOC_ARRAY(args, dss_tgt_nr);
+	if (args == NULL)
+		return -DER_NOMEM;
+	for (nr = 0; nr < dss_tgt_nr; nr++) {
+		args[nr].vua_tgt_id = nr;
+		D_ASPRINTF(args[nr].vua_path, "%s/" VOS_FILE "%d", dir, nr);
+		if (args[nr].vua_path == NULL) {
+			rc = -DER_NOMEM;
+			break;
+		}
+		rc = pthread_create(&args[nr].vua_thread, NULL, vos_unlink_thread, &args[nr]);
+		if (rc != 0) {
+			rc = daos_errno2der(rc);
+			D_FREE(args[nr].vua_path);
+			break;
+		}
+	}
+	for (i = 0; i < nr; i++) {
+		pthread_join(args[i].vua_thread, NULL);
+		if (rc == 0)
+			rc = args[i].vua_rc;
+		D_FREE(args[i].vua_path);
+	}
+	D_FREE(args);
+	return rc;
+}
+
 static void *
 tgt_destroy_cleanup(void *arg)
 {
@@ -1033,6 +1092,15 @@ tgt_destroy_cleanup(void *arg)
 	 * the caller.
 	 */
 	if (tda->tda_rc == 0) {
+		if (bio_nvme_configured(SMD_DEV_TYPE_META)) {
+			int unlink_rc = vos_files_unlink_parallel(zombie);
+
+			if (unlink_rc != 0)
+				DL_WARN(unlink_rc,
+					DF_UUID ": failed to remove the VOS files in parallel",
+					DP_UUID(tda->tda_id.uuid));
+		}
+		/** remove the rest: the RDB file, and any VOS file that is still there */
 		(void)subtree_destroy(zombie);
 		(void)rmdir(zombie);
 		D_INFO(DF_UUID ": removed %s\n", DP_UUID(tda->tda_id.uuid), zombie);
