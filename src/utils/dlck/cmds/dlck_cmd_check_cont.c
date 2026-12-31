@@ -4,13 +4,12 @@
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 
-#define DAOS_PMEM_BUILD  /** required by mem.h to get the definitions required by vos_internal.h */
+#define DAOS_PMEM_BUILD /** required by mem.h to get the definitions required by vos_internal.h */
 #include <daos/mem.h>
 #include <daos_srv/vos.h>
 
 #include "../../../vos/vos_internal.h"
 
-#include "../dlck_args.h"
 #include "../dlck_checker.h"
 #include "../dlck_engine.h"
 
@@ -38,9 +37,9 @@
 /**
  * Target thread (worker). Check a single container.
  *
- * \param[in]\tkey\tEmpty.
- * \param[in]\tvalue\tValue of the container.
- * \param[in]\tbndl\tBundle of arguments.
+ * \param[in]	key	Empty.
+ * \param[in]	value	Value of the container.
+ * \param[in]	bndl	Bundle of arguments.
  */
 static void
 cont_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
@@ -84,12 +83,6 @@ cont_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 	++bndl->cont_idx;
 }
 
-/**
- * Target thread (worker). Check all containers of a single pool.
- *
- * \param[in]\tpoh\tPool handle.
- * \param[in]\tck\tChecker.
- */
 void
 conts_process(struct xstream_arg *xa, daos_handle_t poh, struct checker *ck)
 {

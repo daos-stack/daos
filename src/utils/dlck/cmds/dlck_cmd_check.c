@@ -40,20 +40,6 @@
 #define POOL_REPORT_RESULT(CK, TGT_ID, UUID, RC, WARN_NUM)                                         \
 	REPORT_RESULT(CK, DLCK_CHECK_RESULT_PREFIX_FMT("pool     "), TGT_ID, UUID, RC, WARN_NUM)
 
-/**
- * Iterate over all entries in a dbtree and call the provided callback for each entry.
- *
- * \note Key and value iovs have to be populated as the fetch for the provided btree requires.
- *
- * \param[in]	th		Tree handle.
- * \param[in]	key		Pointer to the key iov.
- * \param[in]	value		Pointer to the value iov.
- * \param[in]	callback	Callback function to call for each entry.
- * \param[in]	bndl		Bundle of arguments.
- *
- * \retval DER_SUCCESS	On success.
- * \retval -DER_*	On error. Except for -DER_NONEXIST.
- */
 int
 iterate(daos_handle_t th, d_iov_t *key, d_iov_t *value, iterate_cb_t callback, struct bundle *bndl)
 {

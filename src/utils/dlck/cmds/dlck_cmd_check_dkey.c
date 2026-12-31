@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 
-#define DAOS_PMEM_BUILD  /** required by mem.h to get the definitions required by vos_internal.h */
+#define DAOS_PMEM_BUILD /** required by mem.h to get the definitions required by vos_internal.h */
 #include <daos/mem.h>
 #include <daos_srv/vos.h>
 
@@ -64,9 +64,9 @@ dkey_check(struct vos_krec_df *krec, struct bundle *bndl)
 /**
  * Target thread (worker). Process a single DKEY.
  *
- * \param[in]\tkey\tNULL pointer, not used.
- * \param[in]\tvalue\tValue of the DKEY.
- * \param[in]\tbndl\tBundle of arguments.
+ * \param[in]	key	NULL pointer, not used.
+ * \param[in]	value	Value of the DKEY.
+ * \param[in]	bndl	Bundle of arguments.
  */
 static void
 dkey_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
@@ -100,12 +100,6 @@ dkey_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 	++bndl->dkey_idx;
 }
 
-/**
- * Target thread (worker). Check DKEYs of a single object.
- *
- * \param[in]\tobj\tObject to check.
- * \param[in]\tbndl\tBundle of arguments.
- */
 void
 dkeys_process(struct vos_obj_df *obj, struct bundle *bndl)
 {

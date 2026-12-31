@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 
-#define DAOS_PMEM_BUILD  /** required by mem.h to get the definitions required by vos_internal.h */
+#define DAOS_PMEM_BUILD /** required by mem.h to get the definitions required by vos_internal.h */
 #include <daos/mem.h>
 #include <daos_srv/vos.h>
 
@@ -57,9 +57,9 @@ obj_check(struct vos_obj_df *obj, size_t iov_len, struct bundle *bndl)
 /**
  * Target thread (worker). Process a single object.
  *
- * \param[in]\tkey\tEmpty IOV, not used.
- * \param[in]\tvalue\tValue of the object.
- * \param[in]\tbndl\tBundle of arguments.
+ * \param[in]	key	Empty IOV, not used.
+ * \param[in]	value	Value of the object.
+ * \param[in]	bndl	Bundle of arguments.
  */
 static void
 obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
@@ -90,12 +90,6 @@ obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 	++bndl->obj_idx;
 }
 
-/**
- * Target thread (worker). Check objects of a single container.
- *
- * \param[in]\tcoh\tContainer open handle.
- * \param[in]\tbndl\tBundle of arguments.
- */
 void
 objs_process(daos_handle_t coh, struct bundle *bndl)
 {
