@@ -1337,16 +1337,14 @@ ir_ec_select(test_arg_t *arg, struct ir_ec_set *ec)
 }
 
 /*
- * The migration of EC objects is not changed. Akey a, b, c, d, e were written while rank 1
- * was excluded, each by a transaction of which the epoch is kept. After the reintegration,
- * for every object:
+ * The small records of an EC object keep their epochs. Akey a, b, c, d, e were written while
+ * rank 1 was excluded, each by a transaction of which the epoch is kept. After the
+ * reintegration, for every object, single values and arrays alike:
  * - everything is there at the head;
- * - single values: akey e appears at the epoch of akey a, the lowest of the batch, and not one
- *   epoch earlier. The single value path is shared with the objects which are not EC, and
- *   keeps the lowest epoch for EC;
- * - arrays: akey e appears at its own epoch, and not one epoch earlier; and at least one of
- *   akey b, c, d, e appears at the epoch of akey a: the inline path, shared as well, writes
- *   the akeys which are batched with akey a at the lowest epoch of that batch.
+ * - akey e appears at its own epoch, and not one epoch earlier: not at the epoch of akey a,
+ *   the lowest of the batch, where the migration of an EC object wrote all the records of
+ *   a batch before;
+ * - arrays: none of akey b, c, d, e appears at the epoch of akey a.
  * The reads are not at snapshots.
  */
 static void
@@ -1400,24 +1398,21 @@ ir_ec_check(struct ir_ec_set *ec)
 			      e_own[d][0], e_own[d][1], e_own[d][2], e_own[d][3], e_bfr[d][0],
 			      e_bfr[d][1], e_bfr[d][2], e_bfr[d][3]);
 	}
+	/* Akey e: at its own epoch, not at the lowest one of the batch and not before its own. */
 	for (d = 0; d < 2; d++) {
 		assert_int_equal(head[d][IR_RD_VAL], 5 * IR_OBJ_NR);
 		assert_int_equal(e_own[d][IR_RD_VAL], IR_OBJ_NR);
+		assert_int_equal(e_bfr[d][IR_RD_EMPTY], IR_OBJ_NR);
+		assert_int_equal(e_low[d][IR_RD_EMPTY], IR_OBJ_NR);
+		assert_int_equal(e_pre[d][IR_RD_EMPTY], IR_OBJ_NR);
 	}
-	/* Single values: at the lowest epoch of the batch. */
-	assert_int_equal(e_low[0][IR_RD_VAL], IR_OBJ_NR);
-	assert_int_equal(e_pre[0][IR_RD_EMPTY], IR_OBJ_NR);
-	/* Arrays: akey e at its own epoch, the batch of akey a at the epoch of akey a. */
+	/* Arrays: no akey of the batch of akey a is at the epoch of akey a. */
 	print_message("IR: RESULT: EC arrays: objects with another akey at the epoch of akey a: "
 		      "%d of %d; akey b to e there (value / empty / other value / error): "
 		      "%d/%d/%d/%d\n",
 		      lowered, IR_OBJ_NR, low[0], low[1], low[2], low[3]);
-	/* Each of them is there or is not: no other value, no error. */
-	assert_int_equal(low[IR_RD_OTHER], 0);
-	assert_int_equal(low[IR_RD_ERR], 0);
-	assert_int_equal(low[IR_RD_VAL] + low[IR_RD_EMPTY], 4 * IR_OBJ_NR);
-	assert_int_equal(e_bfr[1][IR_RD_EMPTY], IR_OBJ_NR);
-	assert_int_equal(lowered, IR_OBJ_NR);
+	assert_int_equal(low[IR_RD_EMPTY], 4 * IR_OBJ_NR);
+	assert_int_equal(lowered, 0);
 }
 
 /*
@@ -1485,7 +1480,7 @@ ir_inline_check(struct ir_objs *objs, daos_epoch_t ep[][5])
  *   later than the stable epoch of rank 1: akey a, akey b record 0 = 'x', record 1 = 'o'.
  *   Rank 1 is excluded, and before the rebuild scans, record 1 of akey b is written 'n'.
  * - The two updates of the inline path, see ir_inline_check(): dkey N of the same objects.
- * - EC objects, which keep the lowest epoch, see ir_ec_check().
+ * - EC objects, whose small records keep their own epochs, see ir_ec_check().
  */
 static void
 inc_reint7(void **state)

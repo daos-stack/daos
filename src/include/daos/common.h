@@ -1048,6 +1048,16 @@ enum {
  * DAOS_EPOCH_MAX, as the engines did which reported the upper bound of their scan
  */
 #define DAOS_REBUILD_SCAN_MAX_PUNCH        (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x104)
+/**
+ * The migration of the extents of an EC object which are written one by one, by the bits of
+ * the fail value: 1, the first end of the update of each extent is repeated (-DER_AGAIN); 2,
+ * the extents of an akey named "fi_empty" are taken as fetched empty.
+ *
+ * Not the next id after the one before, on purpose: it starts a range of its own, which the
+ * ids of no group have (a fail_loc is told from another by the id alone, see
+ * daos_fail_check()).
+ */
+#define DAOS_REBUILD_EC_EXTENT             (DAOS_FAIL_UNIT_TEST_GROUP_LOC | 0x500)
 
 /** DLCK fault injection */
 #define DLCK_DECOMMISSIONED_00             (DAOS_FAIL_SYS_TEST_GROUP_LOC | 0x100)

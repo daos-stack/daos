@@ -342,13 +342,25 @@ out:
 
 static int
 next_iod(struct dc_obj_enum_unpack_io *io, dc_obj_enum_unpack_cb_t cb, void *cb_arg,
-	 d_iov_t *iod_name);
+	 d_iov_t *iod_name, daos_epoch_t akey_punch_eph);
 
-/* complete the IO, and initialize the first IOD */
+/* The punch epoch which the akey of the top iod came with, 0 if it came with none. */
+static daos_epoch_t
+top_akey_punch_eph(struct dc_obj_enum_unpack_io *io)
+{
+	if (io->ui_iods_top < 0 || io->ui_akey_punch_ephs == NULL)
+		return 0;
+
+	return io->ui_akey_punch_ephs[io->ui_iods_top];
+}
+
+/*
+ * Complete the IO, and initialize the first IOD: of the akey of the top iod with its punch
+ * epoch if \a new_iod_name is NULL, else of \a new_iod_name with \a akey_punch_eph.
+ */
 static int
-complete_io_init_iod(struct dc_obj_enum_unpack_io *io,
-		     dc_obj_enum_unpack_cb_t cb, void *cb_arg,
-		     d_iov_t *new_iod_name)
+complete_io_init_iod(struct dc_obj_enum_unpack_io *io, dc_obj_enum_unpack_cb_t cb, void *cb_arg,
+		     d_iov_t *new_iod_name, daos_epoch_t akey_punch_eph)
 {
 	daos_iod_t	*top_iod;
 	d_iov_t		iod_akey = { 0 };
@@ -366,13 +378,14 @@ complete_io_init_iod(struct dc_obj_enum_unpack_io *io,
 		if (rc)
 			D_GOTO(free, rc);
 		new_iod_name = &iod_akey;
+		akey_punch_eph = top_akey_punch_eph(io);
 	}
 
 	rc = complete_io(io, cb, cb_arg);
 	if (rc)
 		D_GOTO(free, rc);
 
-	rc = next_iod(io, cb, cb_arg, new_iod_name);
+	rc = next_iod(io, cb, cb_arg, new_iod_name, akey_punch_eph);
 	if (rc)
 		D_GOTO(free, rc);
 free:
@@ -384,10 +397,16 @@ free:
  * Move to next iod of io.
  * If it contains recxs, append it to io by incrementing
  * io->ui_iods_top. If it doesn't contain any recx, clear it.
+ *
+ * \a akey_punch_eph is the punch epoch of the akey of the new iod. The source sends it once,
+ * after the key, and the records of one akey can take several iods (another record size, each
+ * single value, a new IO): the caller which goes on with the akey of the top iod hands the
+ * epoch of that one over, so that each iod has the punch epoch of the akey it is named after.
+ * The caller which starts another akey passes 0: its epoch, if any, follows the key.
  */
 static int
 next_iod(struct dc_obj_enum_unpack_io *io, dc_obj_enum_unpack_cb_t cb, void *cb_arg,
-	 d_iov_t *new_iod_name)
+	 d_iov_t *new_iod_name, daos_epoch_t akey_punch_eph)
 {
 	int	idx;
 	int	rc = 0;
@@ -401,7 +420,7 @@ next_iod(struct dc_obj_enum_unpack_io *io, dc_obj_enum_unpack_cb_t cb, void *cb_
 
 	/* Reach the limit, complete the current IO */
 	if (io->ui_iods_top == io->ui_iods_cap - 1)
-		return complete_io_init_iod(io, cb, cb_arg, new_iod_name);
+		return complete_io_init_iod(io, cb, cb_arg, new_iod_name, akey_punch_eph);
 
 	io->ui_iods_top++;
 	/* Init the iod_name of the new IOD */
@@ -410,8 +429,11 @@ next_iod(struct dc_obj_enum_unpack_io *io, dc_obj_enum_unpack_cb_t cb, void *cb_
 	if (new_iod_name != NULL)
 		rc = daos_iov_copy(&io->ui_iods[io->ui_iods_top].iod_name,
 				   new_iod_name);
+	/* Also drops what an iod without records, which was cleared, left in that place. */
+	if (io->ui_akey_punch_ephs != NULL)
+		io->ui_akey_punch_ephs[io->ui_iods_top] = akey_punch_eph;
 
-	D_DEBUG(DB_IO, "move to top %d\n", io->ui_iods_top);
+	D_DEBUG(DB_IO, "move to top %d akey punch " DF_X64 "\n", io->ui_iods_top, akey_punch_eph);
 
 	return rc;
 }
@@ -479,7 +501,7 @@ enum_unpack_key(daos_key_desc_t *kds, char *key_data,
 	if (io->ui_iods_top == -1 ||
 	    !daos_key_match(&io->ui_iods[io->ui_iods_top].iod_name, &key))
 		/* empty io or current key does not match */
-		rc = next_iod(io, cb, cb_arg, &key);
+		rc = next_iod(io, cb, cb_arg, &key, 0);
 
 	return rc;
 }
@@ -555,7 +577,7 @@ enum_unpack_recxs(daos_key_desc_t *kds, void *data,
 		D_DEBUG(DB_IO, "different version %u != %u or type %u != %u\n",
 			io->ui_version, rec->rec_version, io->ui_type, type);
 
-		rc = complete_io_init_iod(io, cb, cb_arg, NULL);
+		rc = complete_io_init_iod(io, cb, cb_arg, NULL, 0);
 		if (rc)
 			D_GOTO(free, rc);
 	}
@@ -564,10 +586,8 @@ enum_unpack_recxs(daos_key_desc_t *kds, void *data,
 	top_iod = &io->ui_iods[top];
 	if (top_iod->iod_nr > 0) {
 		/* Move to next IOD for each single value. */
-		if (type == DAOS_IOD_SINGLE)
-			rc = next_iod(io, cb, cb_arg, &top_iod->iod_name);
-		else if (top_iod->iod_size != rec->rec_size)
-			rc = next_iod(io, cb, cb_arg, &top_iod->iod_name);
+		if (type == DAOS_IOD_SINGLE || top_iod->iod_size != rec->rec_size)
+			rc = next_iod(io, cb, cb_arg, &top_iod->iod_name, top_akey_punch_eph(io));
 		if (rc)
 			D_GOTO(free, rc);
 	}
@@ -662,8 +682,7 @@ enum_obj_io_unpack_cb(daos_key_desc_t *kds, void *ptr, unsigned int size,
 
 	/* Complete the IO if it reaches to the limit */
 	if (io->ui_iods_top == io->ui_iods_cap - 1) {
-		rc = complete_io_init_iod(io, unpack_arg->cb,
-					  unpack_arg->cb_arg, NULL);
+		rc = complete_io_init_iod(io, unpack_arg->cb, unpack_arg->cb_arg, NULL, 0);
 		if (rc != 0)
 			D_ERROR("complete io failed: rc "DF_RC"\n",
 				DP_RC(rc));
