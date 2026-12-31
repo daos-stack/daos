@@ -25,8 +25,10 @@
 #include <spdk/file.h>
 #include <spdk/env_dpdk.h>
 #include <spdk/version.h>
+#include <rte_thread.h>
 #include "bio_internal.h"
 #include <daos_srv/smd.h>
+#include <daos_srv/spdk_numa.h>
 
 #include "smd.pb-c.h"
 
@@ -150,11 +152,43 @@ bio_spdk_conf_read(struct spdk_env_opts *opts)
 	return 0;
 }
 
+/*
+ * spdk_env_init() left this thread on a single CPU: let it use all of NODE_CPUS, or every CPU if
+ * that is not possible.
+ */
+static void
+bio_spdk_set_main_affinity(rte_cpuset_t *node_cpus)
+{
+	int main_cpu = sched_getcpu();
+	int nr_cpus  = CPU_COUNT(node_cpus);
+	int rc       = -1;
+
+	if (nr_cpus > 0)
+		rc = rte_thread_set_affinity(node_cpus);
+
+	if (rc == 0) {
+		D_INFO("SPDK main lcore on CPU %d, thread may use %d CPUs of NUMA node %u\n",
+		       main_cpu, nr_cpus, bio_numa_node);
+		return;
+	}
+
+	if (bio_numa_node == SPDK_ENV_SOCKET_ID_ANY)
+		D_INFO("SPDK main lcore on CPU %d, thread may use every CPU: no NUMA node set\n",
+		       main_cpu);
+	else
+		D_WARN("SPDK main lcore on CPU %d, thread may use every CPU: not kept on NUMA node "
+		       "%u (%d allowed CPUs)\n",
+		       main_cpu, bio_numa_node, nr_cpus);
+	spdk_unaffinitize_thread();
+}
+
 static int
 bio_spdk_env_init(void)
 {
 	struct spdk_env_opts opts;
+	rte_cpuset_t         node_cpus;
 	const char          *dpdk_opts;
+	char                 lcore_map[DAOS_SPDK_LCORE_MAP_LEN];
 	unsigned int         spdk_level = DAOS_SPDK_LOG_DEFAULT;
 	unsigned int         dpdk_level = DAOS_DPDK_LOG_DEFAULT;
 	int                  rc;
@@ -212,6 +246,10 @@ bio_spdk_env_init(void)
 		opts.iova_mode = "va"; // workaround for spdk issue #2683 when running as non-root
 	}
 
+	/* Start DPDK's main lcore on the engine's node, where its hugepages are */
+	daos_numa_get_allowed_cpus((int)bio_numa_node, &node_cpus);
+	daos_spdk_opts_set_main_core(&opts, lcore_map, &node_cpus);
+
 	/* Don't pass opt for reinitialization, otherwise it will fail */
 	rc = spdk_env_init(spdk_env_dpdk_external_init() ? &opts : NULL);
 	if (rc != 0) {
@@ -222,7 +260,7 @@ bio_spdk_env_init(void)
 
 	D_INFO("Initialized " SPDK_VERSION_STRING "\n");
 
-	spdk_unaffinitize_thread();
+	bio_spdk_set_main_affinity(&node_cpus);
 
 	rc = spdk_thread_lib_init(NULL, 0);
 	if (rc != 0) {

@@ -358,6 +358,7 @@ func TestBackend_Format(t *testing.T) {
 					Class:      storage.ClassNvme,
 					DeviceList: storage.MustNewBdevDeviceList(pci1),
 				},
+				NumaNode: 1,
 			},
 			expResp: &storage.BdevFormatResponse{
 				DeviceResponses: map[string]*storage.BdevDeviceFormatResponse{
@@ -367,7 +368,7 @@ func TestBackend_Format(t *testing.T) {
 				},
 			},
 			expInitOpts: []*spdk.EnvOptions{
-				{PCIAllowList: addrListFromStrings(pci1)},
+				{PCIAllowList: addrListFromStrings(pci1), NumaNode: 1},
 			},
 		},
 		"multiple ssd and namespace success": {

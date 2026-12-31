@@ -46,10 +46,11 @@ nvme_format(char *ctrlr_pci_addr);
  * \param env_ctx environment context string (DPDK).
  * \param nr_pcil size of pcil.
  * \param pcil list of allowed PCI addresses of NVMe controllers.
+ * \param numa_node NUMA node to run on; the first node with free hugepages if it has none.
  *
  * \return a pointer to a return struct (ret_t).
  */
 struct ret_t *
-daos_spdk_init(int mem_sz, char *env_ctx, size_t nr_pcil, char **pcil);
+daos_spdk_init(int mem_sz, char *env_ctx, size_t nr_pcil, char **pcil, int numa_node);
 
 #endif

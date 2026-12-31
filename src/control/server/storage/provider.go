@@ -499,6 +499,7 @@ func BdevFormatRequestFromConfig(log logging.Logger, cfg *TierConfig) (BdevForma
 		Properties: BdevTierPropertiesFromConfig(cfg),
 		OwnerUID:   os.Geteuid(),
 		OwnerGID:   os.Getegid(),
+		NumaNode:   cfg.Bdev.NumaNodeIndex,
 	}
 
 	hn, err := os.Hostname()

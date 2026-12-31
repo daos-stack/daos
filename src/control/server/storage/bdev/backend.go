@@ -600,6 +600,7 @@ func (sb *spdkBackend) formatNvme(req *storage.BdevFormatRequest) (*storage.Bdev
 	spdkOpts := &spdk.EnvOptions{
 		PCIAllowList: needDevs,
 		EnableVMD:    req.VMDEnabled,
+		NumaNode:     req.NumaNode,
 	}
 
 	restoreAfterInit, err := sb.binding.init(sb.log, spdkOpts)

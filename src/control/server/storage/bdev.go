@@ -600,6 +600,7 @@ type (
 		Hostname     string
 		VMDEnabled   bool
 		ScannedBdevs NvmeControllers // VMD needs address mapping for backing devices.
+		NumaNode     uint            // NUMA node of the engine that owns the devices
 	}
 
 	// BdevWriteConfigRequest defines the parameters for a WriteConfig operation.

@@ -6,11 +6,13 @@
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 
+#include <glob.h>
 #include <spdk/stdinc.h>
 #include <spdk/nvme.h>
 #include <spdk/env.h>
 #include <spdk/nvme_intel.h>
 #include <spdk/pci_ids.h>
+#include <daos_srv/spdk_numa.h>
 
 #include "nvme_control.h"
 #include "nvme_control_common.h"
@@ -406,12 +408,62 @@ opts_add_pci_addr(struct spdk_env_opts *opts, struct spdk_pci_addr **list,
 	return 0;
 }
 
+/* Whether NUMA node NODE has a free hugepage of any size. */
+static bool
+node_has_free_hugepages(int node)
+{
+	char   pattern[128];
+	glob_t files;
+	long   nr_free = 0;
+	size_t i;
+	FILE  *f;
+
+	snprintf(pattern, sizeof(pattern),
+		 "/sys/devices/system/node/node%d/hugepages/hugepages-*/free_hugepages", node);
+	if (glob(pattern, 0, NULL, &files) != 0)
+		return false;
+
+	for (i = 0; i < files.gl_pathc && nr_free <= 0; i++) {
+		f = fopen(files.gl_pathv[i], "r");
+		if (f == NULL)
+			continue;
+		if (fscanf(f, "%ld", &nr_free) != 1)
+			nr_free = 0;
+		fclose(f);
+	}
+	globfree(&files);
+
+	return nr_free > 0;
+}
+
+/*
+ * Choose the NUMA node for SPDK's main core: PREFERRED_NODE if it has free hugepages, or else the
+ * first node that has some; -1 if none.
+ */
+static int
+choose_hugepage_node(int preferred_node)
+{
+	int node;
+
+	if (numa_available() < 0)
+		return -1;
+
+	if (node_has_free_hugepages(preferred_node))
+		return preferred_node;
+	for (node = 0; node <= numa_max_node(); node++)
+		if (node_has_free_hugepages(node))
+			return node;
+	return -1;
+}
+
 struct ret_t *
-daos_spdk_init(int mem_sz, char *env_ctx, size_t nr_pcil, char **pcil)
+daos_spdk_init(int mem_sz, char *env_ctx, size_t nr_pcil, char **pcil, int numa_node)
 {
 	struct ret_t		*ret = init_ret();
 	struct spdk_env_opts	 opts = {};
-	int			 rc, i;
+	cpu_set_t                node_cpus;
+	char                     lcore_map[DAOS_SPDK_LCORE_MAP_LEN];
+	int                      rc, i;
 
 	opts.opts_size = sizeof(opts);
 	spdk_env_opts_init(&opts);
@@ -435,6 +487,9 @@ daos_spdk_init(int mem_sz, char *env_ctx, size_t nr_pcil, char **pcil)
 		opts.num_pci_addr = nr_pcil;
 	}
 	opts.name = "daos_server_helper";
+
+	daos_numa_get_allowed_cpus(choose_hugepage_node(numa_node), &node_cpus);
+	daos_spdk_opts_set_main_core(&opts, lcore_map, &node_cpus);
 	if (geteuid() != 0) {
 		opts.iova_mode = "va"; // workaround for spdk issue #2683 when running as non-root
 	}
