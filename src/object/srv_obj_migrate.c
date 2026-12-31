@@ -1853,10 +1853,11 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 			return rc;
 		}
 		D_WARN(DF_RB ": punch dkey applied " DF_UOID " dkey " DF_KEY
-		       " eph=" DF_X64 " target_shard=%u version=" DF_U64 "\n",
+		       " eph=" DF_X64 " target_shard=%u version=" DF_U64
+		       " max_epoch=" DF_X64 "\n",
 		       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
 		       mrone->mo_dkey_punch_eph, mrone->mo_oid.id_shard,
-		       mrone->mo_version);
+		       mrone->mo_version, tls->mpt_max_eph);
 	} else if (mrone->mo_dkey_punch_eph != 0) {
 		D_WARN(DF_RB ": skip dkey punch " DF_UOID " dkey " DF_KEY
 		       " punch_epoch=" DF_X64 " max_epoch=" DF_X64
@@ -1893,10 +1894,18 @@ migrate_punch(struct migrate_pool_tls *tls, struct migrate_one *mrone,
 				   1, &mrone->mo_iods[i].iod_name,
 				   NULL);
 		if (rc) {
-			D_ERROR(DF_UOID" punch akey failed: "DF_RC"\n",
-				DP_UOID(mrone->mo_oid), DP_RC(rc));
+			D_ERROR(DF_RB " punch akey failed " DF_UOID " dkey " DF_KEY
+				" akey " DF_KEY " eph=" DF_X64 " target_shard=%u rc=" DF_RC "\n",
+				DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+				DP_KEY(&mrone->mo_iods[i].iod_name), eph,
+				mrone->mo_oid.id_shard, DP_RC(rc));
 			return rc;
 		}
+		D_WARN(DF_RB " punch akey applied " DF_UOID " dkey " DF_KEY
+		       " akey " DF_KEY " eph=" DF_X64 " target_shard=%u max_epoch=" DF_X64 "\n",
+		       DP_RB_MPT(tls), DP_UOID(mrone->mo_oid), DP_KEY(&mrone->mo_dkey),
+		       DP_KEY(&mrone->mo_iods[i].iod_name), eph,
+		       mrone->mo_oid.id_shard, tls->mpt_max_eph);
 	}
 
 	/* punch records */

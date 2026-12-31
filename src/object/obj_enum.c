@@ -343,9 +343,10 @@ complete_io(struct dc_obj_enum_unpack_io *io, dc_obj_enum_unpack_cb_t cb, void *
 
 	if (enum_unpack_has_punch(io)) {
 		D_WARN(DF_UOID " enum punch payload dkey " DF_KEY
-		       " top=%d dkey_punch=" DF_X64 " obj_punch=" DF_X64 "\n",
-		       DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey), io->ui_iods_top,
-		       io->ui_dkey_punch_eph, io->ui_obj_punch_eph);
+		       " enum_shard=%u top=%d dkey_punch=" DF_X64
+		       " obj_punch=" DF_X64 "\n",
+		       DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey), io->ui_oid.id_shard,
+		       io->ui_iods_top, io->ui_dkey_punch_eph, io->ui_obj_punch_eph);
 	}
 
 	rc = cb(io, arg);
