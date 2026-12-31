@@ -1,14 +1,4 @@
 Effective user: root
-
-WARNING: This mode is intended for DLCK testing only. Do not use it in production.
-Some parts of the VOS tree won't be checked because the environment excludes them from the scope.
-Scope:
-- pools:	excluded
-- containers:	included
-- objects:	excluded
-- dkeys:	excluded
-- akeys:	excluded
-
 Log directory: {{LOG_DIR}}
 Start the engine... ok.
 Create pools directories... ok.

@@ -1,8 +1,8 @@
 VOS file allocation: ok.
-Check pool: skipped.
-Check container: skipped.
-Check oid: skipped.
-Check oid: skipped.
+Check pool... ok.
+Check container[0]... ok.
+Check object[0]... ok.
+Check object[1]... ok.
 Check DKEY[0]...
 - Record (off=0xb01580)... ok.
 - ILOG... error: invalid magic (0x36).
@@ -11,7 +11,7 @@ Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... error: invalid magic (0x46).
 error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check oid: skipped.
+Check object[2]... ok.
 Check DKEY[0]...
 - Record (off=0xb01640)... ok.
 - ILOG... error: invalid magic (0x46).

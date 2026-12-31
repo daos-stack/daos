@@ -1,6 +1,6 @@
 VOS file allocation: ok.
-Check pool: skipped.
-Check container:
+Check pool... ok.
+Check container[0]...
 	uuid: {{UUID}}
 - uuid... ok.
 - Padding (cd_pad)... ok.
@@ -39,4 +39,4 @@ Check container:
 ---- [7] Append to active DTX tree... ok.
 --- error: DTX blob (off=0x514650)... expected 7 active entries, but found 7.
 - error: Active DTX blob list: DER_IO(-2001): 'I / O error'
-error: Check container: DER_IO(-2001): 'I / O error'
+error: Check container[0]: DER_IO(-2001): 'I / O error'

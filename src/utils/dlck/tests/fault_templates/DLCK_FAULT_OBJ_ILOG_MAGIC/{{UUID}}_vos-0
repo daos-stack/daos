@@ -1,6 +1,6 @@
 VOS file allocation: ok.
-Check pool: skipped.
-Check container: skipped.
+Check pool... ok.
+Check container[0]... ok.
 Check object[0]...
 - Record (off=0xac0640)... ok.
 - Oid: 511817567.400144679.0.0

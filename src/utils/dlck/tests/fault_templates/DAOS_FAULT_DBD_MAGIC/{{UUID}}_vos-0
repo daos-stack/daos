@@ -1,6 +1,6 @@
 VOS file allocation: ok.
-Check pool: skipped.
-Check container:
+Check pool... ok.
+Check container[0]...
 	uuid: {{UUID}}
 - uuid... ok.
 - Padding (cd_pad)... ok.
@@ -15,4 +15,4 @@ Check container:
 -- DTX blob (off=0x514650)... 
 --- Magic... error: invalid (0x14130a2b)
 - error: Active DTX blob list: DER_DF_INVAL(-2022): 'Unsupported durable format'
-error: Check container: DER_DF_INVAL(-2022): 'Unsupported durable format'
+error: Check container[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'

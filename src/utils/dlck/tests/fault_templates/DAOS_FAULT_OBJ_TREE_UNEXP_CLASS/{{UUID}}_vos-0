@@ -1,6 +1,6 @@
 VOS file allocation: ok.
-Check pool: skipped.
-Check container:
+Check pool... ok.
+Check container[0]...
 	uuid: {{UUID}}
 - uuid... ok.
 - Padding (cd_pad)... ok.
@@ -9,4 +9,4 @@ Check container:
 - Object index tree...
 -- Tree class... error: 13 != 13 (expected)
 - error: Object index tree: DER_INVAL(-1003): 'Invalid parameters'
-error: Check container: DER_INVAL(-1003): 'Invalid parameters'
+error: Check container[0]: DER_INVAL(-1003): 'Invalid parameters'
