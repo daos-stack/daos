@@ -1175,11 +1175,11 @@ process_iod(daos_off_t start_off, daos_size_t array_size,
 
 				/** partial fetch in regards to EOF */
 				temp = array_size - (start_off + idx);
-				rc = daos_sgl_processor(sgl, true, sg_idx, temp, noop_cb, NULL);
+				rc = daos_sgl_processor(sgl, true, sg_idx, temp, zero_out_cb, NULL);
 				if (rc)
 					return rc;
 				rc = daos_sgl_processor(sgl, true, sg_idx, bytes_proc - temp,
-							zero_out_cb, NULL);
+							noop_cb, NULL);
 			}
 			if (rc) {
 				D_ERROR("daos_sgl_processor() failed: "DF_RC"\n", DP_RC(rc));
@@ -1420,7 +1420,7 @@ next:
 
 	size_args	= daos_task_get_args(task);
 	size_args->oh	= args->oh;
-	size_args->th	= DAOS_TX_NONE;
+	size_args->th   = args->th;
 	size_args->size	= &params->array_size;
 
 	rc = tse_task_register_comp_cb(task, set_short_read_cb, NULL, 0);

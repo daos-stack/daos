@@ -1314,6 +1314,172 @@ ec_array_key_query(void **state)
 	par_barrier(PAR_COMM_WORLD);
 } /* End ec_array_key_query */
 
+#define HOLE_EOF_SMALL  4
+#define HOLE_EOF_LARGE  24
+#define HOLE_EOF_BUFLEN 32
+#define HOLE_EOF_ITERS  2000
+#define HOLE_EOF_FILL   0xAA
+#define HOLE_EOF_DATA   0x57
+
+static void
+hole_eof_read(daos_handle_t oh, daos_handle_t th, unsigned char *buf, daos_array_iod_t *iod)
+{
+	d_iov_t     iov;
+	d_sg_list_t sgl = {.sg_nr = 1, .sg_iovs = &iov};
+	int         rc;
+
+	memset(buf, HOLE_EOF_FILL, HOLE_EOF_BUFLEN);
+	d_iov_set(&iov, buf, HOLE_EOF_BUFLEN);
+	iod->arr_rgs[0].rg_idx = 0;
+	iod->arr_rgs[0].rg_len = HOLE_EOF_BUFLEN;
+
+	rc = daos_array_read(oh, th, iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(iod->arr_nr_read + iod->arr_nr_short_read, HOLE_EOF_BUFLEN);
+}
+
+static void
+hole_eof_write_small(daos_handle_t oh)
+{
+	unsigned char    buf[HOLE_EOF_SMALL];
+	daos_range_t     rg  = {.rg_idx = 0, .rg_len = HOLE_EOF_SMALL};
+	daos_array_iod_t iod = {.arr_nr = 1, .arr_rgs = &rg};
+	d_iov_t          iov;
+	d_sg_list_t      sgl = {.sg_nr = 1, .sg_iovs = &iov};
+	int              rc;
+
+	memset(buf, HOLE_EOF_DATA, sizeof(buf));
+	d_iov_set(&iov, buf, sizeof(buf));
+	rc = daos_array_write(oh, DAOS_TX_NONE, &iod, &sgl, NULL);
+	assert_rc_equal(rc, 0);
+}
+
+/** a read under a snapshot must report the size at the snapshot, not the current one */
+static void
+hole_eof_snapshot_read(void **state)
+{
+	test_arg_t        *arg = *state;
+	daos_obj_id_t      oid;
+	daos_handle_t      oh, th;
+	daos_epoch_t       snap;
+	daos_epoch_range_t epr;
+	daos_range_t       rg;
+	daos_array_iod_t   iod = {.arr_nr = 1, .arr_rgs = &rg};
+	unsigned char      buf[HOLE_EOF_BUFLEN];
+	int                i, rc;
+
+	par_barrier(PAR_COMM_WORLD);
+	oid = daos_test_oid_gen(arg->coh, OC_SX, typeb, 0, arg->myrank);
+	rc  = daos_array_create(arg->coh, oid, DAOS_TX_NONE, 1, 1048576, &oh, NULL);
+	assert_rc_equal(rc, 0);
+
+	hole_eof_write_small(oh);
+	rc = daos_cont_create_snap(arg->coh, &snap, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_array_set_size(oh, DAOS_TX_NONE, HOLE_EOF_LARGE, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = daos_tx_open_snap(arg->coh, snap, &th, NULL);
+	assert_rc_equal(rc, 0);
+	hole_eof_read(oh, th, buf, &iod);
+	assert_int_equal(iod.arr_nr_read, HOLE_EOF_SMALL);
+	for (i = 0; i < HOLE_EOF_SMALL; i++)
+		assert_int_equal(buf[i], HOLE_EOF_DATA);
+	for (; i < HOLE_EOF_BUFLEN; i++)
+		assert_int_equal(buf[i], HOLE_EOF_FILL);
+	rc = daos_tx_close(th, NULL);
+	assert_rc_equal(rc, 0);
+
+	hole_eof_read(oh, DAOS_TX_NONE, buf, &iod);
+	assert_int_equal(iod.arr_nr_read, HOLE_EOF_LARGE);
+	for (i = 0; i < HOLE_EOF_SMALL; i++)
+		assert_int_equal(buf[i], HOLE_EOF_DATA);
+	for (; i < HOLE_EOF_LARGE; i++)
+		assert_int_equal(buf[i], 0);
+	for (; i < HOLE_EOF_BUFLEN; i++)
+		assert_int_equal(buf[i], HOLE_EOF_FILL);
+
+	epr.epr_lo = epr.epr_hi = snap;
+
+	rc = daos_cont_destroy_snap(arg->coh, epr, NULL);
+	assert_rc_equal(rc, 0);
+	rc = daos_array_close(oh, NULL);
+	assert_rc_equal(rc, 0);
+	par_barrier(PAR_COMM_WORLD);
+}
+
+struct hole_eof_resize_arg {
+	daos_handle_t oh;
+	bool          stop;
+	int           rc;
+};
+
+static void *
+hole_eof_resize_thread(void *data)
+{
+	struct hole_eof_resize_arg *ra = data;
+	unsigned char               buf[HOLE_EOF_SMALL];
+	daos_range_t                rg  = {.rg_idx = 0, .rg_len = HOLE_EOF_SMALL};
+	daos_array_iod_t            iod = {.arr_nr = 1, .arr_rgs = &rg};
+	d_iov_t                     iov;
+	d_sg_list_t                 sgl = {.sg_nr = 1, .sg_iovs = &iov};
+
+	memset(buf, HOLE_EOF_DATA, sizeof(buf));
+	d_iov_set(&iov, buf, sizeof(buf));
+	while (!__atomic_load_n(&ra->stop, __ATOMIC_RELAXED) && ra->rc == 0) {
+		ra->rc = daos_array_set_size(ra->oh, DAOS_TX_NONE, HOLE_EOF_SMALL, NULL);
+		if (ra->rc == 0)
+			ra->rc = daos_array_write(ra->oh, DAOS_TX_NONE, &iod, &sgl, NULL);
+		if (ra->rc == 0)
+			ra->rc = daos_array_set_size(ra->oh, DAOS_TX_NONE, HOLE_EOF_LARGE, NULL);
+	}
+	return NULL;
+}
+
+/** a read racing with resizes must never report bytes as read that it did not fill */
+static void
+hole_eof_concurrent_resize(void **state)
+{
+	test_arg_t                *arg = *state;
+	daos_obj_id_t              oid;
+	struct hole_eof_resize_arg ra = {0};
+	pthread_t                  tid;
+	daos_range_t               rg;
+	daos_array_iod_t           iod = {.arr_nr = 1, .arr_rgs = &rg};
+	unsigned char              buf[HOLE_EOF_BUFLEN];
+	int                        i, nstale = 0, rc;
+	daos_size_t                j;
+
+	par_barrier(PAR_COMM_WORLD);
+	oid = daos_test_oid_gen(arg->coh, OC_SX, typeb, 0, arg->myrank);
+	rc  = daos_array_create(arg->coh, oid, DAOS_TX_NONE, 1, 1048576, &ra.oh, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = pthread_create(&tid, NULL, hole_eof_resize_thread, &ra);
+	assert_int_equal(rc, 0);
+
+	for (i = 0; i < HOLE_EOF_ITERS; i++) {
+		hole_eof_read(ra.oh, DAOS_TX_NONE, buf, &iod);
+		for (j = 0; j < iod.arr_nr_read; j++) {
+			if (buf[j] == HOLE_EOF_FILL) {
+				if (nstale++ < 5)
+					print_error("read %d: nr_read %zu, byte %zu not filled\n",
+						    i, iod.arr_nr_read, j);
+				break;
+			}
+		}
+	}
+
+	__atomic_store_n(&ra.stop, true, __ATOMIC_RELAXED);
+	pthread_join(tid, NULL);
+	assert_rc_equal(ra.rc, 0);
+	assert_int_equal(nstale, 0);
+
+	rc = daos_array_close(ra.oh, NULL);
+	assert_rc_equal(rc, 0);
+	par_barrier(PAR_COMM_WORLD);
+}
+
 /* clang-format off */
 static const struct CMUnitTest array_api_tests[] = {
 	{"Array 0 API: create/open/close (blocking)",
@@ -1344,6 +1510,10 @@ static const struct CMUnitTest array_api_tests[] = {
 	 array_size_first_record, async_disable, NULL},
 	{"Array 13 API: shrink to first record of next chunk",
 	 array_size_first_record_next_chunk, async_disable, NULL},
+	{"Array 14 API: snapshot read of a byte array resized after the snapshot",
+	 hole_eof_snapshot_read, async_disable, NULL},
+	{"Array 15 API: byte array read racing with resize",
+	 hole_eof_concurrent_resize, async_disable, NULL},
 };
 /* clang-format on */
 
