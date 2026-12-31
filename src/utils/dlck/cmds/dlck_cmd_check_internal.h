@@ -11,7 +11,6 @@
 
 struct checker;
 struct xstream_arg;
-struct vos_obj_df;
 
 struct bundle {
 	struct xstream_arg *xa;
