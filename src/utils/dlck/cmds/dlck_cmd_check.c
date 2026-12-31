@@ -280,7 +280,7 @@ key_process(d_iov_t *key, d_iov_t *value, enum record_type ktype, struct bundle 
 	dlck_status_set(&bndl->xa->status, &ck->ck_status);
 
 	/** The check does not go beyond the AKEY level for now. */
-        if (rc == DER_SUCCESS && ktype == RT_DKEY) {
+	if (rc == DER_SUCCESS && ktype == RT_DKEY) {
 		if (!(rbund->rb_krec->kr_bmap & KREC_BF_NO_AKEY)) {
 			if (dbtree_exists(&rbund->rb_krec->kr_btr)) {
 				akeys_process(rbund->rb_krec, bndl);
