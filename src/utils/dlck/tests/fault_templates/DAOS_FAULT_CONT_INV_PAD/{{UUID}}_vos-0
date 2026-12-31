@@ -19,10 +19,18 @@ Check container[0]...
 ---- [0] LID (dae_lid)... ok.
 ---- [0] Append to active DTX tree... ok.
 ---- [1] flagged invalid.
----- [2] flagged invalid.
----- [3] flagged invalid.
----- [4] flagged invalid.
----- [5] flagged invalid.
+---- [2] ID (dae_xid)... ok.
+---- [2] LID (dae_lid)... ok.
+---- [2] Append to active DTX tree... ok.
+---- [3] ID (dae_xid)... ok.
+---- [3] LID (dae_lid)... ok.
+---- [3] Append to active DTX tree... ok.
+---- [4] ID (dae_xid)... ok.
+---- [4] LID (dae_lid)... ok.
+---- [4] Append to active DTX tree... ok.
+---- [5] ID (dae_xid)... ok.
+---- [5] LID (dae_lid)... ok.
+---- [5] Append to active DTX tree... ok.
 ---- [6] ID (dae_xid)... ok.
 ---- [6] LID (dae_lid)... ok.
 ---- [6] Append to active DTX tree... ok.
@@ -33,10 +41,18 @@ Check container[0]...
 - Active DTX blob list: ok.
 Check container[0]: ok.
 Check object[0]... ok.
-Check dkey[0]... ok.
-Check dkey[1]... ok.
-Check dkey[2]... ok.
 Check object[1]... ok.
-Check dkey[0]... ok.
-Check dkey[1]... ok.
-Check dkey[2]... ok.
+Check DKEY[0]... ok.
+Check AKEY[0]... ok.
+Check DKEY[1]... ok.
+Check AKEY[0]... ok.
+Check AKEY[1]... ok.
+Check object[2]... ok.
+Check DKEY[0]... ok.
+Check AKEY[0]... ok.
+Check AKEY[1]... ok.
+Check DKEY[1]... ok.
+Check DKEY[2]... ok.
+Check AKEY[0]... ok.
+Check DKEY[3]... ok.
+Check AKEY[0]... ok.
