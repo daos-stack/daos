@@ -381,7 +381,7 @@ const ProtobufCEnumDescriptor chk__check_inconsist_class__descriptor =
   chk__check_inconsist_class__value_ranges,
   NULL,NULL,NULL,NULL   /* reserved[1234] */
 };
-static const ProtobufCEnumValue chk__check_inconsist_action__enum_values_by_number[16] =
+static const ProtobufCEnumValue chk__check_inconsist_action__enum_values_by_number[17] =
 {
   { "CIA_DEFAULT", "CHK__CHECK_INCONSIST_ACTION__CIA_DEFAULT", 0 },
   { "CIA_INTERACT", "CHK__CHECK_INCONSIST_ACTION__CIA_INTERACT", 1 },
@@ -398,20 +398,22 @@ static const ProtobufCEnumValue chk__check_inconsist_action__enum_values_by_numb
   { "CIA_TRUST_EC_DATA", "CHK__CHECK_INCONSIST_ACTION__CIA_TRUST_EC_DATA", 12 },
   { "CIA_WAIT", "CHK__CHECK_INCONSIST_ACTION__CIA_WAIT", 13 },
   { "CIA_ABORT", "CHK__CHECK_INCONSIST_ACTION__CIA_ABORT", 14 },
+  { "CIA_COMMIT", "CHK__CHECK_INCONSIST_ACTION__CIA_COMMIT", 15 },
   { "CIA_STALE", "CHK__CHECK_INCONSIST_ACTION__CIA_STALE", 65535 },
 };
 static const ProtobufCIntRange chk__check_inconsist_action__value_ranges[] = {
-{0, 0},{65535, 15},{0, 16}
+{0, 0},{65535, 16},{0, 17}
 };
-static const ProtobufCEnumValueIndex chk__check_inconsist_action__enum_values_by_name[16] =
+static const ProtobufCEnumValueIndex chk__check_inconsist_action__enum_values_by_name[17] =
 {
   { "CIA_ABORT", 14 },
+  { "CIA_COMMIT", 15 },
   { "CIA_DEFAULT", 0 },
   { "CIA_DISCARD", 3 },
   { "CIA_IGNORE", 2 },
   { "CIA_INTERACT", 1 },
   { "CIA_READD", 4 },
-  { "CIA_STALE", 15 },
+  { "CIA_STALE", 16 },
   { "CIA_TRUST_EC_DATA", 12 },
   { "CIA_TRUST_EC_PARITY", 11 },
   { "CIA_TRUST_LATEST", 9 },
@@ -429,9 +431,9 @@ const ProtobufCEnumDescriptor chk__check_inconsist_action__descriptor =
   "CheckInconsistAction",
   "Chk__CheckInconsistAction",
   "chk",
-  16,
+  17,
   chk__check_inconsist_action__enum_values_by_number,
-  16,
+  17,
   chk__check_inconsist_action__enum_values_by_name,
   2,
   chk__check_inconsist_action__value_ranges,

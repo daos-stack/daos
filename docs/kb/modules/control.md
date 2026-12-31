@@ -113,6 +113,16 @@ embed `src/control/lib/control/response.go::HostErrorsResp`; MS responses are un
 - Server -> engine: `EngineHarness.CallDrpc` -> `src/control/server/instance_drpc.go::EngineInstance.CallDrpc`.
 - Engine -> server: `src/control/server/mgmt_drpc.go::srvModule` (notify ready, cluster events,
   pool service lookups), checker upcalls in `src/control/server/mgmt_drpc_checker.go`.
+  `src/control/server/mgmt_check.go::SystemCheckEngineReport` accepts `CIC_ENGINE_LOST`
+  before administrative exclusion. Only this report class can bypass the member-state
+  check; checker mode and MS leadership are still required.
+  `src/control/system/raft/database_checker.go::AddOrUpdateCheckerFinding` marks pending
+  interactions for the lost rank and pool `CIA_STALE` on a new loss report. Resolving
+  `CIA_WAIT` does not invalidate interactions raised after rejoin.
+  Orphan DTX findings default to `CIA_INTERACT`. `dmg check query --verbose` shows the
+  DTX ID, epoch, leader and participants from the engine's report message.
+  `src/control/system/checker/finding.go::GetActionMsg` distinguishes aborting an orphan
+  transaction from stopping a pool check after engine loss.
 - libdaos -> agent: `src/control/cmd/daos_agent/mgmt_rpc.go::mgmtModule.handleGetAttachInfo`
   (served from `src/control/cmd/daos_agent/infocache.go::InfoCache`) and
   `src/control/cmd/daos_agent/security_rpc.go::SecurityModule` (signed credentials).

@@ -171,6 +171,21 @@ type SystemCheckPolicy struct {
 	RepairAction SystemCheckRepairAction
 }
 
+// SupportsAction limits orphan DTX policies without changing existing checks for other classes.
+func (c SystemCheckFindingClass) SupportsAction(action SystemCheckRepairAction) bool {
+	act := chkpb.CheckInconsistAction(action)
+	if chkpb.CheckInconsistClass(c) != chkpb.CheckInconsistClass_CIC_DTX_ORPHAN {
+		return act != chkpb.CheckInconsistAction_CIA_COMMIT
+	}
+	switch act {
+	case chkpb.CheckInconsistAction_CIA_DEFAULT, chkpb.CheckInconsistAction_CIA_INTERACT,
+		chkpb.CheckInconsistAction_CIA_IGNORE, chkpb.CheckInconsistAction_CIA_ABORT,
+		chkpb.CheckInconsistAction_CIA_COMMIT:
+		return true
+	}
+	return false
+}
+
 func NewSystemCheckPolicy(cls, act string) (*SystemCheckPolicy, error) {
 	p := &SystemCheckPolicy{}
 	if err := p.FindingClass.FromString(cls); err != nil {
@@ -178,6 +193,9 @@ func NewSystemCheckPolicy(cls, act string) (*SystemCheckPolicy, error) {
 	}
 	if err := p.RepairAction.FromString(act); err != nil {
 		return nil, err
+	}
+	if !p.FindingClass.SupportsAction(p.RepairAction) {
+		return nil, errors.Errorf("invalid repair policy %s", p)
 	}
 	return p, nil
 }

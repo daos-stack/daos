@@ -35,7 +35,11 @@ import (
 	"github.com/daos-stack/daos/src/control/system/raft"
 )
 
-var defaultPolicies = testPoliciesWithAction(chkpb.CheckInconsistAction_CIA_DEFAULT)
+var defaultPolicies = mergeTestPolicies(testPoliciesWithAction(chkpb.CheckInconsistAction_CIA_DEFAULT),
+	[]*mgmtpb.CheckInconsistPolicy{{
+		InconsistCas: chkpb.CheckInconsistClass_CIC_DTX_ORPHAN,
+		InconsistAct: chkpb.CheckInconsistAction_CIA_INTERACT,
+	}})
 
 func testPoliciesWithAction(action chkpb.CheckInconsistAction) []*mgmtpb.CheckInconsistPolicy {
 	policies := make([]*mgmtpb.CheckInconsistPolicy, 0, len(chkpb.CheckInconsistClass_name))
@@ -111,6 +115,10 @@ func mergeTestPolicies(current, merge []*mgmtpb.CheckInconsistPolicy) []*mgmtpb.
 
 func TestServer_mgmtSvc_SystemCheckStart(t *testing.T) {
 	specificPolicies := []*mgmtpb.CheckInconsistPolicy{
+		{
+			InconsistCas: chkpb.CheckInconsistClass_CIC_DTX_ORPHAN,
+			InconsistAct: chkpb.CheckInconsistAction_CIA_COMMIT,
+		},
 		{
 			InconsistCas: chkpb.CheckInconsistClass_CIC_CONT_NONEXIST_ON_PS,
 			InconsistAct: chkpb.CheckInconsistAction_CIA_IGNORE,
@@ -609,7 +617,7 @@ func TestServer_mgmtSvc_SystemCheckGetPolicy(t *testing.T) {
 				LastUsed: true,
 			},
 			expResp: &mgmtpb.CheckGetPolicyResp{
-				Policies: testPoliciesWithAction(chkpb.CheckInconsistAction_CIA_DEFAULT),
+				Policies: defaultPolicies,
 			},
 		},
 		"latest policy with requested classes": {
@@ -722,7 +730,18 @@ func TestServer_mgmtSvc_SystemCheckSetPolicy(t *testing.T) {
 				Sys: "daos_server",
 			},
 			expResp:     &mgmtpb.DaosResp{},
-			expPolicies: testPoliciesWithAction(chkpb.CheckInconsistAction_CIA_DEFAULT),
+			expPolicies: defaultPolicies,
+		},
+		"reset orphan DTX policy to interactive": {
+			req: &mgmtpb.CheckSetPolicyReq{
+				Sys: "daos_server",
+				Policies: []*mgmtpb.CheckInconsistPolicy{{
+					InconsistCas: chkpb.CheckInconsistClass_CIC_DTX_ORPHAN,
+					InconsistAct: chkpb.CheckInconsistAction_CIA_DEFAULT,
+				}},
+			},
+			expResp:     &mgmtpb.DaosResp{},
+			expPolicies: defaultPolicies,
 		},
 		"set all policies": {
 			req:         interactReq,
@@ -740,7 +759,7 @@ func TestServer_mgmtSvc_SystemCheckSetPolicy(t *testing.T) {
 				},
 			},
 			expResp: &mgmtpb.DaosResp{},
-			expPolicies: mergeTestPolicies(testPoliciesWithAction(chkpb.CheckInconsistAction_CIA_DEFAULT),
+			expPolicies: mergeTestPolicies(defaultPolicies,
 				[]*mgmtpb.CheckInconsistPolicy{
 					{
 						InconsistCas: chkpb.CheckInconsistClass_CIC_CONT_NONEXIST_ON_PS,
@@ -1045,6 +1064,12 @@ func TestServer_mgmtSvc_SystemCheckQuery(t *testing.T) {
 func TestServer_mgmtSvc_SystemCheckEngineReport(t *testing.T) {
 	uuids := testPoolUUIDs(5)
 
+	lossReport := &chkpb.CheckReport{
+		Seq:      14,
+		Class:    chkpb.CheckInconsistClass_CIC_ENGINE_LOST,
+		Action:   chkpb.CheckInconsistAction_CIA_DISCARD,
+		PoolUuid: uuids[0],
+	}
 	validReport := &chkpb.CheckReport{
 		Seq:      13,
 		Class:    chkpb.CheckInconsistClass_CIC_CONT_BAD_LABEL,
@@ -1087,6 +1112,28 @@ func TestServer_mgmtSvc_SystemCheckEngineReport(t *testing.T) {
 			req: &sharedpb.CheckReportReq{
 				Report: validReport,
 			},
+			expErr: checker.FaultCheckerNotEnabled,
+		},
+		"engine loss before administrative exclusion": {
+			createMS: func(t *testing.T, l logging.Logger) *mgmtSvc {
+				return testSvcCheckerEnabled(t, l, system.MemberStateStopped, uuids)
+			},
+			req:           &sharedpb.CheckReportReq{Report: lossReport},
+			expReportInDB: true,
+			expResp:       &sharedpb.CheckReportResp{},
+		},
+		"ordinary report with stopped member": {
+			createMS: func(t *testing.T, l logging.Logger) *mgmtSvc {
+				return testSvcCheckerEnabled(t, l, system.MemberStateStopped, uuids)
+			},
+			req:    &sharedpb.CheckReportReq{Report: validReport},
+			expErr: errors.New("expected states"),
+		},
+		"engine loss outside checker mode": {
+			createMS: func(t *testing.T, l logging.Logger) *mgmtSvc {
+				return testSvcWithMemberState(t, l, system.MemberStateStopped, uuids)
+			},
+			req:    &sharedpb.CheckReportReq{Report: lossReport},
 			expErr: checker.FaultCheckerNotEnabled,
 		},
 		"bad pool UUID": {

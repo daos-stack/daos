@@ -94,10 +94,9 @@ typedef enum _Chk__CheckInconsistClass {
    */
   CHK__CHECK_INCONSIST_CLASS__CIC_DTX_CORRUPTED = 13,
   /*
-   * The DTX entry on leader does not exist, then not sure the status.
-   * Default action: CIA_DISCARD. It is equal to abort the DTX and may lost data on related
-   * shard, then we may found data inconsistency in subseqeunt CR scan phase, at that time,
-   * such data inconsistency will be fixed.
+   * Resync could not determine whether to commit or abort the DTX.
+   * CheckReport.msg includes the DTX ID, epoch, leader and participant ranks/targets.
+   * Default action: CIA_INTERACT. CIA_IGNORE leaves the DTX marked as orphaned.
    */
   CHK__CHECK_INCONSIST_CLASS__CIC_DTX_ORPHAN = 14,
   /*
@@ -135,11 +134,10 @@ typedef enum _Chk__CheckInconsistClass {
    */
   CHK__CHECK_INCONSIST_CLASS__CIC_OBJ_DATA_INCONSIST = 20,
   /*
-   * Some engine (rank) is dead (lost) during the check after related pool cleanup, then the
-   * pool map cannot be adjusted for it any more. It is reported by the check leader.
-   * Action: CIA_WAIT if the lost engine is not the PS leader that drives the pool check, the
-   * check that depends on it may be blocked until it is back or the check is stopped.
-   * Otherwise CIA_ABORT, the check for the pool is stopped automatically.
+   * An engine was lost during the check. Default: CIA_WAIT for it to rejoin.
+   * CIA_ABORT stops affected pools. CIA_DISCARD removes the rank before pool cleanup.
+   * From pool cleanup phase, losing the PS leader always aborts the pool check;
+   * otherwise CIA_DISCARD falls back to CIA_WAIT.
    */
   CHK__CHECK_INCONSIST_CLASS__CIC_ENGINE_LOST = 21,
   /*
@@ -212,10 +210,13 @@ typedef enum _Chk__CheckInconsistAction {
    */
   CHK__CHECK_INCONSIST_ACTION__CIA_WAIT = 13,
   /*
-   * The check (for related pool) cannot continue, then it is stopped automatically. The
-   * admin can restart the check (for related pool) sometime later.
+   * Abort the orphan DTX, or stop the affected pool check after engine loss.
    */
   CHK__CHECK_INCONSIST_ACTION__CIA_ABORT = 14,
+  /*
+   * Commit the orphan DTX.
+   */
+  CHK__CHECK_INCONSIST_ACTION__CIA_COMMIT = 15,
   /*
    * Stale unresolved interaction. The checker can no longer address this report without re-running on affected pool.
    */
