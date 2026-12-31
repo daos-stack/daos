@@ -1,7 +1,7 @@
 //
 // (C) Copyright 2022-2024 Intel Corporation.
 // (C) Copyright 2025 Vdura Inc.
-// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP.
+// (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP.
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -521,7 +521,7 @@ select`,
 			a.String("dst", "Optional, file path to dump the value to.", grumble.Default(""))
 		},
 		Flags: func(f *grumble.Flags) {
-			f.Uint64("e", "epoch", math.MaxUint64, "Maximal epoch of the checksum value to select (default EPOCH_MAX).")
+			f.Uint64("e", "epoch", math.MaxUint64, "Maximal epoch of the checksum value to select.")
 		},
 		Run: func(c *grumble.Context) error {
 			return ctx.CsumDump(c.Args.String("path"), c.Args.String("dst"), c.Flags.Uint64("epoch"))
@@ -544,7 +544,7 @@ only shown with --verbose. The command fails if a corruption is detected.`,
 			a.String("path", "VOS tree path to check.")
 		},
 		Flags: func(f *grumble.Flags) {
-			f.Uint64("e", "epoch", math.MaxUint64, "Maximal epoch of the checksum value to select (default EPOCH_MAX).")
+			f.Uint64("e", "epoch", math.MaxUint64, "Maximal epoch of the checksum value to select.")
 			f.Bool("v", "verbose", false, "Print every checksum entry, not just corrupted ones.")
 		},
 		Run: func(c *grumble.Context) error {
