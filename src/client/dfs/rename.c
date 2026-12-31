@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2018-2024 Intel Corporation.
  * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2026 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -198,6 +199,12 @@ restart:
 		if (flags & RENAME_NOREPLACE)
 			D_GOTO(out, rc = EEXIST);
 #endif
+
+		/** a dir can only replace another dir */
+		if (S_ISDIR(entry.mode) && !S_ISDIR(new_entry.mode)) {
+			D_ERROR("Can't rename a dir over a non dir\n");
+			D_GOTO(out, rc = ENOTDIR);
+		}
 
 		if (S_ISDIR(new_entry.mode)) {
 			uint32_t      nr = 0;

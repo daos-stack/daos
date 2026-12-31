@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2019-2024 Intel Corporation.
  * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2026 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -1222,9 +1223,11 @@ static void
 dfs_test_rename(void **state)
 {
 	test_arg_t		*arg = *state;
-	dfs_obj_t               *obj1, *obj2, *root;
+	dfs_obj_t               *obj1, *obj2, *obj_sym, *root;
 	char			*f1 = "f1";
 	char			*f2 = "f2";
+	char                    *d1  = "rename_d1";
+	char                    *sym = "rename_sym";
 	d_sg_list_t		sgl;
 	d_iov_t			iov;
 	char			buf[64];
@@ -1317,6 +1320,29 @@ dfs_test_rename(void **state)
 	rc = dfs_exchange(dfs_mt, root, f2, NULL, f2);
 	assert_int_equal(rc, 0);
 	rc = dfs_release(root);
+	assert_int_equal(rc, 0);
+
+	/** renaming a dir over a file or a symlink must fail and leave both entries in place */
+	rc = dfs_mkdir(dfs_mt, NULL, d1, S_IFDIR | S_IWUSR | S_IRUSR | S_IXUSR, 0);
+	assert_int_equal(rc, 0);
+	rc = dfs_move(dfs_mt, NULL, d1, NULL, f2, NULL);
+	assert_int_equal(rc, ENOTDIR);
+	rc = dfs_open(dfs_mt, NULL, sym, S_IFLNK | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT | O_EXCL, 0,
+		      0, f2, &obj_sym);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj_sym);
+	assert_int_equal(rc, 0);
+	rc = dfs_move(dfs_mt, NULL, d1, NULL, sym, NULL);
+	assert_int_equal(rc, ENOTDIR);
+	rc = dfs_stat(dfs_mt, NULL, sym, &stbuf);
+	assert_int_equal(rc, 0);
+	assert_true(S_ISLNK(stbuf.st_mode));
+	rc = dfs_remove(dfs_mt, NULL, sym, false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_stat(dfs_mt, NULL, d1, &stbuf);
+	assert_int_equal(rc, 0);
+	assert_true(S_ISDIR(stbuf.st_mode));
+	rc = dfs_remove(dfs_mt, NULL, d1, false, NULL);
 	assert_int_equal(rc, 0);
 
 	/** the entry, its metadata and its data should all be intact */
