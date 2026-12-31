@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2019-2021 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -154,6 +155,47 @@ static void test_process_sgl_span_iov_with_diff_requests(void **state)
 	d_sgl_fini(&sgl, true);
 }
 
+static void
+test_crt_init_opt_rpc_size_limit(void **state)
+{
+	crt_init_options_t *opt;
+	char               *saved = NULL;
+
+	d_agetenv_str(&saved, "DAOS_RPC_SIZE_LIMIT");
+
+	/** Default when unset uses DAOS_RPC_SIZE */
+	d_unsetenv("DAOS_RPC_SIZE_LIMIT");
+	opt = daos_crt_init_opt_get(false, 1);
+	assert_int_equal(opt->cio_max_expected_size, DAOS_RPC_SIZE);
+	assert_int_equal(opt->cio_max_unexpected_size, DAOS_RPC_SIZE);
+
+	/** Values smaller than DAOS_RPC_SIZE are clamped to DAOS_RPC_SIZE */
+	assert_int_equal(d_setenv("DAOS_RPC_SIZE_LIMIT", "0", 1), 0);
+	opt = daos_crt_init_opt_get(false, 1);
+	assert_int_equal(opt->cio_max_expected_size, DAOS_RPC_SIZE);
+	assert_int_equal(opt->cio_max_unexpected_size, DAOS_RPC_SIZE);
+
+	assert_int_equal(d_setenv("DAOS_RPC_SIZE_LIMIT", "4096", 1), 0);
+	opt = daos_crt_init_opt_get(false, 1);
+	assert_int_equal(opt->cio_max_expected_size, DAOS_RPC_SIZE);
+	assert_int_equal(opt->cio_max_unexpected_size, DAOS_RPC_SIZE);
+
+	/** Values >= DAOS_RPC_SIZE are honored */
+	assert_int_equal(d_setenv("DAOS_RPC_SIZE_LIMIT", "65536", 1), 0);
+	opt = daos_crt_init_opt_get(true, 4);
+	assert_int_equal(opt->cio_max_expected_size, 65536);
+	assert_int_equal(opt->cio_max_unexpected_size, 65536);
+	assert_int_equal(opt->cio_ctx_max_num, 4);
+	assert_true(opt->cio_use_sensors);
+
+	if (saved != NULL) {
+		d_setenv("DAOS_RPC_SIZE_LIMIT", saved, 1);
+		d_freeenv_str(&saved);
+	} else {
+		d_unsetenv("DAOS_RPC_SIZE_LIMIT");
+	}
+}
+
 static const struct CMUnitTest tests[] = {
 	{"SGL01: Processing an SGL",
 		test_sgl_get_bytes_with_single_iov,           NULL, NULL},
@@ -165,6 +207,7 @@ static const struct CMUnitTest tests[] = {
 		test_completely_process_sgl,                  NULL, NULL},
 	{"SGL04: SGL processing, spanning iovs",
 		test_process_sgl_span_iov_with_diff_requests, NULL, NULL},
+    {"CRT01: Enforce minimum DAOS_RPC_SIZE_LIMIT", test_crt_init_opt_rpc_size_limit, NULL, NULL},
 };
 
 int
