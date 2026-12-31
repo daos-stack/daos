@@ -127,13 +127,13 @@ pool_process(struct xstream_arg *xa, struct dlck_file *file, struct checker *ck)
 		goto report;
 	}
 
-	checker_fi_entry(exp_fail_locs, &fi_reenable);
 	CK_PRINTF(ck, "Check pool...\n\tpath: %s\n\tuuid: " DF_UUIDF "\n", path,
 		  DP_UUID(file->po_uuid));
+	checker_fi_entry(exp_fail_locs, &fi_reenable);
 	CK_INDENT(ck, rc = vos_pool_open_metrics(path, file->po_uuid, DLCK_POOL_OPEN_FLAGS, NULL,
 						 ck, &poh));
-	CK_PRINTFL_RC(ck, rc, "Check pool");
 	checker_fi_exit(fi_reenable);
+	CK_PRINTFL_RC(ck, rc, "Check pool");
 	POOL_REPORT_RESULT(main_ck, xa->xs->tgt_id, file->po_uuid, rc, ck->ck_status.warnings_num);
 	/** vos_pool_open_metrics() is fully instrumented, so rc is already accounted for in the
 	 * checker's status if provided. */

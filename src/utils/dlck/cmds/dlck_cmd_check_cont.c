@@ -66,13 +66,13 @@ cont_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 	 */
 	co_uuid = args->ca_cont_df->cd_id;
 
-	checker_fi_entry(exp_fail_locs, &fi_reenable);
 	CK_PRINTF(ck, DLCK_CONT_FMT "...\n\tuuid: " DF_UUIDF "\n", bndl->cont_idx,
 		  DP_UUID(co_uuid));
+	checker_fi_entry(exp_fail_locs, &fi_reenable);
 	CK_INDENT(ck, rc = vos_cont_open_ex(bndl->poh, co_uuid, ck, &coh));
+	checker_fi_exit(fi_reenable);
 	CK_PRINTFL_RC(ck, rc, DLCK_CONT_FMT, bndl->cont_idx);
 	CONT_REPORT_RESULT(main_ck, xa->xs->tgt_id, co_uuid, rc, ck->ck_status.warnings_num);
-	checker_fi_exit(fi_reenable);
 	/** vos_cont_open_ex() is fully instrumented, so rc is already accounted for in the
 	 * checker's status if provided. */
 	dlck_status_set(&xa->status, &ck->ck_status);

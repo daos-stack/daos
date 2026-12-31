@@ -16,6 +16,7 @@
 #include "dlck_cmd_check_internal.h"
 
 #define CK_DKEY_TREE_STR "Dkey tree"
+#define DBTREE_DOES_NOT_EXIST_FMT " does not exist (tr_class=%" PRIu32 ").\n"
 
 static int
 obj_check(struct vos_obj_df *obj, size_t iov_len, struct bundle *bndl)
@@ -44,10 +45,14 @@ obj_check(struct vos_obj_df *obj, size_t iov_len, struct bundle *bndl)
 		return rc;
 	}
 
-	CK_PRINTF(ck, CK_DKEY_TREE_STR "...\n");
-	CK_INDENT(ck,
-		  rc = dbtree_check_inplace(&obj->vo_tree, &pool->vp_uma, NULL, VOS_BTR_DKEY, ck));
-	CK_PRINTFL_RC(ck, rc, CK_DKEY_TREE_STR);
+	if (dbtree_exists(&obj->vo_tree)) {
+		CK_PRINTF(ck, CK_DKEY_TREE_STR "...\n");
+		CK_INDENT(ck, rc = dbtree_check_inplace(&obj->vo_tree, &pool->vp_uma, NULL,
+							VOS_BTR_DKEY, ck));
+		CK_PRINTFL_RC(ck, rc, CK_DKEY_TREE_STR);
+	} else {
+		CK_PRINTF(ck, CK_DKEY_TREE_STR DBTREE_DOES_NOT_EXIST_FMT, obj->vo_tree.tr_class);
+	}
 
 	return rc;
 }
@@ -75,16 +80,16 @@ obj_process(d_iov_t *key, d_iov_t *value, struct bundle *bndl)
 
 	obj = value->iov_buf;
 
-	checker_fi_entry(exp_fail_locs, &fi_reenable);
 	CK_PRINTF(ck, DLCK_OBJ_FMT "...\n", bndl->obj_idx);
+	checker_fi_entry(exp_fail_locs, &fi_reenable);
 	CK_INDENT(ck, rc = obj_check(obj, value->iov_len, bndl));
+	checker_fi_exit(fi_reenable);
 	CK_PRINTFL_RC(ck, rc, DLCK_OBJ_FMT, bndl->obj_idx);
 	/** obj_check() is fully instrumented, so rc is already accounted for in the
 	 * checker's status. */
 	dlck_status_set(&bndl->xa->status, &ck->ck_status);
-	checker_fi_exit(fi_reenable);
-	if (rc == DER_SUCCESS) {
-		dkeys_process(obj, bndl);
+	if (rc == DER_SUCCESS && dbtree_exists(&obj->vo_tree)) {
+		dkeys_process(&obj->vo_tree, bndl);
 	}
 
 	++bndl->obj_idx;

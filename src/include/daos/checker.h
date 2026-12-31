@@ -316,9 +316,13 @@ checker_fi_proxy(uint64_t fail_loc_in)
 	case DLCK_FAULT_AKEY_ILOG_MAGIC:
 		return DAOS_FAULT_ILOG_MAGIC;
 	case DLCK_FAULT_DKEY_WRONG_RECORD_TYPE:
-		return DAOS_FAULT_XKEY_WRONG_RECORD_TYPE;
+		return DAOS_FAULT_KEY_WRONG_RECORD_TYPE;
+	case DLCK_FAULT_DKEY_INV_RECORD_TYPE:
+		return DAOS_FAULT_KEY_INV_RECORD_TYPE;
 	case DLCK_FAULT_AKEY_WRONG_RECORD_TYPE:
-		return DAOS_FAULT_XKEY_WRONG_RECORD_TYPE;
+		return DAOS_FAULT_KEY_WRONG_RECORD_TYPE;
+	case DLCK_FAULT_AKEY_INV_RECORD_TYPE:
+		return DAOS_FAULT_KEY_INV_RECORD_TYPE;
 	default:
 		D_ASSERTF(0, "Unknown fail location: %lu\n", fail_loc_in);
 		return 0;
@@ -380,7 +384,13 @@ checker_fi_entry(const uint64_t *exp_fail_locs, bool *re_enable)
 static inline void
 checker_fi_exit(bool re_enable)
 {
+	struct d_fault_attr_t blank = {0};
+
 	if (re_enable) {
+		/** Zero out fault attributes for both groups just in case the fault set in \p
+		 * checker_fi_entry was not consumed. */
+		d_fault_attr_set(DAOS_FAIL_UNIT_TEST_GROUP, blank);
+		d_fault_attr_set(DAOS_FAIL_SYS_TEST_GROUP, blank);
 		d_fault_inject_enable();
 	}
 }
