@@ -45,6 +45,7 @@ tse_sched_init(tse_sched_t *sched, tse_sched_comp_cb_t comp_cb,
 	memset(sched, 0, sizeof(*sched));
 
 	D_INIT_LIST_HEAD(&dsp->dsp_init_list);
+	D_INIT_LIST_HEAD(&dsp->dsp_blocked_list);
 	D_INIT_LIST_HEAD(&dsp->dsp_running_list);
 	D_INIT_LIST_HEAD(&dsp->dsp_complete_list);
 	D_INIT_LIST_HEAD(&dsp->dsp_sleeping_list);
@@ -276,6 +277,7 @@ tse_sched_fini(tse_sched_t *sched)
 
 	D_ASSERT(dsp->dsp_inflight == 0);
 	D_ASSERT(d_list_empty(&dsp->dsp_init_list));
+	D_ASSERT(d_list_empty(&dsp->dsp_blocked_list));
 	D_ASSERT(d_list_empty(&dsp->dsp_running_list));
 	D_ASSERT(d_list_empty(&dsp->dsp_complete_list));
 	D_ASSERT(d_list_empty(&dsp->dsp_sleeping_list));
@@ -594,10 +596,16 @@ tse_sched_process_init(struct tse_sched_private *dsp)
 		dtp->dtp_wakeup_time = 0;
 		d_list_move_tail(&dtp->dtp_list, &dsp->dsp_init_list);
 	}
+	if (dsp->dsp_cancelling)
+		d_list_splice_init(&dsp->dsp_blocked_list, &dsp->dsp_init_list);
 	d_list_for_each_entry_safe(dtp, tmp, &dsp->dsp_init_list, dtp_list) {
 		if (dtp->dtp_dep_cnt == 0 || dsp->dsp_cancelling) {
+			dtp->dtp_blocked = 0;
 			d_list_move_tail(&dtp->dtp_list, &list);
 			dsp->dsp_inflight++;
+		} else {
+			dtp->dtp_blocked = 1;
+			d_list_move_tail(&dtp->dtp_list, &dsp->dsp_blocked_list);
 		}
 	}
 	D_MUTEX_UNLOCK(&dsp->dsp_lock);
@@ -612,10 +620,11 @@ tse_sched_process_init(struct tse_sched_private *dsp)
 		task = tse_priv2task(dtp);
 
 		D_MUTEX_LOCK(&dsp->dsp_lock);
+		/* already counted in dsp_inflight, see tse_task_complete_locked() */
+		dtp->dtp_running = 1;
 		if (dsp->dsp_cancelling) {
 			tse_task_complete_locked(dtp, dsp);
 		} else {
-			dtp->dtp_running = 1;
 			d_list_move_tail(&dtp->dtp_list,
 					 &dsp->dsp_running_list);
 			/** +1 in case prep cb calls task_complete() */
@@ -691,6 +700,10 @@ tse_task_post_process(tse_task_t *task)
 		dtp_tmp->dtp_dep_cnt--;
 		D_DEBUG(DB_TRACE, "daos task %p dep_cnt %d\n", dtp_tmp,
 			dtp_tmp->dtp_dep_cnt);
+		if (dtp_tmp->dtp_blocked && dtp_tmp->dtp_dep_cnt == 0) {
+			dtp_tmp->dtp_blocked = 0;
+			d_list_move_tail(&dtp_tmp->dtp_list, &dsp_tmp->dsp_init_list);
+		}
 		if (!dsp_tmp->dsp_cancelling && dtp_tmp->dtp_dep_cnt == 0 &&
 		    dtp_tmp->dtp_running) {
 			bool done;
@@ -772,9 +785,8 @@ tse_sched_check_complete(tse_sched_t *sched)
 
 	/* check if all tasks are done */
 	D_MUTEX_LOCK(&dsp->dsp_lock);
-	completed = (d_list_empty(&dsp->dsp_init_list) &&
-		     d_list_empty(&dsp->dsp_sleeping_list) &&
-		     dsp->dsp_inflight == 0);
+	completed = (d_list_empty(&dsp->dsp_init_list) && d_list_empty(&dsp->dsp_blocked_list) &&
+		     d_list_empty(&dsp->dsp_sleeping_list) && dsp->dsp_inflight == 0);
 	D_MUTEX_UNLOCK(&dsp->dsp_lock);
 
 	return completed;

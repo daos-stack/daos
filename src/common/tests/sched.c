@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2016-2023 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -17,6 +18,7 @@
 #include <pthread.h>
 #include <daos/common.h>
 #include <daos/tse.h>
+#include <daos/tests_lib.h>
 
 #define TASK_COUNT		(D_ON_VALGRIND ? 10 : 1000)
 #define SCHED_COUNT		5
@@ -1338,6 +1340,114 @@ out:
 	TSE_TEST_EXIT(rc);
 }
 
+struct blocked_arg {
+	tse_task_t *reinit_dep;
+	int         runs;
+};
+
+static int
+blocked_task_body(tse_task_t *task)
+{
+	struct blocked_arg *arg = tse_task_get_priv(task);
+	tse_task_t         *dep = arg->reinit_dep;
+
+	arg->runs++;
+	if (dep != NULL) {
+		arg->reinit_dep = NULL;
+		assert_rc_equal(tse_task_register_deps(task, 1, &dep), 0);
+		assert_rc_equal(tse_task_reinit(task), 0);
+		return 0;
+	}
+	tse_task_complete(task, 0);
+	return 0;
+}
+
+/* Schedule a task without body function, it is in-flight until it is completed by the caller. */
+static tse_task_t *
+blocked_dep_create(tse_sched_t *sched)
+{
+	tse_task_t *task;
+
+	assert_rc_equal(tse_task_create(NULL, sched, NULL, &task), 0);
+	assert_rc_equal(tse_task_schedule(task, false), 0);
+	return task;
+}
+
+static void
+sched_test_11(void **state)
+{
+	struct blocked_arg arg = {0};
+	tse_sched_t        sched;
+	tse_task_t        *deps[2];
+	tse_task_t        *task;
+
+	TSE_TEST_ENTRY("11", "tasks blocked by dependent tasks");
+	assert_rc_equal(tse_sched_init(&sched, NULL, 0), 0);
+
+	print_message("Run only after the last dependent task\n");
+	deps[0] = blocked_dep_create(&sched);
+	deps[1] = blocked_dep_create(&sched);
+	assert_rc_equal(tse_task_create(blocked_task_body, &sched, &arg, &task), 0);
+	assert_rc_equal(tse_task_register_deps(task, 2, deps), 0);
+	assert_rc_equal(tse_task_schedule(task, false), 0);
+	tse_sched_progress(&sched);
+	assert_int_equal(arg.runs, 0);
+	tse_task_complete(deps[0], 0);
+	tse_sched_progress(&sched);
+	assert_int_equal(arg.runs, 0);
+	assert_false(tse_sched_check_complete(&sched));
+	tse_task_complete(deps[1], 0);
+	tse_sched_progress(&sched);
+	assert_int_equal(arg.runs, 1);
+	assert_true(tse_sched_check_complete(&sched));
+
+	print_message("Add dependent tasks to a scheduled and to a blocked task\n");
+	arg.runs = 0;
+	deps[0]  = blocked_dep_create(&sched);
+	deps[1]  = blocked_dep_create(&sched);
+	assert_rc_equal(tse_task_create(blocked_task_body, &sched, &arg, &task), 0);
+	assert_rc_equal(tse_task_schedule(task, false), 0);
+	assert_rc_equal(tse_task_register_deps(task, 1, &deps[0]), 0);
+	tse_sched_progress(&sched);
+	assert_int_equal(arg.runs, 0);
+	assert_rc_equal(tse_task_register_deps(task, 1, &deps[1]), 0);
+	tse_task_complete(deps[0], 0);
+	tse_sched_progress(&sched);
+	assert_int_equal(arg.runs, 0);
+	tse_task_complete(deps[1], 0);
+	tse_sched_progress(&sched);
+	assert_int_equal(arg.runs, 1);
+	assert_true(tse_sched_check_complete(&sched));
+
+	print_message("Re-init a task with a new dependent task\n");
+	arg.runs       = 0;
+	deps[0]        = blocked_dep_create(&sched);
+	arg.reinit_dep = deps[0];
+	assert_rc_equal(tse_task_create(blocked_task_body, &sched, &arg, &task), 0);
+	assert_rc_equal(tse_task_schedule(task, false), 0);
+	tse_sched_progress(&sched);
+	tse_sched_progress(&sched);
+	assert_int_equal(arg.runs, 1);
+	tse_task_complete(deps[0], 0);
+	tse_sched_progress(&sched);
+	assert_int_equal(arg.runs, 2);
+	assert_true(tse_sched_check_complete(&sched));
+
+	print_message("Cancel the scheduler with a blocked task\n");
+	arg.runs = 0;
+	deps[0]  = blocked_dep_create(&sched);
+	assert_rc_equal(tse_task_create(blocked_task_body, &sched, &arg, &task), 0);
+	assert_rc_equal(tse_task_register_deps(task, 1, &deps[0]), 0);
+	assert_rc_equal(tse_task_schedule(task, false), 0);
+	tse_sched_progress(&sched);
+	tse_sched_addref(&sched);
+	tse_sched_complete(&sched, -DER_CANCELED, true);
+	assert_int_equal(arg.runs, 0);
+	assert_true(tse_sched_check_complete(&sched));
+	tse_sched_decref(&sched);
+
+	TSE_TEST_EXIT(0);
+}
 
 static int
 sched_ut_setup(void **state)
@@ -1353,17 +1463,12 @@ sched_ut_teardown(void **state)
 }
 
 static const struct CMUnitTest sched_uts[] = {
-	{ "SCHED_Test_1", sched_test_1, NULL, NULL},
-	{ "SCHED_Test_2", sched_test_2, NULL, NULL},
-	{ "SCHED_Test_3", sched_test_3, NULL, NULL},
-	{ "SCHED_Test_4", sched_test_4, NULL, NULL},
-	{ "SCHED_Test_5", sched_test_5, NULL, NULL},
-	{ "SCHED_Test_6", sched_test_6, NULL, NULL},
-	{ "SCHED_Test_7", sched_test_7, NULL, NULL},
-	{ "SCHED_Test_8", sched_test_8, NULL, NULL},
-	{ "SCHED_Test_9", sched_test_9, NULL, NULL},
-	{ "SCHED_Test_10", sched_test_10, NULL, NULL}
-};
+    {"SCHED_Test_1", sched_test_1, NULL, NULL},  {"SCHED_Test_2", sched_test_2, NULL, NULL},
+    {"SCHED_Test_3", sched_test_3, NULL, NULL},  {"SCHED_Test_4", sched_test_4, NULL, NULL},
+    {"SCHED_Test_5", sched_test_5, NULL, NULL},  {"SCHED_Test_6", sched_test_6, NULL, NULL},
+    {"SCHED_Test_7", sched_test_7, NULL, NULL},  {"SCHED_Test_8", sched_test_8, NULL, NULL},
+    {"SCHED_Test_9", sched_test_9, NULL, NULL},  {"SCHED_Test_10", sched_test_10, NULL, NULL},
+    {"SCHED_Test_11", sched_test_11, NULL, NULL}};
 
 int main(int argc, char **argv)
 {
