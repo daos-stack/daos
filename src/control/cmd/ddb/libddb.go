@@ -1,5 +1,5 @@
 //
-// (C) Copyright 2026 Hewlett Packard Enterprise Development LP.
+// (C) Copyright 2026-2027 Hewlett Packard Enterprise Development LP.
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -150,4 +150,8 @@ func ddb_run_wal_open(ctx *C.struct_ddb_ctx, opts *C.struct_wal_open_options) C.
 
 func ddb_run_wal_close(ctx *C.struct_ddb_ctx) C.int {
 	return C.ddb_run_wal_close(ctx)
+}
+
+func ddb_run_wal_dump_hdr(ctx *C.struct_ddb_ctx) C.int {
+	return C.ddb_run_wal_dump_hdr(ctx)
 }

@@ -1,6 +1,6 @@
 //
 // (C) Copyright 2022-2024 Intel Corporation.
-// (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP.
+// (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP.
 // (C) Copyright 2025 Vdura Inc.
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -437,4 +437,9 @@ func (ctx *DdbContext) WalOpen(path string, dbPath string, writeMode bool) error
 // WalClose closes the currently opened WAL session.
 func (ctx *DdbContext) WalClose() error {
 	return daosError(ddb_run_wal_close(&ctx.ctx))
+}
+
+// WalDumpHdr prints the header of the WAL opened by the current WAL session.
+func (ctx *DdbContext) WalDumpHdr() error {
+	return daosError(ddb_run_wal_dump_hdr(&ctx.ctx))
 }

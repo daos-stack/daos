@@ -1,5 +1,5 @@
 //
-// (C) Copyright 2026 Hewlett Packard Enterprise Development LP.
+// (C) Copyright 2026-2027 Hewlett Packard Enterprise Development LP.
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -64,6 +64,7 @@ func resetDdbStubs() {
 	ddb_run_csum_check_RC, ddb_run_csum_check_Fn = 0, nil
 	ddb_run_wal_open_RC, ddb_run_wal_open_Fn = 0, nil
 	ddb_run_wal_close_RC, ddb_run_wal_close_Fn = 0, nil
+	ddb_run_wal_dump_hdr_RC, ddb_run_wal_dump_hdr_Fn = 0, nil
 }
 
 var ddb_init_RC C.int = 0
@@ -528,4 +529,16 @@ func ddb_run_wal_close(_ *C.struct_ddb_ctx) C.int {
 		return fromGoErr(ddb_run_wal_close_Fn())
 	}
 	return ddb_run_wal_close_RC
+}
+
+var (
+	ddb_run_wal_dump_hdr_RC C.int = 0
+	ddb_run_wal_dump_hdr_Fn func() error
+)
+
+func ddb_run_wal_dump_hdr(_ *C.struct_ddb_ctx) C.int {
+	if ddb_run_wal_dump_hdr_Fn != nil {
+		return fromGoErr(ddb_run_wal_dump_hdr_Fn())
+	}
+	return ddb_run_wal_dump_hdr_RC
 }
