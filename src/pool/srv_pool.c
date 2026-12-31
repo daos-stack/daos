@@ -1693,9 +1693,14 @@ resume_event_handling(struct pool_svc *svc)
  *
  * In that case should recover the rebuild task on engine \a rank, to simplify it now just
  * abort and retry the global rebuild task.
+ *
+ * The same for an engine which had finished its own part and was started again while other
+ * engines still pull from it. In both cases the rebuild is given up only when the leader gets
+ * no status update of the rebuild from \a rank for a while afterwards, as the event does not
+ * prove that the engine was started again, see ds_rebuild_restart_if_rank_wip().
  */
 static void
-pool_restart_rebuild_if_rank_wip(struct ds_pool *pool, d_rank_t rank)
+pool_restart_rebuild_if_rank_wip(struct ds_pool *pool, d_rank_t rank, uint64_t incarnation)
 {
 	struct pool_domain	*dom;
 
@@ -1712,7 +1717,7 @@ pool_restart_rebuild_if_rank_wip(struct ds_pool *pool, d_rank_t rank)
 		return;
 	}
 
-	ds_rebuild_restart_if_rank_wip(pool->sp_uuid, rank);
+	ds_rebuild_restart_if_rank_wip(pool->sp_uuid, rank, incarnation);
 
 	return;
 }
@@ -1722,8 +1727,9 @@ static int pool_svc_exclude_ranks(struct pool_svc *svc, struct pool_svc_event_se
 static int
 handle_event(struct pool_svc *svc, struct pool_svc_event_set *event_set)
 {
-	int i;
-	int rc;
+	bool map_dist = false;
+	int  i;
+	int  rc;
 
 	D_INFO(DF_UUID ": handling event set: " DF_PS_EVENT_SET "\n", DP_UUID(svc->ps_uuid),
 	       DP_PS_EVENT_SET(event_set));
@@ -1751,20 +1757,23 @@ handle_event(struct pool_svc *svc, struct pool_svc_event_set *event_set)
 
 		D_DEBUG(DB_MD, DF_UUID ": got CRT_EVT_ALIVE event, psv_src %d, psv_rank %d\n",
 		       DP_UUID(svc->ps_uuid), event->psv_src, event->psv_rank);
-		pool_restart_rebuild_if_rank_wip(svc->ps_pool, event->psv_rank);
+		/* Every rank of the set is looked at, not only up to the first one which is up. */
+		pool_restart_rebuild_if_rank_wip(svc->ps_pool, event->psv_rank,
+						 event->psv_incarnation);
 
-		if (ds_pool_map_rank_up(svc->ps_pool->sp_map, event->psv_rank)) {
+		if (!map_dist && ds_pool_map_rank_up(svc->ps_pool->sp_map, event->psv_rank)) {
 			/*
 			 * The rank is up in the pool map. Request a pool map
 			 * distribution just in case the rank has recently
 			 * restarted and does not have a copy of the pool map.
 			 */
-			ds_rsvc_request_map_dist(&svc->ps_rsvc);
-			D_DEBUG(DB_MD, DF_UUID ": requested map dist for rank %u\n",
+			map_dist = true;
+			D_DEBUG(DB_MD, DF_UUID ": map dist to be requested for rank %u\n",
 				DP_UUID(svc->ps_uuid), event->psv_rank);
-			break;
 		}
 	}
+	if (map_dist)
+		ds_rsvc_request_map_dist(&svc->ps_rsvc);
 	ABT_rwlock_unlock(svc->ps_pool->sp_lock);
 
 	return 0;

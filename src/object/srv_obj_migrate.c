@@ -4322,7 +4322,6 @@ static int
 ds_migrate_prepare_ult(void *arg)
 {
 	int                         rc;
-	uint32_t                    rebuild_ver;
 	struct ds_pool_migrate_arg *pool_arg = (struct ds_pool_migrate_arg *)arg;
 	struct pool_target         *tgts;
 
@@ -4340,11 +4339,13 @@ ds_migrate_prepare_ult(void *arg)
 		return rc;
 	}
 
-	ds_rebuild_running_query(pool_arg->pma_pool_uuid, -1, &rebuild_ver, NULL, NULL);
-	if (rebuild_ver == 0 || rebuild_ver != pool_arg->pma_rebuild_ver) {
-		rc = -DER_SHUTDOWN;
+	/*
+	 * -DER_SHUTDOWN if the rebuild is being torn down here or another one runs; -DER_STALE
+	 * if this engine knows of no rebuild of the pool, as one which was started again.
+	 */
+	rc = ds_rebuild_migrate_check(pool_arg->pma_pool_uuid, pool_arg->pma_rebuild_ver);
+	if (rc != 0)
 		D_GOTO(out, rc);
-	}
 
 	if (pool_arg->pma_no_iv)
 		D_GOTO(out, rc = 0);

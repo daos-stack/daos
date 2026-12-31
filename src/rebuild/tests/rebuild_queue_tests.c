@@ -399,6 +399,155 @@ rq_after_rebuild(void **state)
 	}
 }
 
+/* A rank of a rebuild in progress is alive (again): what the leader does. */
+static void
+rq_rank_alive(void **state)
+{
+	/* Other ranks still pull, or the rank itself: a newer incarnation may be another process.
+	 */
+	assert_int_equal(rebuild_alive_decide(false, false, 5, 9), RB_ALIVE_OBSERVE);
+	/* The same or an older one is the process which got the scan. */
+	assert_int_equal(rebuild_alive_decide(false, false, 5, 5), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(false, false, 9, 5), RB_ALIVE_IGNORE);
+	/* Not known on either side: it may be another process. */
+	assert_int_equal(rebuild_alive_decide(false, false, 0, 9), RB_ALIVE_OBSERVE);
+	assert_int_equal(rebuild_alive_decide(false, false, 5, 0), RB_ALIVE_OBSERVE);
+	assert_int_equal(rebuild_alive_decide(false, false, 0, 0), RB_ALIVE_OBSERVE);
+
+	/* All the ranks reported pull done: nobody reads from the rank any more. */
+	assert_int_equal(rebuild_alive_decide(false, true, 5, 9), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(false, true, 0, 0), RB_ALIVE_IGNORE);
+
+	/* Given up or failed already: the first error stays. */
+	assert_int_equal(rebuild_alive_decide(true, false, 5, 9), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(true, false, 0, 0), RB_ALIVE_IGNORE);
+	assert_int_equal(rebuild_alive_decide(true, true, 5, 9), RB_ALIVE_IGNORE);
+}
+
+/* What rebuild_leader_alive_observe() does with the ranks, for one check at \a now. */
+static int
+rq_observe(struct rebuild_server_status *st, int nr, bool all_pull_done, double now, int *err_rank)
+{
+	int aborts = 0;
+	int i;
+
+	for (i = 0; i < nr; i++) {
+		if (st[i].alive_check == 0)
+			continue;
+		switch (rebuild_alive_observe(*err_rank != -1, all_pull_done, st[i].alive_check,
+					      st[i].last_update, now)) {
+		case RB_OBSERVE_WAIT:
+			continue;
+		case RB_OBSERVE_ABORT:
+			*err_rank = st[i].rank;
+			aborts++;
+			break;
+		default:
+			break;
+		}
+		st[i].alive_check = 0;
+	}
+	return aborts;
+}
+
+/* A request to migrate objects, on an engine with and without a tracker of a rebuild. */
+static void
+rq_migrate_req(void **state)
+{
+	/* Of the rebuild which runs here. */
+	assert_int_equal(rebuild_migrate_req_check(true, 5, 5), 0);
+
+	/*
+	 * The engine was started again, or the request is late: no rebuild of the pool is
+	 * known. The rebuild of the sender is to be tried again, not reverted.
+	 */
+	assert_int_equal(rebuild_migrate_req_check(false, 0, 5), -DER_STALE);
+
+	/* The rebuild is being torn down here, or another one runs: as before. */
+	assert_int_equal(rebuild_migrate_req_check(true, 0, 5), -DER_SHUTDOWN);
+	assert_int_equal(rebuild_migrate_req_check(true, 7, 5), -DER_SHUTDOWN);
+	assert_int_equal(rebuild_migrate_req_check(true, 5, 7), -DER_SHUTDOWN);
+}
+
+/* A rank which was reported alive with a newer incarnation. */
+static void
+rq_rank_alive_observe(void **state)
+{
+	const double                 grace = REBUILD_ALIVE_GRACE;
+	const double                 t     = 1000.0;
+	struct rebuild_server_status st[2];
+	int                          err;
+	double                       d;
+
+	/* Events with newer and newer incarnations, no update: given up a grace after the first. */
+	memset(st, 0, sizeof(st));
+	err               = -1;
+	st[0].rank        = 3;
+	st[0].incarnation = 10;
+	st[0].last_update = t - 1;
+	for (d = 0; d < grace; d += 2) {
+		if (d == 0 || d == 20)
+			rebuild_alive_mark(&st[0], t + d, 11 + d);
+		assert_int_equal(rq_observe(st, 1, false, t + d, &err), 0);
+	}
+	assert_true(st[0].alive_check == t);
+	assert_int_equal(st[0].alive_incarnation, 31);
+	/* What a later event is compared with: one which is repeated is ignored. */
+	assert_int_equal(
+	    rebuild_alive_decide(false, false, max(st[0].incarnation, st[0].alive_incarnation), 31),
+	    RB_ALIVE_IGNORE);
+	assert_int_equal(rq_observe(st, 1, false, t + grace, &err), 1);
+	assert_int_equal(err, 3);
+	assert_true(st[0].alive_check == 0);
+
+	/* One late update of the engine which is gone: given up a grace after it, not never. */
+	memset(st, 0, sizeof(st));
+	err        = -1;
+	st[0].rank = 3;
+	rebuild_alive_mark(&st[0], t, 11);
+	st[0].last_update = t + 3;
+	for (d = 4; d < grace + 3; d += 2)
+		assert_int_equal(rq_observe(st, 1, false, t + d, &err), 0);
+	assert_true(st[0].alive_check == t);
+	assert_int_equal(rq_observe(st, 1, false, t + grace + 3, &err), 1);
+
+	/* Updates which keep coming: never given up, and the rank stays observed. */
+	memset(st, 0, sizeof(st));
+	err = -1;
+	rebuild_alive_mark(&st[0], t, 11);
+	for (d = 2; d < 10 * grace; d += 2) {
+		st[0].last_update = t + d;
+		assert_int_equal(rq_observe(st, 1, false, t + d + 1, &err), 0);
+	}
+	assert_true(st[0].alive_check == t);
+	/*
+	 * Then another event, and the engine was really started again: a grace after the last
+	 * update, which neither event moves.
+	 */
+	rebuild_alive_mark(&st[0], t + d + 5, 12);
+	assert_int_equal(rq_observe(st, 1, false, t + d - 2 + grace - 1, &err), 0);
+	assert_int_equal(rq_observe(st, 1, false, t + d - 2 + grace, &err), 1);
+
+	/* Two ranks which time out in the same check: the first error stays. */
+	memset(st, 0, sizeof(st));
+	err        = -1;
+	st[0].rank = 3;
+	st[1].rank = 5;
+	rebuild_alive_mark(&st[0], t, 11);
+	rebuild_alive_mark(&st[1], t + 1, 11);
+	assert_int_equal(rq_observe(st, 2, false, t + grace + 1, &err), 1);
+	assert_int_equal(err, 3);
+	assert_true(st[0].alive_check == 0 && st[1].alive_check == 0);
+
+	/* Nothing to observe any more: failed already, or all the ranks are pull done. */
+	assert_int_equal(rebuild_alive_observe(true, false, t, t - 5, t + grace), RB_OBSERVE_DROP);
+	assert_int_equal(rebuild_alive_observe(true, false, t, t + 1, t + 2), RB_OBSERVE_DROP);
+	assert_int_equal(rebuild_alive_observe(false, true, t, t - 5, t + grace), RB_OBSERVE_DROP);
+	assert_int_equal(rebuild_alive_observe(false, true, t, t - 5, t + 1), RB_OBSERVE_DROP);
+	assert_int_equal(rebuild_alive_observe(false, false, t, t - 5, t + grace - 0.5),
+			 RB_OBSERVE_WAIT);
+}
+
 static const struct CMUnitTest rq_tests[] = {
     RQ_TEST("order by version, reclaim first", rq_order),
     RQ_TEST("tasks of a pool stay together", rq_pools_together),
@@ -410,6 +559,9 @@ static const struct CMUnitTest rq_tests[] = {
     RQ_TEST("schedule time after a merge", rq_merge_time),
     RQ_TEST("a cleanup which failed keeps its reclaim epoch", rq_after_cleanup),
     RQ_TEST("what a rebuild which failed is followed by", rq_after_rebuild),
+    RQ_TEST("a rank of a rebuild in progress is alive", rq_rank_alive),
+    RQ_TEST("a rank which is alive is observed by its status updates", rq_rank_alive_observe),
+    RQ_TEST("a migration request without a tracker of the rebuild", rq_migrate_req),
 };
 
 int

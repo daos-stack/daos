@@ -2078,6 +2078,474 @@ rebuild_with_dfs_inflight_punch_create(void **state)
 }
 
 /** create a new pool/container for each test */
+#define RSR_OBJ_NR    4
+#define RSR_DKEY_NR   2
+#define RSR_REC_SIZE  (256 * 1024)
+#define RSR_EC_SIZE   4096
+/* How long the rebuild may take after its source is back, in seconds. */
+#define RSR_WAIT_SECS 480
+
+/*
+ * What rebuild_source_restart() and its callback and teardown share. Whatever is to be put
+ * back or freed is recorded here, for the teardown: a case which is skipped or which fails
+ * leaves it at any point.
+ */
+static struct {
+	/* the rank which is only a source, and is restarted */
+	d_rank_t      rsr_src;
+	/* the rank which is excluded from the pool */
+	d_rank_t      rsr_excl;
+	d_rank_t      rsr_leader;
+	/* a rank which this case stopped and which is not known to be joined again */
+	d_rank_t      rsr_stopped;
+	/* fail_locs are set on the engines */
+	bool          rsr_injected;
+	daos_obj_id_t rsr_oids[RSR_OBJ_NR];
+	/* the shard of each object which is on rsr_excl */
+	int           rsr_excl_shard[RSR_OBJ_NR];
+	/* an object which is rebuilt on a rank which holds its migration, -1 if none */
+	int           rsr_held;
+	daos_obj_id_t rsr_ec_oid;
+	struct ioreq  rsr_ec_req;
+	bool          rsr_ec_open;
+	char         *rsr_ec_buf;
+} rsr = {.rsr_stopped = CRT_NO_RANK, .rsr_held = -1};
+
+static void
+rsr_reset(void)
+{
+	memset(&rsr, 0, sizeof(rsr));
+	rsr.rsr_stopped = CRT_NO_RANK;
+	rsr.rsr_held    = -1;
+}
+
+/* The ranks of the first \a nr shards of \a oid. */
+static void
+rsr_oid_ranks(test_arg_t *arg, daos_obj_id_t oid, d_rank_t *ranks, int nr)
+{
+	struct daos_obj_layout *layout;
+	int                     i;
+	int                     rc;
+
+	rc = daos_obj_layout_get(arg->coh, oid, &layout);
+	assert_rc_equal(rc, 0);
+	assert_true(layout->ol_shards[0]->os_replica_nr >= nr);
+	for (i = 0; i < nr; i++)
+		ranks[i] = layout->ol_shards[0]->os_shard_loc[i].sd_rank;
+	rc = daos_obj_layout_free(layout);
+	assert_rc_equal(rc, 0);
+}
+
+/* Whether the control plane tells that \a rank is in state \a expected within \a timeout. */
+static bool
+rsr_rank_state_is(d_rank_t rank, const char *expected, int timeout)
+{
+	char state[32];
+	int  rc = 0;
+	int  i;
+
+	for (i = 0; i <= timeout; i++) {
+		rc = ctl_system_query_rank_state(dmg_config_file, rank, state, sizeof(state));
+		if (rc == 0 && strcmp(state, expected) == 0) {
+			print_message("rank %u is %s after %d seconds\n", rank, expected, i);
+			return true;
+		}
+		if (i < timeout)
+			sleep(1);
+	}
+	print_message("rank %u is not %s after %d seconds: rc %d, state %s\n", rank, expected,
+		      timeout, rc, rc == 0 ? state : "unknown");
+	return false;
+}
+
+/*
+ * Best effort, for the callback and for the teardown: start the rank which this case stopped,
+ * and clear the fail_locs. After a failed assertion in between nothing else does that.
+ */
+static void
+rsr_cleanup(test_arg_t *arg)
+{
+	int i;
+	int rc;
+	int rc2;
+
+	if (rsr.rsr_stopped != CRT_NO_RANK) {
+		rc = ctl_system_start_rank(dmg_config_file, rsr.rsr_stopped);
+		print_message("start rank %u again: %d\n", rsr.rsr_stopped, rc);
+		if (rsr_rank_state_is(rsr.rsr_stopped, "joined", 60))
+			rsr.rsr_stopped = CRT_NO_RANK;
+	}
+	if (rsr.rsr_injected) {
+		/* An engine which was just started may not answer at once. */
+		for (i = 0; i < 10; i++) {
+			rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+			if (rc == 0)
+				break;
+			sleep(2);
+		}
+		rc2 = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_VALUE, 0, 0, NULL);
+		print_message("clear the fail_loc and the fail value on all engines: %d, %d\n", rc,
+			      rc2);
+		if (rc == 0 && rc2 == 0)
+			rsr.rsr_injected = false;
+	}
+}
+
+/* What the case allocated and opened. */
+static void
+rsr_fini(void)
+{
+	if (rsr.rsr_ec_open) {
+		ioreq_fini(&rsr.rsr_ec_req);
+		rsr.rsr_ec_open = false;
+	}
+	D_FREE(rsr.rsr_ec_buf);
+}
+
+/* Read the values of replicated object \a i and compare them with what was written. */
+static void
+rsr_read_check(test_arg_t *arg, int i)
+{
+	struct ioreq req;
+	char         dkey[16];
+	char        *buf;
+	char        *rbuf;
+	int          j;
+
+	D_ALLOC(buf, RSR_REC_SIZE);
+	assert_non_null(buf);
+	D_ALLOC(rbuf, RSR_REC_SIZE);
+	assert_non_null(rbuf);
+	ioreq_init(&req, arg->coh, rsr.rsr_oids[i], DAOS_IOD_SINGLE, arg);
+	for (j = 0; j < RSR_DKEY_NR; j++) {
+		sprintf(dkey, "dkey_%d", j);
+		memset(buf, 'a' + i * RSR_DKEY_NR + j, RSR_REC_SIZE);
+		memset(rbuf, 0, RSR_REC_SIZE);
+		lookup_single(dkey, "a_key", 0, rbuf, RSR_REC_SIZE, DAOS_TX_NONE, &req);
+		assert_int_equal(req.iod[0].iod_size, RSR_REC_SIZE);
+		assert_memory_equal(buf, rbuf, RSR_REC_SIZE);
+	}
+	ioreq_fini(&req);
+	D_FREE(buf);
+	D_FREE(rbuf);
+}
+
+static void
+rsr_rebuild_status(test_arg_t *arg, struct daos_rebuild_status *st, uint32_t *map_ver)
+{
+	daos_pool_info_t pinfo = {.pi_bits = DPI_REBUILD_STATUS};
+	int              rc;
+
+	rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+	assert_rc_equal(rc, 0);
+	*st = pinfo.pi_rebuild_st;
+	if (map_ver != NULL)
+		*map_ver = pinfo.pi_map_ver;
+}
+
+/*
+ * The rebuild runs, and the migration is held on every engine but the pool service leader.
+ * The rank which is only a source has nothing to pull: once the leader has recorded its pull
+ * done, its engine is stopped and started again, without being excluded from the pool, and
+ * the migration is released when that engine serves a read again. The engine which was
+ * started again knows nothing of the rebuild and refuses its reads; it sends no status update
+ * of the rebuild any more, so after a while the leader gives the rebuild up and tries again.
+ */
+static int
+rebuild_source_restart_cb(void *data)
+{
+	test_arg_t                *arg = data;
+	struct daos_rebuild_status st;
+	daos_recx_t                recx;
+	const char                *err = NULL;
+	d_rank_t                   ranks[2];
+	d_rank_t                   leader;
+	uint32_t                   rb_ver  = 0;
+	uint32_t                   ver     = 0;
+	uint32_t                   ver2    = 0;
+	bool                       skipped = false;
+	bool                       done    = false;
+	int                        held    = 0;
+	int                        i;
+	int                        rc;
+
+	/* The leader does not hold its migration: it has the fail_loc of the observation. */
+	for (i = 0; i < RSR_OBJ_NR; i++) {
+		rsr_oid_ranks(arg, rsr.rsr_oids[i], ranks, 2);
+		if (ranks[rsr.rsr_excl_shard[i]] == rsr.rsr_leader)
+			continue;
+		if (rsr.rsr_held < 0)
+			rsr.rsr_held = i;
+		held++;
+	}
+	print_message("%d of %d objects are rebuilt on a rank which holds its migration\n", held,
+		      RSR_OBJ_NR);
+	if (held == 0) {
+		skipped = true;
+		D_GOTO(out, err = "every object is rebuilt on the pool service leader");
+	}
+
+	/*
+	 * Not by waiting: the leader tells whether it recorded the pull done of the source, for
+	 * a rebuild which is in progress without error. Any other value is not that answer:
+	 * the task is still queued, or it is another status.
+	 */
+	for (i = 0; i < 120 && !done; i += 2) {
+		rsr_rebuild_status(arg, &st, &ver);
+		if (st.rs_fail_rank != DAOS_REBUILD_QUERY_PD_PENDING &&
+		    st.rs_fail_rank != DAOS_REBUILD_QUERY_PD_DONE) {
+			if (rb_ver != 0)
+				D_GOTO(out,
+				       err = "the rebuild did not stay in progress while held");
+		} else if (rb_ver != 0 && st.rs_version != rb_ver) {
+			D_GOTO(out, err = "another rebuild is in progress");
+		} else {
+			rb_ver = st.rs_version;
+			done   = st.rs_fail_rank == DAOS_REBUILD_QUERY_PD_DONE;
+		}
+		if (!done)
+			sleep(2);
+	}
+	if (rb_ver == 0)
+		D_GOTO(out, err = "the leader does not tell whether the source is pull done");
+	if (!done)
+		D_GOTO(out, err = "the source did not report pull done while the rebuild is held");
+	rc = test_get_leader(arg, &leader);
+	if (rc != 0 || leader != rsr.rsr_leader)
+		D_GOTO(out, err = "the pool service leader changed");
+	print_message("rank %u, a source only, reported pull done after %d seconds; rebuild of "
+		      "version %u is in progress\n",
+		      rsr.rsr_src, i, rb_ver);
+
+	/*
+	 * That rebuild has its epoch, and its scans are over: the other cell of the stripe is
+	 * written above that epoch.
+	 */
+	recx.rx_idx = DAOS_EC_CELL_DEF;
+	recx.rx_nr  = RSR_EC_SIZE;
+	memset(rsr.rsr_ec_buf, 'B', RSR_EC_SIZE);
+	insert_recxs("ec_dkey", "a_key", 1, DAOS_TX_NONE, &recx, 1, rsr.rsr_ec_buf, RSR_EC_SIZE,
+		     &rsr.rsr_ec_req);
+
+	print_message("stop rank %u (pool map version %u)\n", rsr.rsr_src, ver);
+	rc = ctl_system_stop_rank(dmg_config_file, rsr.rsr_src, true);
+	if (rc != 0)
+		D_GOTO(out, err = "the source rank cannot be stopped");
+	rsr.rsr_stopped = rsr.rsr_src;
+	if (!rsr_rank_state_is(rsr.rsr_src, "stopped", 60))
+		D_GOTO(out, err = "the source rank is not stopped");
+	print_message("start rank %u again\n", rsr.rsr_src);
+	rc = ctl_system_start_rank(dmg_config_file, rsr.rsr_src);
+	if (rc != 0)
+		D_GOTO(out, err = "the source rank cannot be started again");
+	/* Still to be put back until it is known to be joined. */
+	if (!rsr_rank_state_is(rsr.rsr_src, "joined", 120))
+		D_GOTO(out, err = "the source rank did not join again");
+	rsr.rsr_stopped = CRT_NO_RANK;
+
+	/*
+	 * The engine which was started again serves the pool: this object is not rebuilt yet,
+	 * its one replica which can be read is on that rank. Otherwise a read of the migration
+	 * fails there with an error for which the rebuild is tried again anyway, and nothing
+	 * of this case is tested.
+	 */
+	rsr_read_check(arg, rsr.rsr_held);
+	print_message("rank %u serves a read again\n", rsr.rsr_src);
+
+	print_message("release the migration\n");
+	rsr_cleanup(arg);
+	if (rsr.rsr_injected)
+		D_GOTO(out, err = "the fail_loc cannot be cleared");
+	/* It was not excluded meanwhile. */
+	rsr_rebuild_status(arg, &st, &ver2);
+	if (ver2 != ver)
+		D_GOTO(out, err = "the pool map changed while the source was restarted");
+
+	for (i = 0; i < RSR_WAIT_SECS; i += 2) {
+		if (test_rebuild_query(&arg, 1))
+			break;
+		sleep(2);
+	}
+	if (i >= RSR_WAIT_SECS)
+		D_GOTO(out, err = "the rebuild did not complete after its source was restarted");
+	print_message("the rebuild completed %d seconds after the release\n", i);
+out:
+	rsr_cleanup(arg);
+	if (skipped) {
+		print_message("%s: skipping\n", err);
+		skip();
+	}
+	if (err != NULL)
+		fail_msg("%s (source rank %u)", err, rsr.rsr_src);
+	return 0;
+}
+
+/*
+ * A rank which is only a source of a rebuild is restarted after it reported pull done, while
+ * other ranks still fetch from it (DAOS-20273). The engine which was started again has no
+ * tracker of the rebuild: it refuses the reads of the migration, and its EC aggregation is
+ * not paused for the rebuild any more. The leader gives the rebuild up when the rank is
+ * alive again and no status update of the rebuild comes from it (REBUILD_ALIVE_GRACE
+ * seconds), and the next try completes without error; the objects are read back.
+ *
+ * The objects: four with two replicas, and one EC 2+1 object which loses its first data shard
+ * and has its parity on the source. Of the EC object 4096 bytes are written at the start of
+ * each of the two cells of one stripe (with the default cell size), the first before the
+ * rebuild and the second above the epoch of its first try. That is a rebuild of partial
+ * writes of an EC object through the restart; it is not a full stripe, and no round of the EC
+ * aggregation is waited for or observed.
+ */
+static void
+rebuild_source_restart(void **state)
+{
+	test_arg_t                *arg = *state;
+	struct daos_rebuild_status st;
+	struct ioreq               req;
+	daos_obj_id_t              oid;
+	daos_recx_t                recx;
+	d_rank_t                   ranks[3];
+	char                       dkey[16];
+	char                      *buf;
+	char                      *rbuf;
+	int                        nr = 0;
+	int                        i;
+	int                        j;
+	int                        rc;
+
+	/* Before anything which may skip: the teardown puts back what is recorded. */
+	rsr_reset();
+	FAULT_INJECTION_REQUIRED();
+	/* One client: the callback stops and starts an engine. */
+	if (!test_runnable(arg, 4) || arg->rank_size > 1)
+		skip();
+
+	rc = test_get_leader(arg, &rsr.rsr_leader);
+	assert_rc_equal(rc, 0);
+
+	/*
+	 * Objects with two replicas, on the same two ranks, neither of them the pool service
+	 * leader: one rank is excluded, the other is the only source and is restarted.
+	 */
+	for (i = 0; i < 4000 && nr < RSR_OBJ_NR; i++) {
+		oid = daos_test_oid_gen(arg->coh, OC_RP_2G1, 0, 0, arg->myrank);
+		rsr_oid_ranks(arg, oid, ranks, 2);
+		if (ranks[0] == rsr.rsr_leader || ranks[1] == rsr.rsr_leader)
+			continue;
+		if (nr == 0) {
+			rsr.rsr_src  = ranks[0];
+			rsr.rsr_excl = ranks[1];
+		}
+		if (ranks[0] == rsr.rsr_src && ranks[1] == rsr.rsr_excl)
+			rsr.rsr_excl_shard[nr] = 1;
+		else if (ranks[1] == rsr.rsr_src && ranks[0] == rsr.rsr_excl)
+			rsr.rsr_excl_shard[nr] = 0;
+		else
+			continue;
+		rsr.rsr_oids[nr++] = oid;
+	}
+	/* An EC object which loses its first data shard, with its parity on the source. */
+	for (j = 0; j < 4000 && nr == RSR_OBJ_NR; j++) {
+		oid = daos_test_oid_gen(arg->coh, OC_EC_2P1G1, 0, 0, arg->myrank);
+		rsr_oid_ranks(arg, oid, ranks, 3);
+		if (ranks[0] == rsr.rsr_excl && ranks[2] == rsr.rsr_src)
+			break;
+	}
+	if (nr < RSR_OBJ_NR || j == 4000) {
+		print_message("no objects for the case: %d replicated ones, leader rank %u\n", nr,
+			      rsr.rsr_leader);
+		skip();
+	}
+	rsr.rsr_ec_oid = oid;
+	print_message("source rank %u, rank %u is excluded, leader rank %u; EC object " DF_OID
+		      " on ranks %u, %u, %u\n",
+		      rsr.rsr_src, rsr.rsr_excl, rsr.rsr_leader, DP_OID(oid), ranks[0], ranks[1],
+		      ranks[2]);
+
+	/* Too large to come with the enumeration: each dkey is fetched by the migration. */
+	D_ALLOC(buf, RSR_REC_SIZE);
+	assert_non_null(buf);
+	for (i = 0; i < RSR_OBJ_NR; i++) {
+		ioreq_init(&req, arg->coh, rsr.rsr_oids[i], DAOS_IOD_SINGLE, arg);
+		for (j = 0; j < RSR_DKEY_NR; j++) {
+			sprintf(dkey, "dkey_%d", j);
+			memset(buf, 'a' + i * RSR_DKEY_NR + j, RSR_REC_SIZE);
+			insert_single(dkey, "a_key", 0, buf, RSR_REC_SIZE, DAOS_TX_NONE, &req);
+		}
+		ioreq_fini(&req);
+	}
+	D_FREE(buf);
+	/* The start of the first cell, the one of the shard which is excluded. */
+	D_ALLOC(rsr.rsr_ec_buf, RSR_EC_SIZE);
+	assert_non_null(rsr.rsr_ec_buf);
+	ioreq_init(&rsr.rsr_ec_req, arg->coh, rsr.rsr_ec_oid, DAOS_IOD_ARRAY, arg);
+	rsr.rsr_ec_open = true;
+	recx.rx_idx     = 0;
+	recx.rx_nr      = RSR_EC_SIZE;
+	memset(rsr.rsr_ec_buf, 'A', RSR_EC_SIZE);
+	insert_recxs("ec_dkey", "a_key", 1, DAOS_TX_NONE, &recx, 1, rsr.rsr_ec_buf, RSR_EC_SIZE,
+		     &rsr.rsr_ec_req);
+
+	/* A rank which is stopped is not excluded by itself. */
+	rc = daos_pool_set_prop(arg->pool.pool_uuid, "self_heal", "rebuild");
+	assert_rc_equal(rc, 0);
+
+	/*
+	 * An engine has one fail_loc: the leader tells the pull done of the source, the
+	 * others hold their migration.
+	 */
+	rsr.rsr_injected = true;
+	test_set_engine_fail_loc(arg, CRT_NO_RANK,
+				 DAOS_REBUILD_TGT_REBUILD_HANG | DAOS_FAIL_ALWAYS);
+	test_set_engine_fail_loc(arg, rsr.rsr_leader,
+				 DAOS_REBUILD_QUERY_PULL_DONE | DAOS_FAIL_ALWAYS);
+	rc = daos_debug_set_params(arg->group, rsr.rsr_leader, DMG_KEY_FAIL_VALUE, rsr.rsr_src, 0,
+				   NULL);
+	assert_rc_equal(rc, 0);
+
+	arg->rebuild_cb = rebuild_source_restart_cb;
+	rebuild_single_pool_rank(arg, rsr.rsr_excl, false);
+	arg->rebuild_cb = NULL;
+
+	/* Not only "no rebuild is running": the last one ended well. */
+	rsr_rebuild_status(arg, &st, NULL);
+	print_message("rebuild status: state %d, " DF_RC ", version %u\n", st.rs_state,
+		      DP_RC(st.rs_errno), st.rs_version);
+	assert_int_equal(st.rs_state, DRS_COMPLETED);
+	assert_rc_equal(st.rs_errno, 0);
+
+	for (i = 0; i < RSR_OBJ_NR; i++) {
+		rsr_read_check(arg, i);
+		rc = daos_obj_verify(arg->coh, rsr.rsr_oids[i], DAOS_EPOCH_MAX);
+		if (rc != 0)
+			assert_rc_equal(rc, -DER_NOSYS);
+	}
+	/* The cell which was rebuilt, and the other one. */
+	D_ALLOC(rbuf, RSR_EC_SIZE);
+	assert_non_null(rbuf);
+	for (i = 0; i < 2; i++) {
+		recx.rx_idx = i * DAOS_EC_CELL_DEF;
+		recx.rx_nr  = RSR_EC_SIZE;
+		memset(rsr.rsr_ec_buf, i == 0 ? 'A' : 'B', RSR_EC_SIZE);
+		memset(rbuf, 0, RSR_EC_SIZE);
+		lookup_recxs("ec_dkey", "a_key", 1, DAOS_TX_NONE, &recx, 1, rbuf, RSR_EC_SIZE,
+			     &rsr.rsr_ec_req);
+		assert_memory_equal(rsr.rsr_ec_buf, rbuf, RSR_EC_SIZE);
+	}
+	D_FREE(rbuf);
+	rc = daos_obj_verify(arg->coh, rsr.rsr_ec_oid, DAOS_EPOCH_MAX);
+	if (rc != 0)
+		assert_rc_equal(rc, -DER_NOSYS);
+}
+
+/* Whatever the case left behind is put back and freed before the pool is destroyed. */
+static int
+rebuild_source_restart_teardown(void **state)
+{
+	rsr_cleanup(*state);
+	rsr_fini();
+	return test_teardown(state);
+}
+
 static const struct CMUnitTest rebuild_tests[] = {
     {"REBUILD1: rebuild small rec multiple dkeys", rebuild_dkeys, rebuild_small_sub_setup,
      test_teardown},
@@ -2135,6 +2603,8 @@ static const struct CMUnitTest rebuild_tests[] = {
      reintegration_no_data_sync_teardown},
     {"REBUILD29: reintegration fails if a target cannot be prepared", reint_fail_on_target_prepare,
      rebuild_small_sub_rf1_setup, test_teardown},
+    {"REBUILD30: a source rank restarted after its pull done", rebuild_source_restart,
+     rebuild_small_sub_rf1_setup, rebuild_source_restart_teardown},
 };
 
 int
