@@ -25,6 +25,9 @@
 
 #define SRAND_SEED 0x4321
 
+#define EXTRA_OIDS 1
+#define EXTRA_KEYS 2
+
 extern struct dss_module dtx_module;
 
 struct dlck_helper_paths {
@@ -240,6 +243,36 @@ update_one(struct xstream_state *xst, daos_iod_type_t iod_type, bool is_leader, 
 	io_fini(io);
 }
 
+/**
+ * Handle cases known to require special handling.
+ *
+ * This function uses specially allocated OIDs and KEYs at the end of the respective arrays.
+ * Please see EXTRA_OIDS and EXTRA_KEYS.
+ */
+static void
+special_cases(struct xstream_state *xst)
+{
+	struct io      *io = &xst->io;
+
+	daos_unit_oid_t punch_oid  = {0};
+	daos_unit_oid_t some_oid   = {0};
+	uint64_t        punch_dkey = xst->paths->keys[xst->args_workload->keys_num];
+	daos_epoch_t    epoch      = 1;
+	int             rc;
+
+	/** An OID which exists only as a result of the punch operation. */
+	punch_oid.id_pub = xst->paths->oids[xst->args_workload->oids_num].id_pub;
+	rc               = vos_obj_punch(xst->coh, punch_oid, epoch, 0, 0, NULL, 0, NULL, NULL);
+	assert(rc == 0);
+
+	/** A DKEY which exists only as a result of the punch operation. */
+	some_oid.id_pub = xst->paths->oids[0].id_pub;
+	io->dkey_buf    = xst->paths->keys[xst->args_workload->keys_num];
+	d_iov_set(&io->dkey, (void *)&punch_dkey, sizeof(punch_dkey));
+	rc = vos_obj_punch(xst->coh, some_oid, epoch, 0, 0, &io->dkey, 0, NULL, NULL);
+	assert(rc == 0);
+}
+
 static void
 cont_process(struct xstream_state *xst, uuid_t co_uuid)
 {
@@ -259,6 +292,8 @@ cont_process(struct xstream_state *xst, uuid_t co_uuid)
 
 		update_one(xst, iod_type, is_leader, commit, keep_act);
 	}
+
+	special_cases(xst);
 
 	cont_teardown(xst);
 }
@@ -401,17 +436,43 @@ setup(struct dlck_helper_args *args, struct bundle *bundle)
 	/** generate random elements of VOS path */
 	random_uuid(paths->co_uuid, &seed);
 
-	D_ALLOC_ARRAY(paths->oids, args->workload.oids_num);
+	D_ALLOC_ARRAY(paths->oids, args->workload.oids_num + EXTRA_OIDS);
 	assert(paths->oids != NULL);
-	for (int i = 0; i < args->workload.oids_num; ++i) {
-		paths->oids[i].id_pub.hi = rand_r(&seed);
-		paths->oids[i].id_pub.lo = rand_r(&seed);
+	for (int i = 0; i < args->workload.oids_num + EXTRA_OIDS;) {
+		daos_unit_oid_t oid;
+		oid.id_pub.hi = rand_r(&seed);
+		oid.id_pub.lo = rand_r(&seed);
+		bool unique   = true;
+		for (int j = 0; j < i; ++j) {
+			if (paths->oids[j].id_pub.hi == oid.id_pub.hi &&
+			    paths->oids[j].id_pub.lo == oid.id_pub.lo) {
+				unique = false;
+				break;
+			}
+		}
+		if (!unique) {
+			continue;
+		}
+		paths->oids[i] = oid;
+		++i;
 	}
 
-	D_ALLOC_ARRAY(paths->keys, args->workload.keys_num);
+	D_ALLOC_ARRAY(paths->keys, args->workload.keys_num + EXTRA_KEYS);
 	assert(paths->keys != NULL);
-	for (int i = 0; i < args->workload.keys_num; ++i) {
-		paths->keys[i] = rand_r(&seed);
+	for (int i = 0; i < args->workload.keys_num + EXTRA_KEYS;) {
+		uint64_t key    = rand_r(&seed);
+		bool     unique = true;
+		for (int j = 0; j < i; ++j) {
+			if (paths->keys[j] == key) {
+				unique = false;
+				break;
+			}
+		}
+		if (!unique) {
+			continue;
+		}
+		paths->keys[i] = key;
+		++i;
 	}
 
 	/** write relevant bits into the bundle */
