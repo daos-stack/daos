@@ -1641,7 +1641,7 @@ cont_child_create_start(uuid_t pool_uuid, uuid_t cont_uuid, uint32_t pm_ver, boo
 	return rc == 0 ? 1 : rc;
 }
 
-int
+static int
 ds_cont_local_close(uuid_t cont_hdl_uuid)
 {
 	struct dsm_tls		*tls = dsm_tls_get();
@@ -1649,7 +1649,7 @@ ds_cont_local_close(uuid_t cont_hdl_uuid)
 
 	hdl = cont_hdl_lookup_internal(&tls->dt_cont_hdl_hash, cont_hdl_uuid);
 	if (hdl == NULL)
-		return 0;
+		return -DER_NONEXIST;
 
 	cont_hdl_delete(&tls->dt_cont_hdl_hash, hdl);
 
@@ -1894,10 +1894,11 @@ err_cont:
 		D_DEBUG(DB_MD, DF_CONT ": destroying new vos container\n",
 			DP_CONT(pool_uuid, cont_uuid));
 
-		cont_child_stop(cont);
+		if (likely(cont->sc_stopping == 0))
+			cont_child_stop(cont);
 
 		rc_tmp = vos_cont_destroy(poh, cont_uuid);
-		if (rc_tmp != 0)
+		if (rc_tmp != 0 && rc_tmp != -DER_NONEXIST)
 			D_ERROR("failed to destroy " DF_UUID ": %d\n", DP_UUID(cont_uuid), rc_tmp);
 	}
 
@@ -1982,9 +1983,10 @@ ds_cont_tgt_open(uuid_t pool_uuid, uuid_t cont_hdl_uuid,
 static int
 cont_close_hdl(uuid_t cont_hdl_uuid)
 {
-	struct dsm_tls		*tls = dsm_tls_get();
-	struct ds_cont_hdl	*hdl;
-	struct ds_cont_child	*cont_child;
+	struct dsm_tls       *tls = dsm_tls_get();
+	struct ds_cont_hdl   *hdl;
+	struct ds_cont_child *cont_child;
+	int                   rc;
 
 	hdl = cont_hdl_lookup_internal(&tls->dt_cont_hdl_hash, cont_hdl_uuid);
 
@@ -1994,11 +1996,18 @@ cont_close_hdl(uuid_t cont_hdl_uuid)
 		return 0;
 	}
 
-	/* Remove the handle from hash first, following steps may yield */
-	ds_cont_local_close(cont_hdl_uuid);
-
 	cont_child = hdl->sch_cont;
 	D_ASSERT(cont_child != NULL);
+
+	ABT_mutex_lock(cont_child->sc_open_mutex);
+
+	rc = ds_cont_local_close(cont_hdl_uuid);
+	if (unlikely(rc == -DER_NONEXIST)) {
+		/* Someone closed the hdl by race during waiting the for the mutex. */
+		ABT_mutex_unlock(cont_child->sc_open_mutex);
+		goto out;
+	}
+
 	D_DEBUG(DB_MD, DF_CONT ": closing (%d): hdl=" DF_UUID "\n",
 		DP_CONT(cont_child->sc_pool->spc_uuid, cont_child->sc_uuid), cont_child->sc_open,
 		DP_UUID(cont_hdl_uuid));
@@ -2008,10 +2017,13 @@ cont_close_hdl(uuid_t cont_hdl_uuid)
 	if (cont_child->sc_open == 0)
 		dtx_cont_close(cont_child, false);
 
+	ABT_mutex_unlock(hdl->sch_cont->sc_open_mutex);
+
 	D_DEBUG(DB_MD, DF_CONT ": closed (%d): hdl=" DF_UUID "\n",
 		DP_CONT(cont_child->sc_pool->spc_uuid, cont_child->sc_uuid), cont_child->sc_open,
 		DP_UUID(cont_hdl_uuid));
 
+out:
 	cont_hdl_put_internal(&tls->dt_cont_hdl_hash, hdl);
 	return 0;
 }
