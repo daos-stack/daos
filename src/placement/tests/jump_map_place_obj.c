@@ -2,6 +2,7 @@
  * (C) Copyright 2016-2024 Intel Corporation.
  * (C) Copyright 2026 Google LLC
  * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2026 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -12,6 +13,7 @@
 #include <daos.h>
 #include <daos/object.h>
 #include "place_obj_common.h"
+#include "../../object/obj_internal.h"
 /* Gain some internal knowledge of pool server */
 #include "../../pool/rpc.h"
 #include "../../pool/srv_pool_map.h"
@@ -2014,6 +2016,52 @@ multiple_shards_in_the_same_target(void **state)
 	_multiple_shards_in_the_same_target(state, OC_EC_8P2G8, 10, 8);
 	print_message("Check OC_EC_16P2G8\n");
 	_multiple_shards_in_the_same_target(state, OC_EC_16P2G8, 18, 8);
+}
+
+static void
+gx_class_fewer_targets_than_domains(void **state)
+{
+	struct jm_test_ctx  ctx;
+	struct pl_map_attr  attr = {0};
+	enum daos_obj_redun ord;
+	uint32_t            grp_nr;
+
+	/* 5 domains with 1 target each */
+	jtc_init_with_layout(&ctx, 5, 1, 1, OC_RP_2G1, g_verbose);
+	assert_success(daos_oclass_fit_max(OC_RP_2GX, 5, 5, &ord, &grp_nr, 1));
+	assert_int_equal(ord, OR_RP_2);
+	assert_int_equal(grp_nr, 1);
+
+	/* the domain of a DOWN target is still counted, the target is not */
+	jtc_set_status_on_target(&ctx, DOWN, 0);
+	assert_success(pl_map_query(ctx.pl_uuid, &attr));
+	assert_int_equal(attr.pa_domain_nr, 5);
+	assert_int_equal(attr.pa_target_nr, 4);
+
+	/* RP_2GX with RF1 still gets one group */
+	assert_success(
+	    daos_oclass_fit_max(OC_RP_2GX, attr.pa_domain_nr, attr.pa_target_nr, &ord, &grp_nr, 1));
+	assert_int_equal(ord, OR_RP_2);
+	assert_int_equal(grp_nr, 1);
+	assert_success(
+	    daos_oclass_fit_max(OC_SX, attr.pa_domain_nr, attr.pa_target_nr, &ord, &grp_nr, 0));
+	assert_int_equal(grp_nr, 4);
+
+	/* no object class given, as for a file in a container with rd_fac:1 */
+	assert_success(dc_set_oclass(DAOS_PROP_CO_REDUN_RF1, attr.pa_domain_nr, attr.pa_target_nr,
+				     DAOS_OT_ARRAY_BYTE, 0, &ord, &grp_nr));
+	assert_int_equal(ord, OR_RS_2P1);
+	assert_int_equal(grp_nr, 1);
+	assert_success(dc_set_oclass(DAOS_PROP_CO_REDUN_RF1, attr.pa_domain_nr, attr.pa_target_nr,
+				     DAOS_OT_ARRAY_BYTE, DAOS_OCH_RDD_RP, &ord, &grp_nr));
+	assert_int_equal(ord, OR_RP_2);
+	assert_int_equal(grp_nr, 1);
+
+	/* fewer targets than the group size */
+	assert_rc_equal(daos_oclass_fit_max(OC_RP_2GX, attr.pa_domain_nr, 1, &ord, &grp_nr, 1),
+			-DER_INVAL);
+
+	jtc_fini(&ctx);
 }
 
 static void
@@ -4984,6 +5032,7 @@ static const struct CMUnitTest tests[] = {
     T("large shards over limited targets", large_shards_over_limited_targets),
     T("multiple shards in the same target", multiple_shards_in_the_same_target),
     T("shards over xpf", shards_over_xpf),
+    T("GX object class with fewer targets than domains", gx_class_fewer_targets_than_domains),
     T("same group shards not in the same domain fail",
       same_group_shards_not_in_same_domain_with_fail),
     T("fail shard during reintegration", fail_shard_during_reintegration),
