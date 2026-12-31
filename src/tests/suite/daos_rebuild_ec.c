@@ -929,14 +929,15 @@ rebuild_ec_parity_multi_group(void **state)
 /*
  * With fault injection, the EC snapshot cases also punch a second akey of the dkey after the
  * epoch of the rebuild: the scans of the rebuild are held, "p_key" is punched, and the scans
- * are released when the punch is committed (only a punch which is committed is reported by
- * the enumeration). The enumeration, at the epoch of the rebuild, then gives the akey with
- * its extents, which are alive there, and with its next punch. The extents are those of the
- * shard which was asked, of a parity shard maybe: they have to be converted to extents of
- * the object and filtered for the shard which is rebuilt, as those of an akey without a punch
- * are. They were handed on as they came, and the engine which migrated them left on an
- * assertion (mrone_recx_daos_vos_internal(), an extent longer than a cell), as did the
- * engines which took over (DAOS-20285).
+ * are released. Only a punch which is committed is reported by the enumeration: the punch
+ * asks for its transaction to be committed synchronously, see rebuild_ec_snapshot_punch_cb().
+ * The enumeration of each snapshot then gives the akey with its extents, which are alive
+ * there, and with its next punch. The extents are those of the shard which was asked, of a
+ * parity shard maybe: they have to be converted to extents of the object and filtered for the
+ * shard which is rebuilt, as those of an akey without a punch are. They were handed on as they
+ * came, and the engine which migrated them left on an assertion
+ * (mrone_recx_daos_vos_internal(), an extent longer than a cell), as did the engines which
+ * took over (DAOS-20285).
  */
 #if FAULT_INJECTION
 static const bool res_punch = true;
@@ -947,18 +948,76 @@ static const bool res_punch = false;
 static struct ioreq *res_req;
 static int           res_clear_rc;
 
-/* The rebuild is in progress with its scans held: it has its epoch, nothing is enumerated. */
+/*
+ * The rebuild is in progress with its scans held: nothing is enumerated before the punch.
+ *
+ * The punch has to be after the epoch of the rebuild. The leader takes that epoch from the
+ * reply of the scan request which it sends to the engines (rebuild_scan_broadcast()), and only
+ * then starts to check the status of the rebuild (rebuild_leader_status_check()), which is
+ * the only place where the seconds of the rebuild are counted: a pool query which reports the
+ * rebuild in progress with seconds says that the rebuild has its epoch. The scans cannot go
+ * on meanwhile, they are held. This holds for what the case does: a pool which it created,
+ * one exclusion, no change of the leader and no retry of the rebuild. Without a tracker of
+ * the rebuild a query can report the state of an earlier rebuild of the pool, or the seconds
+ * can be those of a cleanup. The poll is bounded: 150 times, 2 seconds apart.
+ *
+ * The punch asks for its transaction to be committed synchronously (DAOS_DTX_COMMIT_SYNC).
+ * That is a request: if a shard could not commit then, the transaction is committed later
+ * and the punch returns success all the same. The source of the enumeration may then not
+ * report the punch, and the case passes without the extents having come with a punch: it
+ * cannot fail wrongly.
+ *
+ * Whatever fails, the fail_loc of the client and the one of the engines are cleared first:
+ * with the scans held the rebuild does not end, and the caller waits for it. An error is
+ * asserted here for the same reason.
+ */
 static int
 rebuild_ec_snapshot_punch_cb(void *data)
 {
-	test_arg_t *arg = data;
+	test_arg_t *arg      = data;
+	int         punch_rc = -DER_TIMEDOUT;
+	int         clear_rc;
+	d_iov_t     dkey;
+	d_iov_t     akey;
+	int         i;
+	int         rc;
 
-	sleep(10);
-	print_message("punch p_key while the scans of the rebuild are held\n");
-	punch_akey("d_key", "p_key", DAOS_TX_NONE, res_req);
-	sleep(20);
-	res_clear_rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
-	print_message("the scans are released: " DF_RC "\n", DP_RC(res_clear_rc));
+	for (i = 0; i <= 150; i++) {
+		daos_pool_info_t pinfo = {.pi_bits = DPI_REBUILD_STATUS};
+
+		rc = daos_pool_query(arg->pool.poh, NULL, &pinfo, NULL, NULL);
+		if (rc == 0 && pinfo.pi_rebuild_st.rs_state == DRS_IN_PROGRESS &&
+		    pinfo.pi_rebuild_st.rs_errno == 0 && pinfo.pi_rebuild_st.rs_seconds > 0) {
+			print_message("the rebuild has its epoch: version %u, %u seconds\n",
+				      pinfo.pi_rebuild_st.rs_version,
+				      pinfo.pi_rebuild_st.rs_seconds);
+			punch_rc = 0;
+			break;
+		}
+		if (i == 150)
+			print_message("the rebuild did not get its epoch: " DF_RC
+				      ", state %d, " DF_RC "\n",
+				      DP_RC(rc), pinfo.pi_rebuild_st.rs_state,
+				      DP_RC(pinfo.pi_rebuild_st.rs_errno));
+		else
+			sleep(2);
+	}
+
+	if (punch_rc == 0) {
+		print_message("punch p_key while the scans of the rebuild are held\n");
+		d_iov_set(&dkey, "d_key", strlen("d_key"));
+		d_iov_set(&akey, "p_key", strlen("p_key"));
+		daos_fail_loc_set(DAOS_DTX_COMMIT_SYNC | DAOS_FAIL_ALWAYS);
+		punch_rc =
+		    daos_obj_punch_akeys(res_req->oh, DAOS_TX_NONE, 0, &dkey, 1, &akey, NULL);
+		daos_fail_loc_set(0);
+	}
+	clear_rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
+	print_message("the punch: " DF_RC ", the scans are released: " DF_RC "\n", DP_RC(punch_rc),
+		      DP_RC(clear_rc));
+	res_clear_rc = punch_rc != 0 ? punch_rc : clear_rc;
+	assert_rc_equal(punch_rc, 0);
+	assert_rc_equal(clear_rc, 0);
 	return 0;
 }
 
@@ -2585,13 +2644,15 @@ rebuild_ec_global_agg_pause(void **state)
 	rebuild_io_validate(arg, oids, EC_PAUSE_OBJ_NR);
 }
 
-/* A failed assertion can leave an engine fail_loc armed and hang rebuild during pool destroy. */
+/* A failed assertion can leave a fail_loc armed: the one of the client, or one of the engines,
+ * which can hang rebuild during pool destroy. */
 static int
 rebuild_ec_fi_teardown(void **state)
 {
 	test_arg_t *arg = *state;
 	int         rc;
 
+	daos_fail_loc_set(0);
 	if (arg != NULL && arg->myrank == 0) {
 		rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, 0, 0, NULL);
 		if (rc != 0)
