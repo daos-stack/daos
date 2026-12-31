@@ -1222,7 +1222,7 @@ static void
 dfs_test_rename(void **state)
 {
 	test_arg_t		*arg = *state;
-	dfs_obj_t               *obj1, *obj2, *root;
+	dfs_obj_t               *obj1, *obj2, *root, *reopened;
 	char			*f1 = "f1";
 	char			*f2 = "f2";
 	d_sg_list_t		sgl;
@@ -1335,6 +1335,26 @@ dfs_test_rename(void **state)
 	assert_int_equal(memcmp(buf, rbuf, 64), 0);
 
 	rc = dfs_move(dfs_mt, NULL, f2, NULL, f1, NULL);
+	assert_int_equal(rc, 0);
+
+	/* A DTX rename punches and recreates the destination in the same epoch.
+	 * O_CREAT must still find the moved file, not replace it with an empty one.
+	 */
+	rc = dfs_open(dfs_mt, NULL, f1, S_IFREG | S_IRUSR | S_IWUSR, O_RDWR | O_CREAT | O_EXCL, 0,
+		      0, NULL, &reopened);
+	assert_int_equal(rc, EEXIST);
+	rc = dfs_open(dfs_mt, NULL, f1, S_IFREG | S_IRUSR | S_IWUSR, O_RDWR | O_CREAT, 0, 0, NULL,
+		      &reopened);
+	assert_int_equal(rc, 0);
+	rc = dfs_ostatx(dfs_mt, reopened, &stbuf, NULL);
+	assert_int_equal(rc, 0);
+	assert_int_equal(stbuf.st_size, 128);
+	memset(rbuf, 0, sizeof(rbuf));
+	rc = dfs_read(dfs_mt, reopened, &sgl, 64, &read_size, NULL);
+	assert_int_equal(rc, 0);
+	assert_int_equal(read_size, sizeof(buf));
+	assert_memory_equal(rbuf, buf, sizeof(buf));
+	rc = dfs_release(reopened);
 	assert_int_equal(rc, 0);
 
 	/** try to stat obj1 corresponding to f1 which was removed, should fail. */
