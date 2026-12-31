@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2017-2022 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -49,17 +49,14 @@ rdb_get_req_attr(crt_rpc_t *rpc, struct sched_req_attr *attr)
 {
 	attr->sra_type = SCHED_REQ_ANONYM;
 
-	if (opc_get(rpc->cr_opc) == RDB_APPENDENTRIES) {
-		struct rdb_appendentries_in	*in = crt_req_get(rpc);
-
-		/*
-		 * AE request with 0 entries is a heartbeat request, we'd inform the
-		 * scheduler that the request is periodic, so that scheduler will be
-		 * able to ignore it when trying to enter relaxing mode.
-		 */
-		if (in->aei_msg.n_entries == 0)
-			attr->sra_flags |= SCHED_REQ_FL_PERIODIC;
-	}
+	/*
+	 * AE requests with 0 entries are heartbeats. The EC aggregation epoch is
+	 * also replicated periodically, by AE requests with entries. Inform the
+	 * scheduler that AE requests are periodic, so that it can ignore them
+	 * when trying to enter relaxing mode.
+	 */
+	if (opc_get(rpc->cr_opc) == RDB_APPENDENTRIES)
+		attr->sra_flags |= SCHED_REQ_FL_PERIODIC;
 
 	return 0;
 }

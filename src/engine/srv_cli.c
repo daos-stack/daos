@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2017-2021 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -35,6 +36,11 @@ dsc_progress(void *arg)
 
 	while (!dss_xstream_exiting(dx)) {
 		tse_sched_progress(&dx->dx_sched_dsc);
+		/* Exit when idle to let the xstream relax, dsc_task_run() will restart it. */
+		if (tse_sched_check_complete(&dx->dx_sched_dsc)) {
+			dx->dx_dsc_started = false;
+			return;
+		}
 		ABT_thread_yield();
 	}
 }

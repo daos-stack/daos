@@ -1,6 +1,6 @@
 /*
  * (C) Copyright 2016-2024 Intel Corporation.
- * (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -316,6 +316,9 @@ dss_rpc_hdlr(crt_context_t *ctx, void *hdlr_arg,
 			attr.sra_type = SCHED_REQ_ANONYM;
 	} else {
 		attr.sra_type = SCHED_REQ_ANONYM;
+		/* Periodic IV sync must not keep the xstream busy. */
+		if (module == NULL)
+			attr.sra_flags |= SCHED_REQ_FL_PERIODIC;
 	}
 
 	rc = sched_req_enqueue(dx, &attr, real_rpc_hdlr, rpc);
