@@ -7,6 +7,7 @@ Scope:
 - containers:	excluded
 - objects:	included
 - dkeys:	excluded
+- akeys:	excluded
 
 Log directory: {{LOG_DIR}}
 Start the engine... ok.
@@ -20,7 +21,7 @@ Stop the engine... ok.
 ===============================
 Targets:
 ===============================
-[0] result: 2 error(s), 0 warning(s).
+[0] result: 3 error(s), 0 warning(s).
 ===============================
-Total: 2 error(s), 0 warning(s).
+Total: 3 error(s), 0 warning(s).
 ===============================

@@ -37,7 +37,8 @@
 	"- pools:\t%s\n"                                                                           \
 	"- containers:\t%s\n"                                                                      \
 	"- objects:\t%s\n"                                                                         \
-	"- dkeys:\t%s\n\n"
+	"- dkeys:\t%s\n"                                                                           \
+	"- akeys:\t%s\n\n"
 #define INCLUDED_STR "included"
 #define EXCLUDED_STR "excluded"
 #endif /** FAULT_INJECTION */
@@ -142,13 +143,15 @@ check_scope(struct dlck_control *ctrl)
 {
 	struct dlck_check_scope *scope = &ctrl->scope;
 	struct checker          *ck    = &ctrl->checker;
-	bool all_in_scope = scope->pools && scope->containers && scope->objects && scope->dkeys;
+	bool                     all_in_scope =
+	    scope->pools && scope->containers && scope->objects && scope->dkeys && scope->akeys;
 
 	if (!all_in_scope) {
 		CK_PRINTF(ck, LIMITED_SCOPE_WARNING_FMT, scope->pools ? INCLUDED_STR : EXCLUDED_STR,
 			  scope->containers ? INCLUDED_STR : EXCLUDED_STR,
 			  scope->objects ? INCLUDED_STR : EXCLUDED_STR,
-			  scope->dkeys ? INCLUDED_STR : EXCLUDED_STR);
+			  scope->dkeys ? INCLUDED_STR : EXCLUDED_STR,
+			  scope->akeys ? INCLUDED_STR : EXCLUDED_STR);
 	}
 }
 #endif /** FAULT_INJECTION */

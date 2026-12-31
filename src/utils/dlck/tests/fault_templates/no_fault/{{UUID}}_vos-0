@@ -39,10 +39,18 @@ Check container:
 ---- [0] LID (dae_lid)... ok.
 ---- [0] Append to active DTX tree... ok.
 ---- [1] flagged invalid.
----- [2] flagged invalid.
----- [3] flagged invalid.
----- [4] flagged invalid.
----- [5] flagged invalid.
+---- [2] ID (dae_xid)... ok.
+---- [2] LID (dae_lid)... ok.
+---- [2] Append to active DTX tree... ok.
+---- [3] ID (dae_xid)... ok.
+---- [3] LID (dae_lid)... ok.
+---- [3] Append to active DTX tree... ok.
+---- [4] ID (dae_xid)... ok.
+---- [4] LID (dae_lid)... ok.
+---- [4] Append to active DTX tree... ok.
+---- [5] ID (dae_xid)... ok.
+---- [5] LID (dae_lid)... ok.
+---- [5] Append to active DTX tree... ok.
 ---- [6] ID (dae_xid)... ok.
 ---- [6] LID (dae_lid)... ok.
 ---- [6] Append to active DTX tree... ok.
@@ -53,54 +61,106 @@ Check container:
 - Active DTX blob list: ok.
 Check container: ok.
 Check object[0]...
-- Record (off=0xac05c0)... ok.
+- Record (off=0xac0640)... ok.
+- Oid: 511817567.400144679.0.0
+- ILOG... ok.
+- Dkey tree does not exist (tr_class=0).
+Check object[0]: ok.
+Check object[1]...
+- Record (off=0xac0540)... ok.
 - Oid: 1185667690.2136093645.0.0
 - ILOG... ok.
 - Dkey tree...
 -- Tree class... ok.
 -- Tree features... ok.
--- Node (off=0xb01820)... ok.
+-- Node (off=0xb01760)... ok.
 - Dkey tree: ok.
-Check object[0]: ok.
-Check dkey[0]...
-- Record (off=0xb017c0)... ok.
+Check object[1]: ok.
+Check DKEY[0]...
+- Record (off=0xb01580)... ok.
 - ILOG... ok.
 - Record type... ok.
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
--- Node (off=0xb01a00)... ok.
 - Akey tree: ok.
-Check dkey[0]: ok.
-Check dkey[1]...
+Check DKEY[0]: ok.
+Check AKEY[0]...
+- Record (off=0xb015e0)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[0]: ok.
+Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... ok.
 - Record type... ok.
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
+-- Node (off=0xb018e0)... ok.
 - Akey tree: ok.
-Check dkey[1]: ok.
-Check dkey[2]...
-- Record (off=0xb018e0)... ok.
+Check DKEY[1]: ok.
+Check AKEY[0]...
+- Record (off=0xb01880)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[0]: ok.
+Check AKEY[1]...
+- Record (off=0xb017c0)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[1]: ok.
+Check object[2]...
+- Record (off=0xac05c0)... ok.
+- Oid: 471378945.1581695481.0.0
+- ILOG... ok.
+- Dkey tree...
+-- Tree class... ok.
+-- Tree features... ok.
+-- Node (off=0xc014c0)... ok.
+- Dkey tree: ok.
+Check object[2]: ok.
+Check DKEY[0]...
+- Record (off=0xb01640)... ok.
+- ILOG... ok.
+- Record type... ok.
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... ok.
+-- Node (off=0xb01b80)... ok.
+- Akey tree: ok.
+Check DKEY[0]: ok.
+Check AKEY[0]...
+- Record (off=0xb016a0)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[0]: ok.
+Check AKEY[1]...
+- Record (off=0xb01b20)... ok.
+- ILOG... ok.
+- Record type... ok.
+Check AKEY[1]: ok.
+Check DKEY[1]...
+- Record (off=0xb01be0)... ok.
+- ILOG... ok.
+- Record type... ok.
+- Akey tree does not exist (tr_class=0).
+Check DKEY[1]: ok.
+Check DKEY[2]...
+- Record (off=0xb01940)... ok.
 - ILOG... ok.
 - Record type... ok.
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
 - Akey tree: ok.
-Check dkey[2]: ok.
-Check object[1]...
-- Record (off=0xac0540)... ok.
-- Oid: 471378945.1581695481.0.0
+Check DKEY[2]: ok.
+Check AKEY[0]...
+- Record (off=0xb01a00)... ok.
 - ILOG... ok.
-- Dkey tree...
--- Tree class... ok.
--- Tree features... ok.
--- Node (off=0xb01ac0)... ok.
-- Dkey tree: ok.
-Check object[1]: ok.
-Check dkey[0]...
+- Record type... ok.
+Check AKEY[0]: ok.
+Check DKEY[3]...
 - Record (off=0xb01a60)... ok.
 - ILOG... ok.
 - Record type... ok.
@@ -108,23 +168,9 @@ Check dkey[0]...
 -- Tree class... ok.
 -- Tree features... ok.
 - Akey tree: ok.
-Check dkey[0]: ok.
-Check dkey[1]...
-- Record (off=0xb01b80)... ok.
+Check DKEY[3]: ok.
+Check AKEY[0]...
+- Record (off=0xb01ac0)... ok.
 - ILOG... ok.
 - Record type... ok.
-- Akey tree...
--- Tree class... ok.
--- Tree features... ok.
-- Akey tree: ok.
-Check dkey[1]: ok.
-Check dkey[2]...
-- Record (off=0xb01580)... ok.
-- ILOG... ok.
-- Record type... ok.
-- Akey tree...
--- Tree class... ok.
--- Tree features... ok.
--- Node (off=0xb016a0)... ok.
-- Akey tree: ok.
-Check dkey[2]: ok.
+Check AKEY[0]: ok.
