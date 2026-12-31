@@ -604,9 +604,12 @@ unlock:
 }
 
 struct d_hlink *
-daos_hhash_link_lookup(uint64_t key)
+daos_hhash_link_lookup(uint64_t key, int type)
 {
 	D_ASSERT(daos_ht.dht_hhash != NULL);
+	if (!d_hhash_is_ptrtype(daos_ht.dht_hhash) && d_hhash_key_type(key) != type)
+		return NULL;
+
 	return d_hhash_link_lookup(daos_ht.dht_hhash, key);
 }
 

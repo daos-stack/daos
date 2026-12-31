@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2016-2024 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -47,7 +48,7 @@ dc_hdl2cont(daos_handle_t coh)
 {
 	struct d_hlink *hlink;
 
-	hlink = daos_hhash_link_lookup(coh.cookie);
+	hlink = daos_hhash_link_lookup(coh.cookie, DAOS_HTYPE_CO);
 	if (hlink == NULL)
 		return NULL;
 

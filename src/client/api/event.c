@@ -231,7 +231,7 @@ daos_eq_lookup(daos_handle_t eqh)
 {
 	struct d_hlink *hlink;
 
-	hlink = daos_hhash_link_lookup(eqh.cookie);
+	hlink = daos_hhash_link_lookup(eqh.cookie, DAOS_HTYPE_EQ);
 	if (hlink == NULL)
 		return NULL;
 

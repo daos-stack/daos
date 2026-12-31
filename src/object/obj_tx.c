@@ -271,7 +271,7 @@ dc_tx_hdl2ptr(daos_handle_t th)
 {
 	struct d_hlink	*hlink;
 
-	hlink = daos_hhash_link_lookup(th.cookie);
+	hlink = daos_hhash_link_lookup(th.cookie, DAOS_HTYPE_TX);
 	if (hlink == NULL)
 		return NULL;
 
