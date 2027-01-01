@@ -1561,15 +1561,7 @@ func TestDmg_PoolDiscardCmd_Results(t *testing.T) {
 				{Rank: 1, Outcome: mgmtpb.PoolDiscardResp_RankResult_ACCEPTED},
 				{Rank: 2, Outcome: 99},
 			},
-			expected: &control.PoolDiscardResp{Results: []*control.PoolDiscardRankResult{
-				{Rank: 1, Outcome: control.PoolDiscardOutcomeAccepted},
-				{Rank: 2, Outcome: control.PoolDiscardOutcomeUnknown, Status: int32(daos.ProtocolError)},
-			}},
 			expErr: errors.New("invalid discard outcome 99 for rank 2"),
-			lines: []string{
-				"rank 1: accepted",
-				fmt.Sprintf("rank 2: acceptance unknown: %s", daos.ProtocolError),
-			},
 		},
 		"extra result": {
 			results: []*mgmtpb.PoolDiscardResp_RankResult{
@@ -1581,7 +1573,7 @@ func TestDmg_PoolDiscardCmd_Results(t *testing.T) {
 				{Rank: 1, Outcome: control.PoolDiscardOutcomeAccepted},
 				{Rank: 2, Outcome: control.PoolDiscardOutcomeReused},
 			}},
-			expErr: errors.New("expected 2 discard results, got 3"),
+			expErr: errors.New("expected 2 discard results, got 3; unexpected discard result for rank 99"),
 			lines: []string{
 				"rank 1: accepted",
 				"rank 2: reused active manual discard",
@@ -1612,6 +1604,12 @@ func TestDmg_PoolDiscardCmd_Results(t *testing.T) {
 						cmd.EnableJSONOutput(&out, nil)
 					}
 					test.CmpErr(t, tc.expErr, cmd.Execute(nil))
+					if tc.expected == nil {
+						if buf.String() != "" || out.Len() != 0 {
+							t.Fatalf("discard hard error should not produce output: text %q, JSON %q", buf.String(), out.String())
+						}
+						return
+					}
 					if !jsonOutput {
 						for _, line := range tc.lines {
 							if strings.Count(buf.String(), line) != 1 {
@@ -1631,7 +1629,7 @@ func TestDmg_PoolDiscardCmd_Results(t *testing.T) {
 					if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 						t.Fatal(err)
 					}
-					if diff := cmp.Diff(tc.expected, got.Response); diff != "" {
+					if diff := cmp.Diff(tc.expected, got.Response, cmpopts.IgnoreUnexported(control.PoolDiscardResp{})); diff != "" {
 						t.Fatalf("unexpected JSON response (-want, +got):\n%s", diff)
 					}
 					var wire struct {
@@ -1665,6 +1663,13 @@ func TestDmg_PoolQueryDiscardCmd_InvalidStates(t *testing.T) {
 		expErr   error
 		lines    []string
 	}{
+		"nil state": {
+			states: []*mgmtpb.PoolDiscardQueryResp_RankState{
+				{Rank: 1, Phase: mgmtpb.PoolDiscardQueryResp_RankState_DONE, DoneAgeSec: 42},
+				nil,
+			},
+			expErr: errors.New("nil discard query state for some rank"),
+		},
 		"duplicate state": {
 			states: []*mgmtpb.PoolDiscardQueryResp_RankState{
 				{
@@ -1709,7 +1714,7 @@ func TestDmg_PoolQueryDiscardCmd_InvalidStates(t *testing.T) {
 				{Rank: 2, Phase: control.PoolDiscardDiscarding},
 				{Rank: 3, Phase: control.PoolDiscardDiscarding},
 			}},
-			expErr: errors.New("expected 3 discard query states, got 4"),
+			expErr: errors.New("expected 3 discard query states, got 4; unexpected discard query state for rank 99"),
 			lines: []string{
 				"rank 1: done (42 sec ago); source manual, leader map version 7",
 				"rank 2: discarding; source unknown, map version unknown",
@@ -1741,6 +1746,12 @@ func TestDmg_PoolQueryDiscardCmd_InvalidStates(t *testing.T) {
 						cmd.EnableJSONOutput(&out, nil)
 					}
 					test.CmpErr(t, tc.expErr, cmd.Execute(nil))
+					if tc.expected == nil {
+						if buf.String() != "" || out.Len() != 0 {
+							t.Fatalf("query-discard hard error should not produce output: text %q, JSON %q", buf.String(), out.String())
+						}
+						return
+					}
 					if !jsonOutput {
 						for _, line := range tc.lines {
 							if strings.Count(buf.String(), line) != 1 {
@@ -1762,7 +1773,7 @@ func TestDmg_PoolQueryDiscardCmd_InvalidStates(t *testing.T) {
 					if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 						t.Fatal(err)
 					}
-					if diff := cmp.Diff(tc.expected, got.Response); diff != "" {
+					if diff := cmp.Diff(tc.expected, got.Response, cmpopts.IgnoreUnexported(control.PoolDiscardQueryResp{})); diff != "" {
 						t.Fatalf("unexpected JSON response (-want, +got):\n%s", diff)
 					}
 					if got.Error == nil || !strings.Contains(*got.Error, tc.expErr.Error()) || got.Status == 0 {
@@ -1854,7 +1865,7 @@ func TestDmg_PoolQueryDiscardCmd_QueryStatus(t *testing.T) {
 							Source: control.PoolDiscardSourceAutomatic, MapVersion: 8},
 						{Rank: 5, Phase: control.PoolDiscardQuiescing},
 					}}
-					if diff := cmp.Diff(expected, got.Response); diff != "" {
+					if diff := cmp.Diff(expected, got.Response, cmpopts.IgnoreUnexported(control.PoolDiscardQueryResp{})); diff != "" {
 						t.Fatalf("unexpected JSON response (-want, +got):\n%s", diff)
 					}
 					var wire struct {

@@ -781,25 +781,21 @@ func (cmd *poolDiscardCmd) Execute(args []string) error {
 	}
 
 	resp, err := control.PoolDiscard(cmd.MustLogCtx(), cmd.ctlInvoker, req)
-	if err == nil {
-		err = resp.Errors()
+	if err != nil {
+		return err
 	}
 	if cmd.JSONOutputEnabled() {
-		return cmd.OutputJSON(resp, err)
-	}
-	if resp == nil {
-		return err
+		return cmd.OutputJSON(resp, resp.Errors())
 	}
 
 	var out strings.Builder
-	printErr := pretty.PrintPoolDiscardResp(&out, resp)
+	if err := pretty.PrintPoolDiscardResp(&out, resp); err != nil {
+		return err
+	}
 	if out.Len() > 0 {
 		cmd.Info(out.String())
 	}
-	if err == nil {
-		err = printErr
-	}
-	return err
+	return resp.Errors()
 }
 
 // poolQueryDiscardCmd reports the per-rank progress of a pool discard.
@@ -816,25 +812,21 @@ func (cmd *poolQueryDiscardCmd) Execute(args []string) error {
 	}
 
 	resp, err := control.PoolDiscardQuery(cmd.MustLogCtx(), cmd.ctlInvoker, req)
-	if err == nil {
-		err = resp.Errors()
+	if err != nil {
+		return err
 	}
 	if cmd.JSONOutputEnabled() {
-		return cmd.OutputJSON(resp, err)
-	}
-	if resp == nil {
-		return err
+		return cmd.OutputJSON(resp, resp.Errors())
 	}
 
 	var out strings.Builder
-	printErr := pretty.PrintPoolDiscardQueryResp(&out, resp)
+	if err := pretty.PrintPoolDiscardQueryResp(&out, resp); err != nil {
+		return err
+	}
 	if out.Len() > 0 {
 		cmd.Info(out.String())
 	}
-	if err == nil {
-		err = printErr
-	}
-	return err
+	return resp.Errors()
 }
 
 // poolQueryCmd is the struct representing the command to query a DAOS pool.
