@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2019-2024 Intel Corporation.
  * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2027 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -3556,6 +3557,96 @@ dfs_test_fix_chunk_size(void **state)
 	D_FREE(buf);
 }
 
+/* The flags of a lookup are for the last entry of the path. They must not be used for a symlink in
+ * the middle of the path, and such a symlink has to lead to a directory.
+ */
+static void
+dfs_test_oflags_symlink(void)
+{
+	dfs_obj_t  *dir;
+	dfs_obj_t  *obj;
+	mode_t      mode;
+	struct stat stbuf;
+	int         rc;
+
+	/** /of_file with 5 bytes and /of_flink -> of_file */
+	rc = dfs_test_file_gen("of_file", 0, OC_S1, 5);
+	assert_int_equal(rc, 0);
+	rc = dfs_open(dfs_mt, NULL, "of_flink", S_IFLNK, O_RDWR | O_CREAT | O_EXCL, 0, 0, "of_file",
+		      &obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+
+	/** /of_dir/sub and /of_dlink2 -> of_dlink1 -> of_dir */
+	rc = dfs_open(dfs_mt, NULL, "of_dir", S_IFDIR | S_IRWXU, O_RDWR | O_CREAT | O_EXCL, 0, 0,
+		      NULL, &dir);
+	assert_int_equal(rc, 0);
+	rc = dfs_mkdir(dfs_mt, dir, "sub", S_IRWXU, 0);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(dir);
+	assert_int_equal(rc, 0);
+	rc = dfs_open(dfs_mt, NULL, "of_dlink1", S_IFLNK, O_RDWR | O_CREAT | O_EXCL, 0, 0, "of_dir",
+		      &obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_open(dfs_mt, NULL, "of_dlink2", S_IFLNK, O_RDWR | O_CREAT | O_EXCL, 0, 0,
+		      "of_dlink1", &obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+
+	/** O_NOFOLLOW is for the last entry only */
+	rc = dfs_lookup(dfs_mt, "/of_dlink2/sub", O_RDONLY | O_NOFOLLOW, &obj, &mode, NULL);
+	assert_int_equal(rc, 0);
+	assert_true(S_ISDIR(mode));
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_lookup(dfs_mt, "/of_dlink2", O_RDONLY | O_NOFOLLOW, &obj, &mode, NULL);
+	assert_int_equal(rc, 0);
+	assert_true(S_ISLNK(mode));
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+
+	/** there is nothing below a file, with or without a symlink to it */
+	rc = dfs_lookup(dfs_mt, "/of_file/x", O_RDWR | O_TRUNC, &obj, NULL, NULL);
+	assert_int_equal(rc, ENOENT);
+	rc = dfs_lookup(dfs_mt, "/of_flink/x", O_RDWR | O_TRUNC, &obj, NULL, NULL);
+	assert_int_equal(rc, ENOENT);
+	rc = dfs_lookup(dfs_mt, "/of_flink/x/y", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, ENOENT);
+
+	/** and the file must not be truncated by this */
+	rc = dfs_lookup(dfs_mt, "/of_file", O_RDONLY, &obj, NULL, &stbuf);
+	assert_int_equal(rc, 0);
+	assert_int_equal(stbuf.st_size, 5);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+
+	/** O_TRUNC still works if the symlink is the last entry */
+	rc = dfs_lookup(dfs_mt, "/of_flink", O_RDWR | O_TRUNC, &obj, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_lookup(dfs_mt, "/of_file", O_RDONLY, &obj, NULL, &stbuf);
+	assert_int_equal(rc, 0);
+	assert_int_equal(stbuf.st_size, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_remove(dfs_mt, NULL, "of_dlink2", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, "of_dlink1", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, "of_dir", true, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, "of_flink", false, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, "of_file", false, NULL);
+	assert_int_equal(rc, 0);
+}
+
 static void
 dfs_test_oflags(void **state)
 {
@@ -3626,6 +3717,8 @@ dfs_test_oflags(void **state)
 
 	rc = dfs_remove(dfs_mt, NULL, filename_file1, 0, NULL);
 	assert_int_equal(rc, 0);
+
+	dfs_test_oflags_symlink();
 }
 
 #define NUM_ENTRIES	1024
