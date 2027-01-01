@@ -19,7 +19,7 @@ def scons():
 
     denv.d_test_program('srv_acl_tests',
                         source=['srv_acl_tests.c', util, acl_tgts, mocks],
-                        LIBS=['cmocka', 'protobuf-c', 'daos_common', 'gurt'])
+                        LIBS=['cmocka', 'protobuf-c', 'daos_common', 'gurt', 'uuid'])
 
 
 if __name__ == "SCons.Script":

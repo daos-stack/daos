@@ -74,6 +74,7 @@ message ValidateNodeCertReq
 	bytes  pool_uuid       = 5; // 16 bytes
 	string machine_name    = 6; // from the AUTH_SYS credential
 	bytes  cert_watermarks = 7; // cert_watermarks property, opaque to the engine
+	bytes  handle_uuid     = 8; // 16 bytes, the handle being connected
 }
 
 message ValidateNodeCertResp

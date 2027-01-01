@@ -271,10 +271,19 @@ func TestAgentSecurityModule_RequestCreds_PoolCert(t *testing.T) {
 		expStatus daos.Status
 		expCert   bool
 	}{
-		"tenant cert":   {cn: tenantCN, expCert: true},
-		"no cert":       {},
-		"node cert":     {cn: security.PoolCertCNPrefixNode + machine, expCert: true},
-		"other machine": {cn: security.PoolCertCNPrefixNode + "someone-else", expStatus: daos.BadCert},
+		"tenant cert": {
+			cn:      tenantCN,
+			expCert: true,
+		},
+		"no cert": {},
+		"node cert": {
+			cn:      security.PoolCertCNPrefixNode + machine,
+			expCert: true,
+		},
+		"other machine": {
+			cn:        security.PoolCertCNPrefixNode + "someone-else",
+			expStatus: daos.BadCert,
+		},
 		"key missing": {
 			cn: tenantCN,
 			setup: func(t *testing.T, dir string) {
@@ -301,9 +310,21 @@ func TestAgentSecurityModule_RequestCreds_PoolCert(t *testing.T) {
 			},
 			expStatus: daos.BadCert,
 		},
-		"empty pool ID":   {cn: tenantCN, poolID: []byte{}, expStatus: daos.InvalidInput},
-		"short pool UUID": {cn: tenantCN, poolID: []byte{1, 2, 3}, expStatus: daos.InvalidInput},
-		"bad handle UUID": {cn: tenantCN, handleID: []byte{1, 2, 3}, expStatus: daos.InvalidInput},
+		"empty pool ID": {
+			cn:        tenantCN,
+			poolID:    []byte{},
+			expStatus: daos.InvalidInput,
+		},
+		"short pool UUID": {
+			cn:        tenantCN,
+			poolID:    []byte{1, 2, 3},
+			expStatus: daos.InvalidInput,
+		},
+		"bad handle UUID": {
+			cn:        tenantCN,
+			handleID:  []byte{1, 2, 3},
+			expStatus: daos.InvalidInput,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			log, buf := logging.NewTestLogger(t.Name())

@@ -860,7 +860,7 @@ const ProtobufCMessageDescriptor auth__validate_cred_resp__descriptor =
   (ProtobufCMessageInit) auth__validate_cred_resp__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor auth__validate_node_cert_req__field_descriptors[7] =
+static const ProtobufCFieldDescriptor auth__validate_node_cert_req__field_descriptors[8] =
 {
   {
     "pool_ca",
@@ -946,9 +946,22 @@ static const ProtobufCFieldDescriptor auth__validate_node_cert_req__field_descri
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "handle_uuid",
+    8,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_BYTES,
+    0,   /* quantifier_offset */
+    offsetof(Auth__ValidateNodeCertReq, handle_uuid),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned auth__validate_node_cert_req__field_indices_by_name[] = {
   6,   /* field[6] = cert_watermarks */
+  7,   /* field[7] = handle_uuid */
   5,   /* field[5] = machine_name */
   1,   /* field[1] = node_cert */
   0,   /* field[0] = pool_ca */
@@ -959,7 +972,7 @@ static const unsigned auth__validate_node_cert_req__field_indices_by_name[] = {
 static const ProtobufCIntRange auth__validate_node_cert_req__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 7 }
+  { 0, 8 }
 };
 const ProtobufCMessageDescriptor auth__validate_node_cert_req__descriptor =
 {
@@ -969,7 +982,7 @@ const ProtobufCMessageDescriptor auth__validate_node_cert_req__descriptor =
   "Auth__ValidateNodeCertReq",
   "auth",
   sizeof(Auth__ValidateNodeCertReq),
-  7,
+  8,
   auth__validate_node_cert_req__field_descriptors,
   auth__validate_node_cert_req__field_indices_by_name,
   1,  auth__validate_node_cert_req__number_ranges,

@@ -4348,6 +4348,53 @@ pool_query_set_rebuild_status_degraded(struct pool_svc *svc, struct daos_rebuild
 /* Currently we only maintain compatibility between 2 metadata layout versions */
 #define NUM_POOL_VERSIONS	2
 
+static int
+pool_connect_validate_node_cert(crt_rpc_t *rpc, daos_prop_t *prop, uuid_t pool_uuid,
+				uuid_t pool_hdl, const char *machine)
+{
+	struct daos_prop_entry   *ca_entry;
+	struct daos_prop_entry   *wm_entry;
+	struct daos_prop_byteval *ca_bv;
+	d_iov_t                   ca_iov;
+	d_iov_t                   wm_iov;
+	d_iov_t                  *wm_iov_p      = NULL;
+	d_iov_t                  *node_cert_p   = NULL;
+	d_iov_t                  *pop_sig_p     = NULL;
+	d_iov_t                  *pop_payload_p = NULL;
+	int                       rc;
+
+	/* If the pool CA certificate is not set, then we can skip node cert validation. */
+	ca_entry = daos_prop_entry_get(prop, DAOS_PROP_PO_CA_CERT);
+	if (ca_entry == NULL || ca_entry->dpe_val_ptr == NULL)
+		return 0;
+	ca_bv = ca_entry->dpe_val_ptr;
+
+	if (!rpc_ver_atleast(rpc, POOL_PROTO_VER_WITH_NODE_CERT)) {
+		D_ERROR(DF_UUID ": pool requires node certificate but client protocol "
+				"version %d does not support it (need >= %d)\n",
+			DP_UUID(pool_uuid), opc_get_rpc_ver(rpc->cr_opc),
+			POOL_PROTO_VER_WITH_NODE_CERT);
+		return -DER_PROTO;
+	}
+
+	d_iov_set(&ca_iov, ca_bv->dpb_data, ca_bv->dpb_len);
+	pool_connect_in_get_node_cert(rpc, &node_cert_p, &pop_sig_p, &pop_payload_p);
+
+	wm_entry = daos_prop_entry_get(prop, DAOS_PROP_PO_CERT_WATERMARKS);
+	if (wm_entry != NULL && wm_entry->dpe_val_ptr != NULL) {
+		struct daos_prop_byteval *wm_bv = wm_entry->dpe_val_ptr;
+
+		d_iov_set(&wm_iov, wm_bv->dpb_data, wm_bv->dpb_len);
+		wm_iov_p = &wm_iov;
+	}
+
+	rc = ds_sec_validate_node_cert(pool_uuid, pool_hdl, &ca_iov, machine, wm_iov_p, node_cert_p,
+				       pop_sig_p, pop_payload_p);
+	if (rc != 0)
+		DL_ERROR(rc, DF_UUID ": node certificate validation failed", DP_UUID(pool_uuid));
+	return rc;
+}
+
 static void
 pool_connect_handler(crt_rpc_t *rpc, int handler_version)
 {
@@ -4568,6 +4615,16 @@ pool_connect_handler(crt_rpc_t *rpc, int handler_version)
 		DL_ERROR(rc, DF_UUID ": unable to retrieve origin", DP_UUID(in->pci_op.pi_uuid));
 		D_GOTO(out_map_version, rc);
 	}
+
+	/*
+	 * Validate the node certificate, if the pool requires them. A client
+	 * that does not support node certificates or presents an invalid
+	 * certificate will be rejected immediately.
+	 */
+	rc = pool_connect_validate_node_cert(rpc, prop, in->pci_op.pi_uuid, in->pci_op.pi_hdl,
+					     machine);
+	if (rc != 0)
+		D_GOTO(out_map_version, rc);
 
 	if (!ds_sec_pool_can_connect(sec_capas)) {
 		rc = -DER_NO_PERM;

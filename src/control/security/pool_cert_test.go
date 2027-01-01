@@ -255,7 +255,7 @@ func TestSecurity_VerifyPoolCAChain(t *testing.T) {
 		"other root": {cert: other.poolCA.Cert, root: f.root, expErr: errors.New("does not chain")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			test.CmpErr(t, tc.expErr, VerifyPoolCAChain(tc.cert, tc.root))
+			test.CmpErr(t, tc.expErr, VerifyPoolCAChain(tc.cert, certPool(tc.root)))
 		})
 	}
 }

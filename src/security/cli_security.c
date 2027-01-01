@@ -39,6 +39,7 @@ request_creds(d_iov_t *creds, uuid_t pool_uuid, uuid_t handle_uuid, d_iov_t *nod
 	int		rc;
 
 	if (creds == NULL) {
+		D_ERROR("null creds parameter\n");
 		return -DER_INVAL;
 	}
 
@@ -64,9 +65,30 @@ int
 dc_sec_request_pool_creds(d_iov_t *creds, uuid_t pool_uuid, uuid_t handle_uuid, d_iov_t *node_cert,
 			  d_iov_t *pop_sig, d_iov_t *pop_payload)
 {
-	if (pool_uuid == NULL || handle_uuid == NULL || node_cert == NULL || pop_sig == NULL ||
-	    pop_payload == NULL)
+	if (pool_uuid == NULL) {
+		D_ERROR("null pool_uuid parameter\n");
 		return -DER_INVAL;
+	}
+
+	if (handle_uuid == NULL) {
+		D_ERROR("null handle_uuid parameter\n");
+		return -DER_INVAL;
+	}
+
+	if (node_cert == NULL) {
+		D_ERROR("null node_cert parameter\n");
+		return -DER_INVAL;
+	}
+
+	if (pop_sig == NULL) {
+		D_ERROR("null pop_sig parameter\n");
+		return -DER_INVAL;
+	}
+
+	if (pop_payload == NULL) {
+		D_ERROR("null pop_payload parameter\n");
+		return -DER_INVAL;
+	}
 
 	return request_creds(creds, pool_uuid, handle_uuid, node_cert, pop_sig, pop_payload);
 }

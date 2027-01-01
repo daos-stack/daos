@@ -29,6 +29,15 @@ type certFixture struct {
 	handle   uuid.UUID
 }
 
+func certPool(cert *x509.Certificate) *x509.CertPool {
+	if cert == nil {
+		return nil
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return pool
+}
+
 func newCertFixture(t *testing.T) *certFixture {
 	t.Helper()
 
@@ -75,9 +84,10 @@ func (f *certFixture) presentation(t *testing.T, leaf *IssuedCert) *NodeCertPres
 		t.Fatal(err)
 	}
 	v := &NodeCertPresentation{
-		Root:        f.root,
+		Roots:       certPool(f.root),
 		PoolCA:      f.poolCA.CertPEM,
 		PoolUUID:    f.poolUUID,
+		HandleUUID:  f.handle,
 		MachineName: testMachineName,
 		MaxSkew:     DefaultCertMaxClockSkew,
 		Now:         time.Now(),
