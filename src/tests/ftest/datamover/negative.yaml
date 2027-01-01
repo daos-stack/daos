@@ -19,6 +19,7 @@ pool:
 container:
   type: POSIX
 ior:
+  api: DFS
   client_processes:
     np: 1
   test_file: testFile

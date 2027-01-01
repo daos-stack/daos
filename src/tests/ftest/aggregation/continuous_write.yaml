@@ -24,7 +24,7 @@ container:
 ior:
   flags: -w
   api: DFS
+  dfs_oclass: SX
   ppn: 1
-  oclass: SX
   block_size: 30M
   transfer_size: 128K

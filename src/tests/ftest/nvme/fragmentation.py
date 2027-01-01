@@ -62,12 +62,14 @@ class NvmeFragmentation(TestWithServers):
             ior_cmd = IorCommand(self.test_env.log_dir)
             ior_cmd.get_params(self)
             cont_label = self.label_generator.get_label('cont')
-            ior_cmd.set_daos_params(self.pool, cont_label)
-            ior_cmd.dfs_oclass.update(oclass)
-            ior_cmd.api.update(api)
-            ior_cmd.transfer_size.update(test[0])
-            ior_cmd.block_size.update(test[1])
-            ior_cmd.flags.update(flags)
+            ior_cmd.update_params(
+                dfs_pool=self.pool.identifier,
+                dfs_cont=cont_label,
+                oclass=oclass,
+                api=api,
+                transfer_size=test[0],
+                block_size=test[1],
+                flags=flags)
 
             # Define the job manager for the IOR command
             job_manager = get_job_manager(self, job=ior_cmd)

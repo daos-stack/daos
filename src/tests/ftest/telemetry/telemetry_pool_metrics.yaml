@@ -27,6 +27,7 @@ container:
       oclass: RP_3GX
 ior:
   api: DFS
+  dfs_oclass: SX
   flags: "-v -w -r -k"
   max_duration: 10
   # 1MiB

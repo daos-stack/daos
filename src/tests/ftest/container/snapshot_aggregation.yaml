@@ -33,6 +33,7 @@ ior:
   flags: "-w -k"
   ppn: 2
   api: DFS
+  dfs_oclass: SX
   block_size: 8G
   transfer_size: 1M
   repetitions: 1

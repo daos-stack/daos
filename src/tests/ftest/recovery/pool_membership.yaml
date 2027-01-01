@@ -30,6 +30,6 @@ ior:
     ppn: 1
   flags: -k -v -w -W
   api: DFS
+  dfs_oclass: SX
   transfer_size: 1M
   block_size: 10G
-  dfs_oclass: SX

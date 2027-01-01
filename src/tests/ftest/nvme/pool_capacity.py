@@ -53,12 +53,14 @@ class NvmePoolCapacity(TestWithServers):
         # Define the arguments for the ior_runner_thread method
         ior_cmd = IorCommand(self.test_env.log_dir)
         ior_cmd.get_params(self)
-        ior_cmd.set_daos_params(pool, self.label_generator.get_label('TestContainer'))
-        ior_cmd.dfs_oclass.update(oclass)
-        ior_cmd.api.update(api)
-        ior_cmd.transfer_size.update(test[2])
-        ior_cmd.block_size.update(test[3])
-        ior_cmd.flags.update(flags)
+        ior_cmd.update_params(
+            dfs_pool=pool.identifier,
+            dfs_cont=self.label_generator.get_label('TestContainer'),
+            oclass=oclass,
+            api=api,
+            transfer_size=test[2],
+            block_size=test[3],
+            flags=flags)
 
         # Define the job manager for the IOR command
         job_manager = get_job_manager(self, job=ior_cmd)

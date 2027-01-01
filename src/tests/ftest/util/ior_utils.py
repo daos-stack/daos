@@ -274,7 +274,7 @@ class IorCommand(SubProcessCommand):
         #   -T=0            maxTimeDuration -- max time in minutes executing
         #                      repeated test; it aborts only between iterations
         #                      and not within a test!
-        self.api = FormattedParameter("-a {}", "DFS")
+        self.api = FormattedParameter("-a {}")
         self.block_size = FormattedParameter("-b {}")
         self.test_delay = FormattedParameter("-d {}")
         self.script = FormattedParameter("-f {}")
@@ -313,8 +313,8 @@ class IorCommand(SubProcessCommand):
         self.dfs_cont = FormattedParameter("--dfs.cont {}")
         self.dfs_destroy = FormattedParameter("--dfs.destroy", False)
         self.dfs_group = FormattedParameter("--dfs.group {}")
-        self.dfs_chunk = FormattedParameter("--dfs.chunk_size {}", 1048576)
-        self.dfs_oclass = FormattedParameter("--dfs.oclass {}", "SX")
+        self.dfs_chunk = FormattedParameter("--dfs.chunk_size {}")
+        self.dfs_oclass = FormattedParameter("--dfs.oclass {}")
         self.dfs_prefix = FormattedParameter("--dfs.prefix {}")
 
         # Include bullseye coverage file environment
@@ -325,14 +325,10 @@ class IorCommand(SubProcessCommand):
         # Sort the IOR parameter names to generate consistent ior commands
         all_param_names = super().get_param_names()
 
-        # List all of the common ior params first followed by any daos-specific
-        # and dfs-specific params (except when using MPIIO).
-        param_names = [name for name in all_param_names if ("daos" not in name)
-                       and ("dfs" not in name)]
-
-        if self.api.value == "DFS":
-            param_names.extend(
-                [name for name in all_param_names if "dfs" in name])
+        # List all of the common ior params first followed by any dfs-specific params
+        param_names = [name for name in all_param_names if "dfs" not in name]
+        param_names.extend(
+            [name for name in all_param_names if "dfs" in name])
 
         return param_names
 

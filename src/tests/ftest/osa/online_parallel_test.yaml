@@ -43,6 +43,7 @@ container:
   oclass: EC_2P2G1
 
 ior:
+  api: DFS
   no_parallel_job: 2
   client_processes:
     np: 2

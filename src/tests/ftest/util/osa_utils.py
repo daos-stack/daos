@@ -408,9 +408,11 @@ class OSAUtils(MdtestBase, IorTestBase):
         self.cleanup_queue()
         self.pool = pool
         self.ior_cmd.get_params(self)
-        self.ior_cmd.set_daos_params(self.pool, None)
         self.log.info("Redundancy Factor : %s", self.test_with_rf)
-        self.ior_cmd.dfs_oclass.update(oclass)
+        self.ior_cmd.update_params(
+            dfs_pool=self.pool.identifier,
+            dfs_cont=None,
+            dfs_oclass=oclass)
         if single_cont_read is True:
             # Prepare the containers created and use in a specific
             # way defined in prepare_cont_ior_write.

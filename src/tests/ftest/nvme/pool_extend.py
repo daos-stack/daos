@@ -34,13 +34,11 @@ class NvmePoolExtend(OSAUtils):
         self.hostfile_clients = write_host_file(self.hostlist_clients, self.workdir)
         self.dmg_command.exit_status_exception = True
 
-    def run_nvme_pool_extend(self, num_pool, oclass=None):
+    def run_nvme_pool_extend(self, num_pool):
         """Run Pool Extend.
 
         Args:
             num_pool (int) : total pools to create for testing purposes.
-            oclass (str) : object class (eg: RP_2G8,etc)
-                           Defaults to None.
         """
         extra_servers = self.get_hosts_from_yaml(
             "test_servers", "server_partition", "server_reservation", "/run/extra_servers/*")
@@ -48,8 +46,7 @@ class NvmePoolExtend(OSAUtils):
 
         total_servers = len(self.hostlist_servers) * 2
         self.log.info("Total Daos Servers (Initial): %d", total_servers)
-        if oclass is None:
-            oclass = self.ior_cmd.dfs_oclass.value
+        oclass = self.ior_cmd.dfs_oclass.value
 
         # Create the pools
         pools = []

@@ -13,6 +13,8 @@ server_config:
       storage: auto
 
 ior:
+  api: DFS
+  dfs_oclass: SX
   client_processes:
     np: 1
   flags: "-v -D 60 -w -r"

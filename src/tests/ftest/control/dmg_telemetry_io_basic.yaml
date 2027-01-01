@@ -33,5 +33,6 @@ telemetry_metrics:
 
 ior:
   api: POSIX
+  dfs_oclass: SX
   flags: "-v -w -k"
   max_duration: 10
