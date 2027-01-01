@@ -448,6 +448,8 @@ class SoakTestBase(TestWithServers):
                         commands = create_app_cmdline(self, job, pool, ppn, npj)
                     elif "lammps" in job:
                         commands = create_app_cmdline(self, job, pool, ppn, npj)
+                    elif "e3smio" in job:
+                        commands = create_app_cmdline(self, job, pool, ppn, npj)
                     elif "macsio" in job:
                         commands = create_macsio_cmdline(self, job, pool, ppn, npj)
                     elif "datamover" in job:
