@@ -1,6 +1,7 @@
 /*
  * (C) Copyright 2018-2024 Intel Corporation.
  * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2027 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -469,6 +470,9 @@ dfs_obj2id(dfs_obj_t *obj, daos_obj_id_t *oid);
  * followed within the container. DFS has no notion of the process root, so a
  * symlink with an absolute value cannot be followed and the lookup fails with
  * EINVAL; the caller has to resolve such a value itself.
+ * DFS can only go up one level with "..", so the lookup fails with ENOTSUP if
+ * another ".." follows, in the path or in the value of a symlink, before the
+ * lookup has entered a directory again.
  *
  * \param[in]	dfs	Pointer to the mounted file system.
  * \param[in]	path	Path to lookup.
