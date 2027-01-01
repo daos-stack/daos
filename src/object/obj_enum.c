@@ -341,6 +341,12 @@ complete_io(struct dc_obj_enum_unpack_io *io, dc_obj_enum_unpack_cb_t cb, void *
 	/* in case there are some garbage */
 	clear_top_iod(io);
 
+	D_WARN(DF_UOID " enum payload complete dkey " DF_KEY
+	       " enum_shard=%u top=%d dkey_punch=" DF_X64
+	       " obj_punch=" DF_X64 "\n",
+	       DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey), io->ui_oid.id_shard,
+	       io->ui_iods_top, io->ui_dkey_punch_eph, io->ui_obj_punch_eph);
+
 	if (enum_unpack_has_punch(io)) {
 		D_WARN(DF_UOID " enum punch payload dkey " DF_KEY
 		       " enum_shard=%u top=%d dkey_punch=" DF_X64
@@ -513,11 +519,19 @@ enum_unpack_punched_ephs(daos_key_desc_t *kds, char *data,
 
 	if (kds->kd_val_type == OBJ_ITER_OBJ_PUNCH_EPOCH) {
 		memcpy(&io->ui_obj_punch_eph, data, kds->kd_key_len);
+		D_WARN(DF_UOID " unpacked object punch epoch dkey " DF_KEY
+		       " enum_shard=%u eph=" DF_X64 "\n",
+		       DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey), io->ui_oid.id_shard,
+		       io->ui_obj_punch_eph);
 		return 0;
 	}
 
 	if (kds->kd_val_type == OBJ_ITER_DKEY_EPOCH) {
 		memcpy(&io->ui_dkey_punch_eph, data, kds->kd_key_len);
+		D_WARN(DF_UOID " unpacked dkey punch epoch dkey " DF_KEY
+		       " enum_shard=%u eph=" DF_X64 "\n",
+		       DP_UOID(io->ui_oid), DP_KEY(&io->ui_dkey), io->ui_oid.id_shard,
+		       io->ui_dkey_punch_eph);
 		return 0;
 	}
 
