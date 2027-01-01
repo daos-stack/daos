@@ -143,6 +143,7 @@ ctl
 ctype
 ctypes
 daos
+daosCA
 darray
 datalist
 datamover
