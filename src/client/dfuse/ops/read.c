@@ -218,11 +218,23 @@ struct read_chunk_data {
 	d_list_t              list;
 	uint64_t              bucket;
 	struct dfuse_eq      *eqt;
+	uint32_t              stream;
+	struct dfuse_inode_entry *ie;
+	struct dfuse_info    *di;
 	int                   rc;
 	int                   entered;
 	ATOMIC int            ref;
 	bool                  complete;
+	/** Fetched ahead of the reader rather than for a request: holds a reference on the open
+	 * inode until the fetch completes and counts against the global budget until freed.
+	 */
+	bool                  prefetch;
+	bool                  used;
 };
+
+/* Prefetched buckets alive across all files, each holds a CHUNK_SIZE buffer */
+#define RA_TOTAL_DEFAULT 256
+static ATOMIC uint32_t ra_live;
 
 static void
 chunk_put(struct read_chunk_data *cd)
@@ -232,6 +244,8 @@ chunk_put(struct read_chunk_data *cd)
 
 	if (cd->ev)
 		d_slab_release(cd->eqt->de_read_slab, cd->ev);
+	if (cd->prefetch)
+		atomic_fetch_sub_relaxed(&ra_live, 1);
 	D_FREE(cd);
 }
 
@@ -330,7 +344,10 @@ read_chunk_close(struct dfuse_inode_entry *ie)
 static void
 chunk_cb(struct dfuse_event *ev)
 {
-	struct read_chunk_data *cd = ev->de_cd;
+	struct read_chunk_data   *cd         = ev->de_cd;
+	struct dfuse_info        *dfuse_info = cd->di;
+	struct dfuse_inode_entry *ie         = cd->ie;
+	bool                      prefetch   = cd->prefetch;
 
 	cd->rc = ev->de_ev.ev_error;
 
@@ -342,7 +359,21 @@ chunk_cb(struct dfuse_event *ev)
 
 	daos_event_fini(&ev->de_ev);
 
+	/* Nobody is waiting on a failed prefetch, drop it so a later read fetches it again */
+	if (prefetch && cd->rc != 0) {
+		D_SPIN_LOCK(&cd->ia->lock);
+		chunk_unlink(cd);
+		D_SPIN_UNLOCK(&cd->ia->lock);
+	}
+
+	/* cd may be freed by this */
 	chunk_complete(cd);
+
+	/* Release the reference that kept the inode open for a prefetch.  This can free the active
+	 * inode, so it must be the last access.
+	 */
+	if (prefetch)
+		active_ie_decref(dfuse_info, ie);
 }
 
 /* Submit a read to dfs.
@@ -351,9 +382,9 @@ chunk_cb(struct dfuse_event *ev)
  * any other requests parked on the chunk meanwhile are failed.
  */
 static bool
-chunk_fetch(fuse_req_t req, struct dfuse_obj_hdl *oh, struct read_chunk_data *cd, int slot)
+chunk_fetch(struct dfuse_info *dfuse_info, fuse_req_t req, struct dfuse_obj_hdl *oh,
+	    struct read_chunk_data *cd, int slot)
 {
-	struct dfuse_info        *dfuse_info = fuse_req_userdata(req);
 	struct dfuse_inode_entry *ie         = oh->doh_ie;
 	struct dfuse_event       *ev;
 	struct dfuse_eq          *eqt;
@@ -375,14 +406,24 @@ chunk_fetch(fuse_req_t req, struct dfuse_obj_hdl *oh, struct read_chunk_data *cd
 
 	cd->ev  = ev;
 	cd->eqt = eqt;
+	cd->di  = dfuse_info;
+	cd->ie  = ie;
 
 	/* Writes acked to the kernel under write-back may still be in flight. */
 	DFUSE_IE_WFLUSH(ie);
+
+	/* The reader that triggered a prefetch has the file open now, but may close it before the
+	 * fetch completes.
+	 */
+	if (slot < 0)
+		atomic_fetch_add_relaxed(&ie->ie_open_count, 1);
 
 	rc = dfs_read(ie->ie_dfs->dfs_ns, ie->ie_obj, &ev->de_sgl, position, &ev->de_len,
 		      &ev->de_ev);
 	if (rc != 0) {
 		daos_event_fini(&ev->de_ev);
+		if (slot < 0)
+			atomic_fetch_sub_relaxed(&ie->ie_open_count, 1);
 		goto err;
 	}
 
@@ -396,13 +437,16 @@ chunk_fetch(fuse_req_t req, struct dfuse_obj_hdl *oh, struct read_chunk_data *cd
 
 err:
 	D_SPIN_LOCK(&ie->ie_active->lock);
-	cd->rc         = rc;
-	cd->reqs[slot] = 0;
+	cd->rc = rc;
+	if (slot >= 0)
+		cd->reqs[slot] = 0;
 	chunk_unlink(cd);
 	D_SPIN_UNLOCK(&ie->ie_active->lock);
 
 	chunk_complete(cd);
-	chunk_put(cd);
+	/* A prefetch has no request, so no request reference to drop */
+	if (slot >= 0)
+		chunk_put(cd);
 	return false;
 }
 
@@ -411,7 +455,7 @@ err:
  * Returns true if it was able to handle the read.
  */
 static bool
-chunk_read(fuse_req_t req, size_t len, off_t position, struct dfuse_obj_hdl *oh)
+chunk_read_one(fuse_req_t req, size_t len, off_t position, struct dfuse_obj_hdl *oh)
 {
 	struct dfuse_inode_entry *ie = oh->doh_ie;
 	struct read_chunk_data   *cd;
@@ -470,6 +514,11 @@ chunk_read(fuse_req_t req, size_t len, off_t position, struct dfuse_obj_hdl *oh)
 found:
 	atomic_fetch_add_relaxed(&cd->ref, 1);
 
+	if (cd->prefetch && !cd->used) {
+		cd->used = true;
+		DFUSE_IE_STAT_ADD(ie, DS_PREFETCH_USED);
+	}
+
 	/* Put on front of list for efficient searching, once all slots are requested drop it */
 	if (++cd->entered < SLOTS_PER_CHUNK)
 		d_list_add(&cd->list, &ie->ie_active->chunks);
@@ -486,7 +535,7 @@ found:
 
 	if (submit) {
 		DFUSE_TRA_DEBUG(oh, "submit for bucket %ld[%d]", bucket, slot);
-		return chunk_fetch(req, oh, cd, slot);
+		return chunk_fetch(fuse_req_userdata(req), req, oh, cd, slot);
 	}
 
 	if (!done)
@@ -508,6 +557,155 @@ found:
 err:
 	D_SPIN_UNLOCK(&ie->ie_active->lock);
 	return false;
+}
+
+/* Adaptive read-ahead.
+ *
+ * chunk_read_one() only fetches the bucket a request falls in.  On top of that each open handle
+ * tracks the bucket the reader is in and detects sequential streams.  Once a stream is confirmed
+ * (two bucket advances) the window starts at one bucket and doubles for every further advance up to
+ * a limit, and that many buckets ahead of the reader are fetched asynchronously, as separate dfs
+ * reads that can be in flight at the same time.  A read that is not near the reader's bucket resets
+ * the detector, so random access never prefetches.  Buckets this stream has left behind are dropped
+ * even if only partially read, which bounds the memory used to the window.
+ *
+ * Kernel readahead issues the 128k reads of a window in parallel and so slightly out of order, so
+ * the detector works on whole buckets: the same bucket or the one before it is ignored, the next
+ * bucket (or up to the window ahead, as those are prefetched) is an advance, anything else a seek.
+ *
+ * DFUSE_READAHEAD_BUCKETS sets the maximum window in buckets (default 16), 0 disables prefetch.
+ */
+#define RA_DEFAULT_MAX 16
+#define RA_LIMIT       64
+#define RA_CONFIRM     2
+
+static ATOMIC uint32_t ra_stream_ids;
+static int             ra_max   = -1;
+static int             ra_total = RA_TOTAL_DEFAULT;
+
+static int
+ra_max_window(void)
+{
+	if (ra_max < 0) {
+		char *e = getenv("DFUSE_READAHEAD_BUCKETS");
+		int   v = e ? atoi(e) : RA_DEFAULT_MAX;
+
+		e = getenv("DFUSE_READAHEAD_TOTAL_BUCKETS");
+		if (e && atoi(e) >= 0)
+			ra_total = atoi(e);
+		ra_max = v < 0 ? 0 : (v > RA_LIMIT ? RA_LIMIT : v);
+	}
+	return ra_max;
+}
+
+static void
+ra_update(struct dfuse_info *dfuse_info, struct dfuse_obj_hdl *oh, off_t position)
+{
+	struct dfuse_inode_entry *ie     = oh->doh_ie;
+	struct active_inode      *active = ie->ie_active;
+	struct read_chunk_data   *cd, *cdn;
+	struct read_chunk_data   *pf[RA_LIMIT];
+	uint64_t                  b       = position / CHUNK_SIZE;
+	uint64_t                  nb      = ie->ie_stat.st_size / CHUNK_SIZE;
+	uint64_t                  k, end;
+	uint32_t                  maxw    = ra_max_window();
+	int                       npf     = 0;
+	int                       i;
+
+	if (maxw == 0)
+		return;
+
+	D_SPIN_LOCK(&active->lock);
+
+	if (oh->doh_ra_id == 0)
+		oh->doh_ra_id = atomic_fetch_add_relaxed(&ra_stream_ids, 1) + 1;
+
+	if (b == oh->doh_ra_hi || b + 1 == oh->doh_ra_hi) {
+		D_SPIN_UNLOCK(&active->lock);
+		return;
+	}
+
+	if (b < oh->doh_ra_hi || b > oh->doh_ra_hi + oh->doh_ra_win + 1) {
+		DFUSE_TRA_DEBUG(oh, "read-ahead reset at bucket %lu", b);
+		oh->doh_ra_hi  = b;
+		oh->doh_ra_run = 0;
+		oh->doh_ra_win = 0;
+		oh->doh_ra_pf  = 0;
+		D_SPIN_UNLOCK(&active->lock);
+		return;
+	}
+
+	/* Advance */
+	oh->doh_ra_hi = b;
+	oh->doh_ra_run++;
+	if (oh->doh_ra_run >= RA_CONFIRM)
+		oh->doh_ra_win = oh->doh_ra_win ? min(oh->doh_ra_win * 2, maxw) : 1;
+
+	/* Drop this stream's buckets that the reader has left behind */
+	d_list_for_each_entry_safe(cd, cdn, &active->chunks, list) {
+		if (cd->stream == oh->doh_ra_id && cd->bucket + 2 < b)
+			chunk_unlink(cd);
+	}
+
+	if (oh->doh_ra_win == 0) {
+		D_SPIN_UNLOCK(&active->lock);
+		return;
+	}
+
+	k   = max(oh->doh_ra_pf, b + 1);
+	end = min(b + oh->doh_ra_win, (uint64_t)(nb ? nb - 1 : 0));
+	for (; nb && k <= end && npf < RA_LIMIT; k++) {
+		bool exists = false;
+
+		d_list_for_each_entry(cd, &active->chunks, list) {
+			if (cd->bucket == k) {
+				exists = true;
+				break;
+			}
+		}
+		if (exists)
+			continue;
+
+		/* Global budget, each prefetched bucket holds a CHUNK_SIZE buffer */
+		if (atomic_load_relaxed(&ra_live) >= (uint32_t)ra_total)
+			break;
+
+		D_ALLOC_PTR(cd);
+		if (cd == NULL)
+			break;
+		atomic_fetch_add_relaxed(&ra_live, 1);
+		cd->prefetch = true;
+		cd->ia       = active;
+		cd->bucket   = k;
+		cd->stream   = oh->doh_ra_id;
+		D_INIT_LIST_HEAD(&cd->list);
+		/* The list and fetch references */
+		atomic_init(&cd->ref, 2);
+		d_list_add(&cd->list, &active->chunks);
+		pf[npf++] = cd;
+	}
+	oh->doh_ra_pf = k;
+	D_SPIN_UNLOCK(&active->lock);
+
+	DFUSE_TRA_DEBUG(oh, "read-ahead bucket %lu window %u prefetching %d", b, oh->doh_ra_win, npf);
+
+	for (i = 0; i < npf; i++) {
+		DFUSE_IE_STAT_ADD(ie, DS_PREFETCH);
+		chunk_fetch(dfuse_info, 0, oh, pf[i], -1);
+	}
+}
+
+static bool
+chunk_read(fuse_req_t req, size_t len, off_t position, struct dfuse_obj_hdl *oh)
+{
+	/* Same eligibility as chunk_read_one().  Update the detector before the request is
+	 * replied to as the handle may be released once that has happened.
+	 */
+	if (len == K128 && (position % K128) == 0 &&
+	    D_ALIGNUP(position + len - 1, CHUNK_SIZE) <= oh->doh_ie->ie_stat.st_size)
+		ra_update(fuse_req_userdata(req), oh, position);
+
+	return chunk_read_one(req, len, position, oh);
 }
 
 void
