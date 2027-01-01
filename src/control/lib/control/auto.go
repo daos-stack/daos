@@ -191,7 +191,8 @@ func ConfGenerate(req ConfGenerateReq, newEngineCfg newEngineCfgFn, hf *HostFabr
 	}
 
 	// calculate service and helper thread counts
-	tc, err := getThreadCounts(req.Log, nodeSet, nd.NumaCoreCount, sd.NumaSSDs)
+	tc, err := getThreadCounts(req.Log, nodeSet, nd.NumaCoreCount, sd.NumaSSDs,
+		hs.NvmeDevices)
 	if err != nil {
 		return nil, err
 	}
@@ -1223,16 +1224,76 @@ type threadCounts struct {
 	nrHlprs int
 }
 
+func countBackingSSDs(ssds *hardware.PCIAddressSet, nvmeDevices storage.NvmeControllers) (int, error) {
+	if ssds == nil {
+		return 0, errors.New("nil SSD address set")
+	}
+
+	var count int
+	for _, dev := range nvmeDevices {
+		backingAddr, err := hardware.NewPCIAddress(dev.PciAddr)
+		if err != nil {
+			return 0, errors.Wrapf(err, "parsing NVMe device address %q", dev.PciAddr)
+		}
+
+		selected := ssds.Contains(backingAddr)
+		if !selected && backingAddr.IsVMDBackingAddress() {
+			vmdAddr, err := backingAddr.BackingToVMDAddress()
+			if err != nil {
+				return 0, errors.Wrapf(err, "converting NVMe device address %q to VMD",
+					dev.PciAddr)
+			}
+			selected = ssds.Contains(vmdAddr)
+		}
+
+		if selected {
+			count++
+		}
+	}
+
+	if count == 0 && !ssds.IsEmpty() {
+		return 0, errors.Errorf("no backing SSDs found for configured addresses %s", ssds)
+	}
+
+	return count, nil
+}
+
+func addTargetMultiple(current, count int) (int, error) {
+	if count == 0 {
+		return current, nil
+	}
+	if current == 0 {
+		return count, nil
+	}
+
+	a, b := current, count
+	for b != 0 {
+		a, b = b, a%b
+	}
+	factor := count / a
+	maxInt := int(^uint(0) >> 1)
+	if current > maxInt/factor {
+		return 0, errors.Errorf("target multiple overflows int for backing SSD counts %d and %d",
+			current, count)
+	}
+
+	return current * factor, nil
+}
+
 // getThreadCounts validates and returns recommended values for I/O service and offload thread
 // counts. The following algorithm is implemented after validating against edge cases and reserving
 // 2 cores for system usage:
 //
-// targets_per_ssd = ROUNDDOWN(#cores_per_engine * 0.8 / #ssds_per_engine; 0)
-// targets_per_engine = #ssds_per_engine * #targets_per_ssd
+// targets_per_engine = ROUNDDOWN(#cores_after_system_reservation * 0.8 /
+//                                common_backing_ssd_multiple; 0) *
+//                      common_backing_ssd_multiple
+//
 // xs_streams_per_engine = ROUNDDOWN(#targets_per_engine / 4; 0)
 //
-// Here, 0.8 = 4/5 = #targets / (#targets + #xs_streams).
-func getThreadCounts(log logging.Logger, nodeSet []int, coresPerEngine int, numaSSDs numaSSDsMap) (*threadCounts, error) {
+// The common multiple is the least common multiple of the backing SSD counts per engine. Here,
+// 0.8 = 4/5 = #targets / (#targets + #xs_streams).
+func getThreadCounts(log logging.Logger, nodeSet []int, coresPerEngine int, numaSSDs numaSSDsMap,
+	nvmeDevices storage.NvmeControllers) (*threadCounts, error) {
 	if len(nodeSet) == 0 {
 		return nil, errors.New("empty nodeSet")
 	}
@@ -1242,15 +1303,24 @@ func getThreadCounts(log logging.Logger, nodeSet []int, coresPerEngine int, numa
 	// reserve cores for system usage
 	coresPerEngine -= coresRsvdPerEngine
 
-	// number of ssds will be the same for each engine
-	ssds, exists := numaSSDs[nodeSet[0]]
-	if !exists {
-		return nil, errors.Errorf("numa %d not in numa-ssds map (%v)", nodeSet[0], numaSSDs)
+	targetMultiple := 0
+	for _, node := range nodeSet {
+		ssds, exists := numaSSDs[node]
+		if !exists {
+			return nil, errors.Errorf("numa %d not in numa-ssds map (%v)", node, numaSSDs)
+		}
+		backingSSDs, err := countBackingSSDs(ssds, nvmeDevices)
+		if err != nil {
+			return nil, errors.Wrapf(err, "counting backing SSDs for NUMA-%d", node)
+		}
+		targetMultiple, err = addTargetMultiple(targetMultiple, backingSSDs)
+		if err != nil {
+			return nil, err
+		}
 	}
-	ssdsPerEngine := ssds.Len()
 
 	// handle case without ssds
-	if ssdsPerEngine == 0 {
+	if targetMultiple == 0 {
 		tgtsPerEngine := defaultTargetCount
 		if tgtsPerEngine >= coresPerEngine {
 			tgtsPerEngine = coresPerEngine
@@ -1264,19 +1334,19 @@ func getThreadCounts(log logging.Logger, nodeSet []int, coresPerEngine int, numa
 	}
 
 	// TODO DAOS-11859: Calculate based on data role SSDs only.
-	tgtsPerSSD := int((float64(coresPerEngine) * numaCoreUsage) / float64(ssdsPerEngine))
-	tgtsPerEngine := ssdsPerEngine * tgtsPerSSD
+	targetBudget := int(float64(coresPerEngine) * numaCoreUsage)
+	tgtsPerEngine := targetMultiple * (targetBudget / targetMultiple)
 
-	// not enough spare cores to allocate one-per-ssd
-	if tgtsPerSSD == 0 {
-		if ssdsPerEngine > coresPerEngine {
+	// Not enough target budget to allocate one target per backing SSD on every engine.
+	if tgtsPerEngine == 0 {
+		if targetMultiple > coresPerEngine {
 			tgtsPerEngine = coresPerEngine
 		} else {
-			tgtsPerEngine = ssdsPerEngine
+			tgtsPerEngine = targetMultiple
 		}
 
-		log.Debugf("80-percent-of-spare-cores:ssd ratio is less than 1 (%.2f:%.2f), use %d tgts",
-			float64(coresPerEngine)*numaCoreUsage, float64(ssdsPerEngine),
+		log.Debugf("80-percent-of-spare-cores:backing-ssd multiple is less than 1 (%d:%d), "+
+			"use %d tgts", targetBudget, targetMultiple,
 			tgtsPerEngine)
 
 		return &threadCounts{
@@ -1290,8 +1360,8 @@ func getThreadCounts(log logging.Logger, nodeSet []int, coresPerEngine int, numa
 		nrHlprs: tgtsPerEngine / 4,
 	}
 
-	log.Debugf("per-engine %d targets assigned with %d ssds (based on %d cores of which 2 are "+
-		"reserved for system usage) and %d helper xstreams", tc.nrTgts, ssdsPerEngine,
+	log.Debugf("per-engine %d targets assigned (common backing-SSD multiple %d; based on %d cores "+
+		"of which 2 are reserved for system usage) and %d helper xstreams", tc.nrTgts, targetMultiple,
 		coresPerEngine+coresRsvdPerEngine, tc.nrHlprs)
 
 	return &tc, nil
