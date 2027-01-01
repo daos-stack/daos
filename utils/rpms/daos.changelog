@@ -1,4 +1,7 @@
 %changelog
+* Mon Dec 14 2026  Kris Jacque <kris.jacque@hpe.com> - 2.9.100-10
+- Require Go 1.27 for build
+
 * Tue Oct 27 2026 Jerome Soumagne <jerome.soumagne@hpe.com> - 2.9.100-9
 - Remove boost-devel dependency (now uses internal headers)
 

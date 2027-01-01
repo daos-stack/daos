@@ -91,7 +91,7 @@ BuildRequires: libyaml-devel
 BuildRequires: libcmocka-devel
 BuildRequires: valgrind-devel
 BuildRequires: systemd
-BuildRequires: go >= 1.21
+BuildRequires: go >= 1.27
 BuildRequires: pciutils-devel
 %if (0%{?rhel} >= 8)
 BuildRequires: numactl-devel
@@ -224,7 +224,7 @@ Requires: dbench
 Requires: lbzip2
 Requires: attr
 Requires: ior
-Requires: go >= 1.21
+Requires: go >= 1.27
 # Require lmod fix for https://github.com/TACC/Lmod/issues/687
 %if (0%{?suse_version} >= 1315)
 Requires: lua-lmod >= 8.7.36
