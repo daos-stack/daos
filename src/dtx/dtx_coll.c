@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2023-2024 Intel Corporation.
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -88,9 +88,8 @@ dtx_coll_prep_ult(void *arg)
 		goto out;
 	}
 
-	dcpa->dcpa_result =
-	    dtx_coll_prep(dci->dci_po_uuid, dcpa->dcpa_oid, &dci->dci_xid, mbs, dci->dci_dtx_ver,
-			  cont->sc_pool->spc_map_version, false, &dcpa->dcpa_dce);
+	dcpa->dcpa_result = dtx_coll_prep(dci->dci_po_uuid, dcpa->dcpa_oid, &dci->dci_xid, mbs,
+					  dci->dci_dtx_ver, false, &dcpa->dcpa_dce);
 	if (dcpa->dcpa_result != 0)
 		D_ERROR("Failed to prepare the bitmap (and hints) for collective DTX "
 			DF_DTI" opc %u: "DF_RC"\n", DP_DTI(&dci->dci_xid), opc,
@@ -105,39 +104,9 @@ out:
 	D_ASSERT(rc == ABT_SUCCESS);
 }
 
-static void
-dtx_coll_find_rank_range(struct pl_map *map, struct pl_obj_layout *layout, uint32_t version,
-			 uint32_t *min_rank, uint32_t *max_rank)
-{
-	struct pool_target *target;
-	d_rank_t            my_rank = dss_self_rank();
-	int                 rc;
-	int                 i;
-
-	for (i = 0, *min_rank = -1, *max_rank = 0; i < layout->ol_nr; i++) {
-		if (layout->ol_shards[i].po_target == -1 || layout->ol_shards[i].po_shard == -1)
-			continue;
-
-		rc = pool_map_find_target(map->pl_poolmap, layout->ol_shards[i].po_target, &target);
-		D_ASSERT(rc == 1);
-
-		/* Skip current leader rank. */
-		if (target->ta_comp.co_rank == my_rank)
-			continue;
-
-		if (!dtx_coll_is_valid_target(target, version))
-			continue;
-
-		if (*min_rank > target->ta_comp.co_rank)
-			*min_rank = target->ta_comp.co_rank;
-		if (*max_rank < target->ta_comp.co_rank)
-			*max_rank = target->ta_comp.co_rank;
-	}
-}
-
 int
 dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dtx_memberships *mbs,
-	      uint32_t dtx_ver, uint32_t pm_ver, bool need_hint, struct dtx_coll_entry **p_dce)
+	      uint32_t dtx_ver, bool need_hint, struct dtx_coll_entry **p_dce)
 {
 	struct pl_map		*map = NULL;
 	struct pl_obj_layout	*layout = NULL;
@@ -156,6 +125,9 @@ dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dt
 	int			 j;
 
 	D_ASSERT(mbs->dm_flags & DMF_COLL_TARGET);
+
+	if (unlikely(!(mbs->dm_flags & DMF_RANK_RANGE)))
+		return -DER_INVAL;
 
 	D_ALLOC_PTR(dce);
 	if (dce == NULL)
@@ -221,8 +193,15 @@ dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dt
 	if (!need_hint)
 		goto out;
 
+	ranks = dtx_coll_mbs_rankrange(mbs);
+
+	dce->dce_min_rank = ranks[0];
+	dce->dce_max_rank = ranks[1];
+	if (unlikely(dce->dce_min_rank == my_rank && dce->dce_max_rank == my_rank))
+		goto out;
+
 	md.omd_id       = oid.id_pub;
-	md.omd_ver      = pm_ver;
+	md.omd_ver      = dtx_ver;
 	md.omd_fdom_lvl = dct->dct_fdom_lvl;
 	md.omd_pda      = dct->dct_pda;
 	md.omd_pdom_lvl = dct->dct_pdom_lvl;
@@ -234,24 +213,8 @@ dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dt
 		goto out;
 	}
 
-	if (likely(mbs->dm_flags & DMF_RANK_RANGE)) {
-		ranks             = dtx_coll_mbs_rankrange(mbs);
-		dce->dce_min_rank = ranks[0];
-		dce->dce_max_rank = ranks[1];
-	} else {
-		/*
-		 * Only for handling the existing old collective DTX entry, relative rare case.
-		 * So it is no matter to double scan the object layout.
-		 */
-		dtx_coll_find_rank_range(map, layout, dtx_ver, &dce->dce_min_rank,
-					 &dce->dce_max_rank);
-	}
-
-	rank_nr = dce->dce_max_rank - dce->dce_min_rank + 1;
-	if (unlikely(rank_nr == 1))
-		D_GOTO(out, rc = 0);
-
-	dce->dce_ranks = d_rank_list_alloc(rank_nr - 1);
+	rank_nr        = dce->dce_max_rank - dce->dce_min_rank + 1;
+	dce->dce_ranks = d_rank_list_alloc(rank_nr);
 	if (dce->dce_ranks == NULL)
 		D_GOTO(out, rc = -DER_NOMEM);
 
@@ -262,7 +225,7 @@ dtx_coll_prep(uuid_t po_uuid, daos_unit_oid_t oid, struct dtx_id *xid, struct dt
 	for (i = 0; i < rank_nr; i++)
 		dce->dce_hints[i] = (uint8_t)(-1);
 
-	for (i = 0, j = 0; i < layout->ol_nr && j < rank_nr - 1; i++) {
+	for (i = 0, j = 0; i < layout->ol_nr && j < rank_nr; i++) {
 		if (layout->ol_shards[i].po_target == -1 || layout->ol_shards[i].po_shard == -1)
 			continue;
 

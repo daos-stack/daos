@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2019-2024 Intel Corporation.
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -204,7 +204,7 @@ dtx_status_handle_one(struct ds_cont_child *cont, struct dtx_resync_head *drh,
 
 	if (mbs->dm_flags & DMF_COLL_TARGET) {
 		rc = dtx_coll_prep(cont->sc_pool_uuid, dre->dre_oid, &dte->dte_xid, mbs,
-				   dte->dte_ver, version, true, &dce);
+				   dte->dte_ver, true, &dce);
 		if (rc != 0) {
 			D_ERROR("Failed to prepare the bitmap (and hints) for collective DTX "
 				DF_DTI": "DF_RC"\n", DP_DTI(&dte->dte_xid), DP_RC(rc));
