@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2022-2023 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -15,7 +16,7 @@ import (
 
 // CollectLog collect the file for each server on given target location.
 func (c *ControlService) CollectLog(ctx context.Context, req *ctlpb.CollectLogReq) (*ctlpb.CollectLogResp, error) {
-	c.log.Infof("Support CollectLog: Calling Log Function Enum: %d, And Cmd/Log: %s", req.LogFunction, req.LogCmd)
+	c.log.Infof("%s", support.DescribeLogCollection(req.LogFunction, req.LogCmd))
 
 	params := support.CollectLogsParams{}
 	params.TargetFolder = req.TargetFolder

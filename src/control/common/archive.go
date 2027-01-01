@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2022-2023 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -20,9 +21,20 @@ func FolderCompress(src string, buf io.Writer) error {
 	tarWriter := tar.NewWriter(gzipWriter)
 
 	// Loop thorough the folder
-	filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
+	err := filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+
+		link := ""
+		if fi.Mode()&os.ModeSymlink != 0 {
+			link, err = os.Readlink(file)
+			if err != nil {
+				return err
+			}
+		}
 		// generate tar File header
-		header, err := tar.FileInfoHeader(fi, file)
+		header, err := tar.FileInfoHeader(fi, link)
 		if err != nil {
 			return err
 		}
@@ -35,18 +47,26 @@ func FolderCompress(src string, buf io.Writer) error {
 			return err
 		}
 
-		// Write file content if it's not directory
-		if !fi.IsDir() {
+		// Write regular file content.
+		if fi.Mode().IsRegular() {
 			data, err := os.Open(file)
 			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(tarWriter, data); err != nil {
+			_, err = io.Copy(tarWriter, data)
+			closeErr := data.Close()
+			if err != nil {
 				return err
+			}
+			if closeErr != nil {
+				return closeErr
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
 
 	// Create the tar
 	if err := tarWriter.Close(); err != nil {

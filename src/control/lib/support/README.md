@@ -12,6 +12,10 @@ over gRPC,collect and copy the logs on each servers.Logs will be Rsync to the ad
 `daos_agent support collect-log` will collect the information on the client and collect the
 DAOS client side log with other system related information.
 
+With `dmg support collect-log --archive`, the admin node and each selected server
+create a `.tar.gz` archive beside their respective target folder. Each node removes
+its target folder only after its archive has been created successfully.
+
 ## List of items collected as part of `dmg support collect-log`
 
 * dmg network,storage and system command output

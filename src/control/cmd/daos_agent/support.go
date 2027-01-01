@@ -1,5 +1,6 @@
 //
 // (C) Copyright 2022-2024 Intel Corporation.
+// (C) Copyright 2026 Hewlett Packard Enterprise Development LP
 //
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
@@ -78,7 +79,7 @@ func (cmd *collectLogCmd) Execute(_ []string) error {
 
 	for logFunc, logCmdSet := range LogCollection {
 		for _, logCmd := range logCmdSet {
-			cmd.Debugf("Log Function Enum = %d -- Log Collect Cmd = %s ", logFunc, logCmd)
+			cmd.Debugf("%s", support.DescribeLogCollection(logFunc, logCmd))
 			params.LogFunction = logFunc
 			params.LogCmd = logCmd
 
@@ -100,10 +101,9 @@ func (cmd *collectLogCmd) Execute(_ []string) error {
 			return err
 		}
 
-		// FIXME: DAOS-13290 Workaround for files held open
-		for i := 1; i < 3; i++ {
-			os.RemoveAll(cmd.TargetFolder)
-		}
+		// Remove the Target Folder since it's archived
+		os.RemoveAll(cmd.TargetFolder)
+
 	}
 
 	fmt.Print(progress.Display())
