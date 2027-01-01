@@ -149,6 +149,10 @@ func TestControl_LoadConfig_BadInputs(t *testing.T) {
 			input:  `hostlist: ['nvm0612-ib0:10001','nvm0611-ib0:10001,'nvm0610-ib0:10001']`,
 			expErr: errors.New("did not find expected"),
 		},
+		"relative ca_dir": {
+			input:  `ca_dir: daosCA`,
+			expErr: errors.New("ca_dir must be an absolute path"),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tmpDir, cleanup := test.CreateTestDir(t)

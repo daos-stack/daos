@@ -290,8 +290,11 @@ and access control settings, along with system wide operations.`
 		if opts.Insecure {
 			ctlCfg.TransportConfig.AllowInsecure = true
 		}
-		if err := ctlCfg.TransportConfig.PreLoadCertData(); err != nil {
-			return errors.Wrap(err, "Unable to load Certificate Data")
+		// Commands that never contact the system also run on hosts without dmg's certificates.
+		if _, ok := cmd.(ctlInvoker); ok {
+			if err := ctlCfg.TransportConfig.PreLoadCertData(); err != nil {
+				return errors.Wrap(err, "Unable to load Certificate Data")
+			}
 		}
 
 		invoker.SetConfig(ctlCfg)
