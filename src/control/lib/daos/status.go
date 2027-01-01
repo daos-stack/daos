@@ -180,4 +180,9 @@ const (
 	AgentCommFailed Status = -C.DER_AGENT_COMM
 	// NotSupported indicates that operation is unsupported.
 	NotSupported Status = -C.DER_NOTSUPPORTED
+	// ReintPreparing indicates that a reintegration is still being prepared: no pool map
+	// update was committed and the same request is to be retried later.
+	ReintPreparing Status = -C.DER_REINT_PREPARING
+	// ReintInvalid indicates that a target being reintegrated has no valid proof of its data.
+	ReintInvalid Status = -C.DER_REINT_INVALID
 )

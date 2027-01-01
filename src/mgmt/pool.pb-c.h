@@ -29,6 +29,7 @@ typedef struct _Mgmt__PoolExtendReq Mgmt__PoolExtendReq;
 typedef struct _Mgmt__PoolExtendResp Mgmt__PoolExtendResp;
 typedef struct _Mgmt__PoolRankTargets Mgmt__PoolRankTargets;
 typedef struct _Mgmt__PoolReintReq Mgmt__PoolReintReq;
+typedef struct _Mgmt__PoolReintRankInfo Mgmt__PoolReintRankInfo;
 typedef struct _Mgmt__PoolReintResp Mgmt__PoolReintResp;
 typedef struct _Mgmt__PoolDiscardReq Mgmt__PoolDiscardReq;
 typedef struct _Mgmt__PoolDiscardResp Mgmt__PoolDiscardResp;
@@ -73,6 +74,96 @@ typedef struct _Mgmt__PoolRevokeClientResp Mgmt__PoolRevokeClientResp;
 
 /* --- enums --- */
 
+/*
+ * INCREMENTAL: only what the targets missed while they were out is pulled.
+ * INCR_PARTIAL_FULL: as INCREMENTAL, except that some containers of the rank were
+ * discarded and are pulled in full. FULL: local data is discarded and everything is
+ * pulled.
+ */
+typedef enum _Mgmt__PoolReintRankInfo__Mode {
+  /*
+   * not reported
+   */
+  MGMT__POOL_REINT_RANK_INFO__MODE__UNKNOWN = 0,
+  MGMT__POOL_REINT_RANK_INFO__MODE__INCREMENTAL = 1,
+  MGMT__POOL_REINT_RANK_INFO__MODE__INCR_PARTIAL_FULL = 2,
+  MGMT__POOL_REINT_RANK_INFO__MODE__FULL = 3,
+  /*
+   * the reintegration property of the pool is not incremental
+   */
+  MGMT__POOL_REINT_RANK_INFO__MODE__NOT_APPLICABLE = 4,
+  /*
+   * the targets are up or up-in already, nothing done
+   */
+  MGMT__POOL_REINT_RANK_INFO__MODE__SKIPPED = 5
+    PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(MGMT__POOL_REINT_RANK_INFO__MODE)
+} Mgmt__PoolReintRankInfo__Mode;
+/*
+ * Why the request is incremental or not: one conclusion for all the targets being
+ * reintegrated by the request. Values are stable: only append.
+ */
+typedef enum _Mgmt__PoolReintRankInfo__Reason {
+  /*
+   * not evaluated or not reported
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__NONE = 0,
+  /*
+   * the request can be incremental
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__SATISFIED = 1,
+  /*
+   * no incremental window recorded
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__NO_WINDOW = 2,
+  /*
+   * not all the members of the latest window
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__NOT_TOP_WINDOW = 3,
+  /*
+   * whole windows, but not all of them or baseline not healthy
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__ALIGNED_NOT_ALL = 4,
+  /*
+   * not aligned with the windows
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__NOT_ALIGNED = 5,
+  /*
+   * the window record cannot be read
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__RECORD_UNREADABLE = 6,
+  /*
+   * pool configuration not supported for incremental
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__POOL_CONFIG = 7,
+  /*
+   * pool not enabled for incremental (created earlier)
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__POOL_NOT_ENABLED = 8,
+  /*
+   * the targets owe a full reintegration
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__OWES_FULL = 9,
+  /*
+   * container with snapshots, with INCR_PARTIAL_FULL
+   */
+  MGMT__POOL_REINT_RANK_INFO__REASON__CONT_SNAPSHOT = 10
+    PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(MGMT__POOL_REINT_RANK_INFO__REASON)
+} Mgmt__PoolReintRankInfo__Reason;
+typedef enum _Mgmt__PoolReintResp__Rebuild {
+  /*
+   * not reported
+   */
+  MGMT__POOL_REINT_RESP__REBUILD__UNKNOWN = 0,
+  /*
+   * a rebuild was scheduled for the reintegrated targets
+   */
+  MGMT__POOL_REINT_RESP__REBUILD__SCHEDULED = 1,
+  /*
+   * nothing to rebuild or no data sync
+   */
+  MGMT__POOL_REINT_RESP__REBUILD__NOT_SCHEDULED = 2
+    PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(MGMT__POOL_REINT_RESP__REBUILD)
+} Mgmt__PoolReintResp__Rebuild;
 typedef enum _Mgmt__PoolDiscardResp__RankResult__Outcome {
   MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__UNKNOWN = 0,
   MGMT__POOL_DISCARD_RESP__RANK_RESULT__OUTCOME__ACCEPTED = 1,
@@ -685,6 +776,22 @@ struct  _Mgmt__PoolReintReq
 
 
 /*
+ * PoolReintRankInfo tells how the targets of one rank were handled by a successful reintegrate
+ * request.
+ */
+struct  _Mgmt__PoolReintRankInfo
+{
+  ProtobufCMessage base;
+  uint32_t rank;
+  Mgmt__PoolReintRankInfo__Mode mode;
+  Mgmt__PoolReintRankInfo__Reason reason;
+};
+#define MGMT__POOL_REINT_RANK_INFO__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_reint_rank_info__descriptor) \
+    , 0, MGMT__POOL_REINT_RANK_INFO__MODE__UNKNOWN, MGMT__POOL_REINT_RANK_INFO__REASON__NONE }
+
+
+/*
  * PoolReintResp returns resultant state of reintegrate operation.
  */
 struct  _Mgmt__PoolReintResp
@@ -699,10 +806,25 @@ struct  _Mgmt__PoolReintResp
    */
   size_t n_failed_ranks;
   uint32_t *failed_ranks;
+  /*
+   * With status -DER_REINT_PREPARING: ranks that are not ready yet. The status tells that
+   * the request is still being prepared, not this list, which may be empty.
+   */
+  size_t n_preparing_ranks;
+  uint32_t *preparing_ranks;
+  /*
+   * With status 0: one entry per rank of the request, none if not reported.
+   */
+  size_t n_rank_info;
+  Mgmt__PoolReintRankInfo **rank_info;
+  /*
+   * With status 0.
+   */
+  Mgmt__PoolReintResp__Rebuild rebuild;
 };
 #define MGMT__POOL_REINT_RESP__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&mgmt__pool_reint_resp__descriptor) \
-    , 0, 0,NULL }
+    , 0, 0,NULL, 0,NULL, 0,NULL, MGMT__POOL_REINT_RESP__REBUILD__UNKNOWN }
 
 
 /*
@@ -1937,6 +2059,25 @@ Mgmt__PoolReintReq *
 void   mgmt__pool_reint_req__free_unpacked
                      (Mgmt__PoolReintReq *message,
                       ProtobufCAllocator *allocator);
+/* Mgmt__PoolReintRankInfo methods */
+void   mgmt__pool_reint_rank_info__init
+                     (Mgmt__PoolReintRankInfo         *message);
+size_t mgmt__pool_reint_rank_info__get_packed_size
+                     (const Mgmt__PoolReintRankInfo   *message);
+size_t mgmt__pool_reint_rank_info__pack
+                     (const Mgmt__PoolReintRankInfo   *message,
+                      uint8_t             *out);
+size_t mgmt__pool_reint_rank_info__pack_to_buffer
+                     (const Mgmt__PoolReintRankInfo   *message,
+                      ProtobufCBuffer     *buffer);
+Mgmt__PoolReintRankInfo *
+       mgmt__pool_reint_rank_info__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data);
+void   mgmt__pool_reint_rank_info__free_unpacked
+                     (Mgmt__PoolReintRankInfo *message,
+                      ProtobufCAllocator *allocator);
 /* Mgmt__PoolReintResp methods */
 void   mgmt__pool_reint_resp__init
                      (Mgmt__PoolReintResp         *message);
@@ -2677,6 +2818,9 @@ typedef void (*Mgmt__PoolRankTargets_Closure)
 typedef void (*Mgmt__PoolReintReq_Closure)
                  (const Mgmt__PoolReintReq *message,
                   void *closure_data);
+typedef void (*Mgmt__PoolReintRankInfo_Closure)
+                 (const Mgmt__PoolReintRankInfo *message,
+                  void *closure_data);
 typedef void (*Mgmt__PoolReintResp_Closure)
                  (const Mgmt__PoolReintResp *message,
                   void *closure_data);
@@ -2819,7 +2963,11 @@ extern const ProtobufCMessageDescriptor mgmt__pool_extend_req__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_extend_resp__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_rank_targets__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_reint_req__descriptor;
+extern const ProtobufCMessageDescriptor mgmt__pool_reint_rank_info__descriptor;
+extern const ProtobufCEnumDescriptor    mgmt__pool_reint_rank_info__mode__descriptor;
+extern const ProtobufCEnumDescriptor    mgmt__pool_reint_rank_info__reason__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_reint_resp__descriptor;
+extern const ProtobufCEnumDescriptor    mgmt__pool_reint_resp__rebuild__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_discard_req__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_discard_resp__descriptor;
 extern const ProtobufCMessageDescriptor mgmt__pool_discard_resp__rank_result__descriptor;

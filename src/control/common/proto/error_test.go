@@ -21,6 +21,7 @@ import (
 	"github.com/daos-stack/daos/src/control/fault"
 	"github.com/daos-stack/daos/src/control/fault/code"
 	"github.com/daos-stack/daos/src/control/lib/daos"
+	"github.com/daos-stack/daos/src/control/lib/ranklist"
 	"github.com/daos-stack/daos/src/control/system"
 )
 
@@ -83,6 +84,10 @@ func TestProto_AnnotateError(t *testing.T) {
 		Replicas: []string{"b", "c"},
 	}
 	testPoolNotFound := system.ErrPoolLabelNotFound("foo")
+	testReintPreparing := &system.ErrPoolReintPreparing{
+		Ranks: []ranklist.Rank{1, 3},
+	}
+	testReintPreparingNoRanks := &system.ErrPoolReintPreparing{}
 
 	for name, tc := range map[string]struct {
 		err      error
@@ -123,6 +128,14 @@ func TestProto_AnnotateError(t *testing.T) {
 			err:    testPoolNotFound,
 			expErr: testPoolNotFound,
 		},
+		"wrap/unwrap ErrPoolReintPreparing": {
+			err:    testReintPreparing,
+			expErr: testReintPreparing,
+		},
+		"wrap/unwrap ErrPoolReintPreparing; no ranks": {
+			err:    testReintPreparingNoRanks,
+			expErr: testReintPreparingNoRanks,
+		},
 		"non-fault err": {
 			err:    errors.New("not a fault"),
 			expErr: status.New(codes.Unknown, "not a fault").Err(),
@@ -140,6 +153,15 @@ func TestProto_AnnotateError(t *testing.T) {
 			}
 			if tc.expErr == nil {
 				return
+			}
+
+			// The ranks, and the fact itself with no rank, are to survive the trip.
+			if expPrep, ok := tc.expErr.(*system.ErrPoolReintPreparing); ok {
+				test.AssertTrue(t, system.IsPoolReintPreparing(gotErr),
+					"not a reintegration still being prepared")
+				if diff := cmp.Diff(expPrep, gotErr); diff != "" {
+					t.Fatalf("unexpected error (-want, +got):\n%s\n", diff)
+				}
 			}
 		})
 	}

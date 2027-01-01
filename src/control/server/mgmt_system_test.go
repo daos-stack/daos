@@ -3026,6 +3026,129 @@ func TestServer_MgmtSvc_SystemDrain(t *testing.T) {
 			expDrpcCount:   2,
 			expCtlApiCount: 2, // One per pool; ranks of a pool are reintegrated together
 		},
+		"reintegrate ranks on multiple pools; one reintegrated, one still being prepared": {
+			req: &mgmtpb.SystemDrainReq{Ranks: "0-3", Reint: true},
+			members: system.Members{
+				system.MockMember(t, 1, system.MemberStateJoined),
+				system.MockMember(t, 2, system.MemberStateJoined),
+				system.MockMember(t, 3, system.MemberStateJoined),
+			},
+			pools: []string{test.MockUUID(1), test.MockUUID(2)},
+			drpcResps: []*mockDrpcResponse{
+				&mockDrpcResponse{
+					Message: &mgmtpb.PoolQueryResp{
+						EnabledRanks:  "0,2,4",
+						DisabledRanks: "1,3,5",
+					},
+				},
+				&mockDrpcResponse{
+					Message: &mgmtpb.PoolQueryResp{
+						EnabledRanks:  "1-7",
+						DisabledRanks: "0,8",
+					},
+				},
+			},
+			mic: &control.MockInvokerConfig{
+				UnaryResponseSet: []*control.UnaryResponse{
+					control.MockMSResponse("host1", nil, &mgmtpb.PoolReintResp{
+						RankInfo: []*mgmtpb.PoolReintRankInfo{
+							{
+								Rank:   1,
+								Mode:   mgmtpb.PoolReintRankInfo_FULL,
+								Reason: mgmtpb.PoolReintRankInfo_NO_WINDOW,
+							},
+							{
+								Rank: 3,
+								Mode: mgmtpb.PoolReintRankInfo_SKIPPED,
+							},
+						},
+						Rebuild: mgmtpb.PoolReintResp_SCHEDULED,
+					}),
+					// No rank is named for the second pool.
+					control.MockMSResponse("host1",
+						&system.ErrPoolReintPreparing{}, nil),
+				},
+			},
+			expResp: &mgmtpb.SystemDrainResp{
+				Reint: true,
+				Responses: []*mgmtpb.PoolRanksResp{
+					{
+						Id: test.MockUUID(1),
+						Results: []*sharedpb.RankResult{
+							{Rank: 1}, {Rank: 3},
+						},
+						RankInfo: []*mgmtpb.PoolReintRankInfo{
+							{
+								Rank:   1,
+								Mode:   mgmtpb.PoolReintRankInfo_FULL,
+								Reason: mgmtpb.PoolReintRankInfo_NO_WINDOW,
+							},
+							{
+								Rank: 3,
+								Mode: mgmtpb.PoolReintRankInfo_SKIPPED,
+							},
+						},
+						Rebuild: mgmtpb.PoolReintResp_SCHEDULED,
+					},
+					{
+						Id: test.MockUUID(2),
+						Results: []*sharedpb.RankResult{
+							{
+								Rank:    0,
+								Errored: true,
+								Msg:     daos.ReintPreparing.Error(),
+							},
+						},
+						Preparing: true,
+					},
+				},
+			},
+			expDrpcCount:   2,
+			expCtlApiCount: 2,
+		},
+		"reintegrate ranks; still being prepared with the ranks not ready": {
+			req:   &mgmtpb.SystemDrainReq{Ranks: "0,8", Reint: true},
+			pools: []string{test.MockUUID(2)},
+			drpcResps: []*mockDrpcResponse{
+				&mockDrpcResponse{
+					Message: &mgmtpb.PoolQueryResp{
+						EnabledRanks:  "1-7",
+						DisabledRanks: "0,8",
+					},
+				},
+			},
+			members: system.Members{
+				system.MockMember(t, 8, system.MemberStateJoined),
+			},
+			mic: &control.MockInvokerConfig{
+				UnaryResponse: control.MockMSResponse("host1",
+					&system.ErrPoolReintPreparing{Ranks: []ranklist.Rank{8}}, nil),
+			},
+			expResp: &mgmtpb.SystemDrainResp{
+				Reint: true,
+				Responses: []*mgmtpb.PoolRanksResp{
+					{
+						Id: test.MockUUID(2),
+						Results: []*sharedpb.RankResult{
+							{
+								Rank:    0,
+								Errored: true,
+								Msg:     daos.ReintPreparing.Error(),
+							},
+							{
+								Rank:    8,
+								Errored: true,
+								Msg:     daos.ReintPreparing.Error(),
+							},
+						},
+						Preparing:      true,
+						PreparingRanks: []uint32{8},
+					},
+				},
+			},
+			expDrpcCount:   1,
+			expCtlApiCount: 1,
+		},
 		"drain ranks on multiple pools; errored control api call": {
 			req: &mgmtpb.SystemDrainReq{Ranks: "0,1"},
 			members: system.Members{
@@ -3207,7 +3330,8 @@ func TestServer_MgmtSvc_SystemDrain(t *testing.T) {
 			if tc.expErr == nil {
 				cmpOpts := []cmp.Option{
 					cmpopts.IgnoreUnexported(mgmtpb.SystemDrainResp{},
-						mgmtpb.PoolRanksResp{}, sharedpb.RankResult{}),
+						mgmtpb.PoolRanksResp{}, sharedpb.RankResult{},
+						mgmtpb.PoolReintRankInfo{}),
 				}
 				if diff := cmp.Diff(tc.expResp, gotResp, cmpOpts...); diff != "" {
 					t.Fatalf("unexpected response (-want, +got):\n%s\n", diff)

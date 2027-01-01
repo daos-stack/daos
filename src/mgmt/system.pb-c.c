@@ -2285,7 +2285,7 @@ const ProtobufCMessageDescriptor mgmt__system_drain_req__descriptor =
   (ProtobufCMessageInit) mgmt__system_drain_req__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor mgmt__pool_ranks_resp__field_descriptors[2] =
+static const ProtobufCFieldDescriptor mgmt__pool_ranks_resp__field_descriptors[6] =
 {
   {
     "id",
@@ -2311,15 +2311,67 @@ static const ProtobufCFieldDescriptor mgmt__pool_ranks_resp__field_descriptors[2
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "preparing",
+    3,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_BOOL,
+    0,   /* quantifier_offset */
+    offsetof(Mgmt__PoolRanksResp, preparing),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "preparing_ranks",
+    4,
+    PROTOBUF_C_LABEL_REPEATED,
+    PROTOBUF_C_TYPE_UINT32,
+    offsetof(Mgmt__PoolRanksResp, n_preparing_ranks),
+    offsetof(Mgmt__PoolRanksResp, preparing_ranks),
+    NULL,
+    NULL,
+    0 | PROTOBUF_C_FIELD_FLAG_PACKED,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "rank_info",
+    5,
+    PROTOBUF_C_LABEL_REPEATED,
+    PROTOBUF_C_TYPE_MESSAGE,
+    offsetof(Mgmt__PoolRanksResp, n_rank_info),
+    offsetof(Mgmt__PoolRanksResp, rank_info),
+    &mgmt__pool_reint_rank_info__descriptor,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "rebuild",
+    6,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_ENUM,
+    0,   /* quantifier_offset */
+    offsetof(Mgmt__PoolRanksResp, rebuild),
+    &mgmt__pool_reint_resp__rebuild__descriptor,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned mgmt__pool_ranks_resp__field_indices_by_name[] = {
   0,   /* field[0] = id */
+  2,   /* field[2] = preparing */
+  3,   /* field[3] = preparing_ranks */
+  4,   /* field[4] = rank_info */
+  5,   /* field[5] = rebuild */
   1,   /* field[1] = results */
 };
 static const ProtobufCIntRange mgmt__pool_ranks_resp__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 2 }
+  { 0, 6 }
 };
 const ProtobufCMessageDescriptor mgmt__pool_ranks_resp__descriptor =
 {
@@ -2329,7 +2381,7 @@ const ProtobufCMessageDescriptor mgmt__pool_ranks_resp__descriptor =
   "Mgmt__PoolRanksResp",
   "mgmt",
   sizeof(Mgmt__PoolRanksResp),
-  2,
+  6,
   mgmt__pool_ranks_resp__field_descriptors,
   mgmt__pool_ranks_resp__field_indices_by_name,
   1,  mgmt__pool_ranks_resp__number_ranges,

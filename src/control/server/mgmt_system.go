@@ -1627,6 +1627,45 @@ func (svc *mgmtSvc) getPoolRanksResps(ctx context.Context, sys string, poolIDs [
 	return resps, nil
 }
 
+// poolRanksRespsToPB converts the control API results of a pool-ranks operation on each pool.
+// What reintegrate adds to the per-rank results is copied field by field, to pass on what
+// was reported for each pool as it is: the control API encodes these enums as names.
+func poolRanksRespsToPB(resps []*control.PoolRanksResp) ([]*mgmtpb.PoolRanksResp, error) {
+	pbResps := make([]*mgmtpb.PoolRanksResp, 0, len(resps))
+
+	for _, resp := range resps {
+		if resp == nil {
+			return nil, errors.Errorf("nil %T", resp)
+		}
+
+		pbResp := new(mgmtpb.PoolRanksResp)
+		base := &control.PoolRanksResp{ID: resp.ID, Results: resp.Results}
+		if err := convert.Types(base, pbResp); err != nil {
+			return nil, errors.Wrapf(err, "convert %T->%T", base, pbResp)
+		}
+
+		pbResp.Preparing = resp.Preparing
+		if len(resp.PreparingRanks) > 0 {
+			pbResp.PreparingRanks = ranklist.RanksToUint32(resp.PreparingRanks)
+		}
+		for _, ri := range resp.RankInfo {
+			if ri == nil {
+				continue
+			}
+			pbResp.RankInfo = append(pbResp.RankInfo, &mgmtpb.PoolReintRankInfo{
+				Rank:   ri.Rank.Uint32(),
+				Mode:   mgmtpb.PoolReintRankInfo_Mode(ri.Mode),
+				Reason: mgmtpb.PoolReintRankInfo_Reason(ri.Reason),
+			})
+		}
+		pbResp.Rebuild = mgmtpb.PoolReintResp_Rebuild(resp.Rebuild)
+
+		pbResps = append(pbResps, pbResp)
+	}
+
+	return pbResps, nil
+}
+
 // SystemDrain marks specified ranks on all pools as being in a drain state.
 func (svc *mgmtSvc) SystemDrain(ctx context.Context, pbReq *mgmtpb.SystemDrainReq) (*mgmtpb.SystemDrainResp, error) {
 	if pbReq == nil {
@@ -1682,8 +1721,8 @@ func (svc *mgmtSvc) SystemDrain(ctx context.Context, pbReq *mgmtpb.SystemDrainRe
 	}
 
 	pbResp := &mgmtpb.SystemDrainResp{}
-	if err := convert.Types(resps, &pbResp.Responses); err != nil {
-		return nil, errors.Wrapf(err, "convert %T->%T", resps, pbResp.Responses)
+	if pbResp.Responses, err = poolRanksRespsToPB(resps); err != nil {
+		return nil, err
 	}
 	pbResp.Reint = pbReq.Reint
 

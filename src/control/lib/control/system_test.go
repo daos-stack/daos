@@ -22,6 +22,7 @@ import (
 	"github.com/daos-stack/daos/src/control/common/test"
 	"github.com/daos-stack/daos/src/control/fault"
 	"github.com/daos-stack/daos/src/control/fault/code"
+	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/lib/hostlist"
 	"github.com/daos-stack/daos/src/control/lib/ranklist"
 	"github.com/daos-stack/daos/src/control/logging"
@@ -1401,6 +1402,150 @@ func TestControl_SystemDrain(t *testing.T) {
 				},
 			},
 			expRespErr: errors.New("rank 1 failed on pool 00000001-0001-0001-0001-000000000001, rank 1 failed on pool 00000002-0002-0002-0002-000000000002"),
+		},
+		"reintegrate; dual pools; one reintegrated, one still being prepared": {
+			req: &SystemDrainReq{Reint: true},
+			uResp: MockMSResponse("10.0.0.1:10001", nil, &mgmtpb.SystemDrainResp{
+				Reint: true,
+				Responses: []*mgmtpb.PoolRanksResp{
+					{
+						Id:      test.MockUUID(1),
+						Results: []*sharedpb.RankResult{{Rank: 0}, {Rank: 1}},
+						RankInfo: []*mgmtpb.PoolReintRankInfo{
+							{
+								Rank:   0,
+								Mode:   mgmtpb.PoolReintRankInfo_INCREMENTAL,
+								Reason: mgmtpb.PoolReintRankInfo_SATISFIED,
+							},
+							{Rank: 1, Mode: mgmtpb.PoolReintRankInfo_SKIPPED},
+						},
+						Rebuild: mgmtpb.PoolReintResp_SCHEDULED,
+					},
+					{
+						// No rank is named: it is still not a success.
+						Id: test.MockUUID(2),
+						Results: []*sharedpb.RankResult{
+							{Rank: 0, Errored: true, Msg: "preparing"},
+						},
+						Preparing: true,
+					},
+				},
+			}),
+			expResp: &SystemDrainResp{
+				Responses: []*PoolRanksResp{
+					{
+						ID:      test.MockUUID(1),
+						Results: []*PoolRankResult{{Rank: 0}, {Rank: 1}},
+						RankInfo: []*PoolReintRankInfo{
+							{
+								Rank:   0,
+								Mode:   PoolReintModeIncremental,
+								Reason: PoolReintReasonSatisfied,
+							},
+							{Rank: 1, Mode: PoolReintModeSkipped},
+						},
+						Rebuild: PoolReintRebuildScheduled,
+					},
+					{
+						ID: test.MockUUID(2),
+						Results: []*PoolRankResult{
+							{Rank: 0, Errored: true, Msg: "preparing"},
+						},
+						Preparing:      true,
+						PreparingRanks: []ranklist.Rank{},
+					},
+				},
+			},
+			expRespErr: errors.Errorf("nothing reintegrated on pool %s: %s",
+				test.MockUUID(2), daos.ReintPreparing),
+		},
+		// What a newer MS reports about one pool is not to lose the other pools.
+		"reintegrate; dual pools; values not known kept, other pool still being prepared": {
+			req: &SystemDrainReq{Reint: true},
+			uResp: MockMSResponse("10.0.0.1:10001", nil, &mgmtpb.SystemDrainResp{
+				Reint: true,
+				Responses: []*mgmtpb.PoolRanksResp{
+					{
+						Id:      test.MockUUID(1),
+						Results: []*sharedpb.RankResult{{Rank: 0}, {Rank: 1}},
+						RankInfo: []*mgmtpb.PoolReintRankInfo{
+							{
+								Rank:   0,
+								Mode:   mgmtpb.PoolReintRankInfo_FULL,
+								Reason: mgmtpb.PoolReintRankInfo_Reason(99),
+							},
+							{
+								Rank: 1,
+								Mode: mgmtpb.PoolReintRankInfo_Mode(77),
+							},
+						},
+						Rebuild: mgmtpb.PoolReintResp_Rebuild(55),
+					},
+					{
+						Id: test.MockUUID(2),
+						Results: []*sharedpb.RankResult{
+							{Rank: 0, Errored: true, Msg: "preparing"},
+						},
+						Preparing:      true,
+						PreparingRanks: []uint32{0},
+					},
+				},
+			}),
+			expResp: &SystemDrainResp{
+				Responses: []*PoolRanksResp{
+					{
+						ID:      test.MockUUID(1),
+						Results: []*PoolRankResult{{Rank: 0}, {Rank: 1}},
+						RankInfo: []*PoolReintRankInfo{
+							{Rank: 0, Mode: PoolReintModeFull, Reason: 99},
+							{Rank: 1, Mode: 77},
+						},
+						Rebuild: 55,
+					},
+					{
+						ID: test.MockUUID(2),
+						Results: []*PoolRankResult{
+							{Rank: 0, Errored: true, Msg: "preparing"},
+						},
+						Preparing:      true,
+						PreparingRanks: []ranklist.Rank{0},
+					},
+				},
+			},
+			expRespErr: errors.Errorf("nothing reintegrated on pool %s: %s",
+				test.MockUUID(2), daos.ReintPreparing),
+		},
+		"reintegrate; still being prepared with the ranks not ready": {
+			req: &SystemDrainReq{Reint: true},
+			uResp: MockMSResponse("10.0.0.1:10001", nil, &mgmtpb.SystemDrainResp{
+				Reint: true,
+				Responses: []*mgmtpb.PoolRanksResp{
+					{
+						Id: test.MockUUID(1),
+						Results: []*sharedpb.RankResult{
+							{Rank: 0, Errored: true, Msg: "preparing"},
+							{Rank: 1, Errored: true, Msg: "preparing"},
+						},
+						Preparing:      true,
+						PreparingRanks: []uint32{1},
+					},
+				},
+			}),
+			expResp: &SystemDrainResp{
+				Responses: []*PoolRanksResp{
+					{
+						ID: test.MockUUID(1),
+						Results: []*PoolRankResult{
+							{Rank: 0, Errored: true, Msg: "preparing"},
+							{Rank: 1, Errored: true, Msg: "preparing"},
+						},
+						Preparing:      true,
+						PreparingRanks: []ranklist.Rank{1},
+					},
+				},
+			},
+			expRespErr: errors.Errorf("nothing reintegrated on pool %s: %s",
+				test.MockUUID(1), daos.ReintPreparing),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

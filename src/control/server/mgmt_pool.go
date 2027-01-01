@@ -1087,8 +1087,20 @@ func (svc *mgmtSvc) PoolReintegrate(ctx context.Context, req *mgmtpb.PoolReintRe
 		return nil, err
 	}
 
-	// A response with a failure status is turned into an error and its other fields don't
-	// reach the client, so tell here which of the ranks made the request fail. With a single
+	// Still being prepared is neither a success nor a failure of some ranks: no pool map
+	// update was committed and the client is to send the same request again later. It is
+	// not retried here. The status alone tells it, with or without ranks which are not
+	// ready; as a response with a failure status is turned into an error and its other
+	// fields don't reach the client, those ranks travel in the error.
+	if daos.Status(resp.Status) == daos.ReintPreparing {
+		perr := new(system.ErrPoolReintPreparing)
+		if len(resp.PreparingRanks) > 0 {
+			perr.Ranks = ranklist.RanksFromUint32(resp.PreparingRanks)
+		}
+		return nil, perr
+	}
+
+	// For the same reason, tell here which of the ranks made the request fail. With a single
 	// rank in the request there is nothing to tell apart: the status is returned as is.
 	if resp.Status != 0 && len(resp.FailedRanks) > 0 && len(ranks) > 1 {
 		return nil, FaultPoolReintRanksRejected(daos.Status(resp.Status),

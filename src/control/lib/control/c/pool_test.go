@@ -19,6 +19,7 @@ import (
 	"github.com/daos-stack/daos/src/control/lib/control"
 	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/logging"
+	"github.com/daos-stack/daos/src/control/system"
 )
 
 const testPoolUUID = "12345678-1234-1234-1234-123456789abc"
@@ -304,6 +305,12 @@ func TestControlC_PoolReintegrate(t *testing.T) {
 				Status: int32(daos.Busy),
 			})},
 			expRC: int(daos.Busy),
+		},
+		// Callers only look at the rc: not a success, with or without a rank named.
+		"still being prepared": {
+			mic: &control.MockInvokerConfig{UnaryResponse: control.MockMSResponse("host1",
+				&system.ErrPoolReintPreparing{}, nil)},
+			expRC: int(daos.ReintPreparing),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

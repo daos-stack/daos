@@ -11,6 +11,7 @@ package mgmt;
 option go_package = "github.com/daos-stack/daos/src/control/common/proto/mgmt";
 
 import "shared/ranks.proto";
+import "mgmt/pool.proto";
 
 // Management Service Protobuf Definitions related to interactions between
 // DAOS control server and DAOS system.
@@ -123,6 +124,11 @@ message PoolRanksResp
 {
 	string   id                        = 1; // Pool ID
 	repeated shared.RankResult results = 2; // Pool-rank operation results.
+	// The remaining fields are set by reintegrate only, see PoolReintResp.
+	bool                       preparing       = 3; // Still being prepared: no pool map update.
+	repeated uint32            preparing_ranks = 4; // Ranks not ready yet, may be empty.
+	repeated PoolReintRankInfo rank_info       = 5; // How each rank was reintegrated.
+	PoolReintResp.Rebuild      rebuild         = 6; // Whether a rebuild was scheduled.
 }
 
 // SystemDrainResp returns status of system-drain request.

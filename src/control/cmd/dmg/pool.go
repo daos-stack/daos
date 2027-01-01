@@ -738,7 +738,7 @@ func (cmd *poolReintegrateCmd) Execute(args []string) error {
 		return err
 	}
 
-	if err := cmd.maybeWaitForRebuild(resp.HasSuccess()); err != nil {
+	if err := cmd.maybeWaitForRebuild(resp.RebuildTriggered()); err != nil {
 		if cmd.JSONOutputEnabled() {
 			return cmd.OutputJSON(resp, err)
 		}

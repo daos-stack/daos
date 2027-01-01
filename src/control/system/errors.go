@@ -13,12 +13,14 @@ import (
 	"net"
 	"strings"
 
+	"github.com/dustin/go-humanize/english"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 
 	"github.com/daos-stack/daos/src/control/build"
 	"github.com/daos-stack/daos/src/control/fault"
 	"github.com/daos-stack/daos/src/control/fault/code"
+	"github.com/daos-stack/daos/src/control/lib/daos"
 	"github.com/daos-stack/daos/src/control/lib/ranklist"
 )
 
@@ -122,6 +124,36 @@ func (err *ErrReplicaNoEngine) Error() string {
 func IsReplicaNoEngine(err error) bool {
 	_, ok := errors.Cause(err).(*ErrReplicaNoEngine)
 	return ok
+}
+
+// ErrPoolReintPreparing indicates that a pool reintegration request is still being
+// prepared: no pool map update was committed, though the ranks may have started to prepare
+// their data, and the same request is to be retried later. Ranks
+// lists the ranks which are not ready yet, if known. An empty list doesn't make the
+// request a success: the pool service may not have asked any rank yet.
+type ErrPoolReintPreparing struct {
+	Ranks []ranklist.Rank
+}
+
+func (err *ErrPoolReintPreparing) Error() string {
+	msg := daos.ReintPreparing.Error()
+	if len(err.Ranks) == 0 {
+		return msg
+	}
+	rs := ranklist.RankSetFromRanks(err.Ranks)
+	return fmt.Sprintf("%s (%s not ready: %s)", msg,
+		english.PluralWord(rs.Count(), "rank", "ranks"), rs.RangedString())
+}
+
+// IsPoolReintPreparing returns a boolean indicating whether or not the supplied error
+// tells that a pool reintegration request is still being prepared, with or without the
+// ranks which are not ready.
+func IsPoolReintPreparing(err error) bool {
+	cause := errors.Cause(err)
+	if _, ok := cause.(*ErrPoolReintPreparing); ok {
+		return true
+	}
+	return cause == daos.ReintPreparing
 }
 
 // IsRoutingError returns a boolean indicating whether or not the
