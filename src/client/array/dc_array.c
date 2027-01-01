@@ -1465,6 +1465,11 @@ dc_array_io(daos_handle_t array_oh, daos_handle_t th,
 		D_GOTO(err_task, rc = -DER_INVAL);
 	}
 
+	if (rg_iod->arr_nr == 0 || rg_iod->arr_rgs == NULL) {
+		D_ERROR("No array ranges passed\n");
+		D_GOTO(err_task, rc = -DER_INVAL);
+	}
+
 	array = array_hdl2ptr(array_oh);
 	if (array == NULL) {
 		D_ERROR("Invalid array handle: "DF_RC"\n", DP_RC(-DER_NO_HDL));
@@ -1832,6 +1837,19 @@ dc_array_io(daos_handle_t array_oh, daos_handle_t th,
 		tse_task_list_add(io_task, &io_task_list);
 	} /* end while */
 
+	/** Every range was empty: no IO task exists whose completion would complete the task. */
+	if (head == NULL) {
+		if (op_type == DAOS_OPC_ARRAY_READ) {
+			rg_iod->arr_nr_read       = 0;
+			rg_iod->arr_nr_short_read = 0;
+			if (array->byte_array)
+				tse_task_complete(stask, 0);
+		}
+		array_decref(array);
+		tse_task_complete(task, 0);
+		return 0;
+	}
+
 	rc = tse_task_register_comp_cb(task, free_io_params_cb, &head, sizeof(head));
 	if (rc)
 		D_GOTO(err_iotask, rc);
@@ -1843,35 +1861,30 @@ dc_array_io(daos_handle_t array_oh, daos_handle_t th,
 	 * hole management.
 	 */
 	if (op_type == DAOS_OPC_ARRAY_READ && array->byte_array) {
-		if (head == NULL) {
-			tse_task_complete(stask, 0);
-		} else {
-			struct hole_params	*sparams;
+		struct hole_params *sparams;
 
-			D_ALLOC_PTR(sparams);
-			if (sparams == NULL)
-				D_GOTO(err_iotask, rc = -DER_NOMEM);
+		D_ALLOC_PTR(sparams);
+		if (sparams == NULL)
+			D_GOTO(err_iotask, rc = -DER_NOMEM);
 
-			sparams->io_list	= head;
-			sparams->records_req    = tot_num_records;
-			sparams->ptask		= task;
-			sparams->oh		= oh;
+		sparams->io_list     = head;
+		sparams->records_req = tot_num_records;
+		sparams->ptask       = task;
+		sparams->oh          = oh;
 
-			rc = tse_task_register_deps(task, 1, &stask);
-			if (rc != 0) {
-				D_FREE(sparams);
-				D_GOTO(err_iotask, rc);
-			}
-
-			daos_task_set_priv(stask, sparams);
-			rc = tse_task_register_cbs(stask, check_short_read_cb, NULL, 0, NULL, NULL,
-						   0);
-			if (rc) {
-				D_FREE(sparams);
-				D_GOTO(err_iotask, rc);
-			}
-			tse_task_list_add(stask, &io_task_list);
+		rc = tse_task_register_deps(task, 1, &stask);
+		if (rc != 0) {
+			D_FREE(sparams);
+			D_GOTO(err_iotask, rc);
 		}
+
+		daos_task_set_priv(stask, sparams);
+		rc = tse_task_register_cbs(stask, check_short_read_cb, NULL, 0, NULL, NULL, 0);
+		if (rc) {
+			D_FREE(sparams);
+			D_GOTO(err_iotask, rc);
+		}
+		tse_task_list_add(stask, &io_task_list);
 	}
 
 	/*
