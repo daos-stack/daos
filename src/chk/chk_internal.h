@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2022-2024 Intel Corporation.
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -60,7 +60,9 @@
 	X(CHK_REJOIN,										\
 		0,	&CQF_chk_rejoin,	ds_chk_rejoin_hdlr,	NULL),			\
 	X(CHK_SET_POLICY,									\
-		0,	&CQF_chk_set_policy,	ds_chk_set_policy_hdlr,	&chk_set_policy_co_ops)
+		0,	&CQF_chk_set_policy,	ds_chk_set_policy_hdlr,	&chk_set_policy_co_ops),\
+	X(CHK_POOL_MAP,										\
+		0,	&CQF_chk_pool_map,	ds_chk_pool_map_hdlr,	NULL)
 /* clang-format on */
 
 /* Define for RPC enum population below */
@@ -142,15 +144,17 @@ CRT_RPC_DECLARE(chk_query, DAOS_ISEQ_CHK_QUERY, DAOS_OSEQ_CHK_QUERY);
 
 /*
  * CHK_MARK:
- * From check leader to check engine to mark some rank as "dead". Under check mode, if some rank
- * is dead (and failed to rejoin), it will not be excluded from related pool map to avoid further
- * damaging the system, instead, it will be mark as "dead" by the check instance and the check
- * status on related pool(s) will be marked as "failed".
+ * From check leader to check engine to notify the event (enum chk_rank_event) for some rank.
+ *
+ * Only discard removes persistent membership. Temporary loss excludes the rank from
+ * live collectives until it rejoins.
  */
 #define DAOS_ISEQ_CHK_MARK							\
 	((uint64_t)		(cmi_gen)		CRT_VAR)		\
 	((d_rank_t)		(cmi_rank)		CRT_VAR)		\
-	((uint32_t)		(cmi_version)		CRT_VAR)
+	((uint32_t)		(cmi_version)		CRT_VAR)		\
+	((uint32_t)		(cmi_event)		CRT_VAR)		\
+	((uint32_t)		(cmi_padding)		CRT_VAR)
 
 #define DAOS_OSEQ_CHK_MARK							\
 	((int32_t)		(cmo_status)		CRT_VAR)		\
@@ -270,7 +274,7 @@ CRT_RPC_DECLARE(chk_report, DAOS_ISEQ_CHK_REPORT, DAOS_OSEQ_CHK_REPORT);
 #define DAOS_ISEQ_CHK_REJOIN							\
 	((uint64_t)		(cri_gen)		CRT_VAR)		\
 	((d_rank_t)		(cri_rank)		CRT_VAR)		\
-	((uint32_t)		(cri_padding)		CRT_VAR)		\
+	((uint32_t)		(cri_ready)		CRT_VAR)		\
 	((uuid_t)		(cri_iv_uuid)		CRT_VAR)
 
 #define DAOS_OSEQ_CHK_REJOIN							\
@@ -296,6 +300,21 @@ CRT_RPC_DECLARE(chk_rejoin, DAOS_ISEQ_CHK_REJOIN, DAOS_OSEQ_CHK_REJOIN);
 	((uint32_t)		(cspo_padding)		CRT_VAR)
 
 CRT_RPC_DECLARE(chk_set_policy, DAOS_ISEQ_CHK_SET_POLICY, DAOS_OSEQ_CHK_SET_POLICY);
+
+/* From the PS leader to a rejoining pool shard over the primary group. */
+#define DAOS_ISEQ_CHK_POOL_MAP							\
+	((uint64_t)		(cpmi_gen)		CRT_VAR)		\
+	((uuid_t)		(cpmi_pool)		CRT_VAR)		\
+	((uint64_t)		(cpmi_term)		CRT_VAR)		\
+	((d_rank_t)		(cpmi_leader)		CRT_VAR)		\
+	((uint32_t)		(cpmi_version)		CRT_VAR)		\
+	((d_iov_t)		(cpmi_map)		CRT_VAR)
+
+#define DAOS_OSEQ_CHK_POOL_MAP							\
+	((int32_t)		(cpmo_status)		CRT_VAR)		\
+	((uint32_t)		(cpmo_padding)		CRT_VAR)
+
+CRT_RPC_DECLARE(chk_pool_map, DAOS_ISEQ_CHK_POOL_MAP, DAOS_OSEQ_CHK_POOL_MAP);
 /* clang-format on */
 
 /* dkey for check DB under sys_db */
@@ -384,6 +403,17 @@ enum chk_pool_start_flags {
 
 enum chk_rejoin_flags {
 	CRF_ORPHAN_DONE		= 1,
+};
+
+enum chk_rank_event {
+	/* The rank is dead, remove it from the check ranks persistently. */
+	CRE_DEAD = 1,
+	/* The rank is unavailable but can rejoin. */
+	CRE_LOST = 2,
+	/* The returning rank has reopened its pool shards. */
+	CRE_BACK = 3,
+	/* The rank is back but has no pools left to check. */
+	CRE_BACK_IDLE = 4,
 };
 
 /*
@@ -549,7 +579,14 @@ struct chk_instance {
 	struct ds_iv_ns		*ci_iv_ns;
 	crt_group_t		*ci_iv_group;
 
+	/*
+	 * The ranks that take part in the check and are available. The lost ranks (ci_lost_ranks)
+	 * are not in such list, but they are still in the persistent stored ranks (CHK_RANKS).
+	 */
 	d_rank_list_t		*ci_ranks;
+
+	/* The list of chk_lost_rank, only in DRAM. */
+	d_list_t                 ci_lost_ranks;
 
 	/* The dead ranks to be processed by the leader. Protected by ci_abt_mutex. */
 	d_list_t		 ci_dead_ranks;
@@ -634,6 +671,7 @@ struct chk_pool_rec {
 	ABT_mutex		 cpr_mutex;
 	ABT_cond		 cpr_cond;
 	uint32_t                 cpr_query_status;
+	d_rank_t                 cpr_ps_leader;
 	uint32_t                 cpr_act_rank_cnt;
 	uint32_t                 cpr_dtx_resync_cnt;
 	uint32_t                 cpr_dtx_cleanup_cnt;
@@ -726,6 +764,23 @@ struct chk_dead_rank {
 	d_rank_t		cdr_rank;
 };
 
+struct chk_lost_report {
+	uuid_t                    clp_pool;
+	uint64_t                  clp_seq;
+	Chk__CheckInconsistAction clp_action;
+};
+
+struct chk_lost_rank {
+	/* Link into chk_instance::ci_lost_ranks. */
+	d_list_t                clr_link;
+	d_rank_t                clr_rank;
+	/* The check leader is reporting the lost event, do not release it. */
+	uint32_t                clr_busy : 1;
+	/* The reports for the pools that depend on the lost rank, check leader only. */
+	uint32_t                clr_report_nr;
+	struct chk_lost_report *clr_reports;
+};
+
 extern struct crt_proto_format	chk_proto_fmt;
 
 extern struct crt_corpc_ops     chk_start_co_ops;
@@ -796,6 +851,10 @@ int chk_set_policy(struct chk_instance *ins, uint64_t gen, uint32_t policy_nr,
 int chk_prop_prepare(d_rank_t leader, uint32_t flags, uint32_t policy_nr,
 		     struct chk_policy *policies, d_rank_list_t *ranks, struct chk_property *prop);
 
+int chk_prop_update_ranks(struct chk_instance *ins);
+
+bool chk_wait_lost(struct chk_pool_rec *cpr, d_rank_list_t *ranks, struct ds_pool *pool, int rc);
+
 void chk_ins_merge_info(uint32_t *status_dst, uint32_t status_src, uint32_t *phase_dst,
 			uint32_t phase_src, uint64_t *gen_dst, uint64_t gen_src);
 
@@ -818,7 +877,10 @@ int chk_engine_query(uint64_t gen, int pool_nr, uuid_t pools[], uint32_t *ins_st
 		     uint32_t *ins_phase, uint32_t *shard_nr, struct chk_query_pool_shard **shards,
 		     uint64_t *l_gen);
 
-int chk_engine_mark_rank_dead(uint64_t gen, d_rank_t rank, uint32_t version);
+int chk_engine_mark_rank(uint64_t gen, d_rank_t rank, uint32_t version, uint32_t event);
+
+int chk_engine_pool_map(uint32_t leader, uint64_t gen, uint32_t version, uint64_t term,
+			uuid_t po_uuid, d_iov_t *map);
 
 int chk_engine_act(uint64_t seq, uint32_t act);
 
@@ -865,11 +927,13 @@ bool chk_is_on_leader(uint64_t gen, d_rank_t leader, bool known_leader);
 
 struct ds_iv_ns *chk_leader_get_iv_ns(void);
 
+d_rank_list_t *chk_leader_cpr2ranklist(struct chk_pool_rec *cpr, bool svc);
+
 int chk_leader_act(uint64_t seq, uint32_t act);
 
 int chk_leader_notify(struct chk_iv *iv);
 
-int chk_leader_rejoin(uint64_t gen, d_rank_t rank, uuid_t iv_uuid, uint32_t *flags,
+int chk_leader_rejoin(uint64_t gen, d_rank_t rank, uuid_t iv_uuid, bool ready, uint32_t *flags,
 		      uint32_t *ns_ver, int *pool_nr, uuid_t **pools, d_rank_list_t **ranks);
 
 int chk_leader_setup(void);
@@ -893,22 +957,27 @@ int chk_stop_remote(d_rank_list_t *rank_list, uint64_t gen, int pool_nr, uuid_t 
 int chk_query_remote(d_rank_list_t *rank_list, uint64_t gen, int pool_nr, uuid_t pools[],
 		     chk_co_rpc_cb_t query_cb, void *args);
 
-int chk_mark_remote(d_rank_list_t *rank_list, uint64_t gen, d_rank_t rank, uint32_t version);
+int chk_mark_remote(d_rank_list_t *rank_list, uint64_t gen, d_rank_t rank, uint32_t version,
+		    uint32_t event);
 
-int chk_cont_list_remote(struct ds_pool *pool, uint64_t gen, chk_co_rpc_cb_t list_cb, void *args);
+int chk_cont_list_remote(struct chk_pool_rec *cpr, struct ds_pool *pool, uint64_t gen,
+			 chk_co_rpc_cb_t list_cb, void *args);
 
-int chk_pool_start_remote(d_rank_list_t *rank_list, uint64_t gen, uuid_t uuid, uint32_t phase,
-			  uint32_t flags);
+int chk_pool_start_remote(struct chk_pool_rec *cpr, uint64_t gen, uint32_t phase, uint32_t flags);
 
 int chk_pool_mbs_remote(d_rank_t rank, uint32_t phase, uint64_t gen, uuid_t uuid, char *label,
 			uint64_t seq, uint32_t flags, uint32_t mbs_nr,
 			struct chk_pool_mbs *mbs_array, int *svc_rc, struct rsvc_hint *svc_hint);
 
-int chk_rejoin_remote(d_rank_t leader, uint64_t gen, d_rank_t rank, uuid_t iv_uuid, uint32_t *flags,
-		      uint32_t *ns_ver, uint32_t *pool_nr, uuid_t **pools, d_rank_list_t **ranks);
+int chk_rejoin_remote(d_rank_t leader, uint64_t gen, d_rank_t rank, uuid_t iv_uuid, bool ready,
+		      uint32_t *flags, uint32_t *ns_ver, uint32_t *pool_nr, uuid_t **pools,
+		      d_rank_list_t **ranks);
 
 int chk_set_policy_remote(d_rank_list_t *rank_list, uint64_t gen, uint32_t policy_nr,
 			  struct chk_policy *policies);
+
+int chk_pool_map_remote(d_rank_t rank, uint64_t gen, struct ds_pool *pool, uint32_t version,
+			struct pool_buf *buf);
 
 /* chk_updcall.c */
 
@@ -1000,6 +1069,76 @@ chk_remove_rank_from_list(d_rank_list_t *rlist, d_rank_t rank)
 	}
 
 	return found;
+}
+
+static inline struct chk_lost_rank *
+chk_lost_rank_find(struct chk_instance *ins, d_rank_t rank)
+{
+	struct chk_lost_rank *clr;
+
+	d_list_for_each_entry(clr, &ins->ci_lost_ranks, clr_link) {
+		if (clr->clr_rank == rank)
+			return clr;
+	}
+
+	return NULL;
+}
+
+static inline int
+chk_lost_rank_add(struct chk_instance *ins, d_rank_t rank, struct chk_lost_rank **p_clr)
+{
+	struct chk_lost_rank *clr;
+
+	clr = chk_lost_rank_find(ins, rank);
+	if (clr == NULL) {
+		D_ALLOC_PTR(clr);
+		if (clr == NULL)
+			return -DER_NOMEM;
+
+		clr->clr_rank = rank;
+		d_list_add_tail(&clr->clr_link, &ins->ci_lost_ranks);
+	}
+
+	if (p_clr != NULL)
+		*p_clr = clr;
+
+	return 0;
+}
+
+static inline bool
+chk_rank_is_lost(struct chk_instance *ins, d_rank_t rank)
+{
+	return chk_lost_rank_find(ins, rank) != NULL;
+}
+
+static inline void
+chk_lost_ranks_fini(struct chk_instance *ins)
+{
+	struct chk_lost_rank *clr;
+
+	while ((clr = d_list_pop_entry(&ins->ci_lost_ranks, struct chk_lost_rank, clr_link)) !=
+	       NULL) {
+		while (clr->clr_busy)
+			dss_sleep(100);
+
+		D_FREE(clr->clr_reports);
+		D_FREE(clr);
+	}
+}
+
+static inline int
+chk_ranks_add(d_rank_list_t *rlist, d_rank_t rank)
+{
+	int rc;
+
+	if (chk_rank_in_list(rlist, rank))
+		return 0;
+
+	rc = d_rank_list_append(rlist, rank);
+	if (rc == 0)
+		d_rank_list_sort(rlist);
+
+	return rc;
 }
 
 static inline int

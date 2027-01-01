@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2022-2023 Intel Corporation.
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -130,12 +130,13 @@ ds_chk_mark_hdlr(crt_rpc_t *rpc)
 	struct chk_mark_out	*cmo = crt_reply_get(rpc);
 	int			 rc;
 
-	rc = chk_engine_mark_rank_dead(cmi->cmi_gen, cmi->cmi_rank, cmi->cmi_version);
+	rc = chk_engine_mark_rank(cmi->cmi_gen, cmi->cmi_rank, cmi->cmi_version, cmi->cmi_event);
 
 	cmo->cmo_status = rc;
 	rc = crt_reply_send(rpc);
 	if (rc != 0)
-		D_ERROR("Failed to reply check mark rank dead: "DF_RC"\n", DP_RC(rc));
+		DL_ERROR(rc, "Failed to reply check mark rank %u with event %u", cmi->cmi_rank,
+			 cmi->cmi_event);
 }
 
 static void
@@ -221,6 +222,22 @@ ds_chk_report_hdlr(crt_rpc_t *rpc)
 }
 
 static void
+ds_chk_pool_map_hdlr(crt_rpc_t *rpc)
+{
+	struct chk_pool_map_in  *cpmi = crt_req_get(rpc);
+	struct chk_pool_map_out *cpmo = crt_reply_get(rpc);
+	int                      rc;
+
+	rc = chk_engine_pool_map(cpmi->cpmi_leader, cpmi->cpmi_gen, cpmi->cpmi_version,
+				 cpmi->cpmi_term, cpmi->cpmi_pool, &cpmi->cpmi_map);
+
+	cpmo->cpmo_status = rc;
+	rc                = crt_reply_send(rpc);
+	if (rc != 0)
+		DL_ERROR(rc, "Failed to reply to check pool map");
+}
+
+static void
 ds_chk_rejoin_hdlr(crt_rpc_t *rpc)
 {
 	struct chk_rejoin_in  *cri     = crt_req_get(rpc);
@@ -230,8 +247,8 @@ ds_chk_rejoin_hdlr(crt_rpc_t *rpc)
 	int                    pool_nr = 0;
 	int                    rc;
 
-	rc = chk_leader_rejoin(cri->cri_gen, cri->cri_rank, cri->cri_iv_uuid, &cro->cro_flags,
-			       &cro->cro_ns_ver, &pool_nr, &pools, &ranks);
+	rc = chk_leader_rejoin(cri->cri_gen, cri->cri_rank, cri->cri_iv_uuid, cri->cri_ready,
+			       &cro->cro_flags, &cro->cro_ns_ver, &pool_nr, &pools, &ranks);
 
 	cro->cro_status = rc;
 	if (rc == 0) {

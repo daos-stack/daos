@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2022-2024 Intel Corporation.
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -110,7 +110,8 @@ chk_pool_alloc(struct btr_instance *tins, d_iov_t *key_iov, d_iov_t *val_iov,
 			(*cpb->cpb_shard_nr)++;
 	}
 
-	cpr->cpr_rank_hdl = DAOS_HDL_INVAL;
+	cpr->cpr_ps_leader = CRT_NO_RANK;
+	cpr->cpr_rank_hdl  = DAOS_HDL_INVAL;
 	D_INIT_LIST_HEAD(&cpr->cpr_rank_list);
 
 	d_iov_set(val_out, cpr, sizeof(*cpr));
@@ -1511,6 +1512,127 @@ chk_prop_prepare(d_rank_t leader, uint32_t flags, uint32_t policy_nr, struct chk
 	return rc;
 }
 
+int
+chk_prop_update_ranks(struct chk_instance *ins)
+{
+	struct chk_property  *prop = &ins->ci_prop;
+	struct chk_lost_rank *clr;
+	d_rank_list_t        *ranks = NULL;
+	int                   rc;
+
+	if (d_list_empty(&ins->ci_lost_ranks)) {
+		prop->cp_rank_nr = ins->ci_ranks->rl_nr;
+		return chk_prop_update(prop, ins->ci_ranks);
+	}
+
+	rc = d_rank_list_dup(&ranks, ins->ci_ranks);
+	if (rc != 0)
+		goto out;
+
+	d_list_for_each_entry(clr, &ins->ci_lost_ranks, clr_link) {
+		rc = d_rank_list_append(ranks, clr->clr_rank);
+		if (rc != 0)
+			goto out;
+	}
+
+	d_rank_list_sort(ranks);
+	prop->cp_rank_nr = ranks->rl_nr;
+	rc               = chk_prop_update(prop, ranks);
+
+out:
+	d_rank_list_free(ranks);
+
+	return rc;
+}
+
+static d_rank_t
+chk_lost_recipient(struct chk_pool_rec *cpr, d_rank_list_t *ranks, struct ds_pool *pool)
+{
+	struct chk_instance  *ins = cpr->cpr_ins;
+	struct chk_lost_rank *clr;
+	struct pool_domain   *dom;
+	d_rank_t              rank = CRT_NO_RANK;
+	uint32_t              i;
+
+	if (d_list_empty(&ins->ci_lost_ranks))
+		return CRT_NO_RANK;
+
+	if (ranks != NULL) {
+		d_list_for_each_entry(clr, &ins->ci_lost_ranks, clr_link) {
+			if (!d_rank_list_find(ranks, clr->clr_rank, NULL))
+				continue;
+
+			/* CHK engine: return the first matched lost rank. */
+			if (!ins->ci_is_leader)
+				return clr->clr_rank;
+
+			/* CHK leader: related pool needs to be CIA_WAIT instead of CIA_DISCARD. */
+			for (i = 0; i < clr->clr_report_nr; i++)
+				if (uuid_compare(clr->clr_reports[i].clp_pool, cpr->cpr_uuid) == 0)
+					return clr->clr_rank;
+		}
+		return CRT_NO_RANK;
+	}
+
+	ABT_rwlock_rdlock(pool->sp_lock);
+	if (pool->sp_map != NULL) {
+		d_list_for_each_entry(clr, &ins->ci_lost_ranks, clr_link) {
+			dom = pool_map_find_dom_by_rank(pool->sp_map, clr->clr_rank);
+			if (dom == NULL)
+				continue;
+
+			if (dom->do_comp.co_status == PO_COMP_ST_UP ||
+			    dom->do_comp.co_status == PO_COMP_ST_UPIN ||
+			    dom->do_comp.co_status == PO_COMP_ST_DRAIN) {
+				rank = clr->clr_rank;
+				break;
+			}
+		}
+	}
+	ABT_rwlock_unlock(pool->sp_lock);
+	return rank;
+}
+
+bool
+chk_wait_lost(struct chk_pool_rec *cpr, d_rank_list_t *ranks, struct ds_pool *pool, int rc)
+{
+	struct chk_instance *ins = cpr->cpr_ins;
+	d_rank_t             rank;
+	bool                 retry = false;
+
+	if (rc != -DER_OOG && rc != -DER_GRPVER && rc != -DER_EXCLUDED && rc != -DER_UNREACH &&
+	    rc != -DER_TIMEDOUT)
+		return false;
+
+	D_ASSERT((ranks == NULL) != (pool == NULL));
+
+	if (ins->ci_prop.cp_policies[CHK__CHECK_INCONSIST_CLASS__CIC_ENGINE_LOST] ==
+	    CHK__CHECK_INCONSIST_ACTION__CIA_ABORT)
+		return false;
+
+	rank = chk_lost_recipient(cpr, ranks, pool);
+	if (rank == CRT_NO_RANK)
+		return false;
+
+	D_WARN("Check for pool " DF_UUIDF " at phase %u enter wait for rank %u: " DF_RC "\n",
+	       DP_UUID(cpr->cpr_uuid), cpr->cpr_bk.cb_phase, rank, DP_RC(rc));
+
+	while (!cpr->cpr_stop && !cpr->cpr_skip && ins->ci_sched_running &&
+	       !ins->ci_sched_exiting) {
+		if (!chk_rank_is_lost(ins, rank)) {
+			retry = true;
+			break;
+		}
+
+		dss_sleep(500);
+	}
+
+	D_INFO("Check for pool " DF_UUIDF " at phase %u exit wait for rank %u %s retry\n",
+	       DP_UUID(cpr->cpr_uuid), cpr->cpr_bk.cb_phase, rank, retry ? "with" : "without");
+
+	return retry;
+}
+
 void
 chk_ins_merge_info(uint32_t *status_dst, uint32_t status_src, uint32_t *phase_dst,
 		   uint32_t phase_src, uint64_t *gen_dst, uint64_t gen_src)
@@ -1606,6 +1728,7 @@ chk_ins_cleanup(struct chk_instance *ins)
 {
 	chk_stop_sched(ins);
 	ins->ci_inited = 0;
+	chk_lost_ranks_fini(ins);
 
 	chk_iv_ns_destroy(ins);
 }
@@ -1650,6 +1773,7 @@ chk_ins_init(struct chk_instance **p_ins)
 		D_GOTO(out_mutex, rc = dss_abterr2der(rc));
 
 	D_INIT_LIST_HEAD(&ins->ci_dead_ranks);
+	D_INIT_LIST_HEAD(&ins->ci_lost_ranks);
 
 	D_GOTO(out_init, rc = 0);
 
@@ -1682,6 +1806,7 @@ chk_ins_fini(struct chk_instance **p_ins)
 
 	d_rank_list_free(ins->ci_ranks);
 	D_ASSERT(d_list_empty(&ins->ci_dead_ranks));
+	D_ASSERT(d_list_empty(&ins->ci_lost_ranks));
 
 	D_ASSERT(daos_handle_is_inval(ins->ci_rank_hdl));
 	D_ASSERT(d_list_empty(&ins->ci_rank_list));

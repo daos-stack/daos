@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2022-2024 Intel Corporation.
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -314,8 +314,9 @@ chk_mark_aggregator(crt_rpc_t *source, crt_rpc_t *result, void *priv)
 	struct chk_mark_out	*out_result = crt_reply_get(result);
 
 	if (out_source->cmo_status != 0) {
-		D_ERROR("Failed to check mark rank dead with gen "DF_X64": "DF_RC"\n",
-			in_source->cmi_gen, DP_RC(out_source->cmo_status));
+		DL_ERROR(out_source->cmo_status,
+			 "Failed to check mark rank %u event %u with gen " DF_X64,
+			 in_source->cmi_rank, in_source->cmi_event, in_source->cmi_gen);
 
 		if (out_result->cmo_status == 0)
 			out_result->cmo_status = out_source->cmo_status;
@@ -705,7 +706,8 @@ out:
 }
 
 int
-chk_mark_remote(d_rank_list_t *rank_list, uint64_t gen, d_rank_t rank, uint32_t version)
+chk_mark_remote(d_rank_list_t *rank_list, uint64_t gen, d_rank_t rank, uint32_t version,
+		uint32_t event)
 {
 	crt_rpc_t		*req = NULL;
 	struct chk_mark_in	*cmi;
@@ -720,6 +722,7 @@ chk_mark_remote(d_rank_list_t *rank_list, uint64_t gen, d_rank_t rank, uint32_t 
 	cmi->cmi_gen = gen;
 	cmi->cmi_rank = rank;
 	cmi->cmi_version = version;
+	cmi->cmi_event   = event;
 
 	rc = dss_rpc_send(req);
 	if (rc != 0)
@@ -732,15 +735,15 @@ out:
 	if (req != NULL)
 		crt_req_decref(req);
 
-	D_CDEBUG(rc != 0, DLOG_ERR, DLOG_INFO,
-		 "Mark rank %u as dead for DAOS check with gen "DF_X64": "DF_RC"\n",
-		 rank, gen, DP_RC(rc));
+	DL_CDEBUG(rc != 0, DLOG_ERR, DLOG_INFO, rc,
+		  "Mark rank %u event %u for DAOS check with gen " DF_X64, rank, event, gen);
 
 	return rc;
 }
 
 int
-chk_cont_list_remote(struct ds_pool *pool, uint64_t gen, chk_co_rpc_cb_t list_cb, void *args)
+chk_cont_list_remote(struct chk_pool_rec *cpr, struct ds_pool *pool, uint64_t gen,
+		     chk_co_rpc_cb_t list_cb, void *args)
 {
 	struct chk_co_rpc_cb_args	 cb_args = { 0 };
 	crt_rpc_t			*req = NULL;
@@ -753,6 +756,7 @@ chk_cont_list_remote(struct ds_pool *pool, uint64_t gen, chk_co_rpc_cb_t list_cb
 	if (rc)
 		return rc;
 
+retry:
 	rc = ds_pool_bcast_create(dss_get_module_info()->dmi_ctx, pool, DAOS_CHK_MODULE,
 				  CHK_CONT_LIST, chk_ver, &req, NULL, NULL, NULL);
 	if (rc != 0) {
@@ -767,8 +771,16 @@ chk_cont_list_remote(struct ds_pool *pool, uint64_t gen, chk_co_rpc_cb_t list_cb
 	uuid_copy(ccli->ccli_pool, pool->sp_uuid);
 
 	rc = dss_rpc_send(req);
-	if (rc != 0)
+	if (rc != 0) {
+		chk_cont_list_post_reply(req, NULL);
+		crt_req_decref(req);
+		req = NULL;
+
+		if (chk_wait_lost(cpr, NULL, pool, rc))
+			goto retry;
+
 		goto out;
+	}
 
 	cclo = crt_reply_get(req);
 	if (cclo->cclo_status < 0)
@@ -798,13 +810,23 @@ out:
 }
 
 int
-chk_pool_start_remote(d_rank_list_t *rank_list, uint64_t gen, uuid_t uuid, uint32_t phase,
-		      uint32_t flags)
+chk_pool_start_remote(struct chk_pool_rec *cpr, uint64_t gen, uint32_t phase, uint32_t flags)
 {
+	d_rank_list_t                   *rank_list;
 	crt_rpc_t			*req = NULL;
 	struct chk_pool_start_in	*cpsi;
 	struct chk_pool_start_out	*cpso;
 	int				 rc;
+
+retry:
+	rank_list = chk_leader_cpr2ranklist(cpr, false);
+	if (rank_list == NULL)
+		return -DER_NOMEM;
+
+	if (unlikely(rank_list->rl_nr == 0)) {
+		cpr->cpr_skip = 1;
+		D_GOTO(out, rc = -DER_EXCLUDED);
+	}
 
 	rc = chk_co_rpc_prepare(rank_list, CHK_POOL_START, &req, true);
 	if (rc != 0)
@@ -812,13 +834,22 @@ chk_pool_start_remote(d_rank_list_t *rank_list, uint64_t gen, uuid_t uuid, uint3
 
 	cpsi = crt_req_get(req);
 	cpsi->cpsi_gen = gen;
-	uuid_copy(cpsi->cpsi_pool, uuid);
+	uuid_copy(cpsi->cpsi_pool, cpr->cpr_uuid);
 	cpsi->cpsi_phase = phase;
 	cpsi->cpsi_flags = flags;
 
 	rc = dss_rpc_send(req);
-	if (rc != 0)
+	if (rc != 0) {
+		crt_req_decref(req);
+		req = NULL;
+
+		if (chk_wait_lost(cpr, rank_list, NULL, rc)) {
+			d_rank_list_free(rank_list);
+			goto retry;
+		}
+
 		goto out;
+	}
 
 	cpso = crt_reply_get(req);
 	rc = cpso->cpso_status;
@@ -826,10 +857,10 @@ chk_pool_start_remote(d_rank_list_t *rank_list, uint64_t gen, uuid_t uuid, uint3
 out:
 	if (req != NULL)
 		crt_req_decref(req);
+	d_rank_list_free(rank_list);
 
-	D_CDEBUG(rc != 0, DLOG_ERR, DLOG_INFO,
-		 "Start pool ("DF_UUIDF") with gen "DF_X64": "DF_RC"\n",
-		 DP_UUID(uuid), gen, DP_RC(rc));
+	DL_CDEBUG(rc != 0, DLOG_ERR, DLOG_INFO, rc, "Start pool (" DF_UUIDF ") with gen " DF_X64,
+		  DP_UUID(cpr->cpr_uuid), gen);
 
 	return rc;
 }
@@ -879,8 +910,58 @@ out:
 }
 
 int
-chk_rejoin_remote(d_rank_t leader, uint64_t gen, d_rank_t rank, uuid_t iv_uuid, uint32_t *flags,
-		  uint32_t *ns_ver, uint32_t *pool_nr, uuid_t **pools, d_rank_list_t **ranks)
+chk_pool_map_remote(d_rank_t rank, uint64_t gen, struct ds_pool *pool, uint32_t version,
+		    struct pool_buf *buf)
+{
+	struct chk_pool_map_in  *cpmi;
+	struct chk_pool_map_out *cpmo;
+	crt_rpc_t               *req = NULL;
+	uint64_t                 term;
+	int                      rc;
+
+	ABT_rwlock_rdlock(pool->sp_lock);
+	if (pool->sp_iv_ns == NULL) {
+		ABT_rwlock_unlock(pool->sp_lock);
+		D_GOTO(out, rc = -DER_UNINIT);
+	}
+
+	term = pool->sp_iv_ns->iv_master_term;
+	ABT_rwlock_unlock(pool->sp_lock);
+
+	rc = chk_sg_rpc_prepare(rank, CHK_POOL_MAP, &req);
+	if (rc != 0)
+		goto out;
+
+	cpmi               = crt_req_get(req);
+	cpmi->cpmi_gen     = gen;
+	cpmi->cpmi_term    = term;
+	cpmi->cpmi_leader  = dss_self_rank();
+	cpmi->cpmi_version = version;
+	uuid_copy(cpmi->cpmi_pool, pool->sp_uuid);
+	d_iov_set(&cpmi->cpmi_map, buf, pool_buf_size(buf->pb_nr));
+
+	rc = dss_rpc_send(req);
+	if (rc != 0)
+		goto out;
+
+	cpmo = crt_reply_get(req);
+	rc   = cpmo->cpmo_status;
+
+out:
+	if (req != NULL)
+		crt_req_decref(req);
+
+	DL_CDEBUG(rc != 0, DLOG_ERR, DLOG_INFO, rc,
+		  "Sent pool (" DF_UUIDF ") map to rank %u with gen " DF_X64 ", version %u",
+		  DP_UUID(pool->sp_uuid), rank, gen, version);
+
+	return rc;
+}
+
+int
+chk_rejoin_remote(d_rank_t leader, uint64_t gen, d_rank_t rank, uuid_t iv_uuid, bool ready,
+		  uint32_t *flags, uint32_t *ns_ver, uint32_t *pool_nr, uuid_t **pools,
+		  d_rank_list_t **ranks)
 {
 	crt_rpc_t		*req = NULL;
 	struct chk_rejoin_in	*cri;
@@ -895,6 +976,7 @@ chk_rejoin_remote(d_rank_t leader, uint64_t gen, d_rank_t rank, uuid_t iv_uuid, 
 	cri = crt_req_get(req);
 	cri->cri_gen = gen;
 	cri->cri_rank = rank;
+	cri->cri_ready = ready;
 	uuid_copy(cri->cri_iv_uuid, iv_uuid);
 
 	rc = dss_rpc_send(req);
@@ -906,7 +988,8 @@ chk_rejoin_remote(d_rank_t leader, uint64_t gen, d_rank_t rank, uuid_t iv_uuid, 
 	if (rc != 0)
 		goto out;
 
-	*flags  = cro->cro_flags;
+	if (flags != NULL)
+		*flags = cro->cro_flags;
 	*ns_ver = cro->cro_ns_ver;
 
 	if (cro->cro_ranks.ca_count > 0) {
@@ -918,10 +1001,13 @@ chk_rejoin_remote(d_rank_t leader, uint64_t gen, d_rank_t rank, uuid_t iv_uuid, 
 		       sizeof(d_rank_t) * cro->cro_ranks.ca_count);
 	}
 
-	if (cro->cro_pools.ca_count > 0) {
-		D_ALLOC(tmp, cro->cro_pools.ca_count);
-		if (tmp == NULL)
+	if (!ready && cro->cro_pools.ca_count > 0) {
+		D_ALLOC_ARRAY(tmp, cro->cro_pools.ca_count);
+		if (tmp == NULL) {
+			d_rank_list_free(*ranks);
+			*ranks = NULL;
 			D_GOTO(out, rc = -DER_NOMEM);
+		}
 
 		memcpy(tmp, cro->cro_pools.ca_arrays, sizeof(*tmp) * cro->cro_pools.ca_count);
 		*pool_nr = cro->cro_pools.ca_count;
@@ -1309,3 +1395,4 @@ CRT_RPC_DEFINE(chk_pool_mbs, DAOS_ISEQ_CHK_POOL_MBS, DAOS_OSEQ_CHK_POOL_MBS);
 CRT_RPC_DEFINE(chk_report, DAOS_ISEQ_CHK_REPORT, DAOS_OSEQ_CHK_REPORT);
 CRT_RPC_DEFINE(chk_rejoin, DAOS_ISEQ_CHK_REJOIN, DAOS_OSEQ_CHK_REJOIN);
 CRT_RPC_DEFINE(chk_set_policy, DAOS_ISEQ_CHK_SET_POLICY, DAOS_OSEQ_CHK_SET_POLICY);
+CRT_RPC_DEFINE(chk_pool_map, DAOS_ISEQ_CHK_POOL_MAP, DAOS_OSEQ_CHK_POOL_MAP);
