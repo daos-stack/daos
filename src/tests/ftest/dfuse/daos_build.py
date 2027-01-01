@@ -123,6 +123,12 @@ def run_build_test(self, cache_mode, il_lib=None):
         # Fork PR heads are reachable via refs/pull, but a normal clone does not fetch them.
         checkout = f'git -C {build_dir} fetch origin {revision} && {checkout}'
 
+    revision = __get_daos_build_checkout(self)
+    checkout = f'git -C {build_dir} checkout {revision}'
+    if re.fullmatch(r'[0-9a-f]{40}', revision):
+        # Fork PR heads are reachable via refs/pull, but a normal clone does not fetch them.
+        checkout = f'git -C {build_dir} fetch origin {revision} && {checkout}'
+
     cmds = [f'{sys.executable} -m venv {mount_dir}/venv',
             f'git clone https://github.com/daos-stack/daos.git {build_dir}',
             checkout,
