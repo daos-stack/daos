@@ -1,5 +1,6 @@
 /**
  * (C) Copyright 2018-2023 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -236,12 +237,20 @@ rdb_anchor_from_hashes(struct rdb_anchor *anchor, daos_anchor_t *obj_anchor,
 int
 rdb_vos_tx_begin(struct rdb *db, int nvops, rdb_vos_tx_t *vtx)
 {
+	uint16_t           sub_modification_cnt;
 	struct dtx_handle *dth;
 	int                rc;
 
-	rc = dtx_begin(db->d_pool, NULL /* dti */, NULL /* epoch */, nvops, 0 /* pm_ver */,
-		       NULL /* leader_oid */, NULL /* dti_cos */, 0 /* dti_cos_cnt */, DTX_LOCAL,
-		       NULL /* mbs */, &dth);
+	if (nvops < 0 || nvops > UINT16_MAX) {
+		rc = -DER_OVERFLOW;
+		DL_ERROR(rc, DF_DB ": nvops out of range: %d", DP_DB(db), nvops);
+		return rc;
+	}
+	sub_modification_cnt = nvops;
+
+	rc = dtx_begin(db->d_pool, NULL /* dti */, NULL /* epoch */, sub_modification_cnt,
+		       0 /* pm_ver */, NULL /* leader_oid */, NULL /* dti_cos */,
+		       0 /* dti_cos_cnt */, DTX_LOCAL, NULL /* mbs */, &dth);
 	if (rc != 0) {
 		DL_ERROR(rc, DF_DB ": failed to begin VOS TX", DP_DB(db));
 		return rc;
