@@ -635,9 +635,8 @@ class TestContainer(TestDaosApiBase):  # pylint: disable=too-many-public-methods
                 If you want to use certain container's UUID, pass in
                 something like uuid.UUID(self.container[-1].uuid)
 
-        Returns:
-            bool: True if the container has been opened; False if the container
-                is already opened or not created.
+        Raises:
+            TestFail: If the DAOS API operation fails.
 
         """
         if self.container and not self.opened:
@@ -649,16 +648,13 @@ class TestContainer(TestDaosApiBase):  # pylint: disable=too-many-public-methods
             kwargs["cuuid"] = container_uuid
             self._call_method(self.container.open, kwargs)
             self.opened = True
-            return True
-        return False
 
     @fail_on(DaosApiError)
     def close(self):
         """Close the container.
 
-        Returns:
-            bool: True if the container has been closed; False if the container
-                is already closed or not created.
+        Raises:
+            TestFail: If the DAOS API operation fails.
 
         """
         if self.container and self.opened:
@@ -666,8 +662,6 @@ class TestContainer(TestDaosApiBase):  # pylint: disable=too-many-public-methods
                 self.log.info("Closing container %s", str(self))
             self._call_method(self.container.close, {})
             self.opened = False
-            return True
-        return False
 
     @fail_on(DaosApiError)
     @fail_on(CommandFailure)
@@ -677,23 +671,20 @@ class TestContainer(TestDaosApiBase):  # pylint: disable=too-many-public-methods
         Args:
             force (int, optional): force flag. Defaults to 1.
 
-        Returns:
-            bool: True if the container has been destroyed; False if the
-                container does not exist.
+        Raises:
+            TestFail: If the container destroy operation fails.
 
         """
-        status = False
         if self.container:
             self.close()
-            if not self.silent.value:
-                self.log.info("Destroying container %s", str(self))
             if self.container.attached:
+                if not self.silent.value:
+                    self.log.info("Destroying container %s", str(self))
                 kwargs = {"force": force}
 
                 if self.control_method.value == self.USE_API:
                     # Destroy the container with the API method
                     self._call_method(self.container.destroy, kwargs)
-                    status = True
 
                 else:
                     # Destroy the container with the daos command
@@ -702,13 +693,10 @@ class TestContainer(TestDaosApiBase):  # pylint: disable=too-many-public-methods
                     kwargs["cont"] = self.identifier
                     self._log_method("daos.container_destroy", kwargs)
                     self.daos.container_destroy(**kwargs)
-                    status = True
 
             self.container = None
             self.uuid = None
             self.written_data = []
-
-        return status
 
     def write_objects(self, rank=None, obj_class=None):
         """Write objects to the container.

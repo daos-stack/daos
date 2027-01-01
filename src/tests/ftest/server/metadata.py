@@ -218,10 +218,8 @@ class ObjectMetadata(TestWithServers):
         t_start = time.time()
         t_delta = 0
         while t_delta < duration:
-            if not self.container[-1].open():
-                return False
-            if not self.container[-1].close():
-                return False
+            self.container[-1].open()
+            self.container[-1].close()
             t_delta = time.time() - t_start
         self.log.info("Done dummy workload loop")
 

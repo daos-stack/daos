@@ -165,7 +165,7 @@ class PoolManualDiscard(TestWithServers):
         manager.start_ranks([rank])
         self.assertFalse(manager.check_rank_state([rank], ["joined"], max_checks=60),
                          f"Rank {rank} did not rejoin the system")
-        self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS),
+        self.assertEqual(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS), [],
                          "Failed to set the rebuild fault")
         restarted = pool.query()["response"]
         self.assertEqual(restarted["version"], excluded["version"],
@@ -317,8 +317,9 @@ class PoolManualDiscard(TestWithServers):
             pool.set_property("self_heal", "exclude")
             # LIFO cleanup clears the process-wide fault before this container and pool.
             self.register_cleanup(self.set_rebuild_fault)
-            self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS),
-                             f"Failed to set the rebuild fault for the {mode} case")
+            self.assertEqual(
+                self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS), [],
+                f"Failed to set the rebuild fault for the {mode} case")
             if mode == "data_sync":
                 self.log_step(f"Exclude only target 0 and require rejection of rank {rank}")
                 pool.exclude(str(rank), tgt_idx="0")
@@ -334,11 +335,10 @@ class PoolManualDiscard(TestWithServers):
             self.verify_discard_rejected(pool, container, rank, target_states, rejection_log)
 
             self.log_step(f"Clear the fault and destroy the {mode} test pool")
-            self.assertFalse(self.set_rebuild_fault(),
+            self.assertEqual(self.set_rebuild_fault(), [],
                              f"Failed to clear the rebuild fault after the {mode} case")
-            self.assertTrue(container.destroy(),
-                            f"Failed to destroy the container after the {mode} case")
-            self.assertFalse(self.remove_pool(pool),
+            container.destroy()
+            self.assertEqual(self.remove_pool(pool), [],
                              f"Failed to remove the pool after the {mode} case")
 
     def wait_for_manual_discard_phase(self, pool, rank, phase, map_version, timeout):
@@ -410,7 +410,7 @@ class PoolManualDiscard(TestWithServers):
         pool.set_property("self_heal", "exclude")
         # LIFO cleanup clears the process-wide fault before container and pool teardown.
         self.register_cleanup(self.set_rebuild_fault)
-        self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS),
+        self.assertEqual(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS), [],
                          "Failed to set the rebuild fault")
         pool.exclude(str(rank))
         self.verify_exclude_skipped_rebuild(pool)
@@ -425,7 +425,7 @@ class PoolManualDiscard(TestWithServers):
         pool.verify_query_targets_state([rank], "down")
 
         # Clear the fault before discard so reintegration can schedule its rebuild.
-        self.assertFalse(self.set_rebuild_fault(), "Failed to clear the rebuild fault")
+        self.assertEqual(self.set_rebuild_fault(), [], "Failed to clear the rebuild fault")
         quiesce = 120
         self.log_step(f"Submit manual discard with {quiesce}s quiesce and observe QUIESCING")
         pool.dmg.pool_discard(pool.identifier, str(rank), quiesce_sec=quiesce)
@@ -503,7 +503,7 @@ class PoolManualDiscard(TestWithServers):
         # On failure, framework teardown destroys this test pool with auto-rebuild
         # still disabled. Clear the process-wide fault before container/pool teardown.
         self.register_cleanup(self.set_rebuild_fault)
-        self.assertFalse(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS),
+        self.assertEqual(self.set_rebuild_fault(DAOS_REBUILD_DISABLE | DAOS_FAIL_ALWAYS), [],
                          "Failed to set the rebuild fault")
         pool.exclude(str(rank))
         self.verify_exclude_skipped_rebuild(pool)
@@ -523,7 +523,7 @@ class PoolManualDiscard(TestWithServers):
         self.discard_rank(pool, rank, excluded, require_no_map=restart_rank)
 
         self.log_step(f"Clear the fault and reintegrate rank {rank}")
-        self.assertFalse(self.set_rebuild_fault(), "Failed to clear the rebuild fault")
+        self.assertEqual(self.set_rebuild_fault(), [], "Failed to clear the rebuild fault")
         # Keep self_heal=exclude until reintegration completes, so a leader change
         # cannot regenerate an exclusion task while the rank is still DOWN.
         pool.reintegrate(str(rank))
