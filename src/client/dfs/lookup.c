@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2018-2024 Intel Corporation.
  * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2027 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -54,6 +55,14 @@ lookup_rel_path(dfs_t *dfs, dfs_obj_t *root, const char *path, int flags, dfs_ob
 	if (path[0] == '/' && daos_oid_cmp(root->oid, dfs->root.oid) != 0)
 		return EINVAL;
 
+	/*
+	 * If root was reached with "..", its parent is not known (see below), and the value of a
+	 * symlink cannot go up from there.
+	 */
+	if (daos_obj_id_is_nil(root->parent_oid) && strncmp(path, "..", 2) == 0 &&
+	    (path[2] == '/' || path[2] == '\0'))
+		return ENOTSUP;
+
 	daos_mode = get_daos_obj_mode(flags);
 	if (daos_mode == -1)
 		return EINVAL;
@@ -95,7 +104,8 @@ lookup_rel_path_loop:
 		 * Open the directory object one level up.  Since fetch_entry does not support ".",
 		 * we can't support ".." as the last entry, nor can we support "../.." because we
 		 * don't have parent.parent_oid and parent.mode.  For now, represent this partial
-		 * state with parent_fully_valid.
+		 * state with parent_fully_valid.  parent.parent_oid is also cleared, because the
+		 * lookup of a symlink value starts from parent.
 		 */
 		parent_fully_valid = true;
 		if (strcmp(token, "..") == 0) {
@@ -121,7 +131,8 @@ lookup_rel_path_loop:
 			}
 
 			oid_cp(&parent.oid, parent.parent_oid);
-			parent.oh = obj->oh;
+			parent.parent_oid = DAOS_OBJ_NIL;
+			parent.oh         = obj->oh;
 
 			/* TODO support fetch_entry(".") */
 			token = strtok_r(NULL, "/", &sptr);

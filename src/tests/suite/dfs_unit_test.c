@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2019-2024 Intel Corporation.
  * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2027 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -591,6 +592,110 @@ dfs_test_syml_follow_hlpr(const char *name, mode_t mode)
 }
 
 static void
+dfs_test_syml_create(dfs_obj_t *parent, const char *name, mode_t type, const char *value)
+{
+	dfs_obj_t *obj;
+	int        rc;
+
+	rc = dfs_open(dfs_mt, parent, name, type | S_IWUSR | S_IRUSR | S_IXUSR,
+		      O_RDWR | O_CREAT | O_EXCL, 0, 0, value, &obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+}
+
+/* dfs does not know the parent of a directory that it reached with "..". A second ".." is rejected
+ * with ENOTSUP, also if it is in the value of another link, and must not lead to a wrong directory.
+ */
+static void
+dfs_test_syml_up_twice(void)
+{
+	dfs_obj_t    *a;
+	dfs_obj_t    *b;
+	dfs_obj_t    *obj;
+	daos_obj_id_t oid;
+	daos_obj_id_t expected;
+	int           rc;
+
+	/** directories /up_a/b, /up_a/up_z and /up_z */
+	dfs_test_syml_create(NULL, "up_z", S_IFDIR, NULL);
+	dfs_test_syml_create(NULL, "up_a", S_IFDIR, NULL);
+	rc = dfs_lookup(dfs_mt, "/up_a", O_RDWR, &a, NULL, NULL);
+	assert_int_equal(rc, 0);
+	dfs_test_syml_create(a, "up_z", S_IFDIR, NULL);
+	dfs_test_syml_create(a, "b", S_IFDIR, NULL);
+	rc = dfs_lookup_rel(dfs_mt, a, "b", O_RDWR, &b, NULL, NULL);
+	assert_int_equal(rc, 0);
+
+	/** /up_a/b/once -> ../next1 -> up_z, and /up_a/b/twice -> ../next2 -> last -> ../up_z */
+	dfs_test_syml_create(b, "once", S_IFLNK, "../next1");
+	dfs_test_syml_create(a, "next1", S_IFLNK, "up_z");
+	dfs_test_syml_create(b, "twice", S_IFLNK, "../next2");
+	dfs_test_syml_create(a, "next2", S_IFLNK, "last");
+	dfs_test_syml_create(a, "last", S_IFLNK, "../up_z");
+	/** /up_a/b/direct -> ../last -> ../up_z */
+	dfs_test_syml_create(b, "direct", S_IFLNK, "../last");
+
+	/** a single ".." leads to /up_a/up_z from b, and to /up_z from /up_a */
+	rc = dfs_lookup(dfs_mt, "/up_a/up_z", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, 0);
+	dfs_obj2id(obj, &expected);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_lookup(dfs_mt, "/up_a/b/once", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, 0);
+	dfs_obj2id(obj, &oid);
+	assert_int_equal(oid.lo, expected.lo);
+	assert_int_equal(oid.hi, expected.hi);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+
+	rc = dfs_lookup(dfs_mt, "/up_z", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, 0);
+	dfs_obj2id(obj, &expected);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_lookup(dfs_mt, "/up_a/next2", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, 0);
+	dfs_obj2id(obj, &oid);
+	assert_int_equal(oid.lo, expected.lo);
+	assert_int_equal(oid.hi, expected.hi);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+
+	/** a name that starts with ".." is not a step up */
+	dfs_test_syml_create(b, "name", S_IFLNK, "../next3");
+	dfs_test_syml_create(a, "next3", S_IFLNK, "next4");
+	dfs_test_syml_create(a, "next4", S_IFLNK, "..dir");
+	dfs_test_syml_create(a, "..dir", S_IFDIR, NULL);
+	rc = dfs_lookup(dfs_mt, "/up_a/b/name", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+
+	/** two steps up are not supported, with or without a link in between */
+	rc = dfs_lookup(dfs_mt, "/up_a/b/direct", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, ENOTSUP);
+	rc = dfs_lookup(dfs_mt, "/up_a/b/twice", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, ENOTSUP);
+	rc = dfs_lookup(dfs_mt, "/up_a/b/twice/x", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, ENOTSUP);
+	rc = dfs_lookup(dfs_mt, "/up_a/b/../next2", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, ENOTSUP);
+	rc = dfs_lookup_rel(dfs_mt, b, "twice", O_RDONLY, &obj, NULL, NULL);
+	assert_int_equal(rc, ENOTSUP);
+
+	rc = dfs_release(b);
+	assert_int_equal(rc, 0);
+	rc = dfs_release(a);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, "up_a", true, NULL);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, "up_z", false, NULL);
+	assert_int_equal(rc, 0);
+}
+
+static void
 dfs_test_syml_follow(void **state)
 {
 	test_arg_t		*arg = *state;
@@ -666,6 +771,8 @@ dfs_test_syml_follow(void **state)
 	print_message("dfs_test_syml_follow_eloop_rel(\"%s\") = %d\n",
 		      name_sym_to_self, rc);
 	assert_int_equal(rc, ELOOP);
+
+	dfs_test_syml_up_twice();
 }
 
 /* dfs has no notion of the process root, so a symlink with an absolute value cannot be followed
