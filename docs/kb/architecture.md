@@ -100,8 +100,8 @@ Card = hand-written guide in [modules/](modules/). Dependencies are in
 | `src/vos` | server | Versioning Object Store: per-target MVCC persistent store | [vos](modules/vos.md) |
 | `src/bio` | server | Blob I/O: NVMe via SPDK blobstore, SMD, WAL for MD-on-SSD | |
 | `src/vea` | server | Versioned extent allocator for NVMe space | |
-| `src/rdb` | server | Raft-replicated KV database | |
-| `src/rsvc` | server | Replicated service framework on rdb (leader election, start/stop) | |
+| `src/rdb` | server | Raft-replicated KV database | [rdb](modules/rdb.md) |
+| `src/rsvc` | server | Replicated service framework on rdb (leader election, start/stop) | [rsvc](modules/rsvc.md) |
 | `src/rebuild` | server | Data rebuild after target exclude / drain / reintegration / extend, and pool layout upgrade | [rebuild](modules/rebuild.md) |
 | `src/mgmt` | server | Engine-side management: dRPC handlers, target create/destroy | |
 | `src/engine` | server | `daos_engine` main, xstreams/ULTs, module loader, dRPC server | [engine](modules/engine.md) |

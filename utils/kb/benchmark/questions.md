@@ -184,7 +184,7 @@ targets?
 **Ask:** What happens to the pool map and the data once a rebuild after an exclude succeeds?
 
 **Key facts:**
-- `src/pool/srv_pool.c::ds_pool_tgt_finish_rebuild`: `DOWN` -> `DOWNOUT`.
+- `src/pool/srv_pool.c::ds_pool_rebuild_finish`: `DOWN` -> `DOWNOUT`.
 - `src/rebuild/srv.c::rebuild_task_complete_schedule` queues `RB_OP_RECLAIM` to remove data that no
   longer belongs on each target.
 
