@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2019-2024 Intel Corporation.
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -373,9 +373,9 @@ dtx_cleanup_internal(struct ds_cont_child *cont, struct sched_request *sr, uint3
 			if (dte->dte_mbs->dm_flags & DMF_COLL_TARGET) {
 				struct dtx_coll_entry	*dce = NULL;
 
-				rc = dtx_coll_prep(cont->sc_pool_uuid, dpci->dpci_oid,
-						   &dte->dte_xid, dte->dte_mbs, dte->dte_ver,
-						   cont->sc_pool->spc_map_version, true, &dce);
+				rc =
+				    dtx_coll_prep(cont->sc_pool_uuid, dpci->dpci_oid, &dte->dte_xid,
+						  dte->dte_mbs, dte->dte_ver, true, &dce);
 				if (rc == 0) {
 					D_ASSERT(dce != NULL);
 
