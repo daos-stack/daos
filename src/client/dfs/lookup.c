@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2018-2024 Intel Corporation.
  * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2027 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -212,13 +213,23 @@ lookup_rel_path_loop:
 					D_GOTO(err_obj, rc = ENOTSUP);
 				}
 
-				rc = follow_symlink(dfs, &parent, entry.value, flags, &sym, NULL,
+				/* O_TRUNC and O_NOFOLLOW are only for the last entry of the path */
+				rc = follow_symlink(dfs, &parent, entry.value,
+						    flags & ~(O_TRUNC | O_NOFOLLOW), &sym, NULL,
 						    NULL, depth + 1);
 				if (rc) {
 					D_DEBUG(DB_TRACE, "Failed to lookup symlink %s\n",
 						entry.value);
 					D_FREE(entry.value);
 					D_GOTO(err_obj, rc);
+				}
+
+				/* there are more entries, so the symlink has to lead to a dir */
+				if (!S_ISDIR(sym->mode)) {
+					D_ERROR("%s does not lead to a directory\n", obj->name);
+					dfs_release(sym);
+					D_FREE(entry.value);
+					D_GOTO(err_obj, rc = ENOENT);
 				}
 
 				obj->oh     = sym->oh;
