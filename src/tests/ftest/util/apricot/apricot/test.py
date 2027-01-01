@@ -35,7 +35,8 @@ from run_utils import run_local, run_remote, stop_processes
 from server_utils import DaosServerManager
 from slurm_utils import SlurmFailed, get_partition_hosts, get_reservation_hosts
 from test_utils_container import CONT_NAMESPACE, add_container
-from test_utils_pool import POOL_NAMESPACE, POOL_TIMEOUT_INCREMENT, LabelGenerator, TestPool
+from test_utils_pool import (POOL_NAMESPACE, POOL_TIMEOUT_INCREMENT, LabelGenerator, TestPool,
+                             validate_phase2_mem_ratio)
 from write_host_file import write_host_file
 
 
@@ -1720,6 +1721,10 @@ class TestWithServers(TestWithoutServers):
             params (dict): name/value of attributes for which to call update(value, name).
                 See TestPool for available attributes.
 
+        The global YAML phase2_experiment/mem_ratio defaults an otherwise unset pool
+        mem_ratio at create time (normally 25). Legacy scm_size/nvme_size sizing
+        cannot use this default; it is reported as unsupported and left unchanged.
+
         Returns:
             TestPool: the created test pool object.
 
@@ -1732,6 +1737,20 @@ class TestWithServers(TestWithoutServers):
         pool.get_params(self)
         if params:
             pool.update_params(**params)
+        # This is a global experiment setting, not a pool-namespace parameter.
+        missing = object()
+        config = self.config if hasattr(self, "config") and self.config is not None else self.params
+        ratio = config.get("mem_ratio", "/run/phase2_experiment/*", missing)
+        if os.environ.get("STAGE_NAME") == "Functional Hardware Medium MD on SSD":
+            if ratio is missing or ratio != 25:
+                self.fail(
+                    "The MD on SSD Phase 2 experiment requires "
+                    "phase2_experiment/mem_ratio: 25"
+                )
+            self.log.info("MD on SSD Phase 2 experiment resolved mem_ratio=%s", ratio)
+
+        if ratio is not missing:
+            pool.phase2_mem_ratio = validate_phase2_mem_ratio(ratio)
         if create:
             pool.create()
         if create and connect:

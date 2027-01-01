@@ -1,0 +1,6 @@
+# Temporarily enabled for the Functional Hardware Medium MD on SSD stage.
+# It may also be passed to launch.py with --extra_yaml on MD-on-SSD storage.
+# This is a default for compatible TestPool creates. Explicit ratios, legacy
+# manual sizing, and pool creation outside TestPool are not overridden.
+phase2_experiment:
+  mem_ratio: 25

@@ -47,6 +47,53 @@ DEFAULT_POOL_PROPS = {
 }
 
 
+class PoolMemoryRatio(BasicParameter):
+    """Track the requested ratio separately from the last submitted default.
+
+    ``value`` exposes the submitted default to existing pool consumers.
+    Explicit updates, including an update to that same value, clear it.
+    """
+
+    def __init__(self):
+        super().__init__(None)
+        self._effective_default = None
+
+    @property
+    def requested_value(self):
+        """Return the test-supplied value without a generated default."""
+        return super().value
+
+    @property
+    def value(self):
+        """Return the last submitted default or the test-supplied value."""
+        if self._effective_default is not None:
+            return self._effective_default
+        return self.requested_value
+
+    @value.setter
+    def value(self, item):
+        """Set an explicit ratio and discard any previously generated default."""
+        self._effective_default = None
+        BasicParameter.value.fset(self, item)
+
+    def set_effective_default(self, value):
+        """Record the generated value used in the most recent create request."""
+        self._effective_default = value
+
+    def _get_new(self):
+        new = PoolMemoryRatio()
+        new._value = self._value
+        new._effective_default = self._effective_default
+        return new
+
+
+def validate_phase2_mem_ratio(value):
+    """Reject malformed experiment values rather than changing test requests."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 99:
+        raise ValueError("phase2_experiment/mem_ratio must be an integer from 1 to 99")
+    return value
+
+
 def get_size_params(pool):
     """Get the TestPool params that can be used to create a pool of the same size.
 
@@ -190,9 +237,10 @@ class TestPool(TestDaosApiBase):
         self.nranks = BasicParameter(None)
         self.size = BasicParameter(None)
         self.tier_ratio = BasicParameter(None)
-        self.mem_ratio = BasicParameter(None)
+        self.mem_ratio = PoolMemoryRatio()
         self.scm_size = BasicParameter(None)
         self.nvme_size = BasicParameter(None)
+        self.phase2_mem_ratio = None
         self.prop_name = BasicParameter(None)                           # name of property to be set
         self.prop_value = BasicParameter(None)                          # value of property
         self.properties = BasicParameter(None)                          # string of cs name:value
@@ -363,6 +411,24 @@ class TestPool(TestDaosApiBase):
         to the test only for this purpose.
         Currently, pool_svc is the only test that needs this change.
         """
+        mem_ratio = self.mem_ratio.requested_value
+        generated_default = None
+        if self.phase2_mem_ratio is not None:
+            validate_phase2_mem_ratio(self.phase2_mem_ratio)
+            if mem_ratio is not None:
+                self.log.info(
+                    "Skipping phase2_experiment default for %s: pool mem_ratio=%s is explicit",
+                    self.namespace, mem_ratio)
+            elif self.scm_size.value is not None or self.nvme_size.value is not None:
+                self.log.warning(
+                    "phase2_experiment unsupported for %s with legacy --scm-size/--nvme-size; "
+                    "preserving the original pool create request", self.namespace)
+            else:
+                mem_ratio = generated_default = self.phase2_mem_ratio
+                self.log.info(
+                    "Applying phase2_experiment default pool mem_ratio=%s for %s",
+                    mem_ratio, self.namespace)
+
         self.destroy()
         if self.target_list.value is not None:
             self.log.info(
@@ -377,7 +443,7 @@ class TestPool(TestDaosApiBase):
             "gid": self.gid,
             "size": self.size.value,
             "tier_ratio": self.tier_ratio.value,
-            "mem_ratio": self.mem_ratio.value,
+            "mem_ratio": mem_ratio,
             "scm_size": self.scm_size.value,
             "nranks": self.nranks.value,
             "properties": self.properties.value,
@@ -395,6 +461,7 @@ class TestPool(TestDaosApiBase):
         if self.set_logmasks.value is True:
             self.dmg.server_set_logmasks("DEBUG", raise_exception=False)
         try:
+            self.mem_ratio.set_effective_default(generated_default)
             data = self.dmg.pool_create(**kwargs)
             create_res = self.dmg.result
         except Exception as error:                      # pylint: disable=broad-except

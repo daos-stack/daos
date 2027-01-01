@@ -18,6 +18,13 @@ test_tag="$TEST_TAG"
 : "${TEST_RPMS:=false}"
 : "${STAGE_NAME:=unknown}"
 
+if [ "$STAGE_NAME" = "Functional Hardware Medium MD on SSD" ]; then
+    FTEST_ARG="${FTEST_ARG:-} --extra_yaml phase2_experiment.yaml"
+    export FTEST_ARG
+    echo "MD on SSD Phase 2 experiment enabled for $STAGE_NAME"
+    echo "Functional test arguments: $FTEST_ARG"
+fi
+
 def_node_count="$(nodeset -c "$NODELIST")"
 : "${NODE_COUNT:=$def_node_count}"
 
