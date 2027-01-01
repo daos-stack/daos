@@ -196,6 +196,16 @@ func extractLabels(log logging.Logger, in string) (labels labelMap, name string)
 		compsIdx++
 		labels["device"] = comps[compsIdx]
 		compsIdx++
+
+		// Identity strings cannot be numeric metrics, so the engine encodes them in the
+		// path: nvme/<traddr>/info/<uuid>/<model>/<serial>/<fw_rev>.
+		if len(comps)-compsIdx == 5 && comps[compsIdx] == "info" {
+			labels["uuid"] = comps[compsIdx+1]
+			labels["model"] = comps[compsIdx+2]
+			labels["serial"] = comps[compsIdx+3]
+			labels["fw_rev"] = comps[compsIdx+4]
+			return labels, "nvme_info"
+		}
 	}
 
 	for {

@@ -6,6 +6,8 @@
  */
 #define D_LOGFAC	DD_FAC(bio)
 
+#include <ctype.h>
+#include <uuid/uuid.h>
 #include <spdk/nvme.h>
 #include <spdk/bdev.h>
 #include <spdk/blob.h>
@@ -259,6 +261,80 @@ out:
 	spdk_bdev_free_io(bdev_io);
 }
 
+/*
+ * NVMe identity strings are space padded and not NUL terminated. Telemetry paths
+ * are '/' separated, so keep a conservative character set.
+ */
+static void
+tm_ident_str(char *dst, size_t dst_sz, const void *data, size_t src_sz)
+{
+	const uint8_t *src = data;
+	size_t         len = src_sz;
+	size_t         i;
+
+	while (len > 0 && (src[len - 1] == ' ' || src[len - 1] == '\0'))
+		len--;
+	if (len >= dst_sz)
+		len = dst_sz - 1;
+	for (i = 0; i < len; i++) {
+		uint8_t c = src[i];
+
+		dst[i] = (isalnum(c) || c == '.' || c == '-') ? c : '_';
+	}
+	dst[len] = '\0';
+	if (len == 0)
+		strcpy(dst, "unknown");
+}
+
+/*
+ * Publish the device UUID, model, serial and firmware revision as labels of a
+ * constant gauge, /nvme/<traddr>/info/<uuid>/<model>/<serial>/<fw>, since numeric
+ * telemetry cannot carry strings. This runs on every identify poll: when the
+ * identity changes (device replaced, firmware updated), the old series drops to 0
+ * and the new one is set to 1.
+ */
+static void
+bio_export_dev_info(struct bio_dev_health *bdh, const struct spdk_nvme_ctrlr_data *cdata)
+{
+	struct bio_blobstore *bbs = container_of(bdh, struct bio_blobstore, bb_dev_health);
+	char                  model[sizeof(cdata->mn) + 1];
+	char                  serial[sizeof(cdata->sn) + 1];
+	char                  fw[sizeof(cdata->fr) + 1];
+	char                  uuid_str[DAOS_UUID_STR_SIZE];
+	char                  id[sizeof(bdh->bdh_info_id)];
+	int                   rc;
+
+	if (bdh->bdh_traddr[0] == '\0' || bbs->bb_dev == NULL ||
+	    uuid_compare(bbs->bb_dev->bb_uuid, bdh->bdh_traddr_uuid) != 0)
+		return;
+
+	tm_ident_str(model, sizeof(model), cdata->mn, sizeof(cdata->mn));
+	tm_ident_str(serial, sizeof(serial), cdata->sn, sizeof(cdata->sn));
+	tm_ident_str(fw, sizeof(fw), cdata->fr, sizeof(cdata->fr));
+	uuid_unparse_lower(bbs->bb_dev->bb_uuid, uuid_str);
+	snprintf(id, sizeof(id), "%s/%s/%s/%s", uuid_str, model, serial, fw);
+
+	if (strcmp(id, bdh->bdh_info_id) == 0)
+		return;
+	/* Record the attempt even on failure, so a failing add is not retried every poll */
+	memcpy(bdh->bdh_info_id, id, sizeof(id));
+
+	if (bdh->bdh_info != NULL) {
+		d_tm_set_gauge(bdh->bdh_info, 0);
+		bdh->bdh_info = NULL;
+	}
+
+	rc = d_tm_add_metric(&bdh->bdh_info, D_TM_GAUGE, "NVMe SSD identity (labels)", "",
+			     "/nvme/%s/info/%s", bdh->bdh_traddr, id);
+	if (rc) {
+		D_WARN("Failed to create info metric for %s: " DF_RC "\n", bdh->bdh_traddr,
+		       DP_RC(rc));
+		bdh->bdh_info = NULL;
+		return;
+	}
+	d_tm_set_gauge(bdh->bdh_info, 1);
+}
+
 static void
 get_spdk_identify_ctrlr_completion(struct spdk_bdev_io *bdev_io, bool success,
 				   void *cb_arg)
@@ -304,6 +380,7 @@ get_spdk_identify_ctrlr_completion(struct spdk_bdev_io *bdev_io, bool success,
 	cmd.cdw10 |= SPDK_NVME_LOG_ERROR;
 	cmd.cdw11 = numdu;
 	cdata = dev_health->bdh_ctrlr_buf;
+	bio_export_dev_info(dev_health, cdata);
 	ep_buf_sz = ep_sz * (cdata->elpe + 1);
 
 	/*
@@ -799,6 +876,151 @@ auto_faulty_detect(struct bio_blobstore *bbs)
 				  DP_UUID(bbs->bb_dev->bb_uuid), rc);
 }
 
+/*
+ * Save the PCI address the health metrics are registered under, and the device it
+ * belongs to, for the identity and dev_state metrics.
+ */
+static void
+bio_save_info_traddr(struct bio_blobstore *bb, char *bdev_name)
+{
+	struct bio_dev_info binfo = {0};
+
+	bb->bb_dev_health.bdh_traddr[0]  = '\0';
+	bb->bb_dev_health.bdh_info_id[0] = '\0';
+	if (bb->bb_dev != NULL)
+		uuid_copy(bb->bb_dev_health.bdh_traddr_uuid, bb->bb_dev->bb_uuid);
+	else
+		uuid_clear(bb->bb_dev_health.bdh_traddr_uuid);
+	if (fill_in_traddr(&binfo, bdev_name) != 0 || binfo.bdi_traddr == NULL)
+		return;
+	strncpy(bb->bb_dev_health.bdh_traddr, binfo.bdi_traddr,
+		sizeof(bb->bb_dev_health.bdh_traddr) - 1);
+	D_FREE(binfo.bdi_traddr);
+}
+
+/*
+ * The health, info and dev_state metrics of a blobstore are published under the PCI
+ * address of the device it used at engine start. Once the health monitor has resumed
+ * on a reintegrated or replacement device:
+ * - same address: adopt the device, and register the health metrics if the device
+ *   was OUT at engine start (they were never registered then);
+ * - another address: stop publishing at the old address, so that its dev_state
+ *   keeps the last (EVICTED) value and no series mixes two devices. The new address
+ *   is registered on the next engine start.
+ */
+static void
+bio_track_health_traddr(struct bio_blobstore *bb)
+{
+	struct bio_dev_health *bdh    = &bb->bb_dev_health;
+	struct bio_bdev       *d_bdev = bb->bb_dev;
+	struct bio_dev_info    binfo  = {0};
+	bool                   same;
+
+	if (bypass_health_collect() || d_bdev == NULL)
+		return;
+	if (bdh->bdh_health_exported && (bdh->bdh_traddr[0] == '\0' ||
+					 uuid_compare(d_bdev->bb_uuid, bdh->bdh_traddr_uuid) == 0))
+		return;
+	/* Wait until the health monitor runs on the current device */
+	if (bdh->bdh_desc == NULL || bdh->bdh_stopping)
+		return;
+
+	if (fill_in_traddr(&binfo, d_bdev->bb_name) != 0 || binfo.bdi_traddr == NULL)
+		return;
+	same = bdh->bdh_traddr[0] == '\0' || strcmp(bdh->bdh_traddr, binfo.bdi_traddr) == 0;
+	if (!same) {
+		D_WARN("Health metrics of %s stay unregistered until engine restart; "
+		       "%s keeps its last dev_state\n",
+		       binfo.bdi_traddr, bdh->bdh_traddr);
+		D_FREE(binfo.bdi_traddr);
+		bdh->bdh_traddr[0] = '\0';
+		if (bdh->bdh_info != NULL) {
+			d_tm_set_gauge(bdh->bdh_info, 0);
+			bdh->bdh_info = NULL;
+		}
+		bdh->bdh_health_exported = 1;
+		return;
+	}
+	D_FREE(binfo.bdi_traddr);
+
+	if (!bdh->bdh_health_exported) {
+		bio_set_vendor_id(bb, d_bdev->bb_name);
+		bio_export_health_stats(bb, d_bdev->bb_name);
+		bio_export_vendor_health_stats(bb, d_bdev->bb_name);
+		bdh->bdh_health_exported = 1;
+	}
+	if (bdh->bdh_traddr[0] == '\0')
+		bio_save_info_traddr(bb, d_bdev->bb_name);
+	else
+		uuid_copy(bdh->bdh_traddr_uuid, d_bdev->bb_uuid);
+}
+
+/* Values of NvmeDevState in src/proto/ctl/smd.proto */
+enum {
+	TM_DEV_STATE_NORMAL    = 1,
+	TM_DEV_STATE_NEW       = 2,
+	TM_DEV_STATE_EVICTED   = 3,
+	TM_DEV_STATE_UNPLUGGED = 4,
+};
+
+/*
+ * Publish the device state that dmg storage query list-devices reports, as the
+ * ctl NvmeDevState number at /nvme/<traddr>/dev_state, using the same rules as
+ * alloc_dev_info() and ds_mgmt_smd_list_devs(), so that monitoring does not need
+ * the admin API.
+ */
+static void
+bio_export_dev_state(struct bio_blobstore *bbs)
+{
+	struct bio_dev_health *bdh    = &bbs->bb_dev_health;
+	struct bio_bdev       *d_bdev = bbs->bb_dev;
+	struct smd_dev_info   *s_info = NULL;
+	bool                   in_smd = false;
+	bool                   faulty = false;
+	uint64_t               state;
+	int                    rc;
+
+	if (d_bdev == NULL || bdh->bdh_traddr[0] == '\0')
+		return;
+	/* Replaced, and bio_track_health_traddr() has not adopted the new device yet */
+	if (uuid_compare(d_bdev->bb_uuid, bdh->bdh_traddr_uuid) != 0)
+		return;
+
+	rc = smd_dev_get_by_id(d_bdev->bb_uuid, &s_info);
+	if (rc == 0) {
+		in_smd = true;
+		faulty = s_info->sdi_state == SMD_DEV_FAULTY;
+		smd_dev_free_info(s_info);
+	} else if (rc != -DER_NONEXIST) {
+		DL_ERROR(rc, "Get device info " DF_UUID " for dev_state failed.",
+			 DP_UUID(d_bdev->bb_uuid));
+		return;
+	}
+
+	if (d_bdev->bb_removed)
+		state = TM_DEV_STATE_UNPLUGGED;
+	else if (faulty || d_bdev->bb_faulty)
+		state = TM_DEV_STATE_EVICTED;
+	else if (!in_smd)
+		state = TM_DEV_STATE_NEW;
+	else
+		state = TM_DEV_STATE_NORMAL;
+
+	if (bdh->bdh_dev_state == NULL) {
+		rc =
+		    d_tm_add_metric(&bdh->bdh_dev_state, D_TM_GAUGE,
+				    "NVMe SSD DAOS state (1 NORMAL, 2 NEW, 3 EVICTED, 4 UNPLUGGED)",
+				    "", "/nvme/%s/dev_state", bdh->bdh_traddr);
+		if (rc) {
+			D_WARN("Failed to create dev_state metric for %s: " DF_RC "\n",
+			       bdh->bdh_traddr, DP_RC(rc));
+			bdh->bdh_dev_state = NULL;
+			return;
+		}
+	}
+	d_tm_set_gauge(bdh->bdh_dev_state, state);
+}
+
 /* Collect the raw device health state through SPDK admin APIs */
 static void
 collect_raw_health_data(void *cb_arg)
@@ -895,6 +1117,8 @@ bio_bs_monitor(struct bio_xs_context *xs_ctxt, enum smd_dev_type st, uint64_t no
 	if (rc)
 		DL_ERROR(rc, "State transition on target %d failed",
 			 bbs->bb_owner_xs->bxc_tgt_id);
+	bio_track_health_traddr(bbs);
+	bio_export_dev_state(bbs);
 
 	if (!bypass_health_collect() && !dev_health->bdh_stopping)
 		collect_raw_health_data((void *)dev_health);
@@ -997,7 +1221,10 @@ bio_init_health_monitoring(struct bio_blobstore *bb, char *bdev_name)
 		goto free_error_buf;
 	}
 
-	bb->bb_dev_health.bdh_inflights = 0;
+	bb->bb_dev_health.bdh_inflights       = 0;
+	bb->bb_dev_health.bdh_health_exported = 0;
+	/* Before the OUT return, so a device evicted before engine start reports dev_state */
+	bio_save_info_traddr(bb, bdev_name);
 
 	if (bb->bb_state == BIO_BS_STATE_OUT)
 		return 0;
@@ -1021,6 +1248,7 @@ bio_init_health_monitoring(struct bio_blobstore *bb, char *bdev_name)
 	/* Register DAOS metrics to export NVMe SSD health stats */
 	bio_export_health_stats(bb, bdev_name);
 	bio_export_vendor_health_stats(bb, bdev_name);
+	bb->bb_dev_health.bdh_health_exported = 1;
 
 	return 0;
 
