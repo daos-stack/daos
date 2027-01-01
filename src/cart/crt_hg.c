@@ -766,7 +766,7 @@ crt_hg_log(FILE *stream, const char *fmt, ...)
 int
 crt_hg_get_protocol_info(const char *info_string, struct na_protocol_info **na_protocol_info_p)
 {
-	hg_return_t ret = HG_Get_na_protocol_info(info_string, na_protocol_info_p);
+	hg_return_t ret = HG_Get_na_protocol_info(info_string, false, na_protocol_info_p);
 
 	return crt_hgret_2_der(ret);
 }

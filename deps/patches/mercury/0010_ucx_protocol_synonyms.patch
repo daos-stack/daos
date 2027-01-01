@@ -1,0 +1,375 @@
+diff --git a/src/mercury.h b/src/mercury.h
+index c618335..450510f 100644
+--- a/src/mercury.h
++++ b/src/mercury.h
+@@ -72,7 +72,7 @@ HG_Error_to_string(hg_return_t errnum) HG_WARN_UNUSED_RESULT;
+  */
+ static HG_INLINE hg_return_t
+ HG_Get_na_protocol_info(
+-    const char *info_string, struct na_protocol_info **na_protocol_info_p);
++    const char *info_string, bool verbose,  struct na_protocol_info **na_protocol_info_p);
+ 
+ /**
+  * Free protocol info.
+@@ -1163,9 +1163,9 @@ struct hg_handle {
+ /*---------------------------------------------------------------------------*/
+ static HG_INLINE hg_return_t
+ HG_Get_na_protocol_info(
+-    const char *info_string, struct na_protocol_info **na_protocol_info_p)
++    const char *info_string, bool verbose, struct na_protocol_info **na_protocol_info_p)
+ {
+-    return HG_Core_get_na_protocol_info(info_string, na_protocol_info_p);
++    return HG_Core_get_na_protocol_info(info_string, verbose, na_protocol_info_p);
+ }
+ 
+ /*---------------------------------------------------------------------------*/
+diff --git a/src/mercury_core.c b/src/mercury_core.c
+index 97cc4fb..937f75a 100644
+--- a/src/mercury_core.c
++++ b/src/mercury_core.c
+@@ -6075,9 +6075,9 @@ error:
+ /*---------------------------------------------------------------------------*/
+ hg_return_t
+ HG_Core_get_na_protocol_info(
+-    const char *info_string, struct na_protocol_info **na_protocol_info_p)
++    const char *info_string, bool verbose,  struct na_protocol_info **na_protocol_info_p)
+ {
+-    return (hg_return_t) NA_Get_protocol_info(info_string, na_protocol_info_p);
++    return (hg_return_t) NA_Get_protocol_info(info_string, verbose,  na_protocol_info_p);
+ }
+ 
+ /*---------------------------------------------------------------------------*/
+diff --git a/src/mercury_core.h b/src/mercury_core.h
+index 350be26..b3cb167 100644
+--- a/src/mercury_core.h
++++ b/src/mercury_core.h
+@@ -96,7 +96,7 @@ extern "C" {
+  */
+ HG_PUBLIC hg_return_t
+ HG_Core_get_na_protocol_info(
+-    const char *info_string, struct na_protocol_info **na_protocol_info_p);
++    const char *info_string, bool verbose, struct na_protocol_info **na_protocol_info_p);
+ 
+ /**
+  * Free protocol info.
+diff --git a/src/na/na.c b/src/na/na.c
+index d54db62..ae7e0a8 100644
+--- a/src/na/na.c
++++ b/src/na/na.c
+@@ -132,7 +132,7 @@ na_info_free(struct na_info *na_info);
+ /* Get protocol info from plugins */
+ static na_return_t
+ na_plugin_get_protocol_info(const struct na_class_ops *const class_ops[],
+-    const char *class_name, const struct na_info *na_info,
++    const char *class_name, const struct na_info *na_info, bool verbose,
+     struct na_protocol_info **na_protocol_info_p);
+ 
+ /* Attempt to find a suitable plugin */
+@@ -400,7 +400,7 @@ na_info_free(struct na_info *na_info)
+ /*---------------------------------------------------------------------------*/
+ static na_return_t
+ na_plugin_get_protocol_info(const struct na_class_ops *const class_ops[],
+-    const char *class_name, const struct na_info *na_info,
++    const char *class_name, const struct na_info *na_info, bool verbose,
+     struct na_protocol_info **na_protocol_info_p)
+ {
+     const struct na_class_ops *ops;
+@@ -425,7 +425,7 @@ na_plugin_get_protocol_info(const struct na_class_ops *const class_ops[],
+             continue;
+         }
+ 
+-        ret = ops->get_protocol_info(na_info, &plugin_protocol_info);
++        ret = ops->get_protocol_info(na_info, verbose, &plugin_protocol_info);
+         NA_CHECK_SUBSYS_NA_ERROR(
+             cls, error, ret, "Could not get protocol info");
+         if (plugin_protocol_info == NULL) {
+@@ -735,7 +735,7 @@ NA_Version_get(unsigned int *major, unsigned int *minor, unsigned int *patch)
+ /*---------------------------------------------------------------------------*/
+ na_return_t
+ NA_Get_protocol_info(
+-    const char *info_string, struct na_protocol_info **na_protocol_info_p)
++    const char *info_string, bool verbose, struct na_protocol_info **na_protocol_info_p)
+ {
+     char *class_name = NULL;
+     struct na_info *na_info = NULL;
+@@ -751,7 +751,7 @@ NA_Get_protocol_info(
+ 
+     /* Check list of static plugins */
+     ret = na_plugin_get_protocol_info(
+-        na_plugin_static_g, class_name, na_info, &na_protocol_info);
++        na_plugin_static_g, class_name, na_info, verbose, &na_protocol_info);
+     NA_CHECK_SUBSYS_NA_ERROR(cls, error, ret, "Could not check static plugins");
+ 
+     /* Check list of dynamic plugins */
+@@ -768,7 +768,7 @@ NA_Get_protocol_info(
+             na_plugin_dynamic[i] = ops;
+ 
+         ret = na_plugin_get_protocol_info(
+-            na_plugin_dynamic, class_name, na_info, &dynamic_protocol_info);
++            na_plugin_dynamic, class_name, na_info, verbose, &dynamic_protocol_info);
+         NA_CHECK_SUBSYS_NA_ERROR(
+             cls, error, ret, "Could not check dynamic plugins");
+         if (dynamic_protocol_info != NULL) {
+diff --git a/src/na/na.h b/src/na/na.h
+index ff65ceb..ad0b5a8 100644
+--- a/src/na/na.h
++++ b/src/na/na.h
+@@ -53,7 +53,7 @@ NA_Version_get(unsigned int *major, unsigned int *minor, unsigned int *patch);
+  */
+ NA_PUBLIC na_return_t
+ NA_Get_protocol_info(
+-    const char *info_string, struct na_protocol_info **na_protocol_info_p);
++    const char *info_string, bool verbose, struct na_protocol_info **na_protocol_info_p);
+ 
+ /**
+  * Free protocol info.
+@@ -1010,7 +1010,7 @@ struct na_context {
+ /* NA plugin callbacks */
+ struct na_class_ops {
+     const char *class_name;
+-    na_return_t (*get_protocol_info)(const struct na_info *na_info,
++    na_return_t (*get_protocol_info)(const struct na_info *na_info, bool verbose,
+         struct na_protocol_info **na_protocol_info_p);
+     bool (*check_protocol)(const char *protocol_name);
+     na_return_t (*initialize)(
+diff --git a/src/na/na_ofi.c b/src/na/na_ofi.c
+index c7c3e0b..8ce4a9e 100644
+--- a/src/na/na_ofi.c
++++ b/src/na/na_ofi.c
+@@ -1840,7 +1840,7 @@ na_ofi_completion_multi_count(struct na_ofi_completion_multi *completion_multi);
+ 
+ /* get_protocol_info */
+ static na_return_t
+-na_ofi_get_protocol_info(const struct na_info *na_info,
++na_ofi_get_protocol_info(const struct na_info *na_info, bool verbose,
+     struct na_protocol_info **na_protocol_info_p);
+ 
+ /* check_protocol */
+@@ -7947,7 +7947,8 @@ na_ofi_completion_multi_count(struct na_ofi_completion_multi *completion_multi)
+ 
+ static na_return_t
+ na_ofi_get_protocol_info(
+-    const struct na_info *na_info, struct na_protocol_info **na_protocol_info_p)
++    const struct na_info *na_info, NA_UNUSED bool verbose,
++        struct na_protocol_info **na_protocol_info_p)
+ {
+     struct fi_info *prov, *providers = NULL;
+     struct na_ofi_info info = NA_OFI_INFO_INITIALIZER;
+diff --git a/src/na/na_sm.c b/src/na/na_sm.c
+index 41c77c4..9d7ee88 100644
+--- a/src/na/na_sm.c
++++ b/src/na/na_sm.c
+@@ -891,7 +891,7 @@ na_sm_release(void *arg);
+ 
+ /* get_protocol_info */
+ static na_return_t
+-na_sm_get_protocol_info(const struct na_info *na_info,
++na_sm_get_protocol_info(const struct na_info *na_info, bool verbose,
+     struct na_protocol_info **na_protocol_info_p);
+ 
+ /* check_protocol */
+@@ -4252,7 +4252,8 @@ na_sm_release(void *arg)
+ 
+ static na_return_t
+ na_sm_get_protocol_info(
+-    const struct na_info *na_info, struct na_protocol_info **na_protocol_info_p)
++    const struct na_info *na_info, NA_UNUSED bool verbose,
++    struct na_protocol_info **na_protocol_info_p)
+ {
+     const char *protocol_name =
+         (na_info != NULL) ? na_info->protocol_name : NULL;
+diff --git a/src/na/na_ucx.c b/src/na/na_ucx.c
+index 96501b2..64468fd 100644
+--- a/src/na/na_ucx.c
++++ b/src/na/na_ucx.c
+@@ -331,6 +331,12 @@ na_ucs_log_level_to_string(enum hg_log_level level);
+ static na_return_t
+ na_ucs_status_to_na(ucs_status_t status);
+ 
++/**
++ * Generates protocol aliases for verbose output.
++ */
++static na_return_t
++na_ucx_add_protocol_aliases(struct na_protocol_info **na_protocol_info_p,
++    const char *orig_protocol_name);
+ /**
+  * Resolves transport aliases.
+  */
+@@ -775,7 +781,7 @@ na_ucx_release(void *arg);
+ 
+ /* get_protocol_info */
+ static na_return_t
+-na_ucx_get_protocol_info(const struct na_info *na_info,
++na_ucx_get_protocol_info(const struct na_info *na_info, bool verbose,
+     struct na_protocol_info **na_protocol_info_p);
+ 
+ /* check_protocol */
+@@ -1197,6 +1203,81 @@ na_ucs_log_level_to_string(enum hg_log_level level)
+     }
+ }
+ 
++/*---------------------------------------------------------------------------*/
++static na_return_t
++na_ucx_add_protocol_aliases(struct na_protocol_info **na_protocol_info_p,
++     const char *orig_protocol_name)
++{
++    char tl_name[UCT_TL_NAME_MAX];
++    struct na_protocol_info *na_protocol_info = *na_protocol_info_p;
++    struct na_protocol_info *na_protocol_iter = na_protocol_info;
++    struct na_protocol_info *entry = NULL;
++    char *last_dev;
++    bool shorted = false;
++    bool new_dev = false;
++    bool orig =strlen(orig_protocol_name) == 2;
++    na_return_t ret;
++
++    NA_CHECK_SUBSYS_ERROR(cls, na_protocol_iter  == NULL, error, ret, NA_INVALID_ARG,
++		"Empty protocol list");
++
++    last_dev = na_protocol_iter->device_name;
++    do {
++        if (strcmp(na_protocol_iter->protocol_name,"dc_mlx5") == 0) {
++            entry = na_protocol_info_alloc(
++                NA_UCX_CLASS_NAME, "dc_x", na_protocol_iter->device_name);
++        } else if (strcmp(na_protocol_iter->protocol_name,"rc_mlx5") == 0) {
++            entry = na_protocol_info_alloc(
++                NA_UCX_CLASS_NAME, "rc_x", na_protocol_iter->device_name);
++        } else if (strcmp(na_protocol_iter->protocol_name,"ud_mlx5") == 0) {
++            entry = na_protocol_info_alloc(
++                NA_UCX_CLASS_NAME, "ud_x", na_protocol_iter->device_name);
++        } else if (strcmp(na_protocol_iter->protocol_name,"rc_verbs") == 0) {
++            entry = na_protocol_info_alloc(
++               NA_UCX_CLASS_NAME, "rc_v", na_protocol_iter->device_name);
++        } else if (strcmp(na_protocol_iter->protocol_name,"ud_verbs") == 0) {
++            entry = na_protocol_info_alloc(
++               NA_UCX_CLASS_NAME, "ud_v", na_protocol_iter->device_name);
++        } else {
++			na_protocol_iter = na_protocol_iter->next;
++			continue;
++		}
++        NA_CHECK_SUBSYS_ERROR(cls, entry == NULL, error, ret, NA_NOMEM,
++            "Could not allocate protocol info entry");
++        entry->next = na_protocol_iter->next;
++        na_protocol_iter->next = entry;
++        na_protocol_iter = entry->next;
++    } while ( na_protocol_iter );
++
++    na_protocol_iter = na_protocol_info;
++    do {
++       if (strcmp(last_dev, na_protocol_iter->device_name) ) {
++           shorted = false;
++           last_dev = na_protocol_iter->device_name;
++       }
++       if ((strlen(na_protocol_iter->protocol_name) == 4) &&
++           (!orig || !shorted) ) {
++           memset(tl_name, 0, UCT_TL_NAME_MAX);
++           strncpy(tl_name, na_protocol_iter->protocol_name, 2);
++           entry = na_protocol_info_alloc(
++               NA_UCX_CLASS_NAME, tl_name, na_protocol_iter->device_name);
++           NA_CHECK_SUBSYS_ERROR(cls, entry == NULL, error, ret, NA_NOMEM,
++                "Could not allocate protocol info entry");
++           entry->next = na_protocol_iter->next;
++           na_protocol_iter->next = entry;
++           na_protocol_iter = entry->next;
++           shorted = true;
++       } else {
++           na_protocol_iter = na_protocol_iter->next;
++       }
++    } while ( na_protocol_iter );
++
++    *na_protocol_info_p = na_protocol_info;
++
++    return NA_SUCCESS;
++error:
++    return ret;
++}
+ /*---------------------------------------------------------------------------*/
+ static na_return_t
+ na_uct_get_transport_alias(
+@@ -3379,17 +3460,22 @@ na_ucx_release(void *arg)
+ 
+ static na_return_t
+ na_ucx_get_protocol_info(
+-    const struct na_info *na_info, struct na_protocol_info **na_protocol_info_p)
++    const struct na_info *na_info, bool verbose,
++    struct na_protocol_info **na_protocol_info_p)
+ {
++    const char *orig_protocol_name = NULL;
+     const char *protocol_name =
+         (na_info != NULL) ? na_info->protocol_name : NULL;
+     char tl_name[UCT_TL_NAME_MAX];
+     struct na_protocol_info *na_protocol_info = NULL;
++    struct na_protocol_info *na_protocol_iter = NULL;
++    struct na_protocol_info *entry = NULL;
+     uct_component_h *components = NULL;
+     unsigned i, num_components;
+     ucs_status_t status;
+     na_return_t ret;
+ 
++    orig_protocol_name = protocol_name;
+     /* parse protocol_name if provided */
+     if ((protocol_name != NULL) && (strstr(protocol_name, "_") != NULL)) {
+         ret =
+@@ -3412,9 +3498,15 @@ na_ucx_get_protocol_info(
+     }
+ 
+     uct_release_component_list(components);
++	components = NULL;
+ 
+     *na_protocol_info_p = na_protocol_info;
+ 
++    if (verbose && orig_protocol_name) {
++        ret = na_ucx_add_protocol_aliases(na_protocol_info_p, orig_protocol_name);
++        NA_CHECK_SUBSYS_NA_ERROR(cls, error, ret, "Could not add aliases");
++	}
++
+     return NA_SUCCESS;
+ 
+ error:
+diff --git a/util/info.c b/util/info.c
+index c5d6bbd..c297ba1 100644
+--- a/util/info.c
++++ b/util/info.c
+@@ -27,12 +27,13 @@ struct options {
+     bool output_csv;
+     bool output_json;
+     bool silent;
++    bool verbose;
+ };
+ 
+-static const char *short_opts_g = "hcjs";
++static const char *short_opts_g = "hcjsv";
+ static const struct option long_opts_g[] = {
+     {"csv", no_arg, 'c'}, {"json", no_arg, 'j'}, {"silent", no_arg, 's'},
+-    {NULL, 0, '\0'} /* Must add this at the end */
++    {"verbose", no_arg, 'v'}, {NULL, 0, '\0'} /* Must add this at the end */
+ };
+ 
+ /*---------------------------------------------------------------------------*/
+@@ -44,6 +45,7 @@ usage(const char *execname)
+     printf("    -h, --help           Print a usage message and exit\n");
+     printf("    -c, --csv            Output in CSV format\n");
+     printf("    -j, --json           Output in JSON format\n");
++    printf("    -v, --verbose        Output protocol synonyms\n");
+ }
+ 
+ /*---------------------------------------------------------------------------*/
+@@ -65,6 +67,9 @@ parse_options(int argc, char **argv, struct options *opts)
+             case 's':
+                 opts->silent = true;
+                 break;
++            case 'v':
++                opts->verbose = true;
++                break;
+             default:
+                 usage(argv[0]);
+                 exit(EXIT_FAILURE);
+@@ -159,7 +164,7 @@ print_info(const struct options *options)
+                 options->info_string);
+     }
+ 
+-    ret = HG_Get_na_protocol_info(options->info_string, &protocol_infos);
++    ret = HG_Get_na_protocol_info(options->info_string, options->verbose, &protocol_infos);
+     if (ret != HG_SUCCESS) {
+         fprintf(stderr, "HG_Get_protocol_info() failed (%s)\n",
+             HG_Error_to_string(ret));
