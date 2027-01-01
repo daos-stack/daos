@@ -1,5 +1,5 @@
 /**
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -45,62 +45,16 @@
 enum record_type {
 	RT_DKEY     = 0,
 	RT_AKEY     = 1,
-	RT_INVALID  = 2,
-	RT_NUM      = 3,
+	RT_SV       = 2,
+	RT_EV       = 3,
+	RT_NONE     = 4,
+	RT_NUM      = 5,
 	RT_KEYS_NUM = 2,
 };
 
-const char kt_str[RT_NUM][8] = {
-    [RT_DKEY]    = "DKEY",
-    [RT_AKEY]    = "AKEY",
-    [RT_INVALID] = "INVALID",
+const char kt_str[RT_NUM][5] = {
+    [RT_DKEY] = "DKEY", [RT_AKEY] = "AKEY", [RT_SV] = "SV", [RT_EV] = "EV", [RT_NONE] = "NONE",
 };
-
-#define RECORD_BF_VALID (KREC_BF_EVT | KREC_BF_BTR | KREC_BF_DKEY | KREC_BF_NO_AKEY)
-#define DKEY_BF_VALID   (KREC_BF_BTR | KREC_BF_DKEY | KREC_BF_NO_AKEY)
-#define AKEY_BF_VALID   (KREC_BF_EVT | KREC_BF_BTR)
-
-static int
-bmap_to_record_type(uint8_t bmap, bool no_akey, enum record_type *rtype)
-{
-	D_ASSERT(rtype != NULL);
-
-	if ((bmap & ~RECORD_BF_VALID) != 0) {
-		goto error;
-	}
-
-	if ((bmap & KREC_BF_DKEY) != 0) {
-		if ((bmap & ~DKEY_BF_VALID) != 0) {
-			/** it is not a DKEY if an unexpected bit is set */
-			goto error;
-		}
-		*rtype = RT_DKEY;
-	} else if (!no_akey) {
-		if ((bmap & ~AKEY_BF_VALID) != 0) {
-			/** it is not an AKEY if an unexpected bit is set */
-			goto error;
-		}
-		/** Either KREC_BF_EVT or KREC_BF_BTR is set but not both.
-		 * None of them can also be set in case the AKEY was created via punch.
-		 */
-		bool evt_set = (bmap & KREC_BF_EVT) != 0;
-		bool btr_set = (bmap & KREC_BF_BTR) != 0;
-		if (evt_set && btr_set) {
-			goto error;
-		}
-		*rtype = RT_AKEY;
-	} else {
-		/** KREC_BF_NO_AKEY is not supported */
-		*rtype = RT_INVALID;
-		return -DER_NOSYS;
-	}
-
-	return DER_SUCCESS;
-
-error:
-	*rtype = RT_INVALID;
-	return -DER_DF_INVAL;
-}
 
 struct bundle {
 	struct xstream_arg *xa;
@@ -167,23 +121,159 @@ exit_finish:
 	return rc;
 }
 
-#define DBTREE_DOES_NOT_EXIST_FMT " does not exist (tr_class=%" PRIu32 ").\n"
-
 static bool
 dbtree_exists(struct btr_root *root)
 {
 	return (root->tr_class != 0);
 }
 
-#define CK_AKEY_TREE_STR "Akey tree"
+static int
+check_no_tree(struct vos_krec_df *krec, struct checker *ck)
+{
+	CK_PRINTF(ck, "Btree class... ");
+	if (krec->kr_btr.tr_class != 0) {
+		CK_APPENDFL_ERR(ck,
+				"error: %" PRIu32 " != 0 (expected)"
+				"\n",
+				krec->kr_btr.tr_class);
+		return -DER_DF_INVAL;
+	}
+	CK_APPENDL_OK(ck);
+
+	return DER_SUCCESS;
+}
+
+#define DKEY_WITHOUT_NOAKEY_BF_VALID (KREC_BF_BTR | KREC_BF_DKEY)
+#define DKEY_WITH_NOAKEY_BF_VALID    (KREC_BF_EVT | KREC_BF_BTR | KREC_BF_DKEY | KREC_BF_NO_AKEY)
+#define AKEY_BF_VALID                (KREC_BF_EVT | KREC_BF_BTR)
+#define VALUE_TYPE_BF                AKEY_BF_VALID
+
+#define RECORD_BMAP_STR              "Record bitmap... "
+#define BMAP_FMT                     " %#" PRIx8
+#define UNEXP_BITS_SET_STR           "unexpected bits set"
+#define EVT_AND_BTR_SET_STR          "both KREC_BF_EVT and KREC_BF_BTR set"
 
 static int
-key_check(struct vos_krec_df *krec, enum record_type ktype, struct bundle *bndl)
+akey_bmap_check(uint8_t bmap, enum record_type *child_type, struct checker *ck)
+{
+	uint8_t type = bmap & VALUE_TYPE_BF;
+
+	D_ASSERT(child_type != NULL);
+
+	CK_PRINTF(ck, RECORD_BMAP_STR);
+	if ((bmap & ~AKEY_BF_VALID) != 0 || DAOS_FAIL_CHECK(DLCK_FAULT_AKEY_INV_RECORD_BITMAP)) {
+		CK_APPENDFL_ERR(ck, UNEXP_BITS_SET_STR BMAP_FMT, bmap);
+		return -DER_DF_INVAL;
+	}
+	/** both bits cannot be set at the same time; none of them set is ok. */
+	if (bmap == (KREC_BF_EVT | KREC_BF_BTR) ||
+	    DAOS_FAIL_CHECK(DLCK_FAULT_AKEY_WRONG_RECORD_TYPE)) {
+		CK_APPENDFL_ERR(ck, EVT_AND_BTR_SET_STR BMAP_FMT, bmap);
+		return -DER_DF_INVAL;
+	}
+	CK_APPENDL_OK(ck);
+
+	switch (type) {
+	case KREC_BF_EVT:
+		*child_type = RT_EV;
+		break;
+	case KREC_BF_BTR:
+		*child_type = RT_SV;
+		break;
+	case 0:
+		*child_type = RT_NONE;
+		break;
+	default:
+		/** Internal error; not a result of data corruption */
+		D_ASSERTF(0, "Unexpected type value: %#" PRIx8 "\n", type);
+		break;
+	}
+
+	return DER_SUCCESS;
+}
+
+static int
+dkey_bmap_check(uint8_t bmap, enum record_type *child_type, struct checker *ck)
+{
+	uint8_t type = bmap & VALUE_TYPE_BF;
+
+	D_ASSERT(child_type != NULL);
+
+	CK_PRINTF(ck, RECORD_BMAP_STR);
+	if ((bmap & KREC_BF_DKEY) == 0) {
+		CK_APPENDFL_ERR(ck, "KREC_BF_DKEY bit not set" BMAP_FMT, bmap);
+		return -DER_DF_INVAL;
+	}
+
+	if ((bmap & KREC_BF_NO_AKEY) == 0) {
+		if ((bmap & ~DKEY_WITHOUT_NOAKEY_BF_VALID) != 0 ||
+		    DAOS_FAIL_CHECK(DLCK_FAULT_DKEY_INV_RECORD_BITMAP)) {
+			CK_APPENDFL_ERR(ck, UNEXP_BITS_SET_STR BMAP_FMT, bmap);
+			return -DER_DF_INVAL;
+		}
+
+		switch (type) {
+		case KREC_BF_BTR:
+			*child_type = RT_AKEY;
+			break;
+		case 0:
+			*child_type = RT_NONE;
+			break;
+		default:
+			/** Internal error; not a result of data corruption */
+			D_ASSERTF(0, "Unexpected type value: %#" PRIx8 "\n", type);
+			break;
+		}
+	} else {
+		if ((bmap & ~DKEY_WITH_NOAKEY_BF_VALID) != 0 ||
+		    DAOS_FAIL_CHECK(DLCK_FAULT_DKEY_INV_RECORD_BITMAP)) {
+			CK_APPENDFL_ERR(ck, UNEXP_BITS_SET_STR BMAP_FMT, bmap);
+			return -DER_DF_INVAL;
+		}
+		/** exactly one value type bit must be set */
+		if ((type != KREC_BF_EVT && type != KREC_BF_BTR) ||
+		    DAOS_FAIL_CHECK(DLCK_FAULT_DKEY_WRONG_RECORD_TYPE)) {
+			CK_APPENDFL_ERR(ck,
+					"exactly one of KREC_BF_EVT or "
+					"KREC_BF_BTR must be set" BMAP_FMT,
+					bmap);
+			return -DER_DF_INVAL;
+		}
+
+		switch (type) {
+		case KREC_BF_EVT:
+			*child_type = RT_EV;
+			break;
+		case KREC_BF_BTR:
+			*child_type = RT_SV;
+			break;
+		default:
+			/** Internal error; not a result of data corruption */
+			D_ASSERTF(0, "Unexpected type value: %#" PRIx8 "\n", type);
+			break;
+		}
+	}
+
+	CK_APPENDL_OK(ck);
+
+	return DER_SUCCESS;
+}
+
+static int (*key_bmap_check[RT_KEYS_NUM])(uint8_t, enum record_type *, struct checker *) = {
+    [RT_DKEY] = dkey_bmap_check,
+    [RT_AKEY] = akey_bmap_check,
+};
+
+#define CK_AKEY_TREE_STR "Akey tree"
+#define CK_NO_CHILD_TREE_STR "No child tree"
+
+static int
+key_check(struct vos_krec_df *krec, enum record_type ktype, enum record_type *child_type,
+	  struct bundle *bndl)
 {
 	struct vos_pool *pool    = vos_hdl2pool(bndl->poh);
 	umem_off_t       rec_off = umem_ptr2off(&pool->vp_umm, krec);
 	struct checker  *ck      = bndl->ck;
-	enum record_type record_type;
 	int              rc;
 
 	CK_PRINTF(ck, "Record (off=%#lx)... ", rec_off);
@@ -198,37 +288,31 @@ key_check(struct vos_krec_df *krec, enum record_type ktype, struct bundle *bndl)
 		return rc;
 	}
 
-	CK_PRINTF(ck, "Record type... ");
-	rc = bmap_to_record_type(krec->kr_bmap, false, &record_type);
-	if (rc != DER_SUCCESS || (DAOS_FAIL_CHECK(DAOS_FAULT_KEY_INV_RECORD_TYPE))) {
-		CK_APPENDFL_ERR(ck, "invalid bitmap %#" PRIx8 ": " DF_RC, krec->kr_bmap, DP_RC(rc));
+	rc = key_bmap_check[ktype](krec->kr_bmap, child_type, ck);
+	if (rc != DER_SUCCESS) {
 		return rc;
 	}
-	if (ktype != record_type || (DAOS_FAIL_CHECK(DAOS_FAULT_KEY_WRONG_RECORD_TYPE))) {
-		CK_APPENDFL_ERR(ck, "%s != %s (expected).", kt_str[record_type], kt_str[ktype]);
-		return -DER_DF_INVAL;
-	}
-	CK_APPENDL_OK(ck);
 
-	if (ktype == RT_DKEY) {
-		if (krec->kr_bmap & KREC_BF_NO_AKEY) {
-			CK_PRINTF_ERR(ck, "KREC_BF_NO_AKEY is not supported\n");
-			return -DER_DF_INVAL;
-		} else {
-			/** TODO: The result of the existence check ought the get cross-referenced
-			 * against the ILOG.
-			 */
-			if (dbtree_exists(&krec->kr_btr)) {
-				CK_PRINTF(ck, CK_AKEY_TREE_STR "...\n");
-				CK_INDENT(ck,
-					  rc = dbtree_check_inplace(&krec->kr_btr, &pool->vp_uma,
-								    NULL, VOS_BTR_AKEY, ck));
-				CK_PRINTFL_RC(ck, rc, CK_AKEY_TREE_STR);
-			} else {
-				CK_PRINTF(ck, CK_AKEY_TREE_STR DBTREE_DOES_NOT_EXIST_FMT,
-					  krec->kr_btr.tr_class);
-			}
-		}
+	/** TODO: The result of the existence check ought the get cross-referenced against the ILOG.
+	 */
+	switch (*child_type) {
+	case RT_AKEY:
+		CK_PRINTF(ck, CK_AKEY_TREE_STR "...\n");
+		CK_INDENT(ck, rc = dbtree_check_inplace(&krec->kr_btr, &pool->vp_uma, NULL,
+							VOS_BTR_AKEY, ck));
+		CK_PRINTFL_RC(ck, rc, CK_AKEY_TREE_STR);
+		break;
+	case RT_SV:
+	case RT_EV:
+		break; /** TODO: Not implemented yet. */
+	case RT_NONE:
+		CK_PRINTF(ck, CK_NO_CHILD_TREE_STR "...\n");
+		CK_INDENT(ck, rc = check_no_tree(krec, ck););
+		CK_PRINTFL_RC(ck, rc, CK_NO_CHILD_TREE_STR);
+		break;
+	default:
+		/** internal error; not a result of data corruption */
+		D_ASSERTF(0, "Unexpected child type: %d\n", *child_type);
 	}
 
 	return rc;
@@ -236,12 +320,10 @@ key_check(struct vos_krec_df *krec, enum record_type ktype, struct bundle *bndl)
 
 /** Proxy faults as expected while checking a specific key type. */
 const uint64_t key_exp_fail_locs[RT_KEYS_NUM][8] = {
-    [RT_DKEY] = {DLCK_FAULT_DKEY_ILOG_MAGIC, DLCK_FAULT_DKEY_INV_RECORD_TYPE,
-		 DLCK_FAULT_DKEY_WRONG_RECORD_TYPE, DLCK_FAULT_AKEY_TREE_INV_CLASS,
+    [RT_DKEY] = {DLCK_FAULT_DKEY_ILOG_MAGIC, DLCK_FAULT_AKEY_TREE_INV_CLASS,
 		 DLCK_FAULT_AKEY_TREE_UNEXP_CLASS, DLCK_FAULT_AKEY_TREE_UNREG_CLASS,
 		 DLCK_FAULT_AKEY_TREE_FEATURES, 0},
-    [RT_AKEY] = {DLCK_FAULT_AKEY_ILOG_MAGIC, DLCK_FAULT_AKEY_INV_RECORD_TYPE,
-		 DLCK_FAULT_AKEY_WRONG_RECORD_TYPE, 0},
+    [RT_AKEY] = {DLCK_FAULT_AKEY_ILOG_MAGIC, 0},
 };
 
 static void
@@ -264,6 +346,7 @@ key_process(d_iov_t *key, d_iov_t *value, enum record_type ktype, struct bundle 
 	struct checker        *ck = bndl->ck;
 	int                    rc = DER_SUCCESS;
 	struct vos_rec_bundle *rbund;
+	enum record_type       child_type;
 
 	D_ASSERT(value->iov_buf != NULL);
 	D_ASSERT(value->iov_len == sizeof(struct vos_rec_bundle));
@@ -272,25 +355,30 @@ key_process(d_iov_t *key, d_iov_t *value, enum record_type ktype, struct bundle 
 
 	CK_PRINTF(ck, DLCK_KEY_FMT "...\n", kt_str[ktype], bndl->key_idx[ktype]);
 	checker_fi_entry(key_exp_fail_locs[ktype], &fi_reenable);
-	CK_INDENT(ck, rc = key_check(rbund->rb_krec, ktype, bndl));
+	CK_INDENT(ck, rc = key_check(rbund->rb_krec, ktype, &child_type, bndl));
 	checker_fi_exit(fi_reenable);
 	CK_PRINTFL_RC(ck, rc, DLCK_KEY_FMT, kt_str[ktype], bndl->key_idx[ktype]);
 	/** key_check() is fully instrumented, so rc is already accounted for in the
 	 * checker's status. */
 	dlck_status_set(&bndl->xa->status, &ck->ck_status);
 
-	/** The check does not go beyond the AKEY level for now. */
-	if (rc == DER_SUCCESS && ktype == RT_DKEY) {
-		if (!(rbund->rb_krec->kr_bmap & KREC_BF_NO_AKEY)) {
-			if (dbtree_exists(&rbund->rb_krec->kr_btr)) {
-				akeys_process(rbund->rb_krec, bndl);
-			}
-		} else {
-			/** Handle value if stored directly in DKEY here. */
-		}
+	++bndl->key_idx[ktype];
+	if (rc != DER_SUCCESS) {
+		return;
 	}
 
-	++bndl->key_idx[ktype];
+	switch (child_type) {
+	case RT_AKEY:
+		akeys_process(rbund->rb_krec, bndl);
+		break;
+	case RT_SV:
+	case RT_EV:
+		// TODO: Not implemented yet.
+		break;
+	case RT_NONE:
+	default:
+		break;
+	}
 }
 
 static void
@@ -399,7 +487,7 @@ obj_check(struct vos_obj_df *obj, size_t iov_len, struct bundle *bndl)
 							VOS_BTR_DKEY, ck));
 		CK_PRINTFL_RC(ck, rc, CK_DKEY_TREE_STR);
 	} else {
-		CK_PRINTF(ck, CK_DKEY_TREE_STR DBTREE_DOES_NOT_EXIST_FMT, obj->vo_tree.tr_class);
+		CK_PRINTF(ck, "Child tree does not exist.\n");
 	}
 
 	return rc;

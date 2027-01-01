@@ -4,9 +4,15 @@ Check container[0]... ok.
 Check object[0]... ok.
 Check object[1]... ok.
 Check DKEY[0]...
+- Record (off=0xb01c40)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+Check DKEY[0]: ok.
+Check object[2]... ok.
+Check DKEY[0]...
 - Record (off=0xb01580)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... error: 11 != 11 (expected)
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'
@@ -14,38 +20,40 @@ error: Check DKEY[0]: DER_INVAL(-1003): 'Invalid parameters'
 Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... error: 11 != 11 (expected)
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'
 error: Check DKEY[1]: DER_INVAL(-1003): 'Invalid parameters'
-Check object[2]... ok.
+Check object[3]... ok.
 Check DKEY[0]...
-- Record (off=0xb01640)... ok.
+- Record (off=0xb01940)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... error: 11 != 11 (expected)
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'
 error: Check DKEY[0]: DER_INVAL(-1003): 'Invalid parameters'
 Check DKEY[1]...
-- Record (off=0xb01be0)... ok.
+- Record (off=0xb01a60)... ok.
 - ILOG... ok.
-- Record type... ok.
-- Akey tree does not exist (tr_class=0).
-Check DKEY[1]: ok.
-Check DKEY[2]...
-- Record (off=0xb01940)... ok.
-- ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... error: 11 != 11 (expected)
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'
-error: Check DKEY[2]: DER_INVAL(-1003): 'Invalid parameters'
-Check DKEY[3]...
-- Record (off=0xb01a60)... ok.
+error: Check DKEY[1]: DER_INVAL(-1003): 'Invalid parameters'
+Check DKEY[2]...
+- Record (off=0xb01be0)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
+- No child tree...
+-- Btree class... ok.
+- No child tree: ok.
+Check DKEY[2]: ok.
+Check DKEY[3]...
+- Record (off=0xb01640)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... error: 11 != 11 (expected)
 - error: Akey tree: DER_INVAL(-1003): 'Invalid parameters'

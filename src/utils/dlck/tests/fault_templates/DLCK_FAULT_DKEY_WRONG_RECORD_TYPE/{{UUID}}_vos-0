@@ -4,33 +4,71 @@ Check container[0]... ok.
 Check object[0]... ok.
 Check object[1]... ok.
 Check DKEY[0]...
+- Record (off=0xb01c40)... ok.
+- ILOG... ok.
+- Record bitmap... error: exactly one of KREC_BF_EVT or KREC_BF_BTR must be set 0xe
+error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check object[2]... ok.
+Check DKEY[0]...
 - Record (off=0xb01580)... ok.
 - ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+- Record bitmap... ok.
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... ok.
+- Akey tree: ok.
+Check DKEY[0]: ok.
+Check AKEY[0]... ok.
 Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check object[2]... ok.
+- Record bitmap... ok.
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... ok.
+-- Node (off=0xb018e0)... ok.
+- Akey tree: ok.
+Check DKEY[1]: ok.
+Check AKEY[0]... ok.
+Check AKEY[1]... ok.
+Check object[3]... ok.
 Check DKEY[0]...
-- Record (off=0xb01640)... ok.
-- ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check DKEY[1]...
-- Record (off=0xb01be0)... ok.
-- ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check DKEY[2]...
 - Record (off=0xb01940)... ok.
 - ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check DKEY[3]...
+- Record bitmap... ok.
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... ok.
+- Akey tree: ok.
+Check DKEY[0]: ok.
+Check AKEY[0]... ok.
+Check DKEY[1]...
 - Record (off=0xb01a60)... ok.
 - ILOG... ok.
-- Record type... error: DKEY != DKEY (expected).
-error: Check DKEY[3]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+- Record bitmap... ok.
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... ok.
+- Akey tree: ok.
+Check DKEY[1]: ok.
+Check AKEY[0]... ok.
+Check DKEY[2]...
+- Record (off=0xb01be0)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+- No child tree...
+-- Btree class... ok.
+- No child tree: ok.
+Check DKEY[2]: ok.
+Check DKEY[3]...
+- Record (off=0xb01640)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... ok.
+-- Node (off=0xb01b80)... ok.
+- Akey tree: ok.
+Check DKEY[3]: ok.
+Check AKEY[0]... ok.
+Check AKEY[1]... ok.

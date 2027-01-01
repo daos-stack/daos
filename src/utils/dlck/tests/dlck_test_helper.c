@@ -1,5 +1,5 @@
 /**
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP.
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -23,9 +23,12 @@
 #include "../dlck_engine.h"
 #include "../dlck_pool.h"
 
-#define SRAND_SEED 0x4321
+/** Having a separate seeds for setup and execution allows to not modify significantly the structure
+ * of the output simply by changing the number of OIDs/keys created during setup. */
+#define SETUP_SRAND_SEED 0x4321
+#define EXEC_SRAND_SEED  0x48d94211
 
-#define EXTRA_OIDS 1
+#define EXTRA_OIDS       2
 #define EXTRA_KEYS 2
 
 extern struct dss_module dtx_module;
@@ -179,22 +182,22 @@ dtx_update(struct xstream_state *xst, uuid_t dti_uuid, struct io *io, bool is_le
 }
 
 static void
-io_init_random(struct xstream_state *xst, const char *value, daos_iod_type_t iod_type,
-	       struct io *io)
+io_init(struct xstream_state *xst, unsigned oidx, unsigned didx, unsigned aidx, const char *value,
+	daos_iod_type_t iod_type, struct io *io)
 {
 	int rc;
 
 	memset(io, 0, sizeof(*io));
 
 	/** random OID */
-	io->oid.id_pub = xst->paths->oids[rand_r(&xst->seed) % xst->args_workload->oids_num].id_pub;
+	io->oid.id_pub = xst->paths->oids[oidx].id_pub;
 
 	/** random DKEY */
-	io->dkey_buf = xst->paths->keys[rand_r(&xst->seed) % xst->args_workload->keys_num];
+	io->dkey_buf = xst->paths->keys[didx];
 	d_iov_set(&io->dkey, (void *)&io->dkey_buf, sizeof(io->dkey_buf));
 
 	/** random AKEY */
-	io->akey_buf = xst->paths->keys[rand_r(&xst->seed) % xst->args_workload->keys_num];
+	io->akey_buf = xst->paths->keys[aidx];
 	d_iov_set(&io->akey, (void *)&io->akey_buf, sizeof(io->akey_buf));
 
 	/** populate the IO descriptor */
@@ -218,6 +221,17 @@ io_init_random(struct xstream_state *xst, const char *value, daos_iod_type_t iod
 	rc = d_sgl_init(&io->sgl, 1);
 	assert(rc == 0);
 	d_iov_set(&io->sgl.sg_iovs[0], (void *)value, io->iod.iod_size);
+}
+
+static void
+io_init_random(struct xstream_state *xst, const char *value, daos_iod_type_t iod_type,
+	       struct io *io)
+{
+	unsigned oidx = rand_r(&xst->seed) % xst->args_workload->oids_num;
+	unsigned didx = rand_r(&xst->seed) % xst->args_workload->keys_num;
+	unsigned aidx = rand_r(&xst->seed) % xst->args_workload->keys_num;
+
+	io_init(xst, oidx, didx, aidx, value, iod_type, io);
 }
 
 static void
@@ -256,8 +270,10 @@ special_cases(struct xstream_state *xst)
 
 	daos_unit_oid_t punch_oid  = {0};
 	daos_unit_oid_t some_oid   = {0};
+	unsigned        flatdkey_oidx = xst->args_workload->oids_num;
 	uint64_t        punch_dkey = xst->paths->keys[xst->args_workload->keys_num];
 	daos_epoch_t    epoch      = 1;
+	char            value[]       = "abc";
 	int             rc;
 
 	/** An OID which exists only as a result of the punch operation. */
@@ -271,6 +287,17 @@ special_cases(struct xstream_state *xst)
 	d_iov_set(&io->dkey, (void *)&punch_dkey, sizeof(punch_dkey));
 	rc = vos_obj_punch(xst->coh, some_oid, epoch, 0, 0, &io->dkey, 0, NULL, NULL);
 	assert(rc == 0);
+
+	/** Flat-DKEY, a DKEY storing a value directly rather than using an AKEY tree. To employ the
+	 * flat-DKEY, we need to set the OID type to one of the supported types. */
+	io_init(xst, flatdkey_oidx, 0, 0, value, DAOS_IOD_SINGLE, io);
+	io->oid.id_pub.hi &= ~OID_FMT_TYPE_MASK;
+	io->oid.id_pub.hi |= ((uint64_t)DAOS_OT_KV_UINT64 << OID_FMT_TYPE_SHIFT);
+	assert(daos_obj_id2type(io->oid.id_pub) == DAOS_OT_KV_UINT64);
+	rc = vos_obj_update_ex(xst->coh, io->oid, epoch, 0, 0, &io->dkey, 1, &io->iod, NULL,
+			       &io->sgl, NULL);
+	assert(rc == 0);
+	io_fini(io);
 }
 
 static void
@@ -395,7 +422,7 @@ setup(struct dlck_helper_args *args, struct bundle *bundle)
 {
 	struct dlck_helper_paths *paths = &bundle->paths;
 	struct dlck_engine *engine;
-	unsigned int        seed = SRAND_SEED;
+	unsigned int              seed = SETUP_SRAND_SEED;
 	int                 rc;
 	int                 rc_abt;
 
@@ -480,7 +507,7 @@ setup(struct dlck_helper_args *args, struct bundle *bundle)
 	bundle->args_files  = &args->files;
 	bundle->args_workload = &args->workload;
 	bundle->engine      = engine;
-	bundle->seed        = seed;
+	bundle->seed          = EXEC_SRAND_SEED;
 
 	return DER_SUCCESS;
 
