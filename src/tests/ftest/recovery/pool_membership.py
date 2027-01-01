@@ -5,7 +5,6 @@
   SPDX-License-Identifier: BSD-2-Clause-Patent
 """
 import os
-import time
 
 from ClusterShell.NodeSet import NodeSet
 from ddb_utils import DdbCommand
@@ -93,7 +92,7 @@ class PoolMembershipTest(IorTestBase):
 
         :avocado: tags=all,daily_regression
         :avocado: tags=hw,medium
-        :avocado: tags=recovery,cat_recov,pool_membership
+        :avocado: tags=recovery,cat_recov,pool_membership,faults
         :avocado: tags=PoolMembershipTest,test_orphan_pool_shard
         """
         rank_to_mount = {}
@@ -298,8 +297,9 @@ class PoolMembershipTest(IorTestBase):
         report_errors(test=self, errors=errors)
 
     def test_dangling_rank_entry(self):
-        """Test dangling target entry.
+        """Test dangling targt entry.                                                        
 
+        PMEM steps:
         1. Create a pool and a container.
         2. Write some data with IOR using SX.
         3. Stop servers.
@@ -309,24 +309,34 @@ class PoolMembershipTest(IorTestBase):
         7. Query the checker until expected number of inconsistencies are repaired.
         8. Disable checker and start servers.
 
-        Jira ID: DAOS-11735
+        MD-on-SSD steps:
+        1. Create a pool and a container.
+        2. Write some data with IOR using SX.
+        3. Stop servers.
+        4. Prepare temporary mount directories on all servers.
+        5. Provision pool data for both engines on all servers with ddb prov_mem.
+        6. Remove rdb-pool and all vos files for one engine on one server with ddb rm_pool.
+        7. Enable checker.
+        8. Start checker.
+        9. Query the checker and verify the expected repairs, including the dangling rank entry.
+        10. Disable checker and start servers.
 
+        PMEM Jira ID: DAOS-11735
+        MD-on-SSD Jira ID: DAOS-18399
         :avocado: tags=all,daily_regression
         :avocado: tags=hw,medium
         :avocado: tags=recovery,cat_recov,pool_membership
         :avocado: tags=PoolMembershipTest,test_dangling_rank_entry
         """
-        if self.server_managers[0].manager.job.using_control_metadata:
-            self.log.info("MD-on-SSD cluster. Will be supported later.")
-            # return results in PASS.
-            return
-
+        hosts = self.hostlist_servers
+        md_on_ssd = self.server_managers[0].manager.job.using_control_metadata
         targets = self.params.get("targets", "/run/server_config/engines/0/*")
         exp_msg = "dangling rank entry"
+        tmpfs_mounts = ["/mnt/daos2", "/mnt/daos3"]
 
         self.log_step("Create a pool and a container.")
         self.pool = self.get_pool(connect=False)
-        self.container = self.get_container(self.pool)
+        self.container = self.get_container(pool=self.pool)
 
         self.log_step("Write some data with IOR.")
         self.ior_cmd.set_daos_params(self.pool, self.container.identifier)
@@ -336,38 +346,68 @@ class PoolMembershipTest(IorTestBase):
         dmg_command = self.get_dmg_command()
         dmg_command.system_stop()
 
-        self.log_step("Remove pool directory from one of the mount points.")
-        rank_1_host = NodeSet(self.server_managers[0].get_host(1))
-        pool_directory = self.server_managers[0].get_vos_paths(self.pool)[0]
-        pool_directory_result = check_file_exists(
-            hosts=self.hostlist_servers, filename=pool_directory, directory=True)
-        if not pool_directory_result[0]:
-            msg = ("MD-on-SSD cluster. Contents under mount point are removed by control plane "
-                   "after system stop.")
-            self.log.info(msg)
-            dmg_command.system_start()
-            # return results in PASS.
-            return
-        rm_cmd = f"sudo rm -rf {pool_directory}"
-        if not run_remote(log=self.log, hosts=rank_1_host, command=rm_cmd).passed:
-            self.fail(f"Following command failed on {rank_1_host}! {rm_cmd}")
+        if md_on_ssd:
+            db_path_0 = os.path.join(self.log_dir, "control_metadata", "daos_control", "engine0")
+            db_path_1 = os.path.join(self.log_dir, "control_metadata", "daos_control", "engine1")
+
+            self.log_step("MD-on-SSD: Create a directory to load pool data under /mnt.")
+            # Make sure to clean the mounts even if the test hits an error.
+            self.register_cleanup(clean_mounts, test=self, tmpfs_mounts=tmpfs_mounts)
+            cleanup_errors = clean_mounts(self, tmpfs_mounts=tmpfs_mounts)
+            if cleanup_errors:
+                self.fail("\n".join(cleanup_errors))
+            command = f"mkdir -p {tmpfs_mounts[0]} {tmpfs_mounts[1]}"
+            command_root = command_as_user(command=command, user="root")
+            result = run_remote(log=self.log, hosts=self.hostlist_servers, command=command_root)
+            if not result.passed:
+                self.fail(f"{command} failed on {result.failed_hosts}!")
+
+            self.log_step(f"MD-on-SSD: Load pool dir to {tmpfs_mounts}.")
+            for host in hosts:
+                # We need to call ddb prov_mem for all servers, so use new DdbCommand object with
+                # each host.
+                ddb_command = DdbCommand(server_host=host, path=self.bin, vos_path='""')
+                result = ddb_command.prov_mem(db_path=db_path_0, tmpfs_mount=tmpfs_mounts[0])
+                if not result.passed:
+                    self.fail(f"prov_mem failed for {db_path_0} on {host}! result = {result}")
+                result = ddb_command.prov_mem(db_path=db_path_1, tmpfs_mount=tmpfs_mounts[1])
+                if not result.passed:
+                    self.fail(f"prov_mem failed for {db_path_1} on {host}! result = {result}")
+
+            self.log_step(
+                "Remove rdb-pool and vos-[0-7] from one of the ranks from one of the nodes.")
+            ddb_command = DdbCommand(server_host=hosts[0], path=self.bin, vos_path=None)
+            rdb_pool_path = f"{tmpfs_mounts[0]}/{self.pool.uuid.lower()}/rdb-pool"
+            result = ddb_command.rm_pool(db_path=db_path_0, removing_path=rdb_pool_path)
+            if not result.passed:
+                self.fail(f"rm_pool failed for {rdb_pool_path} on {hosts[0]}! result = {result}")
+            # Make sure to use the same combination as used in the above prov_mem. In this case,
+            # tmpfs_mounts[0] and db_path_0.
+            for i in range(targets):
+                vos_path = f"{tmpfs_mounts[0]}/{self.pool.uuid.lower()}/vos-{i}"
+                result = ddb_command.rm_pool(db_path=db_path_0, removing_path=vos_path)
+                if not result.passed:
+                    self.fail(f"rm_pool failed for {vos_path} on {hosts[0]}! result = {result}")
+        else:
+            self.log_step("Remove pool directory from one of the mount points.")
+            rank_1_host = NodeSet(self.server_managers[0].get_host(1))
+            pool_directory = self.server_managers[0].get_vos_paths(self.pool)[0]
+            rm_cmd = f"rm -rf {pool_directory}"
+            command_root = command_as_user(command=rm_cmd, user="root")
+            if not run_remote(log=self.log, hosts=rank_1_host, command=command_root).passed:
+                self.fail(f"Following command failed on {rank_1_host}! {rm_cmd}")
 
         self.log_step("Enable checker.")
         dmg_command.check_enable(stop=False)
 
-        # If we call check start immediately after check enable, checker may not detect
-        # the fault. Developer is fixing this issue.
-        time.sleep(3)
-
         self.log_step("Start checker.")
         dmg_command.check_start()
 
-        self.log_step(
-            "Query the checker until expected number of inconsistencies are repaired.")
+        self.log_step("Query the checker until expected number of inconsistencies are repaired.")
         repair_reports = wait_for_check_complete(dmg_command)
 
-        # Verify that the checker repaired target count + 1 faults. (+1 is for rank.
-        # Checker marks it as down.)
+        # Verify that the checker repaired target count + 1 faults. +1 is for rank. Checker marks it
+        # as down.
         errors = []
         repair_count = len(repair_reports)
         expected_repair_count = targets + 1
