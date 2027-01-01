@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	uuid "github.com/google/uuid"
@@ -440,6 +442,94 @@ func (mi *MockInstance) GetLastHealthStats(pciAddr string) *ctlpb.BioHealthResp 
 
 func (mi *MockInstance) SetLastHealthStats(pciAddr string, bhr *ctlpb.BioHealthResp) {
 	mi.cfg.LastHealthStats[pciAddr] = bhr
+}
+
+func setJoinRetryClock(t *testing.T, now *time.Time) {
+	t.Helper()
+
+	orig := joinRetryNow
+	joinRetryNow = func() time.Time { return *now }
+	t.Cleanup(func() { joinRetryNow = orig })
+}
+
+func joinRetryLines(buf fmt.Stringer) []string {
+	var lines []string
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(line, "join retrying") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func TestEngineInstance_joinRetryLogger(t *testing.T) {
+	start := time.Date(2026, time.December, 9, 0, 0, 0, 0, time.UTC)
+	now := start
+	setJoinRetryClock(t, &now)
+
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+
+	onRetry := getTestEngineInstance(log).joinRetryLogger()
+	for _, at := range []time.Duration{
+		10 * time.Second, 29 * time.Second, // quiet period
+		31 * time.Second,                   // first line
+		45 * time.Second, 90 * time.Second, // under a minute since the first line
+		92 * time.Second, // second line
+	} {
+		now = start.Add(at)
+		onRetry(errors.New("network unreachable"))
+	}
+
+	lines := joinRetryLines(buf)
+	test.AssertEqual(t, 2, len(lines), "number of join-retry lines")
+	for i, exp := range []string{
+		"instance 0: system join retrying for 31s: network unreachable",
+		"instance 0: system join retrying for 1m32s: network unreachable",
+	} {
+		test.AssertTrue(t, strings.Contains(lines[i], " ERROR "), "not logged at ERROR: "+lines[i])
+		test.AssertTrue(t, strings.Contains(lines[i], exp), "missing "+exp+" in: "+lines[i])
+	}
+}
+
+func TestEngineInstance_determineRank_logsJoinRetries(t *testing.T) {
+	start := time.Date(2026, time.December, 9, 0, 0, 0, 0, time.UTC)
+	now := start
+	setJoinRetryClock(t, &now)
+
+	log, buf := logging.NewTestLogger(t.Name())
+	defer test.ShowBufferOnFailure(t, buf)
+
+	joinFn := func(_ context.Context, req *control.SystemJoinReq) (*control.SystemJoinResp, error) {
+		if req.OnRetry == nil {
+			t.Fatal("join request has no OnRetry callback")
+		}
+		now = start.Add(40 * time.Second)
+		req.OnRetry(errors.New("network unreachable"))
+		return &control.SystemJoinResp{Rank: 1, State: system.MemberStateJoined}, nil
+	}
+
+	cfg := engine.MockConfig().WithStorage(
+		storage.NewTierConfig().
+			WithStorageClass("ram").
+			WithScmMountPoint("/foo/bar"),
+	)
+	provider := storage.MockProvider(log, 0, &cfg.Storage, nil, nil, nil, nil)
+	ei := NewEngineInstance(log, provider, joinFn, engine.NewRunner(log, cfg), nil)
+	ei.setSuperblock(&Superblock{
+		UUID:      "11111111-1111-1111-1111-111111111111",
+		ValidRank: true,
+		Rank:      ranklist.NewRankPtr(1),
+		URI:       "test-uri",
+	})
+
+	if _, _, _, err := ei.determineRank(test.Context(t), &srvpb.NotifyReadyReq{Uri: "test-uri"}); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := joinRetryLines(buf)
+	test.AssertEqual(t, 1, len(lines), "number of join-retry lines")
+	test.AssertTrue(t, strings.Contains(lines[0], "system join retrying for 40s"), lines[0])
 }
 
 func TestEngineInstance_determineRank(t *testing.T) {
