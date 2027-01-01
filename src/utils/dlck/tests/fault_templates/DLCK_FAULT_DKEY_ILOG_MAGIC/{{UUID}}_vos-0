@@ -4,6 +4,11 @@ Check container[0]... ok.
 Check object[0]... ok.
 Check object[1]... ok.
 Check DKEY[0]...
+- Record (off=0xb01c40)... ok.
+- ILOG... error: invalid magic (0x36).
+error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
+Check object[2]... ok.
+Check DKEY[0]...
 - Record (off=0xb01580)... ok.
 - ILOG... error: invalid magic (0x36).
 error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
@@ -11,20 +16,20 @@ Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... error: invalid magic (0x46).
 error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
-Check object[2]... ok.
+Check object[3]... ok.
 Check DKEY[0]...
-- Record (off=0xb01640)... ok.
-- ILOG... error: invalid magic (0x46).
+- Record (off=0xb01940)... ok.
+- ILOG... error: invalid magic (0x36).
 error: Check DKEY[0]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check DKEY[1]...
-- Record (off=0xb01be0)... ok.
+- Record (off=0xb01a60)... ok.
 - ILOG... error: invalid magic (0x36).
 error: Check DKEY[1]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check DKEY[2]...
-- Record (off=0xb01940)... ok.
+- Record (off=0xb01be0)... ok.
 - ILOG... error: invalid magic (0x36).
 error: Check DKEY[2]: DER_DF_INVAL(-2022): 'Unsupported durable format'
 Check DKEY[3]...
-- Record (off=0xb01a60)... ok.
-- ILOG... error: invalid magic (0x36).
+- Record (off=0xb01640)... ok.
+- ILOG... error: invalid magic (0x46).
 error: Check DKEY[3]: DER_DF_INVAL(-2022): 'Unsupported durable format'

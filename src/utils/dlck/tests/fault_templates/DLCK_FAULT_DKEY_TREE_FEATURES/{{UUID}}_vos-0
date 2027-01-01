@@ -5,9 +5,18 @@ Check object[0]...
 - Record (off=0xac0640)... ok.
 - Oid: 511817567.400144679.0.0
 - ILOG... ok.
-- Dkey tree does not exist (tr_class=0).
+- Child tree does not exist.
 Check object[0]: ok.
 Check object[1]...
+- Record (off=0xac06c0)... ok.
+- Oid: 648518346853168991.400144679.0.0
+- ILOG... ok.
+- Dkey tree...
+-- Tree class... ok.
+-- Tree features... error: Unsupported features 5/17
+- error: Dkey tree: DER_PROTO(-1014): 'Incompatible protocol'
+error: Check object[1]: DER_PROTO(-1014): 'Incompatible protocol'
+Check object[2]...
 - Record (off=0xac0540)... ok.
 - Oid: 1185667690.2136093645.0.0
 - ILOG... ok.
@@ -15,8 +24,8 @@ Check object[1]...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 4/17
 - error: Dkey tree: DER_PROTO(-1014): 'Incompatible protocol'
-error: Check object[1]: DER_PROTO(-1014): 'Incompatible protocol'
-Check object[2]...
+error: Check object[2]: DER_PROTO(-1014): 'Incompatible protocol'
+Check object[3]...
 - Record (off=0xac05c0)... ok.
 - Oid: 471378945.1581695481.0.0
 - ILOG... ok.
@@ -24,4 +33,4 @@ Check object[2]...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 6000000000080004/17
 - error: Dkey tree: DER_PROTO(-1014): 'Incompatible protocol'
-error: Check object[2]: DER_PROTO(-1014): 'Incompatible protocol'
+error: Check object[3]: DER_PROTO(-1014): 'Incompatible protocol'

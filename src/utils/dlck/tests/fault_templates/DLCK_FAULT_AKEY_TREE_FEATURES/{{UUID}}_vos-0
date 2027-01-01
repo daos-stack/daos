@@ -4,9 +4,15 @@ Check container[0]... ok.
 Check object[0]... ok.
 Check object[1]... ok.
 Check DKEY[0]...
+- Record (off=0xb01c40)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+Check DKEY[0]: ok.
+Check object[2]... ok.
+Check DKEY[0]...
 - Record (off=0xb01580)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 34/17
@@ -15,43 +21,45 @@ error: Check DKEY[0]: DER_PROTO(-1014): 'Incompatible protocol'
 Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 14/17
 - error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
 error: Check DKEY[1]: DER_PROTO(-1014): 'Incompatible protocol'
-Check object[2]... ok.
+Check object[3]... ok.
 Check DKEY[0]...
-- Record (off=0xb01640)... ok.
+- Record (off=0xb01940)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... ok.
--- Tree features... error: Unsupported features 6000000000000014/17
+-- Tree features... error: Unsupported features 34/17
 - error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
 error: Check DKEY[0]: DER_PROTO(-1014): 'Incompatible protocol'
 Check DKEY[1]...
-- Record (off=0xb01be0)... ok.
+- Record (off=0xb01a60)... ok.
 - ILOG... ok.
-- Record type... ok.
-- Akey tree does not exist (tr_class=0).
-Check DKEY[1]: ok.
-Check DKEY[2]...
-- Record (off=0xb01940)... ok.
-- ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... error: Unsupported features 34/17
 - error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
-error: Check DKEY[2]: DER_PROTO(-1014): 'Incompatible protocol'
-Check DKEY[3]...
-- Record (off=0xb01a60)... ok.
+error: Check DKEY[1]: DER_PROTO(-1014): 'Incompatible protocol'
+Check DKEY[2]...
+- Record (off=0xb01be0)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
+- No child tree...
+-- Btree class... ok.
+- No child tree: ok.
+Check DKEY[2]: ok.
+Check DKEY[3]...
+- Record (off=0xb01640)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... ok.
--- Tree features... error: Unsupported features 34/17
+-- Tree features... error: Unsupported features 6000000000000014/17
 - error: Akey tree: DER_PROTO(-1014): 'Incompatible protocol'
 error: Check DKEY[3]: DER_PROTO(-1014): 'Incompatible protocol'

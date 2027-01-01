@@ -1,5 +1,5 @@
 /**
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -315,14 +315,6 @@ checker_fi_proxy(uint64_t fail_loc_in)
 		return DAOS_FAULT_BTREE_FEATURES;
 	case DLCK_FAULT_AKEY_ILOG_MAGIC:
 		return DAOS_FAULT_ILOG_MAGIC;
-	case DLCK_FAULT_DKEY_WRONG_RECORD_TYPE:
-		return DAOS_FAULT_KEY_WRONG_RECORD_TYPE;
-	case DLCK_FAULT_DKEY_INV_RECORD_TYPE:
-		return DAOS_FAULT_KEY_INV_RECORD_TYPE;
-	case DLCK_FAULT_AKEY_WRONG_RECORD_TYPE:
-		return DAOS_FAULT_KEY_WRONG_RECORD_TYPE;
-	case DLCK_FAULT_AKEY_INV_RECORD_TYPE:
-		return DAOS_FAULT_KEY_INV_RECORD_TYPE;
 	default:
 		D_ASSERTF(0, "Unknown fail location: %lu\n", fail_loc_in);
 		return 0;

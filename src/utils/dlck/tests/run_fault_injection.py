@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Copyright 2026 Hewlett Packard Enterprise Development LP
+Copyright 2026-2027 Hewlett Packard Enterprise Development LP
 All rights reserved.
 
 SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -297,6 +297,44 @@ class FaultTemplate:
         return errors
 
 
+class LogRequirements:  # pylint: disable=too-few-public-methods
+    """Verify that the log files show that the dataset includes all required special cases."""
+
+    # maps a text expected in log files to the faults whose log directories must contain it
+    REQUIREMENTS = {
+        "Child tree does not exist": [
+            "DLCK_FAULT_DKEY_TREE_FEATURES",
+            "DLCK_FAULT_DKEY_TREE_INV_CLASS",
+            "DLCK_FAULT_DKEY_TREE_UNEXP_CLASS",
+            "DLCK_FAULT_DKEY_TREE_UNREG_CLASS",
+            "no_fault"
+        ],
+        "No child tree": [
+            "DLCK_FAULT_AKEY_TREE_FEATURES",
+            "DLCK_FAULT_AKEY_TREE_INV_CLASS",
+            "DLCK_FAULT_AKEY_TREE_UNEXP_CLASS",
+            "DLCK_FAULT_AKEY_TREE_UNREG_CLASS",
+            "no_fault",
+        ],
+        "exactly one of KREC_BF_EVT or KREC_BF_BTR must be set 0xe": [
+            "DLCK_FAULT_DKEY_WRONG_RECORD_TYPE",
+        ]
+    }
+
+    @classmethod
+    def check(cls, name, logs_dir):
+        """Return errors for required entries missing from the logs of the given fault."""
+        log_texts = []
+        if logs_dir.is_dir():
+            log_texts = [log.read_text() for log in logs_dir.iterdir() if log.is_file()]
+        errors = []
+        for requirement, fault_names in cls.REQUIREMENTS.items():
+            if name in fault_names and not any(requirement in text for text in log_texts):
+                errors.append(f"missing required log entry: '{requirement}' "
+                              f"for {name} fault.")
+        return errors
+
+
 class FaultInjectionTest:
     """Runs faults through dlck and compares or stores the results."""
 
@@ -436,6 +474,12 @@ class FaultInjectionTest:
         template_dir = self._templates_dir / name
         template = FaultTemplate(template_dir)
 
+        errors = LogRequirements.check(name, logs_dir)
+        if errors:
+            print("FAIL")
+            print("\n".join(errors))
+            return self.ReturnCode.FAIL
+
         # update template if requested
         if self._update:
             template.update(output, logs_dir)
@@ -447,6 +491,7 @@ class FaultInjectionTest:
             print("FAIL")
             print("\n".join(errors))
             return self.ReturnCode.FAIL
+
         print("PASS")
         return self.ReturnCode.OK
 

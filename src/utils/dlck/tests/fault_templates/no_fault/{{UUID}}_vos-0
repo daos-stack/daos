@@ -64,9 +64,24 @@ Check object[0]...
 - Record (off=0xac0640)... ok.
 - Oid: 511817567.400144679.0.0
 - ILOG... ok.
-- Dkey tree does not exist (tr_class=0).
+- Child tree does not exist.
 Check object[0]: ok.
 Check object[1]...
+- Record (off=0xac06c0)... ok.
+- Oid: 648518346853168991.400144679.0.0
+- ILOG... ok.
+- Dkey tree...
+-- Tree class... ok.
+-- Tree features... ok.
+-- Node (off=0xb41900)... ok.
+- Dkey tree: ok.
+Check object[1]: ok.
+Check DKEY[0]...
+- Record (off=0xb01c40)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+Check DKEY[0]: ok.
+Check object[2]...
 - Record (off=0xac0540)... ok.
 - Oid: 1185667690.2136093645.0.0
 - ILOG... ok.
@@ -75,11 +90,11 @@ Check object[1]...
 -- Tree features... ok.
 -- Node (off=0xb01760)... ok.
 - Dkey tree: ok.
-Check object[1]: ok.
+Check object[2]: ok.
 Check DKEY[0]...
 - Record (off=0xb01580)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
@@ -88,12 +103,12 @@ Check DKEY[0]: ok.
 Check AKEY[0]...
 - Record (off=0xb015e0)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 Check AKEY[0]: ok.
 Check DKEY[1]...
 - Record (off=0xb01700)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
@@ -103,14 +118,14 @@ Check DKEY[1]: ok.
 Check AKEY[0]...
 - Record (off=0xb01880)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 Check AKEY[0]: ok.
 Check AKEY[1]...
 - Record (off=0xb017c0)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 Check AKEY[1]: ok.
-Check object[2]...
+Check object[3]...
 - Record (off=0xac05c0)... ok.
 - Oid: 471378945.1581695481.0.0
 - ILOG... ok.
@@ -119,58 +134,60 @@ Check object[2]...
 -- Tree features... ok.
 -- Node (off=0xc014c0)... ok.
 - Dkey tree: ok.
-Check object[2]: ok.
+Check object[3]: ok.
 Check DKEY[0]...
+- Record (off=0xb01940)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... ok.
+- Akey tree: ok.
+Check DKEY[0]: ok.
+Check AKEY[0]...
+- Record (off=0xb01a00)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+Check AKEY[0]: ok.
+Check DKEY[1]...
+- Record (off=0xb01a60)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+- Akey tree...
+-- Tree class... ok.
+-- Tree features... ok.
+- Akey tree: ok.
+Check DKEY[1]: ok.
+Check AKEY[0]...
+- Record (off=0xb01ac0)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+Check AKEY[0]: ok.
+Check DKEY[2]...
+- Record (off=0xb01be0)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+- No child tree...
+-- Btree class... ok.
+- No child tree: ok.
+Check DKEY[2]: ok.
+Check DKEY[3]...
 - Record (off=0xb01640)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 - Akey tree...
 -- Tree class... ok.
 -- Tree features... ok.
 -- Node (off=0xb01b80)... ok.
 - Akey tree: ok.
-Check DKEY[0]: ok.
-Check AKEY[0]...
-- Record (off=0xb016a0)... ok.
-- ILOG... ok.
-- Record type... ok.
-Check AKEY[0]: ok.
-Check AKEY[1]...
-- Record (off=0xb01b20)... ok.
-- ILOG... ok.
-- Record type... ok.
-Check AKEY[1]: ok.
-Check DKEY[1]...
-- Record (off=0xb01be0)... ok.
-- ILOG... ok.
-- Record type... ok.
-- Akey tree does not exist (tr_class=0).
-Check DKEY[1]: ok.
-Check DKEY[2]...
-- Record (off=0xb01940)... ok.
-- ILOG... ok.
-- Record type... ok.
-- Akey tree...
--- Tree class... ok.
--- Tree features... ok.
-- Akey tree: ok.
-Check DKEY[2]: ok.
-Check AKEY[0]...
-- Record (off=0xb01a00)... ok.
-- ILOG... ok.
-- Record type... ok.
-Check AKEY[0]: ok.
-Check DKEY[3]...
-- Record (off=0xb01a60)... ok.
-- ILOG... ok.
-- Record type... ok.
-- Akey tree...
--- Tree class... ok.
--- Tree features... ok.
-- Akey tree: ok.
 Check DKEY[3]: ok.
 Check AKEY[0]...
-- Record (off=0xb01ac0)... ok.
+- Record (off=0xb01b20)... ok.
 - ILOG... ok.
-- Record type... ok.
+- Record bitmap... ok.
 Check AKEY[0]: ok.
+Check AKEY[1]...
+- Record (off=0xb016a0)... ok.
+- ILOG... ok.
+- Record bitmap... ok.
+Check AKEY[1]: ok.
