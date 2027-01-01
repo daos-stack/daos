@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2022-2024 Intel Corporation.
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -8,6 +8,7 @@
 #define D_LOGFAC	DD_FAC(chk)
 
 #include <daos/debug.h>
+#include <daos/rpc.h>
 #include <gurt/list.h>
 #include <gurt/debug.h>
 #include <cart/iv.h>
@@ -251,15 +252,37 @@ chk_iv_ns_update(struct chk_instance *ins, uint32_t ns_ver)
 	return rc;
 }
 
+static bool
+chk_iv_can_retry(struct chk_instance *ins, struct chk_iv *iv, int retry)
+{
+	struct chk_pool_rec *cpr;
+
+	if (!ins->ci_sched_running || ins->ci_pause || ins->ci_skip_oog ||
+	    unlikely(ins->ci_iv_ns == NULL) || ins->ci_iv_ns->iv_stop)
+		return false;
+
+	/* Retry at most 3 times during engine exit to prevent being blocked for ever. */
+	if (ins->ci_sched_exiting)
+		return uuid_is_null(iv->ci_uuid) && retry <= 3;
+
+	if (!ins->ci_stopping)
+		return true;
+
+	d_list_for_each_entry(cpr, &ins->ci_pool_list, cpr_link) {
+		if (uuid_compare(cpr->cpr_uuid, iv->ci_uuid) == 0)
+			return !cpr->cpr_stop;
+	}
+
+	return false;
+}
+
 int
 chk_iv_update(struct chk_instance *ins, struct chk_iv *iv, uint32_t shortcut, uint32_t sync_mode)
 {
 	d_sg_list_t      sgl;
 	d_iov_t          iov;
 	struct ds_iv_key key;
-	uint32_t         ver;
-	int              try_cnt  = 0;
-	int              wait_cnt = 0;
+	int              try_cnt = 0;
 	int              rc;
 
 	iv->ci_rank = dss_self_rank();
@@ -282,40 +305,33 @@ chk_iv_update(struct chk_instance *ins, struct chk_iv *iv, uint32_t shortcut, ui
 		memset(&key, 0, sizeof(key));
 		key.class_id = IV_CHK;
 
-again:
-		try_cnt++;
-		ver = ins->ci_ns_ver;
-		rc  = ds_iv_update(ins->ci_iv_ns, &key, &sgl, shortcut, sync_mode, 0, true);
-		if (likely(rc != -DER_OOG))
-			goto out;
+		while (1) {
+			uint32_t ver = ins->ci_ns_ver;
 
-		if (try_cnt % 10 == 0)
-			D_WARN("CHK iv " DF_X64 "/" DF_X64 " retry because of -DER_OOG for more "
-			       "than %d times.\n",
-			       iv->ci_gen, iv->ci_seq, try_cnt);
-
-		/* Wait chk_deak_rank_ult to sync the IV namespace. */
-		while (ver == ins->ci_ns_ver && ins->ci_skip_oog == 0 && ins->ci_pause == 0) {
-			dss_sleep(500);
-			if (++wait_cnt % 40 == 0) {
-				D_WARN("CHK iv " DF_X64 "/" DF_X64 " is blocked because of DER_OOG "
-				       "for %d seconds.\n",
-				       iv->ci_gen, iv->ci_seq, wait_cnt / 2);
-				/*
-				 * Let's retry IV in case of related dead rank recovered back before
-				 * being handled by chk_dead_rank_ult, although it is rare.
-				 */
+			rc = ds_iv_update(ins->ci_iv_ns, &key, &sgl, shortcut, sync_mode, 0, false);
+			if (likely(rc == 0))
 				break;
+
+			if (!daos_rpc_retryable_rc(rc) && rc != -DER_BUSY &&
+			    !(rc == -DER_NOTLEADER &&
+			      (sync_mode == CRT_IV_SYNC_NONE || key.rank == CRT_NO_RANK)))
+				break;
+
+			if (!chk_iv_can_retry(ins, iv, ++try_cnt))
+				break;
+
+			if (try_cnt % 30 == 0)
+				DL_WARN(rc, "CHK iv " DF_X64 "/" DF_X64 " retry %d, version %u",
+					iv->ci_gen, iv->ci_seq, try_cnt, ver);
+
+			if (ver == ins->ci_ns_ver) {
+				dss_sleep(rc == -DER_OOG || rc == -DER_GRPVER ? 500 : 1000);
+				if (!chk_iv_can_retry(ins, iv, try_cnt))
+					break;
 			}
 		}
-
-		if (ins->ci_pause || ins->ci_skip_oog)
-			goto out;
-
-		goto again;
 	}
 
-out:
 	D_CDEBUG(rc != 0, DLOG_ERR, DLOG_INFO,
 		 "CHK iv "DF_X64"/"DF_X64" on rank %u, phase %u, ins_status %u, "
 		 "pool_status %u, to_leader %s, from_psl %s: rc = %d\n",

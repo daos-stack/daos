@@ -21,6 +21,7 @@ Defined in `src/chk/chk_internal.h`
 | `CHK_REPORT` | server->server | `ds_chk_report_hdlr` | `src/chk/chk_srv.c` |  |
 | `CHK_REJOIN` | server->server | `ds_chk_rejoin_hdlr` | `src/chk/chk_srv.c` |  |
 | `CHK_SET_POLICY` | server->server | `ds_chk_set_policy_hdlr` | `src/chk/chk_srv.c` | yes |
+| `CHK_POOL_MAP` | server->server | `ds_chk_pool_map_hdlr` | `src/chk/chk_srv.c` |  |
 
 ## container
 

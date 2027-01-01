@@ -58,6 +58,11 @@
    "src": "chk"
   },
   {
+   "dst": "rpc:CHK_POOL_MAP",
+   "kind": "handles_rpc",
+   "src": "chk"
+  },
+  {
    "dst": "rpc:CHK_POOL_MBS",
    "kind": "handles_rpc",
    "src": "chk"
@@ -2749,6 +2754,15 @@
     "src/chk/chk_srv.c"
    ],
    "id": "rpc:CHK_MARK",
+   "kind": "rpc"
+  },
+  {
+   "direction": "server->server",
+   "handler": "ds_chk_pool_map_hdlr",
+   "handler_files": [
+    "src/chk/chk_srv.c"
+   ],
+   "id": "rpc:CHK_POOL_MAP",
    "kind": "rpc"
   },
   {

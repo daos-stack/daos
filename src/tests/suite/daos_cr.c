@@ -1,6 +1,6 @@
 /**
  * (C) Copyright 2023-2024 Intel Corporation.
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -186,7 +186,7 @@ cr_debug_set_fail_val(test_arg_t *arg, uint64_t fail_val)
 }
 
 static inline int
-cr_debug_set_fail_loc(test_arg_t *arg, uint64_t fail_loc, bool nowait)
+cr_debug_set_fail_loc(test_arg_t *arg, d_rank_t rank, uint64_t fail_loc, bool nowait)
 {
 	int	rc;
 	int	i = 0;
@@ -198,7 +198,7 @@ cr_debug_set_fail_loc(test_arg_t *arg, uint64_t fail_loc, bool nowait)
 		sleep(5);
 
 	for (i = 0; i < 10; i++) {
-		rc = daos_debug_set_params(arg->group, -1, DMG_KEY_FAIL_LOC, fail_loc, 0, NULL);
+		rc = daos_debug_set_params(arg->group, rank, DMG_KEY_FAIL_LOC, fail_loc, 0, NULL);
 		if (rc == 0 || (rc != -DER_TIMEDOUT && rc != -DER_CANCELED) || nowait)
 			break;
 
@@ -213,13 +213,13 @@ cr_debug_set_fail_loc(test_arg_t *arg, uint64_t fail_loc, bool nowait)
 static inline int
 cr_debug_set_params(test_arg_t *arg, uint64_t fail_loc)
 {
-	return cr_debug_set_fail_loc(arg, fail_loc, false);
+	return cr_debug_set_fail_loc(arg, -1, fail_loc, false);
 }
 
 static inline int
 cr_debug_set_params_nowait(test_arg_t *arg, uint64_t fail_loc)
 {
-	return cr_debug_set_fail_loc(arg, fail_loc, true);
+	return cr_debug_set_fail_loc(arg, -1, fail_loc, true);
 }
 
 static inline int
@@ -307,11 +307,38 @@ static struct daos_check_report_info *
 cr_locate_dcri(struct daos_check_info *dci, struct daos_check_report_info *base, uuid_t uuid);
 
 static inline int
+cr_rank_kill(test_arg_t *arg, int rank, bool wait)
+{
+	int rc;
+
+	/* Surviving engines must still update their bookmarks when the checker stops. */
+	rc = cr_debug_set_fail_loc(arg, rank, DAOS_CHK_ENGINE_DEATH | DAOS_FAIL_ALWAYS, false);
+	if (rc != 0)
+		return rc;
+
+	print_message("CR: stopping the rank %d ...\n", rank);
+	rc = ctl_system_stop_rank(dmg_config_file, rank, false);
+	if (rc != 0) {
+		cr_debug_set_fail_loc(arg, rank, 0, true);
+		return rc;
+	}
+
+	print_message("CR: excluding the rank %d ...\n", rank);
+	rc = ctl_system_exclude_rank(dmg_config_file, rank);
+
+	if (rc == 0 && wait) {
+		print_message("CR: sleep 30 seconds for the rank death event\n");
+		sleep(30);
+	}
+
+	return rc;
+}
+
+static inline int
 cr_rank_exclude(test_arg_t *arg, struct daos_check_info *dci, struct test_pool *pool, int *rank,
 		bool wait)
 {
 	struct daos_check_report_info *dcri;
-	int                            rc;
 	int                            i;
 	int                            j;
 
@@ -341,26 +368,7 @@ cr_rank_exclude(test_arg_t *arg, struct daos_check_info *dci, struct test_pool *
 		return 1;
 	}
 
-	rc = cr_debug_set_params(arg, DAOS_CHK_ENGINE_DEATH | DAOS_FAIL_ALWAYS);
-	if (rc != 0)
-		return rc;
-
-	print_message("CR: stopping the rank %d ...\n", *rank);
-	rc = ctl_system_stop_rank(dmg_config_file, *rank, false);
-	if (rc != 0)
-		return rc;
-
-	/* The *rank is stopped, that may cause set_params to timeout, do not wait. */
-	cr_debug_set_params_nowait(arg, 0);
-
-	print_message("CR: excluding the rank %d ...\n", *rank);
-	rc = ctl_system_exclude_rank(dmg_config_file, *rank);
-	if (rc == 0 && wait) {
-		print_message("CR: sleep 30 seconds for the rank death event\n");
-		sleep(30);
-	}
-
-	return rc;
+	return cr_rank_kill(arg, *rank, wait);
 }
 
 static inline int
@@ -451,20 +459,6 @@ cr_dci_fini(struct daos_check_info *dci)
 	D_FREE(dci->dci_reports);
 }
 
-/* CR21 assumes that a check query without pool UUIDs reports no pools. */
-static void
-cr_dci_drop_pools(struct daos_check_info *dci)
-{
-	int i;
-
-	for (i = 0; i < dci->dci_pool_nr; i++) {
-		D_FREE(dci->dci_pools[i].dcpi_status);
-		D_FREE(dci->dci_pools[i].dcpi_phase);
-	}
-	D_FREE(dci->dci_pools);
-	dci->dci_pool_nr = 0;
-}
-
 static void
 cr_cleanup(test_arg_t *arg, struct test_pool *pools, uint32_t nr)
 {
@@ -550,6 +544,24 @@ cr_pool_wait(uint32_t pool_nr, uuid_t uuids[], struct daos_check_info *dci)
 			break;
 		}
 	}
+}
+
+static void
+cr_skip_rank_loss(test_arg_t *arg, struct test_pool *pool, struct daos_check_info *dci)
+{
+	struct daos_check_report_info *report = cr_locate_dcri(dci, NULL, pool->pool_uuid);
+
+	/* An orphan cannot be destroyed through the management service. */
+	if (report->dcri_class == TCC_POOL_NONEXIST_ON_MS)
+		assert_rc_equal(cr_check_repair(report->dcri_seq, TCA_DISCARD), 0);
+	else
+		assert_rc_equal(cr_check_stop(1, &pool->pool_uuid), 0);
+	cr_ins_wait(1, &pool->pool_uuid, dci);
+	assert_rc_equal(cr_mode_switch(false), 0);
+	assert_rc_equal(cr_system_start(), 0);
+	cr_dci_fini(dci);
+	cr_cleanup(arg, pool, 1);
+	skip();
 }
 
 static int
@@ -3040,6 +3052,7 @@ cleanup:
 static void
 cr_engine_rejoin_succ(void **state)
 {
+#if 0
 	test_arg_t			*arg = *state;
 	struct test_pool		 pool = { 0 };
 	struct daos_check_info		 dci = { 0 };
@@ -3049,7 +3062,13 @@ cr_engine_rejoin_succ(void **state)
 	int				 rank = -1;
 	int				 rc;
 	int				 i;
+#endif
 
+	/* Replaced by CR37 */
+	print_message("Skip obsolete test\n");
+	skip();
+
+#if 0
 	FAULT_INJECTION_REQUIRED();
 
 	print_message("CR21: check engine rejoins check instance successfully\n");
@@ -3137,6 +3156,7 @@ cr_engine_rejoin_succ(void **state)
 
 cleanup:
 	cr_cleanup(arg, &pool, 1);
+#endif
 }
 
 /*
@@ -3158,6 +3178,7 @@ cleanup:
 static void
 cr_engine_rejoin_fail(void **state)
 {
+#if 0
 	test_arg_t			*arg = *state;
 	struct test_pool		 pool = { 0 };
 	struct daos_check_info		 dci = { 0 };
@@ -3167,7 +3188,13 @@ cr_engine_rejoin_fail(void **state)
 	int                              rank = -1;
 	int				 rc;
 	int				 i;
+#endif
 
+	/* Replaced by CR33 */
+	print_message("Skip obsolete test\n");
+	skip();
+
+#if 0
 	FAULT_INJECTION_REQUIRED();
 
 	print_message("CR22: check engine fails to rejoin check instance\n");
@@ -3259,6 +3286,7 @@ cr_engine_rejoin_fail(void **state)
 
 cleanup:
 	cr_cleanup(arg, &pool, 1);
+#endif
 }
 /*
  * 1. Create pool1, pool2, pool3 and pool4. Create container under each of them.
@@ -4368,7 +4396,7 @@ cr_dangling_pm(void **state, const char *policies, bool break_rf, uint32_t decis
 
 	rc = cr_rank_exclude(arg, &dci, &pool, &rank, true);
 	if (rc > 0)
-		goto cleanup;
+		cr_skip_rank_loss(arg, &pool, &dci);
 
 	assert_rc_equal(rc, 0);
 
@@ -4454,6 +4482,7 @@ cr_dangling_pm(void **state, const char *policies, bool break_rf, uint32_t decis
 		  dci.dci_pool_nr > 0 ? dci.dci_pools[0].dcpi_status : "(null)");
 
 	/* The dangling rank entry follows its targets: either all are disabled, or all are kept. */
+	assert_int_equal(cr_count_reports(&dci, pool.pool_uuid, TCC_ENGINE_LOST, TCA_DISCARD), 1);
 	cnt = cr_count_reports(&dci, pool.pool_uuid, cla, action);
 	D_ASSERTF(cnt == exp_nr, "Unexpected dangling PM reports with action %u: %d vs %d\n",
 		  action, cnt, exp_nr);
@@ -4490,8 +4519,6 @@ cr_dangling_pm(void **state, const char *policies, bool break_rf, uint32_t decis
 	D_FREE(label);
 
 	cr_dci_fini(&dci);
-
-cleanup:
 	cr_cleanup(arg, &pool, 1);
 }
 
@@ -4514,7 +4541,9 @@ cr_dangling_pm_in_rf(void **state)
 {
 	print_message("CR33: dangling pool map entries for dead rank, within pool RF\n");
 
-	cr_dangling_pm(state, "POOL_BAD_LABEL:CIA_INTERACT,ENGINE_HAS_NO_STORAGE:CIA_DEFAULT",
+	cr_dangling_pm(state,
+		       "POOL_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_DISCARD,"
+		       "ENGINE_HAS_NO_STORAGE:CIA_DEFAULT",
 		       false, TCA_TRUST_TARGET);
 }
 
@@ -4540,8 +4569,10 @@ cr_dangling_pm_break_rf_keep(void **state)
 {
 	print_message("CR34: dangling pool map entries for dead rank, break pool RF, keep\n");
 
-	cr_dangling_pm(state, "POOL_BAD_LABEL:CIA_INTERACT,ENGINE_HAS_NO_STORAGE:CIA_DEFAULT", true,
-		       TCA_IGNORE);
+	cr_dangling_pm(state,
+		       "POOL_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_DISCARD,"
+		       "ENGINE_HAS_NO_STORAGE:CIA_DEFAULT",
+		       true, TCA_IGNORE);
 }
 
 /*
@@ -4566,8 +4597,380 @@ cr_dangling_pm_break_rf_down(void **state)
 {
 	print_message("CR35: dangling pool map entries for dead rank, break pool RF, repair\n");
 
-	cr_dangling_pm(state, "POOL_BAD_LABEL:CIA_INTERACT,ENGINE_HAS_NO_STORAGE:CIA_TRUST_TARGET",
+	cr_dangling_pm(state,
+		       "POOL_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_DISCARD,"
+		       "ENGINE_HAS_NO_STORAGE:CIA_TRUST_TARGET",
 		       true, TCA_TRUST_TARGET);
+}
+
+static void
+cr_lost_rank(void **state, bool stop)
+{
+	test_arg_t                    *arg  = *state;
+	struct test_pool               pool = {0};
+	struct test_cont               cont = {0};
+	struct daos_check_info         dci  = {0};
+	struct daos_check_report_info *dcri;
+	const char                    *policies;
+	char                          *label    = NULL;
+	uint32_t                       cla      = TCC_CONT_BAD_LABEL;
+	uint64_t                       wait_seq = 0;
+	uint32_t                       action;
+	int                            rank = -1;
+	int                            cnt;
+	int                            rc;
+	int                            i;
+
+	FAULT_INJECTION_REQUIRED();
+
+	assert_rc_equal(cr_pool_create_with_svc(state, &pool, true, TCC_NONE), 0);
+	assert_rc_equal(cr_cont_create(state, &pool, &cont, 1), 0);
+	assert_rc_equal(cr_system_stop(false), 0);
+	assert_rc_equal(cr_mode_switch(true), 0);
+
+	policies = stop ? "CONT_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_DISCARD"
+			: "CONT_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_DEFAULT";
+	rc       = cr_check_start(TCSF_RESET | (stop ? 0 : TCSF_FAILOUT), 0, NULL, policies);
+	assert_rc_equal(rc, 0);
+
+	cr_pool_wait(1, &pool.pool_uuid, &dci);
+	assert_rc_equal(cr_ins_verify(&dci, TCIS_RUNNING), 0);
+
+	action = TCA_INTERACT;
+	rc     = cr_pool_verify(&dci, pool.pool_uuid, TCPS_PENDING, 1, &cla, &action, NULL);
+	assert_rc_equal(rc, 0);
+
+	rc = cr_rank_exclude(arg, &dci, &pool, &rank, true);
+	if (rc > 0)
+		cr_skip_rank_loss(arg, &pool, &dci);
+	assert_rc_equal(rc, 0);
+
+	cnt = cr_reports_wait(pool.pool_uuid, &dci, TCC_ENGINE_LOST, TCA_WAIT, 1);
+	D_ASSERTF(cnt == 1, "Unexpected report count for lost rank %d: %d\n", rank, cnt);
+	for (i = 0; i < dci.dci_report_nr; i++)
+		if (dci.dci_reports[i].dcri_class == TCC_ENGINE_LOST)
+			wait_seq = dci.dci_reports[i].dcri_seq;
+
+	assert_rc_equal(cr_ins_verify(&dci, TCIS_RUNNING), 0);
+
+	/* The pool map should not be changed for the lost rank. */
+	cnt = cr_count_reports(&dci, pool.pool_uuid, TCC_ENGINE_HAS_NO_STORAGE, TCA_TRUST_TARGET) +
+	      cr_count_reports(&dci, pool.pool_uuid, TCC_ENGINE_HAS_NO_STORAGE, TCA_INTERACT);
+	D_ASSERTF(cnt == 0, "The lost rank %d is handled as dangling (%d) by wrong\n", rank, cnt);
+
+	if (stop) {
+		assert_rc_equal(cr_check_stop(1, &pool.pool_uuid), 0);
+		cr_ins_wait(1, &pool.pool_uuid, &dci);
+		assert_rc_equal(cr_ins_verify(&dci, TCIS_STOPPED), 0);
+
+		assert_rc_equal(cr_rank_reint(rank, true), 0);
+		assert_rc_equal(cr_check_start(TCSF_NONE, 0, NULL, policies), 0);
+		cr_pool_wait(1, &pool.pool_uuid, &dci);
+	} else {
+		assert_rc_equal(cr_rank_reint(rank, true), 0);
+	}
+
+	cnt = cr_reports_wait(pool.pool_uuid, &dci, TCC_ENGINE_LOST, TCA_IGNORE, 1);
+	D_ASSERTF(cnt == 1, "Unexpected report count after lost rank %d back: %d\n", rank, cnt);
+	for (i = 0; i < dci.dci_report_nr; i++)
+		if (dci.dci_reports[i].dcri_class == TCC_ENGINE_LOST)
+			assert_int_equal(dci.dci_reports[i].dcri_seq, wait_seq);
+
+	cnt = cr_count_reports(&dci, pool.pool_uuid, TCC_ENGINE_LOST, TCA_WAIT);
+	D_ASSERTF(cnt == 0, "Still wait for the rank %d that is back: %d\n", rank, cnt);
+
+	cnt = cr_reports_wait(pool.pool_uuid, &dci, cla, TCA_INTERACT, 1);
+	D_ASSERTF(cnt == 1, "Unexpected interaction count for container label: %d\n", cnt);
+
+	assert_rc_equal(cr_ins_verify(&dci, TCIS_RUNNING), 0);
+
+	D_ASSERTF(dci.dci_pool_nr == 1 && cr_pool_status_pending(dci.dci_pools[0].dcpi_status),
+		  "Unexpected pool status: nr %d, %s\n", dci.dci_pool_nr,
+		  dci.dci_pool_nr > 0 ? dci.dci_pools[0].dcpi_status : "(null)");
+
+	cnt = cr_count_reports(&dci, pool.pool_uuid, cla, TCA_INTERACT);
+	D_ASSERTF(cnt == 1, "Unexpected interaction count for container label: %d\n", cnt);
+
+	action = TCA_TRUST_PS;
+	rc     = -DER_MISC;
+
+	for (i = 0; i < dci.dci_report_nr && rc == -DER_MISC; i++) {
+		dcri = &dci.dci_reports[i];
+		if (uuid_compare(dcri->dcri_uuid, pool.pool_uuid) != 0 || dcri->dcri_class != cla ||
+		    dcri->dcri_act != TCA_INTERACT)
+			continue;
+
+		rc = cr_check_repair(dcri->dcri_seq, action);
+	}
+	assert_rc_equal(rc, 0);
+
+	cr_ins_wait(1, &pool.pool_uuid, &dci);
+	assert_rc_equal(cr_ins_verify(&dci, TCIS_COMPLETED), 0);
+
+	D_ASSERTF(dci.dci_pool_nr == 1 && cr_pool_status_checked(dci.dci_pools[0].dcpi_status),
+		  "Unexpected pool status: nr %d, %s\n", dci.dci_pool_nr,
+		  dci.dci_pool_nr > 0 ? dci.dci_pools[0].dcpi_status : "(null)");
+
+	for (i = 0, cnt = 0; i < dci.dci_report_nr; i++) {
+		dcri = &dci.dci_reports[i];
+		if (uuid_compare(dcri->dcri_uuid, pool.pool_uuid) != 0 || dcri->dcri_class != cla ||
+		    dcri->dcri_act != action)
+			continue;
+
+		assert_rc_equal(dcri->dcri_result, 0);
+		cnt++;
+	}
+	assert_int_equal(cnt, 1);
+
+	assert_rc_equal(cr_mode_switch(false), 0);
+	assert_rc_equal(cr_system_start(), 0);
+
+	assert_rc_equal(cr_cont_get_label(state, &pool, &cont, true, &label), 0);
+	D_ASSERTF(strcmp(label, cont.label) == 0,
+		  "Cont (" DF_UUID ") label is not repaired: %s vs %s\n", DP_UUID(cont.uuid), label,
+		  cont.label);
+
+	D_FREE(label);
+	cr_dci_fini(&dci);
+	cr_cleanup(arg, &pool, 1);
+}
+
+/*
+ * 1. Create pool and container.
+ * 2. Fault injection to make container label inconsistent.
+ * 3. Start checker with option "-p CONT_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_DISCARD".
+ * 4. Query checker, it should show the interaction, the pool cleanup has been done.
+ * 5. Stop some rank (not the PS leader) in the system.
+ * 6. Query checker, it should show the report (CIA_WAIT) for the lost rank, the lost rank is
+ *    neither removed from the check nor handled as dangling in the pool map.
+ * 7. Stop checker for the pool, do not wait for the lost rank.
+ * 8. Query checker, the instance should be stopped.
+ * 9. Restart the lost rank.
+ * 10. Restart checker with the same policies but without reset, it should resume.
+ * 11. Query checker, former report for the lost rank should have been overwritten (CIA_IGNORE),
+ *     and it should show the interaction for the container label again.
+ * 12. Check repair the container label with trust PS.
+ * 13. Query checker, instance should be completed.
+ * 14. Switch to normal mode to verify the container label.
+ * 15. Cleanup.
+ */
+static void
+cr_lost_rank_stop(void **state)
+{
+	print_message("CR36: rank lost after pool cleanup, stop then resume the check\n");
+
+	cr_lost_rank(state, true);
+}
+
+/*
+ * 1. Create pool and container.
+ * 2. Fault injection to make container label inconsistent.
+ * 3. Start checker with failout and "-p CONT_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_DEFAULT".
+ * 4. Query checker, it should show the interaction, the pool cleanup has been done.
+ * 5. Stop some rank (not the PS leader) in the system.
+ * 6. Query checker, it should show the report (CIA_WAIT) for the lost rank, the lost rank is
+ *    neither removed from the check nor handled as dangling in the pool map.
+ * 7. Restart the lost rank, it rejoins the check instance.
+ * 8. Query checker, former report for the lost rank should have been overwritten (CIA_IGNORE),
+ *    and it should still wait for the interaction for the container label.
+ * 9. Check repair the container label with trust PS.
+ * 10. Query checker, instance should be completed.
+ * 11. Switch to normal mode to verify the container label.
+ * 12. Cleanup.
+ */
+static void
+cr_lost_rank_wait(void **state)
+{
+	print_message("CR37: rank lost after pool cleanup, wait for it to be back\n");
+
+	cr_lost_rank(state, false);
+}
+
+static void
+cr_abort_rank_loss(void **state, bool ps_leader)
+{
+	test_arg_t                    *arg  = *state;
+	struct test_pool               pool = {0};
+	struct test_cont               cont = {0};
+	struct daos_check_info         dci  = {0};
+	struct daos_check_report_info *dcri;
+	uint32_t                       cla = TCC_CONT_BAD_LABEL;
+	uint32_t                       action;
+	int                            rank;
+	int                            cnt;
+	int                            rc;
+
+	FAULT_INJECTION_REQUIRED();
+
+	assert_rc_equal(cr_pool_create_with_svc(state, &pool, true, TCC_NONE), 0);
+	assert_rc_equal(cr_cont_create(state, &pool, &cont, 1), 0);
+	assert_rc_equal(cr_system_stop(false), 0);
+	assert_rc_equal(cr_mode_switch(true), 0);
+
+	rc = cr_check_start(TCSF_RESET, 0, NULL,
+			    ps_leader ? "CONT_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_WAIT"
+				      : "CONT_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_ABORT");
+	assert_rc_equal(rc, 0);
+
+	cr_pool_wait(1, &pool.pool_uuid, &dci);
+	assert_rc_equal(cr_ins_verify(&dci, TCIS_RUNNING), 0);
+
+	action = TCA_INTERACT;
+	rc     = cr_pool_verify(&dci, pool.pool_uuid, TCPS_PENDING, 1, &cla, &action, NULL);
+	assert_rc_equal(rc, 0);
+
+	if (ps_leader) {
+		dcri = cr_locate_dcri(&dci, NULL, pool.pool_uuid);
+		rank = dcri->dcri_rank;
+		if (rank == dci.dci_leader) {
+			print_message("The PS leader (%d) is also the check leader, skip\n", rank);
+			cr_skip_rank_loss(arg, &pool, &dci);
+		}
+		rc = cr_rank_kill(arg, rank, true);
+	} else {
+		rc = cr_rank_exclude(arg, &dci, &pool, &rank, true);
+		if (rc > 0)
+			cr_skip_rank_loss(arg, &pool, &dci);
+	}
+	assert_rc_equal(rc, 0);
+
+	cr_ins_wait(1, &pool.pool_uuid, &dci);
+	assert_rc_equal(cr_ins_verify(&dci, TCIS_STOPPED), 0);
+	D_ASSERTF(dci.dci_pool_nr == 1 && cr_pool_status_stopped(dci.dci_pools[0].dcpi_status),
+		  "Unexpected pool status: nr %d, %s\n", dci.dci_pool_nr,
+		  dci.dci_pool_nr > 0 ? dci.dci_pools[0].dcpi_status : "(null)");
+
+	cnt = cr_count_reports(&dci, pool.pool_uuid, TCC_ENGINE_LOST, TCA_ABORT);
+	D_ASSERTF(cnt == 1, "Unexpected abort report count for rank %d: %d\n", rank, cnt);
+
+	cnt = cr_count_reports(&dci, pool.pool_uuid, TCC_ENGINE_LOST, TCA_WAIT);
+	D_ASSERTF(cnt == 0, "Unexpected wait for rank %d: %d\n", rank, cnt);
+
+	assert_rc_equal(cr_rank_reint(rank, false), 0);
+	assert_rc_equal(cr_mode_switch(false), 0);
+	assert_rc_equal(cr_system_start(), 0);
+
+	cr_dci_fini(&dci);
+	cr_cleanup(arg, &pool, 1);
+}
+
+/*
+ * 1. Create pool and container.
+ * 2. Fault injection to make container label inconsistent.
+ * 3. Start checker with option "-p CONT_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_WAIT".
+ * 4. Query checker, it should show the interaction that is raised by the PS leader.
+ * 5. Stop the rank that is the PS leader. Nobody will drive the check for the pool any more.
+ * 6. Query checker, it should show the report (CIA_ABORT) for the lost PS leader, the check for
+ *    the pool should has been stopped instead of waiting for the lost rank.
+ * 7. Restart the rank.
+ * 8. Switch to normal mode and cleanup.
+ */
+static void
+cr_ps_leader_death(void **state)
+{
+	print_message("CR38: PS leader death during check\n");
+
+	cr_abort_rank_loss(state, true);
+}
+
+/*
+ * 1. Create pool and container.
+ * 2. Fault injection to make container label inconsistent.
+ * 3. Start checker with option "-p CONT_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_ABORT".
+ * 4. Query checker, it should show the interaction that is raised by the PS leader.
+ * 5. Stop some rank that is not the PS leader.
+ * 6. Query checker, it should show the report (CIA_ABORT). The check for the pool should has
+ *    been stopped.
+ * 7. Restart the rank.
+ * 8. Switch to normal mode and cleanup.
+ */
+static void
+cr_engine_abort(void **state)
+{
+	print_message("CR39: abort on loss of a non-service rank\n");
+
+	cr_abort_rank_loss(state, false);
+}
+
+/*
+ * 1. Create pool.
+ * 2. Fault injection to make pool label inconsistent.
+ * 3. Start checker with failout and "-p POOL_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_DEFAULT".
+ * 4. Query checker, it should show the interaction.
+ * 5. Stop some rank, since before pool cleanup, it is no matter PS leader or not.
+ * 6. Query checker, it should show the report (CIA_WAIT) for the lost rank, the lost rank is
+ *    neither removed from the check nor handled as dangling in the pool map.
+ * 7. Repair the inconsistent pool label to make checker to go ahead, but because of the lost
+ *    rank, related RPC to the lost rank is blocked, then wait for the lost rank to be back.
+ * 8. Restart the lost rank, it rejoins the check instance.
+ * 9. Query checker, former report for the lost rank should have been overwritten (CIA_IGNORE),
+ *    and the check instance should be completed.
+ * 10. Switch to normal mode to verify the pool label.
+ * 11. Cleanup.
+ */
+static void
+cr_wait_before_pool_cleanup(void **state)
+{
+	test_arg_t                    *arg  = *state;
+	struct test_pool               pool = {0};
+	struct daos_check_info         dci  = {0};
+	struct daos_check_report_info *dcri;
+	char                          *label = NULL;
+	uint64_t                       seq;
+	int                            rank;
+	int                            rc;
+
+	FAULT_INJECTION_REQUIRED();
+
+	print_message("CR40: wait for an engine before pool cleanup\n");
+
+	assert_rc_equal(cr_pool_create_with_svc(state, &pool, true, TCC_POOL_BAD_LABEL), 0);
+	assert_rc_equal(cr_system_stop(false), 0);
+	assert_rc_equal(cr_mode_switch(true), 0);
+
+	rc = cr_check_start(TCSF_FAILOUT | TCSF_RESET, 0, NULL,
+			    "POOL_BAD_LABEL:CIA_INTERACT,ENGINE_LOST:CIA_DEFAULT");
+	assert_rc_equal(rc, 0);
+
+	cr_pool_wait(1, &pool.pool_uuid, &dci);
+	dcri = cr_locate_dcri(&dci, NULL, pool.pool_uuid);
+	assert_non_null(dcri);
+	assert_int_equal(dcri->dcri_class, TCC_POOL_BAD_LABEL);
+
+	seq = dcri->dcri_seq;
+	rc  = cr_rank_exclude(arg, &dci, &pool, &rank, true);
+	if (rc > 0)
+		cr_skip_rank_loss(arg, &pool, &dci);
+	assert_rc_equal(rc, 0);
+	assert_int_equal(cr_reports_wait(pool.pool_uuid, &dci, TCC_ENGINE_LOST, TCA_WAIT, 1), 1);
+
+	assert_rc_equal(cr_check_repair(seq, TCA_TRUST_MS), 0);
+	assert_int_equal(cr_reports_wait(pool.pool_uuid, &dci, TCC_ENGINE_LOST, TCA_WAIT, 1), 1);
+	assert_rc_equal(cr_ins_verify(&dci, TCIS_RUNNING), 0);
+
+	assert_rc_equal(cr_rank_reint(rank, true), 0);
+	cr_ins_wait(1, &pool.pool_uuid, &dci);
+	assert_rc_equal(cr_ins_verify(&dci, TCIS_COMPLETED), 0);
+	assert_int_equal(cr_count_reports(&dci, pool.pool_uuid, TCC_ENGINE_LOST, TCA_IGNORE), 1);
+	assert_int_equal(cr_count_reports(&dci, pool.pool_uuid, TCC_ENGINE_LOST, TCA_WAIT), 0);
+	assert_int_equal(
+	    cr_count_reports(&dci, pool.pool_uuid, TCC_ENGINE_HAS_NO_STORAGE, TCA_TRUST_TARGET), 0);
+
+	assert_rc_equal(cr_mode_switch(false), 0);
+	assert_rc_equal(cr_system_start(), 0);
+
+	print_message("CR: getting label for pool " DF_UUID " after check\n",
+		      DP_UUID(pool.pool_uuid));
+	assert_rc_equal(
+	    ctl_pool_get_prop(dmg_config_file, pool.label, pool.pool_uuid, "label", &label), 0);
+
+	D_ASSERTF(strcmp(label, pool.label) == 0,
+		  "Pool (" DF_UUID ") label is not repaired: %s vs %s\n", DP_UUID(pool.pool_uuid),
+		  label, pool.label);
+
+	D_FREE(label);
+	cr_dci_fini(&dci);
+	cr_cleanup(arg, &pool, 1);
 }
 
 /* clang-format off */
@@ -4642,6 +5045,16 @@ static const struct CMUnitTest cr_tests[] = {
 	  cr_dangling_pm_break_rf_keep, async_disable, test_case_teardown},
 	{ "CR35: dangling pool map entries for dead rank, break pool RF, repair",
 	  cr_dangling_pm_break_rf_down, async_disable, test_case_teardown},
+	{ "CR36: rank lost after pool cleanup, stop then resume the check",
+	  cr_lost_rank_stop, async_disable, test_case_teardown},
+	{ "CR37: rank lost after pool cleanup, wait for it to be back",
+	  cr_lost_rank_wait, async_disable, test_case_teardown},
+	{ "CR38: PS leader death during check",
+	  cr_ps_leader_death, async_disable, test_case_teardown},
+	{ "CR39: abort on loss of a non-service rank",
+	  cr_engine_abort, async_disable, test_case_teardown},
+	{ "CR40: wait for an engine before pool cleanup",
+	  cr_wait_before_pool_cleanup, async_disable, test_case_teardown},
 };
 /* clang-format on */
 
