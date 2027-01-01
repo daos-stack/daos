@@ -184,6 +184,10 @@
     - cmd: ["bin/eq_tests"]
     - cmd: ["bin/agent_tests"]
     - cmd: ["bin/job_tests"]
+- name: dfuse
+  base: "BUILD_DIR"
+  tests:
+    - cmd: ["src/client/dfuse/tests/caller_tests"]
 - name: pool_client
   base: "BUILD_DIR"
   tests:

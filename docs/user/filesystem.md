@@ -233,6 +233,45 @@ Multi-user mode requires the fuse package to be reconfigured as it's disabled by
 setting `user_allow_other` needs to be set in `/etc/fuse.conf` or `/etc/fuse3.conf`, which will need
 to be done as root and takes effect for all users on that node.
 
+### Idmapped mounts
+
+Container runtimes use idmapped mounts to make a host directory available to a container that runs
+in a user namespace, such as a Kubernetes pod with `hostUsers: false`: the mount maps the user and
+group IDs of the container to those stored in the filesystem.  For a DFuse mount this requires Linux
+6.12 or later, a fuse library that supports it and the `--allow-idmap` option, otherwise the runtime
+fails with an error such as `failed to set MOUNT_ATTR_IDMAP on <path>: invalid argument`.  DFuse
+logs an error if the kernel or library lacks support. When DFuse mounts the filesystem itself,
+it logs the request for ID mapping at INFO level. Use `--multi-user` when the container processes
+run as a different user from DFuse.
+
+With `--allow-idmap`, the kernel requires the FUSE mount option `default_permissions`. DFuse sets
+it when it mounts the filesystem itself. If you pass a pre-mounted FUSE device as `/dev/fd/N`, the
+process that calls `mount(2)` must include `default_permissions` in the mount options. DFuse cannot
+add it afterwards. If FUSE initialization fails with `fuse: writing device: Invalid argument`,
+check the options used by the mounting process. To see the warning, set `D_LOG_MASK=WARN` and
+`D_LOG_FILE` to a writable log file before starting DFuse, or use `D_LOG_MASK=WARN` with
+`--foreground`. DFuse cannot verify the option on a pre-mounted device, so it logs this reminder
+even when the mounting process supplied the option.
+
+When idmapped mounts are allowed, the kernel only tells DFuse the user and group of the caller for
+requests that create files, directories or symbolic links.  The interception libraries ask DFuse for
+its pool and container handles, which DFuse only shares with processes running as its own user and
+group. DFuse reads the calling thread's filesystem UID and GID from `/proc` when the request lacks
+these IDs. It checks that `/proc` is a procfs mount for its own PID namespace by looking for a
+single matching process ID in the `NStgid` field of `/proc/self/status`. Callers can be in the same
+PID namespace as DFuse or a nested one.
+
+DFuse refuses to share handles if the check fails or the IDs are unavailable. It also skips the
+lookup for a pre-mounted device (`/dev/fd/N`) because the caller's PID is relative to the PID
+namespace of the mounting process. When DFuse refuses to share handles, it logs the reason at
+DEBUG level. In this case, `libioil` connects to the pool and container itself, and `libpil4dfs`
+leaves I/O to DFuse.
+
+The option does not change who gets the handles of DFuse or who may access the files: the user and
+group that the kernel used to send are read from `/proc` instead, and the kernel keeps checking the
+permissions of the files.  DFuse should not run as the overflow user (`nobody`) with this option,
+because a process whose IDs are not mapped in the user namespace of DFuse appears as that user.
+
 ### Launching
 
 #### Via dfuse command
@@ -257,6 +296,7 @@ Additionally, there are several optional command-line options:
 | --max-background=<count\>       | Hard limit on outstanding background requests     |
 | --congestion-threshold=<count\> | Background requests at which the kernel throttles |
 | --multi-user                    | Run in multi user mode                            |
+| --allow-idmap                   | Allow idmapped mounts                             |
 | --read-only                     | Mount in read-only mode                           |
 
 The `--pool` and `--container` options can also be passed as the second and third positional

@@ -1,11 +1,13 @@
 /**
  * (C) Copyright 2016-2024 Intel Corporation.
+ * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 
 #include "dfuse_common.h"
 #include "dfuse.h"
+#include "dfuse_caller.h"
 
 #include <sys/ioctl.h>
 
@@ -467,7 +469,7 @@ void dfuse_cb_ioctl(fuse_req_t req, fuse_ino_t ino, unsigned int cmd, void *arg,
 	uid = getuid();
 	gid = getgid();
 
-	if (fc->uid != uid || fc->gid != gid)
+	if (!caller_matches(fuse_req_userdata(req), fc, uid, gid))
 		D_GOTO(out_err, rc = EPERM);
 
 	DFUSE_TRA_DEBUG(oh, "trusted pid %d", fc->pid);

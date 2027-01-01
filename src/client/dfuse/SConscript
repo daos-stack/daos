@@ -228,6 +228,10 @@ def scons():
 
     configure_fuse(cenv)
 
+    if prereqs.test_requested():
+        cenv.d_test_program('tests/caller_tests', 'tests/caller_tests.c',
+                            LIBS=['gurt', 'cmocka', 'pthread'])
+
     dfuse_obj = []
     for src in DFUSE_SRC:
         dfuse_obj += cenv.Object(src)
