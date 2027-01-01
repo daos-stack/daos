@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2016-2024 Intel Corporation.
  * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2027 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -2776,6 +2777,114 @@ ec_dkey_enum_fail(void **state)
 	ioreq_fini(&req);
 }
 
+#define EC_ENUM_KEYS 500
+#define EC_ENUM_NR   64
+#define EC_ENUM_BUF  1024
+
+/* List all dkeys, or all akeys of @dkey, and check that each key is returned exactly once. */
+static void
+ec_enum_check(struct ioreq *req, char *dkey, daos_size_t buf_len)
+{
+	daos_anchor_t   anchor             = {0};
+	int             seen[EC_ENUM_KEYS] = {0};
+	daos_key_desc_t kds[EC_ENUM_NR];
+	char            buf[EC_ENUM_BUF];
+	int             i;
+	int             rc;
+
+	assert_true(buf_len <= sizeof(buf));
+	while (!daos_anchor_is_eof(&anchor)) {
+		uint32_t number = EC_ENUM_NR;
+		char    *ptr    = buf;
+
+		if (dkey == NULL)
+			rc = enumerate_dkey(DAOS_TX_NONE, &number, kds, &anchor, buf, buf_len, req);
+		else
+			rc = enumerate_akey(DAOS_TX_NONE, dkey, &number, kds, &anchor, buf, buf_len,
+					    req);
+		assert_rc_equal(rc, 0);
+
+		for (i = 0; i < number; i++) {
+			char key[16] = {0};
+			int  idx;
+
+			assert_true(kds[i].kd_key_len < sizeof(key));
+			memcpy(key, ptr, kds[i].kd_key_len);
+			ptr += kds[i].kd_key_len;
+			assert_int_equal(sscanf(key, "key_%d", &idx), 1);
+			assert_int_in_range(idx, 0, EC_ENUM_KEYS - 1);
+			seen[idx]++;
+		}
+	}
+
+	for (i = 0; i < EC_ENUM_KEYS; i++)
+		assert_int_equal(seen[i], 1);
+}
+
+static void
+ec_key_enum_once(void **state)
+{
+	static const struct {
+		daos_oclass_id_t oc;
+		int              nr_ranks;
+	} classes[]                            = {{OC_EC_2P1G1, 3}, {OC_EC_4P2G1, 6}};
+	static const enum daos_otype_t types[] = {DAOS_OT_MULTI_HASHED, DAOS_OT_MULTI_LEXICAL,
+						  DAOS_OT_DKEY_UINT64};
+	test_arg_t                    *arg     = *state;
+	int                            c;
+	int                            t;
+	int                            i;
+
+	test_runnable_or_skip(arg, 3);
+
+	for (c = 0; c < ARRAY_SIZE(classes); c++) {
+		if (c > 0 && !test_runnable(arg, classes[c].nr_ranks))
+			break;
+
+		for (t = 0; t < ARRAY_SIZE(types); t++) {
+			struct ioreq  req;
+			daos_obj_id_t oid;
+			daos_recx_t   recx = {.rx_nr = 1};
+			char          key[16];
+
+			print_message("oclass %u, object type %d\n", classes[c].oc, types[t]);
+			oid = daos_test_oid_gen(arg->coh, classes[c].oc, types[t], 0, arg->myrank);
+			ioreq_init(&req, arg->coh, oid, DAOS_IOD_ARRAY, arg);
+
+			/* dkeys of 8 bytes, so that they are also valid as integers */
+			for (i = 0; i < EC_ENUM_KEYS; i++) {
+				snprintf(key, sizeof(key), "key_%04d", i);
+				recx.rx_idx = (uint64_t)i * ec_cell_size;
+				insert_recxs(key, "key_0", 1, DAOS_TX_NONE, &recx, 1, "a", 1, &req);
+			}
+			ec_enum_check(&req, NULL, EC_ENUM_BUF);
+			/* each key fills the buffer */
+			ec_enum_check(&req, NULL, 8);
+
+			/* some akeys are on one data shard and some are on two */
+			for (i = 0; i < EC_ENUM_KEYS; i++) {
+				snprintf(key, sizeof(key), "key_%d", i);
+				recx.rx_idx = (uint64_t)i * ec_cell_size;
+				insert_recxs("key_0000", key, 1, DAOS_TX_NONE, &recx, 1, "a", 1,
+					     &req);
+				if (i % 3 != 0)
+					continue;
+				recx.rx_idx += ec_cell_size;
+				insert_recxs("key_0000", key, 1, DAOS_TX_NONE, &recx, 1, "a", 1,
+					     &req);
+			}
+			ec_enum_check(&req, "key_0000", EC_ENUM_BUF);
+
+			/* merge the akeys of the data shards */
+			daos_fail_loc_set(DAOS_OBJ_SKIP_PARITY | DAOS_FAIL_ALWAYS);
+			ec_enum_check(&req, "key_0000", EC_ENUM_BUF);
+			daos_fail_loc_set(0);
+
+			ioreq_fini(&req);
+		}
+	}
+}
+
 static void
 ec_single_stripe_nvme_io(void **state)
 {
@@ -3909,6 +4018,7 @@ static const struct CMUnitTest ec_tests[] = {
     {"EC35: cont clone copy under a snapshot", clone_epoch_skew, async_disable, test_case_teardown},
     {"EC36: ec single-value stale shard fetch", ec_singv_stale_shard_fetch, async_disable,
      test_case_teardown},
+    {"EC37: ec list each key once", ec_key_enum_once, async_disable, test_case_teardown},
 };
 
 int

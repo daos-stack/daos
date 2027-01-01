@@ -2,6 +2,7 @@
  * Copyright 2016-2024 Intel Corporation.
  * Copyright 2025 Google LLC
  * Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * Copyright 2027 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -3691,6 +3692,9 @@ obj_auxi_list_fini(struct obj_auxi_args *obj_auxi)
 
 struct comp_iter_arg {
 	d_list_t	*merged_list;
+	/* Do not return the keys after this one yet, see obj_shard_list_key_cb() */
+	struct obj_auxi_list_key *merge_last;
+	bool                      merge_hold; /* do not return any key yet */
 	int		merge_nr;
 	daos_off_t	merge_sgl_off;
 	bool		cond_fetch_exist; /* cond_fetch got exist from one shard */
@@ -3953,18 +3957,56 @@ obj_shard_list_obj_cb(struct shard_auxi_args *shard_auxi,
 }
 
 static void
-enum_hkey_gen(struct dc_object *obj, daos_key_t *key, void *hkey)
+enum_hkey_gen(struct obj_auxi_args *obj_auxi, daos_key_t *key, void *hkey)
 {
-	if (daos_is_dkey_uint64(obj->cob_md.omd_id)) {
+	daos_obj_id_t oid = obj_auxi->obj->cob_md.omd_id;
+	bool          is_int;
+
+	if (obj_auxi->opc == DAOS_OBJ_AKEY_RPC_ENUMERATE)
+		is_int = daos_is_akey_uint64(oid);
+	else
+		is_int = daos_is_dkey_uint64(oid);
+
+	if (is_int)
 		hkey_int_gen(key, hkey);
-		return;
+	else
+		hkey_common_gen(key, hkey);
+}
+
+/* Compare two keys in the order in which a shard lists them, see ktr_key_cmp() in VOS. */
+static int
+enum_key_cmp(struct obj_auxi_args *obj_auxi, struct obj_auxi_list_key *k1,
+	     struct obj_auxi_list_key *k2)
+{
+	daos_obj_id_t oid  = obj_auxi->obj->cob_md.omd_id;
+	size_t        len1 = k1->key.iov_len;
+	size_t        len2 = k2->key.iov_len;
+	bool          is_lexical;
+	int           rc;
+
+	if (obj_auxi->opc == DAOS_OBJ_AKEY_RPC_ENUMERATE)
+		is_lexical = daos_is_akey_lexical(oid);
+	else
+		is_lexical = daos_is_dkey_lexical(oid);
+
+	if (!is_lexical) {
+		rc = hkey_common_cmp(&k1->hkey, &k2->hkey);
+		if (rc != BTR_CMP_EQ)
+			return rc;
+		if (len1 != len2)
+			return len1 < len2 ? BTR_CMP_LT : BTR_CMP_GT;
 	}
 
-	hkey_common_gen(key, hkey);
+	rc = memcmp(k1->key.iov_buf, k2->key.iov_buf, min(len1, len2));
+	if (rc != 0 || len1 == len2)
+		return dbtree_key_cmp_rc(rc);
+
+	return len1 < len2 ? BTR_CMP_LT : BTR_CMP_GT;
 }
 
 static int
-merge_key(struct dc_object *obj, d_list_t *head, char *key, int key_size)
+merge_key(struct obj_auxi_args *obj_auxi, d_list_t *head, char *key, int key_size,
+	  struct obj_auxi_list_key **merged)
 {
 	struct obj_auxi_list_key	*new_key;
 	struct obj_auxi_list_key	*key_one;
@@ -3973,6 +4015,7 @@ merge_key(struct dc_object *obj, d_list_t *head, char *key, int key_size)
 	d_list_for_each_entry(key_one, head, key_list) {
 		if (key_size == key_one->key.iov_len &&
 		    memcmp(key_one->key.iov_buf, key, key_size) == 0) {
+			*merged = key_one;
 			return 0;
 		}
 	}
@@ -3990,12 +4033,12 @@ merge_key(struct dc_object *obj, d_list_t *head, char *key, int key_size)
 	memcpy(new_key->key.iov_buf, key, key_size);
 	new_key->key.iov_buf_len = key_size;
 	new_key->key.iov_len = key_size;
-	enum_hkey_gen(obj, &new_key->key, &new_key->hkey);
+	enum_hkey_gen(obj_auxi, &new_key->key, &new_key->hkey);
 	D_INIT_LIST_HEAD(&new_key->key_list);
 
 	/* Insert the key into the sorted list */
 	d_list_for_each_entry(key_one, head, key_list) {
-		if (hkey_common_cmp(&new_key->hkey, &key_one->hkey) == BTR_CMP_LT) {
+		if (enum_key_cmp(obj_auxi, new_key, key_one) == BTR_CMP_LT) {
 			d_list_add_tail(&new_key->key_list, &key_one->key_list);
 			inserted = true;
 			break;
@@ -4005,6 +4048,7 @@ merge_key(struct dc_object *obj, d_list_t *head, char *key, int key_size)
 	if (!inserted)
 		d_list_add_tail(&new_key->key_list, head);
 
+	*merged = new_key;
 	return 1;
 }
 
@@ -4014,6 +4058,8 @@ obj_shard_list_key_cb(struct shard_auxi_args *shard_auxi,
 {
 	struct shard_list_args  *shard_arg;
 	struct comp_iter_arg	*iter_arg = arg;
+	struct obj_auxi_list_key *last     = NULL;
+	daos_anchor_t            *anchor;
 	d_sg_list_t		*sgl;
 	d_iov_t			*iov;
 	int			sgl_off = 0;
@@ -4066,12 +4112,12 @@ obj_shard_list_key_cb(struct shard_auxi_args *shard_auxi,
 			}
 		}
 
-		rc = merge_key(obj_auxi->obj, iter_arg->merged_list, key, key_size);
+		rc = merge_key(obj_auxi, iter_arg->merged_list, key, key_size, &last);
 		if (alloc_key)
 			D_FREE(key);
 
 		if (rc < 0)
-			break;
+			D_GOTO(out, rc);
 
 		if (rc == 1) {
 			iter_arg->merge_nr++;
@@ -4079,6 +4125,23 @@ obj_shard_list_key_cb(struct shard_auxi_args *shard_auxi,
 				iter_arg->merge_nr);
 			rc = 0;
 		}
+	}
+
+	/*
+	 * If this shard has more keys, it may still return any key after its last one, even if
+	 * another shard has returned that key already. Hold such keys back until this shard has
+	 * passed them, otherwise the caller could get them twice.
+	 */
+	if (obj_auxi->opc == DAOS_OBJ_AKEY_RPC_ENUMERATE)
+		anchor = shard_arg->la_akey_anchor;
+	else
+		anchor = shard_arg->la_dkey_anchor;
+	if (!daos_anchor_is_eof(anchor)) {
+		if (last == NULL)
+			iter_arg->merge_hold = true;
+		else if (iter_arg->merge_last == NULL ||
+			 enum_key_cmp(obj_auxi, last, iter_arg->merge_last) == BTR_CMP_LT)
+			iter_arg->merge_last = last;
 	}
 
 out:
@@ -4635,17 +4698,22 @@ dump_key_and_anchor_eof_check(struct obj_auxi_args *obj_auxi,
 	sgl = obj_args->sgl;
 	kds = obj_args->kds;
 	iov = &sgl->sg_iovs[sgl_off];
+	if (arg->merge_hold)
+		D_GOTO(finished, rc);
+
 	d_list_for_each_entry_safe(key, tmp, arg->merged_list, key_list) {
+		bool is_last = key == arg->merge_last;
 		int left = key->key.iov_len;
 
 		D_DEBUG(DB_TRACE, DF_OID" opc 0x%x cnt %d key "DF_KEY"\n",
 			DP_OID(obj_auxi->obj->cob_md.omd_id), obj_auxi->opc,
 			cnt + 1, DP_KEY(&key->key));
 		while (left > 0) {
-			int copy_size = min(iov->iov_buf_len - iov_off,
-					    key->key.iov_len);
-			memcpy(iov->iov_buf + iov_off, key->key.iov_buf, copy_size);
-			kds[cnt].kd_key_len = copy_size;
+			int copy_size = min(iov->iov_buf_len - iov_off, left);
+
+			memcpy(iov->iov_buf + iov_off, key->key.iov_buf + key->key.iov_len - left,
+			       copy_size);
+			kds[cnt].kd_key_len = key->key.iov_len;
 			if (obj_auxi->opc == DAOS_OBJ_DKEY_RPC_ENUMERATE)
 				kds[cnt].kd_val_type = OBJ_ITER_DKEY;
 			else
@@ -4655,6 +4723,8 @@ dump_key_and_anchor_eof_check(struct obj_auxi_args *obj_auxi,
 			if (iov_off == iov->iov_buf_len) {
 				iov_off = 0;
 				if (++sgl_off == sgl->sg_nr) {
+					if (left == 0)
+						break;
 					if (cnt == 0) {
 						kds[0].kd_key_len = key->key.iov_len;
 						D_DEBUG(DB_IO, "retry by "DF_U64"\n",
@@ -4669,7 +4739,7 @@ dump_key_and_anchor_eof_check(struct obj_auxi_args *obj_auxi,
 		d_list_del(&key->key_list);
 		D_FREE(key->key.iov_buf);
 		D_FREE(key);
-		if (++cnt >= *obj_args->nr)
+		if (++cnt >= *obj_args->nr || is_last || sgl_off == sgl->sg_nr)
 			break;
 	}
 
