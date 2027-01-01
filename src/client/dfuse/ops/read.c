@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2016-2024 Intel Corporation.
  * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2027 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -724,6 +725,7 @@ err:
 		d_slab_release(eqt->de_pre_read_slab, ev);
 		active->readahead->dra_ev = NULL;
 	}
-	active_ie_decref(dfuse_info, ie);
 	pre_read_mark_done(active);
+	/* Drop the extra ref last, as this may free active */
+	active_ie_decref(dfuse_info, ie);
 }

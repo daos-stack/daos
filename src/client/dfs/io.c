@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2018-2024 Intel Corporation.
  * (C) Copyright 2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2027 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -113,9 +114,12 @@ dfs_read_int(dfs_t *dfs, dfs_obj_t *obj, daos_off_t off, dfs_iod_t *iod, d_sg_li
 err_params:
 	D_FREE(params);
 err_task:
+	/*
+	 * The event is not launched yet, so completing the task sets ev_error but does not add the
+	 * event to the EQ. Return the error so that the caller does not wait for the event.
+	 */
 	tse_task_complete(task, rc);
-	/** the event is completed with the proper rc */
-	return 0;
+	return daos_der2errno(rc);
 }
 
 int

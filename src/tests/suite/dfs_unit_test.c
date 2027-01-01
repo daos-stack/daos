@@ -1,6 +1,7 @@
 /**
  * (C) Copyright 2019-2024 Intel Corporation.
  * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2027 Gluesys Inc.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -3823,6 +3824,103 @@ dfs_test_pipeline_find(void **state)
 	test_pipeline_find(state, OC_RP_3GX);
 }
 
+static void
+dfs_test_async_read_nomem(void **state)
+{
+	test_arg_t           *arg  = *state;
+	struct d_fault_attr_t attr = {
+	    .fa_probability_x = 1,
+	    .fa_probability_y = 1,
+	    .fa_max_faults    = 1,
+	};
+	struct d_fault_attr_t *saved_mem;
+	unsigned int           saved_inject;
+	char                  *name = "async_read_nomem";
+	dfs_obj_t             *obj;
+	daos_event_t           ev, *evp;
+	d_sg_list_t            sgl;
+	d_iov_t                iov;
+	char                   buf[64];
+	char                   rbuf[64];
+	daos_size_t            read_size;
+	int                    i;
+	int                    rc;
+
+	if (arg->myrank != 0)
+		return;
+
+	FAULT_INJECTION_REQUIRED();
+
+	rc = D_SPIN_INIT(&attr.fa_lock, PTHREAD_PROCESS_PRIVATE);
+	assert_rc_equal(rc, 0);
+
+	/** the fault injection config file may turn off faults for this thread */
+	if (!d_should_fail(&attr)) {
+		D_SPIN_DESTROY(&attr.fa_lock);
+		print_message("Fault injection is off for this thread, skipping...\n");
+		skip();
+	}
+
+	rc = dfs_open(dfs_mt, NULL, name, S_IFREG | S_IWUSR | S_IRUSR, O_RDWR | O_CREAT | O_EXCL, 0,
+		      0, NULL, &obj);
+	assert_int_equal(rc, 0);
+	dts_buf_render(buf, sizeof(buf));
+	d_iov_set(&iov, buf, sizeof(buf));
+	sgl.sg_nr     = 1;
+	sgl.sg_nr_out = 1;
+	sgl.sg_iovs   = &iov;
+	rc            = dfs_write(dfs_mt, obj, &sgl, 0, NULL);
+	assert_int_equal(rc, 0);
+
+	memset(rbuf, 0, sizeof(rbuf));
+	d_iov_set(&iov, rbuf, sizeof(rbuf));
+	rc = daos_event_init(&ev, arg->eq, NULL);
+	assert_rc_equal(rc, 0);
+
+	/*
+	 * Fail each of the four allocations made before the event is launched in turn: the task,
+	 * the task callback that completes the event, the read parameters and the read callback.
+	 * The error must be returned to the caller, since the event does not reach the EQ.
+	 */
+	saved_mem    = d_fault_attr_mem;
+	saved_inject = d_fault_inject;
+	for (i = 1; i <= 4; i++) {
+		attr.fa_interval   = i;
+		attr.fa_num_hits   = 0;
+		attr.fa_num_faults = 0;
+
+		d_fault_attr_mem = &attr;
+		d_fault_inject   = 1;
+		rc               = dfs_read(dfs_mt, obj, &sgl, 0, &read_size, &ev);
+		d_fault_inject   = saved_inject;
+		d_fault_attr_mem = saved_mem;
+
+		assert_int_equal(attr.fa_num_faults, 1);
+		assert_int_equal(rc, ENOMEM);
+		/** no event is running or completed */
+		rc = daos_eq_query(arg->eq, DAOS_EQR_ALL, 0, NULL);
+		assert_rc_equal(rc, 0);
+	}
+	D_SPIN_DESTROY(&attr.fa_lock);
+
+	/** the same event can still be used for a read without a failure */
+	rc = dfs_read(dfs_mt, obj, &sgl, 0, &read_size, &ev);
+	assert_int_equal(rc, 0);
+	rc = daos_eq_poll(arg->eq, 0, DAOS_EQ_WAIT, 1, &evp);
+	assert_rc_equal(rc, 1);
+	assert_ptr_equal(evp, &ev);
+	assert_int_equal(evp->ev_error, 0);
+	assert_int_equal(read_size, sizeof(rbuf));
+	assert_memory_equal(buf, rbuf, sizeof(rbuf));
+
+	rc = daos_event_fini(&ev);
+	assert_rc_equal(rc, 0);
+	rc = dfs_release(obj);
+	assert_int_equal(rc, 0);
+	rc = dfs_remove(dfs_mt, NULL, name, 0, NULL);
+	assert_int_equal(rc, 0);
+}
+
 static const struct CMUnitTest dfs_unit_tests[] = {
     {"DFS_UNIT_TEST1: DFS mount / umount", dfs_test_mount, async_disable, test_case_teardown},
     {"DFS_UNIT_TEST2: DFS container modes", dfs_test_modes, async_disable, test_case_teardown},
@@ -3864,6 +3962,8 @@ static const struct CMUnitTest dfs_unit_tests[] = {
      test_case_teardown},
     {"DFS_UNIT_TEST28: dfs open/lookup flags", dfs_test_oflags, async_disable, test_case_teardown},
     {"DFS_UNIT_TEST29: Symlinks with an absolute value", dfs_test_syml_abs, async_disable,
+     test_case_teardown},
+    {"DFS_UNIT_TEST30: async read with no memory", dfs_test_async_read_nomem, async_disable,
      test_case_teardown},
 };
 
