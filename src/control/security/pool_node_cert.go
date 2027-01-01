@@ -14,12 +14,14 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
+	"golang.org/x/sys/unix"
 
 	"github.com/daos-stack/daos/src/control/logging"
 )
@@ -67,6 +69,29 @@ func NewNodeCertLoader(dir string) *NodeCertLoader {
 // NodeCertPaths returns the paths of a pool's node certificate and key in dir.
 func NodeCertPaths(dir string, poolUUID uuid.UUID) (certPath, keyPath string) {
 	return filepath.Join(dir, poolUUID.String()+".crt"), filepath.Join(dir, poolUUID.String()+".key")
+}
+
+// DeployedNodeCertPools returns the pools with a node certificate in dir.
+func DeployedNodeCertPools(dir string) ([]uuid.UUID, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.Wrap(err, "node cert directory")
+	}
+
+	var pools []uuid.UUID
+	for _, entry := range entries {
+		name, isCert := strings.CutSuffix(entry.Name(), ".crt")
+		if !isCert {
+			continue
+		}
+		if poolUUID, err := uuid.Parse(name); err == nil && poolUUID.String() == name {
+			pools = append(pools, poolUUID)
+		}
+	}
+	return pools, nil
 }
 
 // fileSig detects a changed file without reading it.
@@ -166,6 +191,130 @@ type NodeCertInspection struct {
 	Validity error
 }
 
+// setCert records the node certificate in pemData, or why it cannot be one.
+func (insp *NodeCertInspection) setCert(pemData []byte) {
+	insp.PEM = pemData
+	insp.Certificate, insp.Cert.Err = parseCertificate(pemData)
+	if insp.Cert.Err == nil {
+		insp.Cert.Err = checkPoPKeyType(insp.Certificate)
+	}
+	insp.Cert.Err = errors.Wrap(insp.Cert.Err, "node certificate")
+}
+
+// setKey records the private key in pemData, or why it is not the certificate's.
+func (insp *NodeCertInspection) setKey(pemData []byte) {
+	insp.PrivateKey, insp.Key.Err = parsePrivateKey(pemData)
+	if insp.Key.Err == nil {
+		insp.Key.Err = VerifyCertKey(insp.PrivateKey, insp.Certificate)
+	}
+	insp.Key.Err = errors.Wrap(insp.Key.Err, "node private key")
+}
+
+// InspectNodeCertPEM examines a certificate and key that are not deployed yet, as InspectNodeCert would.
+func InspectNodeCertPEM(certPEM, keyPEM []byte, machineName string, now time.Time, skew time.Duration) *NodeCertInspection {
+	insp := &NodeCertInspection{}
+	if insp.setCert(certPEM); insp.Cert.Err != nil {
+		return insp
+	}
+	insp.setKey(keyPEM)
+	insp.checkPolicy(machineName, now, skew)
+	return insp
+}
+
+// InstallNodeCert writes a pool's node certificate and key into dir for the agent to load. The files are
+// given to uid and gid, unless those are negative, and so is a directory it creates or that only its owner
+// can use. Any other directory keeps its owner, as it may hold more than node certificates.
+func InstallNodeCert(dir string, poolUUID uuid.UUID, certPEM, keyPEM []byte, uid, gid int) error {
+	err := os.Mkdir(dir, 0700)
+	created := err == nil
+	if err != nil && !os.IsExist(err) {
+		return err
+	}
+
+	d, err := os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+		if fi, lErr := os.Lstat(dir); lErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return errors.Errorf("%s must be a directory, not a symbolic link", dir)
+		}
+		return errors.Errorf("%s is not a directory", dir)
+	}
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+
+	info, err := d.Stat()
+	if err != nil {
+		return err
+	}
+	perm := info.Mode().Perm()
+	if created || perm&0077 == 0 {
+		if err := d.Chown(uid, gid); err != nil {
+			return err
+		}
+	}
+	if perm&0022 != 0 {
+		if err := d.Chmod(info.Mode() &^ 0022); err != nil {
+			return err
+		}
+	}
+
+	dfd := int(d.Fd())
+	certPath, keyPath := NodeCertPaths(dir, poolUUID)
+	keyTmp, err := stageNodeCertFile(dfd, keyPEM, MaxUserOnlyKeyPerm, uid, gid)
+	if err != nil {
+		return errors.Wrap(err, "installing private key")
+	}
+	certTmp, err := stageNodeCertFile(dfd, certPEM, 0644, uid, gid)
+	if err != nil {
+		unix.Unlinkat(dfd, keyTmp, 0)
+		return errors.Wrap(err, "installing certificate")
+	}
+	if err := unix.Renameat(dfd, keyTmp, dfd, filepath.Base(keyPath)); err != nil {
+		unix.Unlinkat(dfd, keyTmp, 0)
+		unix.Unlinkat(dfd, certTmp, 0)
+		return errors.Wrap(err, "installing private key")
+	}
+	if err := unix.Renameat(dfd, certTmp, dfd, filepath.Base(certPath)); err != nil {
+		unix.Unlinkat(dfd, certTmp, 0)
+		return errors.Wrap(err, "installing certificate")
+	}
+	return d.Sync()
+}
+
+// stageNodeCertFile writes data to a new file in the directory open at dfd and returns the file's name.
+func stageNodeCertFile(dfd int, data []byte, mode os.FileMode, uid, gid int) (name string, err error) {
+	name = ".node_cert." + uuid.NewString()
+	fd, err := unix.Openat(dfd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode))
+	if err != nil {
+		return "", err
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer func() {
+		if err != nil {
+			f.Close()
+			unix.Unlinkat(dfd, name, 0)
+		}
+	}()
+
+	if err = f.Chown(uid, gid); err != nil {
+		return "", err
+	}
+	if err = f.Chmod(mode); err != nil {
+		return "", err
+	}
+	if _, err = f.Write(data); err != nil {
+		return "", err
+	}
+	if err = f.Sync(); err != nil {
+		return "", err
+	}
+	if err = f.Close(); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
 // InspectNodeCert examines the deployment as presented from machineName at now.
 func InspectNodeCert(dir string, poolUUID uuid.UUID, machineName string, now time.Time, skew time.Duration) *NodeCertInspection {
 	insp := inspectNodeCertFiles(dir, poolUUID)
@@ -218,13 +367,21 @@ func statNodeCertFile(path string) NodeCertFile {
 	}
 	f.Mode = fi.Mode().Perm()
 	f.Owner = "unknown"
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		f.Owner = fmt.Sprintf("uid %d", st.Uid)
-		if u, err := user.LookupId(fmt.Sprintf("%d", st.Uid)); err == nil {
+	if uid, ok := fileOwner(fi); ok {
+		f.Owner = fmt.Sprintf("uid %d", uid)
+		if u, err := user.LookupId(fmt.Sprintf("%d", uid)); err == nil {
 			f.Owner = u.Username
 		}
 	}
 	return f
+}
+
+func fileOwner(fi os.FileInfo) (uint32, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return st.Uid, true
 }
 
 func inspectNodeCertFiles(dir string, poolUUID uuid.UUID) *NodeCertInspection {
@@ -242,30 +399,34 @@ func inspectNodeCertFiles(dir string, poolUUID uuid.UUID) *NodeCertInspection {
 	}
 
 	insp.Cert = statNodeCertFile(certPath)
-	if insp.Cert.Err == nil {
-		insp.PEM, insp.Cert.Err = LoadPEMData(certPath, MaxCertPerm)
+	if errors.Is(insp.Cert.Err, os.ErrPermission) {
+		// Only the directory can deny a stat of the file.
+		insp.Dir.Err = errors.Wrap(insp.Cert.Err, "node cert directory")
+		insp.Cert, insp.Key = NodeCertFile{Path: certPath}, NodeCertFile{Path: keyPath}
+		return insp
 	}
+	var certPEM, keyPEM []byte
 	if insp.Cert.Err == nil {
-		insp.Certificate, insp.Cert.Err = parseCertificate(insp.PEM)
-	}
-	if insp.Cert.Err == nil {
-		insp.Cert.Err = checkPoPKeyType(insp.Certificate)
+		certPEM, insp.Cert.Err = LoadPEMData(certPath, MaxCertPerm)
 	}
 	if insp.Cert.Err != nil {
 		insp.Cert.Err = errors.Wrap(insp.Cert.Err, "node certificate")
+	} else {
+		insp.setCert(certPEM)
+	}
+	if insp.Cert.Err != nil {
 		insp.Key = NodeCertFile{Path: keyPath}
 		return insp
 	}
 
 	insp.Key = statNodeCertFile(keyPath)
 	if insp.Key.Err == nil {
-		insp.PrivateKey, insp.Key.Err = LoadPrivateKey(keyPath)
-	}
-	if insp.Key.Err == nil {
-		insp.Key.Err = VerifyCertKey(insp.PrivateKey, insp.Certificate)
+		keyPEM, insp.Key.Err = LoadPEMData(keyPath, MaxUserOnlyKeyPerm)
 	}
 	if insp.Key.Err != nil {
 		insp.Key.Err = errors.Wrap(insp.Key.Err, "node private key")
+	} else {
+		insp.setKey(keyPEM)
 	}
 	return insp
 }

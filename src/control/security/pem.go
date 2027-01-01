@@ -182,10 +182,16 @@ func LoadPrivateKey(keyPath string) (crypto.PrivateKey, error) {
 		return nil, err
 	}
 
+	key, err := parsePrivateKey(pemData)
+	return key, errors.Wrap(err, keyPath)
+}
+
+// parsePrivateKey parses a PEM private key.
+func parsePrivateKey(pemData []byte) (crypto.PrivateKey, error) {
 	block, extra := pem.Decode(pemData)
 
 	if block == nil {
-		return nil, fmt.Errorf("%s does not contain PEM data", keyPath)
+		return nil, errors.New("no PEM data")
 	}
 
 	if len(extra) != 0 {
@@ -211,8 +217,7 @@ func LoadPrivateKey(keyPath string) (crypto.PrivateKey, error) {
 		case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey:
 			return key, nil
 		default:
-			return nil, fmt.Errorf("%s contains an unsupported private key type",
-				keyPath)
+			return nil, errors.New("unsupported private key type")
 		}
 	}
 	return nil, errors.Wrapf(err, "Invalid key data in PRIVATE KEY block")

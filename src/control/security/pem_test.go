@@ -154,7 +154,7 @@ func TestSecurity_LoadPrivateKey(t *testing.T) {
 				}
 				return nil
 			},
-			expErr: errors.New("does not contain PEM data"),
+			expErr: errors.New("no PEM data"),
 		},
 		"multiple PEM blocks": {
 			genKey: func(t *testing.T, path string) crypto.PrivateKey {
