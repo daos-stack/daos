@@ -3733,6 +3733,8 @@ obj_local_enum(struct obj_io_context *ioc, crt_rpc_t *rpc,
 		D_ASSERT(opc == DAOS_OBJ_RPC_ENUMERATE);
 		type = VOS_ITER_DKEY;
 		param.ip_flags |= VOS_IT_RECX_VISIBLE;
+		if (daos_anchor_get_flags(&anchors->ia_dkey) & DIOF_FOR_MIGRATION)
+			param.ip_flags |= VOS_IT_PUNCHED | VOS_IT_FOR_MIGRATION;
 		if (D_LOG_ENABLED(DB_REBUILD)) {
 			dump_enum_anchor(oei->oei_oid, &anchors->ia_dkey, "dkey");
 			dump_enum_anchor(oei->oei_oid, &anchors->ia_akey, "akey");
