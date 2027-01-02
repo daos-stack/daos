@@ -78,7 +78,9 @@ class FaultCatalog:
         "DLCK_FAULT_GETGROUPS",
         "DLCK_FAULT_GETGRNAM"]
 
-    DISABLED_FAULTS = []
+    DISABLED_FAULTS = [
+        # add here if necessary
+    ]
 
     # template directory name for a run without any fault injected
     NO_FAULT_NAME = "no_fault"

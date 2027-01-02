@@ -1,5 +1,5 @@
 /**
- * (C) Copyright 2025-2026 Hewlett Packard Enterprise Development LP
+ * (C) Copyright 2025-2027 Hewlett Packard Enterprise Development LP
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -79,6 +79,14 @@ objs_process(daos_handle_t coh, struct bundle *bndl);
 void
 conts_process(struct xstream_arg *xa, daos_handle_t poh, struct checker *ck);
 
+/**
+ * Check whether a VOS dbtree root is initialized.
+ *
+ * \param[in] root Dbtree root to check.
+ *
+ * \retval true  The dbtree exists.
+ * \retval false The dbtree does not exist.
+ */
 bool
 dbtree_exists(struct btr_root *root);
 
