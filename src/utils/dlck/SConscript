@@ -12,6 +12,9 @@ def scons():
 
     src = [
         'cmds/dlck_cmd_check.c',
+        'cmds/dlck_cmd_check_cont.c',
+        'cmds/dlck_cmd_check_key.c',
+        'cmds/dlck_cmd_check_obj.c',
         'dlck_abt.c',
         'dlck_args_common.c',
         'dlck_args_engine.c',
