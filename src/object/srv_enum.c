@@ -281,6 +281,11 @@ fill_key(daos_handle_t ih, vos_iter_entry_t *key_ent, struct ds_obj_enum_arg *ar
 
 	daos_iov_append(iov, key_ent->ie_key.iov_buf, key_ent->ie_key.iov_len);
 
+	if (arg->need_punch && type == OBJ_ITER_DKEY &&
+	    (key_ent->ie_vis_flags & VOS_VIS_FLAG_COVERED) &&
+	    key_ent->ie_punch == 0)
+		key_ent->ie_punch = key_ent->ie_epoch;
+
 	if (key_ent->ie_punch != 0 && arg->need_punch) {
 		int pi_size = sizeof(key_ent->ie_punch);
 
